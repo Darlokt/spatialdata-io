@@ -171,7 +171,7 @@ class TestImage:
         with pytest.raises(ValueError, match="at least 2"):
             image("missing.tif", "yx", "global", scale_factors=(1,))
 
-    @pytest.mark.parametrize(("scale_factors", "valid"), [((2, 4), True), ((2, 8), False)])
+    @pytest.mark.parametrize(("scale_factors", "valid"), [((2, 2), True), ((2, 4), False), ((2, 8), False)])
     def test_rejects_pyramid_below_one_pixel_before_model_construction(
         self, mocker: MockerFixture, scale_factors: tuple[int, ...], *, valid: bool
     ) -> None:
@@ -188,7 +188,7 @@ class TestImage:
         if valid:
             assert image("image.tif", "zyx", "global", scale_factors=scale_factors) is mocker.sentinel.image
             return
-        with pytest.raises(ValueError, match=r"exceed the spatial extent of the image \(8 x 9 pixels\)"):
+        with pytest.raises(ValueError, match=r"exceed the spatial extent of the image \(5 x 8 x 9 pixels\)"):
             image("image.tif", "zyx", "global", scale_factors=scale_factors)
         parse.assert_not_called()
 

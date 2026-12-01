@@ -23,6 +23,7 @@ images, labels, transcripts, shapes and expression tables together in a
 
 ## Supported formats
 
+- [10x Genomics Atera](docs/readers/atera.md)
 - [10x Genomics Visium®](docs/readers/visium.md)
 - [10x Genomics Visium HD®](docs/readers/visium_hd.md)
 - [10x Genomics Xenium®](docs/readers/xenium.md)

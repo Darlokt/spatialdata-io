@@ -1,6 +1,6 @@
 # Visium HD
 
-{func}`spatialdata_io.visium_hd` reads Space Ranger HD outputs (tested with 3.0–4.1). All available
+{func}`spatialdata_io.visium_hd` reads binned and segmented Space Ranger HD outputs. All available
 bin sizes are selected by default. Cell and nucleus boundaries are included
 when present; nucleus counts are a separate opt-in. Expression remains sparse,
 and image pixels are decoded only when computed or written.
@@ -62,25 +62,23 @@ skips the segmentation directory.
 
 Identity is reconciled during discovery, before calibration, from every
 distinct selected bin and cell matrix, the raw 2 µm matrix needed for nucleus
-counts, and any feature slice whose metadata is consumed. A source's
-`software_version` attribute spelled `spaceranger-X.Y.Z` or `X.Y.Z` gives the
-detected format version `X.Y.Z`, recorded in provenance and in every later
-error. Other spellings (for example `spaceranger-4.0.1-rc1` or `4.1`) and a
-missing attribute give no version, as in the classic Visium reader. The layout
-is recognized from the artifacts present (`hd_feature_slice.h5`,
-`segmented_outputs/`, centroid properties), not from the version, so any
-release is read. The reader is tested with Space Ranger 3.0, 3.1, 4.0 and 4.1;
-another release reads with one `UserWarning` that it is untested.
-
-The detected **full versions must match exactly**; sources reporting different
-versions come from different runs and raise. A source without a detected
-version does not take part: the recorded version is the one the other sources
-agree on, or none if no source has one. Multiple distinct known `library_ids`
-also raise; the sole known ID is retained regardless of selection order.
-Missing optional library IDs are allowed, and all-missing IDs yield no library
-ID. Agreement of missing IDs does not establish a common export origin.
+counts, and any feature slice whose metadata is consumed. `attrs["visium_hd"]`
+records the known producer label as `spaceranger_version`, with a leading
+`spaceranger-` prefix removed when present, and retains the sorted distinct
+literal labels as `source_software_versions`. All declared labels must agree
+after prefix removal, including labels with a prerelease or vendor suffix.
+Missing producer labels do not take part. Known `library_ids` must also agree,
+and the sole known library ID is retained regardless of selection order.
 HDF5 text attributes must be nonempty UTF-8, whether stored as fixed- or
-variable-length strings; invalid bytes raise.
+variable-length strings.
+
+Layout discovery uses the filenames and fields present, including the feature
+slice filename, the segmentation directory and centroid properties. The
+individual HDF5 `version` attributes have separate scopes. `attrs["visium_hd"]`
+records the sorted distinct positive integer declarations from the selected
+count matrices as `count_matrix_format_versions` and the feature slice's text
+declaration as `feature_slice_format_version`. Each key appears when its
+source declares a value. [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518), [10x feature-slice writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/hd_feature_slice/src/io.rs#L121-L137)
 
 With no count product selected, an identity-bearing feature slice is required,
 including images-only and nucleus-boundary-only reads. Unselected raw or

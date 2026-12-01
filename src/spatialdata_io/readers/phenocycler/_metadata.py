@@ -27,7 +27,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.metadata import parse_json_object
@@ -38,12 +38,10 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
-type Generation = Literal["fusion1", "fusion2", "cim_qptiff", "qpi_other"]
-
 _XML_DECLARATION = re.compile(r"^\s*<\?xml\b[^>]*\?>")
 _XML_DTD = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _XML_ROOT = "PerkinElmer-QPI-ImageDescription"
-_FUSION_VERSION = re.compile(r"Fusion\s+([12])(?:\.[0-9]+)*(?=$|\s)", re.IGNORECASE)
+_FUSION_VERSION = re.compile(r"Fusion\s+([0-9]+)(?:\.[0-9]+)*(?=$|\s)", re.IGNORECASE)
 _IMAGE_TYPES = {"FullResolution", "ReducedResolution", "Thumbnail", "Overview", "Label"}
 _PATH_LIKE_TEXT = re.compile(r"^(?:[/\\~]|\.{1,2}[/\\]|[A-Z]:[/\\]|file:)", re.IGNORECASE)
 
@@ -161,11 +159,11 @@ def description_version(root: ET.Element) -> str | None:
     return version if _nonnegative_integer(version) is not None else None
 
 
-def scan_generation(root: ET.Element) -> Generation:
+def scan_generation(root: ET.Element) -> str:
     """Recognize the acquisition family from the acquisition software or CIM profile."""
     software = text(root, "AcquisitionSoftware") or ""
     if match := _FUSION_VERSION.match(software):
-        return "fusion1" if match.group(1) == "1" else "fusion2"
+        return f"fusion{match[1]}"
     if "instrument manager" in software.lower() or root.find("ScanProfile/ExperimentV4") is not None:
         return "cim_qptiff"
     return "qpi_other"

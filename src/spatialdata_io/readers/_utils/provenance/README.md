@@ -23,7 +23,11 @@ returns `None`. It owns exactly three keys:
 - `spatialdata_io_software_version`, set from the canonical package version;
 - `spatialdata_io_reader`, set from the reader-authored normalized name; and
 - `spatialdata_io_format_version`, set only for an already-normalized and
-  reliably detected vendor format or software version.
+  reliably detected version of the on-disk format.
+
+A producer release and the encoding version of an individual artifact can
+both be valuable when a dataset has no declared overall format version.
+Store each under its source-specific name in reader-owned metadata.
 
 Passing no format version removes a stale owned format-version entry. Existing
 values of the other owned keys are replaced, while unrelated attributes and

@@ -78,21 +78,28 @@ def _write_planes(path: Path) -> None:
     pq.write_table(table, path, row_group_size=1)
 
 
-def write_mosaic(path: Path) -> None:
-    """Store odd-sized sharded TCZYX arrays with independent voxel-zero centres."""
+def write_mosaic(
+    path: Path,
+    *,
+    channels: tuple[str, ...] = ("DAPI",),
+    dtype: type[np.generic] = np.uint8,
+    finest_shape: tuple[int, int, int] = (5, 5, 7),
+) -> None:
+    """Store sharded TCZYX arrays with independent voxel-zero centres."""
     path.parent.mkdir(parents=True, exist_ok=True)
     group = zarr.open_group(path, mode="w", zarr_format=3)
     datasets = []
-    for i, (shape, spacing, centre) in enumerate(
+    for i, (zyx, spacing, centre) in enumerate(
         [
-            ((1, 1, 5, 5, 7), (1, 0.5, 0.5), (-1, 0, 0)),
-            ((1, 1, 3, 3, 4), (2, 1, 1), (-0.25, 0.25, 0.75)),
+            (finest_shape, (1, 0.5, 0.5), (-1, 0, 0)),
+            ((3, 3, 4), (2, 1, 1), (-0.25, 0.25, 0.75)),
         ]
     ):
         key = f"scale{i}/image"
+        shape = (1, len(channels), *zyx)
         group.create_array(
             key,
-            data=(np.arange(np.prod(shape), dtype=np.uint8).reshape(shape) + i * 41),
+            data=(np.arange(np.prod(shape), dtype=dtype).reshape(shape) + i * 41),
             chunks=(1, 1, 2, 2, 2),
             shards=(1, 1, 4, 4, 4),
             dimension_names=tuple("tczyx"),
@@ -117,5 +124,5 @@ def write_mosaic(path: Path) -> None:
                 "datasets": datasets,
             }
         ],
-        "omero": {"channels": [{"label": "DAPI"}]},
+        "omero": {"channels": [{"label": name} for name in channels]},
     }

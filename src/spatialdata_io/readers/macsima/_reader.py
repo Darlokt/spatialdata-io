@@ -8,6 +8,7 @@ per split nuclei stack) and record provenance.
 
 from __future__ import annotations
 
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     from anndata import AnnData
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers.macsima._channels import PlannedChannel
+    from spatialdata_io.readers.macsima._channels import PlannedChannel, StackPlan
     from spatialdata_io.readers.macsima._layout import ParsingStyle, StackFiles
 
 
@@ -61,6 +62,20 @@ def _read_sources(stack: StackFiles) -> list[ChannelSource]:
     return sources
 
 
+def _stack_versions(plan: StackPlan) -> tuple[set[str | None], dict[str, list[str]]]:
+    software_versions: set[str] = set()
+    format_versions: set[str | None] = set()
+    for channel in chain(plan.channels, plan.nuclei or ()):
+        source = channel.source
+        format_versions.add(source.format_version)
+        if source.software_version is not None:
+            software_versions.add(source.software_version)
+    return format_versions, {
+        "software_versions": sorted(software_versions),
+        "format_versions": sorted(version for version in format_versions if version is not None),
+    }
+
+
 def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the documented CLI.
     path: str | Path,
     *,
@@ -89,9 +104,10 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
       starting with ``.`` and ``__MACOSX`` are ignored, TIFFs without
       OME-XML are skipped with a warning, and a dangling symlink fails.
     - Every channel file holds one plane. The marker, cycle, acquisition
-      type, ROI, fluorophore, clone and exposure come from the OME map
-      annotations of MACS iQ View software major 0 or 1, the well from the
-      OME plate and, for major 0, marker and clone from the screen reagent.
+      type, ROI, fluorophore, clone and exposure follow the OME map
+      annotation profile identified by ``MICS cycle type`` or ``ScanType``.
+      The first profile reads marker and clone from the screen reagent.
+      The well comes from the OME plate.
     - Each stack is named after its folder. A folder name that is not a
       valid SpatialData element name is repaired with a warning (``my run``
       becomes ``my_run``); folders whose names then agree ignoring case fail.
@@ -158,9 +174,10 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
           ``tables["<stack>_nuclei_table"]`` when the nuclei stack is split
           off. A channel has the same name in both images.
 
-        ``attrs`` record the reader, the package version and, when all
-        returned channels agree, the MACS iQ View software version as the
-        format version.
+        ``attrs`` record the reader and package version. When all returned
+        channels declare the same ``MetadataVersion``, it is recorded as
+        the format version. ``attrs["macsima"]["stacks"]`` contains the
+        declared format versions and software releases for each source stack.
 
     Raises
     ------
@@ -175,13 +192,13 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
         symlink.
     ValueError
         A contextual ``ReaderFormatError`` naming the reader, artifact, path
-        and, once known, the detected software version if no channel TIFF is
-        found; element names collide; OME content violates the major 0 or 1
-        contract (missing marker, cycle or acquisition type, conflicting
-        annotation values, unsupported software version, units, plane
-        positions or values, more than one plane); or the channels of a stack
-        differ in dtype, pixel size, software major, well or ROI. A malformed
-        TIFF or OME-XML raises ``RasterFormatError``.
+        and, when declared, the metadata version if no channel TIFF is found,
+        element names collide, or OME content violates the metadata contract.
+        This includes missing markers, cycles or acquisition types, conflicting
+        annotations, unsupported units, positions or values, and more than one
+        plane. The channels of each stack must agree on dtype, pixel size,
+        acquisition profile, well and ROI where recorded. A malformed TIFF or
+        OME-XML raises ``RasterFormatError``.
 
     Warns
     -----
@@ -228,8 +245,12 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
     )
 
     selections: list[tuple[str, str, tuple[PlannedChannel, ...], float]] = []
+    stack_versions: dict[str, dict[str, list[str]]] = {}
+    format_versions: set[str | None] = set()
     for stack in layout.stacks:
         plan = plan_stack(stack, _read_sources(stack), channel_options)
+        versions, stack_versions[plan.name] = _stack_versions(plan)
+        format_versions.update(versions)
         # Stacks are calibrated in micrometres; unregistered stacks keep separate frames.
         frame = "global" if len(layout.stacks) == 1 else plan.name
         selections.append((plan.name, frame, plan.channels, plan.pixel_size_um))
@@ -248,14 +269,12 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
 
     images: dict[str, DataArray | DataTree] = {}
     tables: dict[str, AnnData] = {}
-    versions: set[str] = set()
     for name, frame, channels, pixel_size_um in selections:
         images[f"{name}_image"] = make_image(channels, frame=frame, pixel_size_um=pixel_size_um, raster=raster)
         tables[f"{name}_table"] = make_channel_table(channels)
-        versions.update(channel.source.software_version for channel in channels)
 
     result = SpatialData(images=images, tables=tables)
-    # Channels from different MACS iQ View releases have no single format version.
-    format_version = next(iter(versions)) if len(versions) == 1 else None
+    format_version = next(iter(format_versions)) if len(format_versions) == 1 else None
     set_reader_provenance(result.attrs, reader="macsima", format_version=format_version)
+    result.attrs["macsima"] = {"stacks": stack_versions}
     return result

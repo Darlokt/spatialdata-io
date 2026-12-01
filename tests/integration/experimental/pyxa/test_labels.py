@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from hashlib import sha256
 from pathlib import Path
@@ -16,15 +17,15 @@ import pyarrow.parquet as pq
 import pytest
 import shapely
 from dask.callbacks import Callback
-from numpy.testing import assert_array_equal
+from numpy.testing import assert_allclose, assert_array_equal
 from spatialdata import read_zarr
 from spatialdata.transformations import BaseTransformation, get_transformation
-from xarray import DataArray
+from xarray import DataArray, DataTree
 
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.experimental.pyxa import _labels
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests.integration.experimental.pyxa._fixtures import write_export
+from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -68,13 +69,15 @@ def _assert_centroid_mapping(data: SpatialData) -> None:
     assert table.uns["spatialdata_attrs"]["instance_key"] == "cell_id"
 
 
-def _finest_oracle(path: Path) -> tuple[NDArray[np.uint32], NDArray[np.bool_]]:
+def _finest_oracle(
+    path: Path, *, shape: tuple[int, int, int] = (5, 5, 7)
+) -> tuple[NDArray[np.uint32], NDArray[np.bool_]]:
     """Score each synthetic voxel with independent scalar polygon predicates."""
     rows = pq.read_table(path, columns=["cell_id", "ZIndex", "geometry"]).to_pydict()
     polygons = [
         (_LABEL_IDS[cell_id], plane, shapely.from_wkb(wkb)) for cell_id, plane, wkb in zip(*rows.values(), strict=True)
     ]
-    expected = np.zeros((5, 5, 7), dtype=np.uint32)
+    expected = np.zeros(shape, dtype=np.uint32)
     conflicts = np.zeros(expected.shape, dtype=np.bool_)
     for z, y, x in np.ndindex(expected.shape):
         point = shapely.Point(x, y)
@@ -92,8 +95,107 @@ def _sha256(values: NDArray[np.uint32] | NDArray[np.bool_]) -> str:
     return sha256(values.tobytes(order="C")).hexdigest()
 
 
+def _pyramid_scale(element: DataArray | DataTree, index: int) -> DataArray:
+    assert isinstance(element, DataTree)
+    assert list(element.children) == ["scale0", "scale1"]
+    scale = element.children[f"scale{index}"]
+    return scale.to_dataset()[next(iter(scale.data_vars))]
+
+
+def _assert_registered_coarse_scales(
+    data: SpatialData, expected: NDArray[np.uint32], conflicts: NDArray[np.bool_]
+) -> None:
+    image = _pyramid_scale(data.images["mosaic_image"], 1)
+    labels = _pyramid_scale(data.labels["cell_labels"], 1)
+    ambiguity = _pyramid_scale(data.labels["cell_label_ambiguity"], 1)
+    assert image.dims == ("c", *_AXES)
+    assert labels.dims == ambiguity.dims == _AXES
+    assert image.dtype == np.dtype(np.uint16)
+    assert labels.dtype == np.dtype(np.uint32)
+    assert ambiguity.dtype == np.dtype(np.bool_)
+    assert image.c.to_numpy().tolist() == ["Cy3", "DAPI"]
+    # Each output voxel covers an aligned 2 by 2 by 2 block in the native ramp.
+    means = np.array(
+        [
+            [[20, 22, 24, 26], [36, 38, 40, 42]],
+            [[84, 86, 88, 90], [100, 102, 104, 106]],
+            [[148, 150, 152, 154], [164, 166, 168, 170]],
+        ],
+        dtype=np.uint16,
+    )
+    assert_array_equal(image.to_numpy(), np.stack([means, means + 192]))
+    nearest = np.ix_([1, 3, 5], [1, 3], [1, 3, 5, 7])
+    assert_array_equal(labels.to_numpy(), expected[nearest])
+    assert_array_equal(ambiguity.to_numpy(), conflicts[nearest])
+    for array in (image, labels, ambiguity):
+        transform = get_transformation(array, "global")
+        assert isinstance(transform, BaseTransformation)
+        affine = transform.to_affine_matrix(_AXES, _AXES)
+        assert_allclose(affine @ [0, 0, 0, 1], [-1.5, -0.25, -0.25, 1])
+        assert_allclose(affine @ [3, 2, 4, 1], [4.5, 1.75, 3.75, 1])
+        assert_allclose(affine @ [0.5, 0.5, 0.5, 1], [-0.5, 0.25, 0.25, 1])
+
+
 @pytest.mark.usefixtures("pyxa_cache")
 class TestPyxaLabels:
+    def test_pyramids_sample_the_registered_volume_and_round_trip(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        root = write_export(tmp_path / "input", split=True)
+        finest_shape = (6, 4, 8)
+        write_mosaic(
+            root / "Region/mosaic/mosaic_3d.ome.zarr",
+            channels=("Cy3", "DAPI"),
+            dtype=np.uint16,
+            finest_shape=finest_shape,
+        )
+        geometry = root / "ag_output/segmentation_geometries_v1.parquet"
+        planes = pq.read_table(geometry)
+        planes = planes.set_column(planes.schema.get_field_index("ZIndex"), "ZIndex", pa.array([-1, 2, 3, 2]))
+        # Put overlap and exclusive territory on the Z/Y/X samples selected at scale1.
+        wkb = [*planes["geometry"].to_pylist()[:-1], shapely.to_wkb(shapely.box(0.25, 0, 2.5, 4))]
+        planes = planes.set_column(planes.schema.get_field_index("geometry"), "geometry", pa.array(wkb))
+        pq.write_table(planes, geometry)
+        expected, conflicts = _finest_oracle(geometry, shape=finest_shape)
+        assert conflicts[3, 1, 1]
+        assert expected[3, 1, 3] == 3
+
+        mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
+        tasks = mocker.Mock()
+        with Callback(pretask=tasks):
+            data = pyxa(root, image_level=0, label_level=0, scale_factors=(2,))
+        tasks.assert_not_called()
+        _assert_centroid_mapping(data)
+        image = _pyramid_scale(data.images["mosaic_image"], 0)
+        labels = _pyramid_scale(data.labels["cell_labels"], 0)
+        ambiguity = _pyramid_scale(data.labels["cell_label_ambiguity"], 0)
+        assert image.data.chunks == ((1, 1), (2, 2, 2), (2, 2), (2, 2, 2, 2))
+        assert labels.data.chunks == ambiguity.data.chunks == ((2, 2, 2), (2, 2), (3, 3, 2))
+        assert_array_equal(image.to_numpy(), np.arange(384, dtype=np.uint16).reshape((2, *finest_shape)))
+        assert_array_equal(labels.to_numpy(), expected)
+        assert_array_equal(ambiguity.to_numpy(), conflicts)
+        _assert_registered_coarse_scales(data, expected, conflicts)
+
+        destination = tmp_path / "pyramid.zarr"
+        data.write(destination)
+        root.rename(tmp_path / "moved-input")
+        restored = read_zarr(destination)
+        _assert_centroid_mapping(restored)
+        _assert_registered_coarse_scales(restored, expected, conflicts)
+
+    @pytest.mark.parametrize("label_only", [True, False])
+    def test_pyramid_requires_extent_on_z_before_reading_cells(
+        self, tmp_path: Path, mocker: MockerFixture, *, label_only: bool
+    ) -> None:
+        root = write_export(tmp_path / "input", split=True)
+        header = root / "Region" / "mosaic" / "mosaic_3d.ome.zarr" / "scale0" / "image" / "zarr.json"
+        metadata = json.loads(header.read_text())
+        metadata["shape"] = [1, 1, 1, 5, 7]
+        header.write_text(json.dumps(metadata))
+        read_cells = mocker.patch("spatialdata_io.experimental.pyxa._reader.read_cells")
+        name = "cell_labels" if label_only else "mosaic_image"
+        with pytest.raises(ValueError, match=name):
+            pyxa(root, image_level=None if label_only else 0, label_level=0 if label_only else None, scale_factors=[2])
+        read_cells.assert_not_called()
+
     def test_exact_occupancy_and_combined_round_trip(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
     ) -> None:
@@ -157,6 +259,11 @@ class TestPyxaLabels:
     def test_label_only_reads_grid_metadata_with_no_pixel_reads(self, tmp_path: Path, mocker: MockerFixture) -> None:
         root = write_export(tmp_path / "input", split=True)
         mosaic = root / "Region" / "mosaic" / "mosaic_3d.ome.zarr"
+        write_mosaic(mosaic, dtype=np.float32)
+        group_file = mosaic / "zarr.json"
+        group_metadata = json.loads(group_file.read_text())
+        del group_metadata["attributes"]["ome"]["omero"]
+        group_file.write_text(json.dumps(group_metadata))
         pixels = [chunk for chunk in (mosaic / "scale0" / "image" / "c").rglob("*") if chunk.is_file()]
         assert pixels
         for chunk in pixels:

@@ -18,6 +18,7 @@ relative file options against the selected file's parent directory. See
 .. autosummary::
     :toctree: generated
 
+    atera
     codex
     cosmx
     curio

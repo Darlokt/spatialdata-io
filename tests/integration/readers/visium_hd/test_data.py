@@ -101,6 +101,11 @@ class TestVisiumHDData:
         assert table.var["gene_ids"].is_unique
         assert table.var["feature_types"].unique().tolist() == ["Gene Expression"]
         assert result.coordinate_systems == ["global"]
+        assert "spatialdata_io_format_version" not in result.attrs
+        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.0.1"
+        assert result.attrs["visium_hd"]["source_software_versions"] == ["spaceranger-4.0.1"]
+        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
+        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
 
     def test_nucleus_counts_and_polygon_vertices(self, require_test_dataset: Callable[[str], Path]) -> None:
         root = require_test_dataset("visium_hd_tiny")

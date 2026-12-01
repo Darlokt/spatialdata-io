@@ -5,8 +5,8 @@ normalized metadata of the inspected channels and reads no pixels:
 
 - ``exclude_cycles`` removes channels first; the rest are ordered by cycle,
   then by marker name (bleach images carry ``_background``), then by path.
-- All channels must share dtype, pixel size, software major and, where
-  recorded, well and ROI, because they are stacked on one grid.
+- All channels must share dtype, pixel size and acquisition profile and,
+  where recorded, well and ROI, because they are stacked on one grid.
 - Channel names are the marker, or ``R<cycle> <marker>``. A repeated name is
   numbered in channel order (``DAPI (1)``, ``DAPI (2)``); names are assigned
   once over the whole stack, so a channel keeps its name in the nuclei stack.
@@ -143,7 +143,7 @@ def _require_consistent(sources: Sequence[ChannelSource], stack: StackFiles) -> 
             path=stack.directory,
             expected="one pixel size (µm) per stack",
         )
-    _require_single({source.major for source in sources}, "MACSiQView major version", stack)
+    _require_single({source.acquisition for source in sources}, "acquisition annotation profile", stack)
     _require_single({source.metadata.well for source in sources} - {None}, "well", stack)
     _require_single({source.metadata.roi for source in sources} - {None}, "ROI", stack)
 

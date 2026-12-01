@@ -266,7 +266,11 @@ class TestVisiumHD:
         assert set(result.shapes) == bin_names | ({"cell_boundaries", "nucleus_boundaries"} if segmented else set())
         assert result.coordinate_systems == ["global"]
         assert result.attrs["visium_hd"]["library_id"] is None
-        assert result.attrs["spatialdata_io_format_version"] == version
+        assert "spatialdata_io_format_version" not in result.attrs
+        assert result.attrs["visium_hd"]["spaceranger_version"] == version
+        assert result.attrs["visium_hd"]["source_software_versions"] == [f"spaceranger-{version}"]
+        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
+        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
         for size in sizes:
             table = result.tables[f"square_{size:03d}um_table"]
             assert isinstance(table.X, csr_array)
@@ -379,7 +383,9 @@ class TestVisiumHD:
             make_var_names_unique=False,
         )
 
-        assert result.attrs["spatialdata_io_format_version"] == version
+        assert result.attrs["visium_hd"]["spaceranger_version"] == version
+        assert result.attrs["visium_hd"].get("count_matrix_format_versions", []) == ([2] if segmented else [])
+        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
         assert result.coordinate_systems == ["global"]
         assert set(result.tables) == {"square_002um_table"} | ({"cell_table", "nucleus_table"} if segmented else set())
         table = result.tables["square_002um_table"]
@@ -454,6 +460,7 @@ class TestVisiumHD:
         destination = tmp_path / "output.zarr"
         result.write(destination)
         restored = read_zarr(destination)
+        assert restored.attrs == result.attrs
         assert set(restored.tables) == set(result.tables)
         assert set(restored.shapes) == set(result.shapes)
         for name, shapes in result.shapes.items():
@@ -619,7 +626,7 @@ class TestVisiumHD:
         _library(tmp_path / relative, "known-library")
         result = visium_hd(tmp_path, bin_sizes=sizes, include_images=False, include_nucleus_table=True)
         assert result.attrs["visium_hd"]["library_id"] == "known-library"
-        assert result.attrs["spatialdata_io_format_version"] == "4.1.0"
+        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
 
     def test_unselected_matrices_do_not_contribute_identity(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -629,6 +636,8 @@ class TestVisiumHD:
             if path != selected:
                 _version(path, "9.0.0")
                 _library(path, "unselected-library")
+                with h5py.File(path, "r+") as source:
+                    source.attrs["version"] = 12
         result = visium_hd(
             tmp_path,
             bin_sizes=(8,),
@@ -638,6 +647,20 @@ class TestVisiumHD:
         )
         assert set(result.tables) == {"square_008um_table"}
         assert result.attrs["visium_hd"]["library_id"] == "selected-library"
+        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
+
+    def test_consumed_matrix_versions_are_scoped_by_artifact_kind(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, segmented=False)
+        with h5py.File(tmp_path / "binned_outputs/square_008um/filtered_feature_bc_matrix.h5", "r+") as source:
+            source.attrs["version"] = 12
+        with h5py.File(tmp_path / "feature_slice.h5", "r+") as source:
+            source.attrs["version"] = "12.0.0-rc2"
+
+        result = visium_hd(tmp_path, bin_sizes=(2, 8), include_images=False)
+
+        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2, 12]
+        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "12.0.0-rc2"
+        assert "spatialdata_io_format_version" not in result.attrs
 
     def test_selected_raw_two_micron_identity_is_read_once(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path)
@@ -673,13 +696,16 @@ class TestVisiumHD:
         assert set(result.shapes) == ({"nucleus_boundaries"} if nucleus_only else set())
         assert set(result.images) == (set() if nucleus_only else {"hires_image", "lowres_image", "cytassist_image"})
         assert result.attrs["visium_hd"]["library_id"] == "feature-library"
-        assert result.attrs["spatialdata_io_format_version"] == "4.1.0"
+        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
+        assert "count_matrix_format_versions" not in result.attrs["visium_hd"]
+        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
 
     def test_source_without_version_takes_no_part_in_agreement(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
         _version(tmp_path / "feature_slice.h5", None)
         result = visium_hd(tmp_path, bin_sizes=(8,), include_images=False)
-        assert result.attrs["spatialdata_io_format_version"] == "4.1.0"
+        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
+        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
 
     def test_count_free_feature_without_version_records_none(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False, images=True)
@@ -691,19 +717,20 @@ class TestVisiumHD:
         assert set(result.images) == {"hires_image", "lowres_image"}
         assert result.attrs["spatialdata_io_reader"] == "visium_hd"
         assert "spatialdata_io_format_version" not in result.attrs
+        assert "spaceranger_version" not in result.attrs["visium_hd"]
+        assert "source_software_versions" not in result.attrs["visium_hd"]
+        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
 
-    @pytest.mark.parametrize("segmented", [False, True])
-    def test_untested_release_reads_with_warning(self, tmp_path: Path, *, segmented: bool) -> None:
-        write_bundle(tmp_path, version="4.2.0", segmented=segmented)
-        with pytest.warns(UserWarning, match="untested") as record:
+    @pytest.mark.parametrize(("version", "segmented"), [("4.2.0", True), ("9.0.0-rc1+vendor", False), ("dev", True)])
+    def test_later_or_opaque_release_reads_by_artifacts(self, tmp_path: Path, version: str, *, segmented: bool) -> None:
+        write_bundle(tmp_path, version=version, segmented=segmented)
+        with h5py.File(tmp_path / "feature_slice.h5", "r+") as source:
+            source.attrs["software_version"] = version
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*untested")
             result = visium_hd(tmp_path, include_images=False, include_nucleus_table=segmented)
-        untested = [str(warning.message) for warning in record if "untested" in str(warning.message)]
-        expected = (
-            "visium_hd: Space Ranger 4.2.0 is untested (tested releases: 3.0, 3.1, 4.0, 4.1); "
-            "its layout is read from the artifacts present."
-        )
-        assert untested == [expected]
-        assert result.attrs["spatialdata_io_format_version"] == "4.2.0"
+        assert result.attrs["visium_hd"]["spaceranger_version"] == version
+        assert result.attrs["visium_hd"]["source_software_versions"] == sorted([version, f"spaceranger-{version}"])
         assert set(result.tables) == {"square_002um_table", "square_008um_table", "square_016um_table"} | (
             {"cell_table", "nucleus_table"} if segmented else set()
         )

@@ -60,7 +60,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image import RasterOptions, TiffMetadata, TiffPageMetadata
     from spatialdata_io.readers._utils.paths import ArtifactFile
-    from spatialdata_io.readers.phenocycler._metadata import Generation
 
 _CENTIMETRE = 3  # TIFF ResolutionUnit
 _UM_PER_CM = 10_000
@@ -90,7 +89,7 @@ class QpiScan:
     pages: tuple[int, ...]
     shape: tuple[int, int]
     dtype: np.dtype[np.generic]
-    generation: Generation
+    generation: str
     format_version: str | None
     software: str | None
     slide_id: str | None

@@ -71,6 +71,20 @@ write a small result, take the sources and cache out of reach, and reopen it.
 Time an actual `SpatialData.write()` when reporting full-store performance.
 The writer can evaluate shared tasks separately for each element.
 
+For metadata-driven readers, make two independent changes to the fixture.
+First, change the reported producer or format version while retaining its
+layout and scientific contract. Check output values and the actual recorded
+provenance. Second, keep a known version but change a required encoding,
+unit or ID representation. Check that the selected product rejects the
+incompatible field with artifact context. For a documented version-specific
+interpretation, exercise both families with distinct expected values.
+Xenium's integer and encoded cell IDs make this distinction observable
+through table-to-mask linkage. For a filename revision, exercise a consistent
+new suffix, a competing file for one role, and a mismatched selection.
+Round-trip the detected version along with the numerical output.
+For multichannel data, vary names, cardinality and storage order and assert
+that each output label travels with its own pixels. [Reader discovery](readers.md#bind-format-differences-at-discovery)
+
 ## Test against a public dataset
 
 Use the [test dataset guide](datasets.md) to find a registered fixture, install

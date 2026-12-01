@@ -75,7 +75,7 @@ class PreparedTable:
 
 def read_positions(layout: VisiumLayout) -> pd.DataFrame:
     """Read the six typed position fields with complete record widths and validate them."""
-    context = ReaderErrorContext("visium", "tissue positions", layout.format_version)
+    context = ReaderErrorContext("visium", "tissue positions", layout.spaceranger_version)
     try:
         with layout.positions.open("rb") as source, csv_errors(context=context, path=layout.positions):
             table = pacsv.read_csv(
@@ -112,7 +112,7 @@ def read_positions(layout: VisiumLayout) -> pd.DataFrame:
 
 def _read_counts(layout: VisiumLayout, *, make_var_names_unique: bool) -> AnnData:
     """Read the selected count source and apply the feature-name policy."""
-    context = ReaderErrorContext("visium", "count matrix", layout.format_version)
+    context = ReaderErrorContext("visium", "count matrix", layout.spaceranger_version)
     counts = layout.counts
     if isinstance(counts, H5Counts):
         adata = read_10x_h5(counts.path, context=context)
@@ -153,7 +153,7 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
     if not adata.obs_names.is_unique:
         duplicates = tuple(adata.obs_names[adata.obs_names.duplicated()].unique()[:5])
         raise ReaderFormatError(
-            context=ReaderErrorContext("visium", "count matrix", layout.format_version),
+            context=ReaderErrorContext("visium", "count matrix", layout.spaceranger_version),
             found=f"duplicate observation barcodes {duplicates!r}",
             expected="unique count-matrix barcodes",
             path=layout.counts.path,
@@ -162,7 +162,7 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
     missing = adata.obs_names.difference(positions.index, sort=False)
     if len(missing):
         raise ReaderFormatError(
-            context=ReaderErrorContext("visium", "tissue positions", layout.format_version),
+            context=ReaderErrorContext("visium", "tissue positions", layout.spaceranger_version),
             found=f"count barcodes absent from tissue positions {tuple(missing[:5])!r}",
             expected="every count barcode exactly once in the position table",
             path=layout.positions,
@@ -199,7 +199,7 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
             physical_centres = pixel_centres * microns_per_pixel
         if not np.isfinite(physical_centres).all():
             raise ReaderFormatError(
-                context=ReaderErrorContext("visium", "tissue positions", layout.format_version),
+                context=ReaderErrorContext("visium", "tissue positions", layout.spaceranger_version),
                 path=layout.positions,
                 found=f"spot centre overflow at {microns_per_pixel:g} µm per pixel",
                 expected="finite spot centres in micrometres",
@@ -225,7 +225,7 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
 
 def link_table(adata: AnnData, *, dataset_id: str, shape_index: pd.Index, layout: VisiumLayout) -> AnnData:
     """Finalize the counts and link the table to the spot circles exactly once."""
-    context = ReaderErrorContext("visium", "count matrix", layout.format_version)
+    context = ReaderErrorContext("visium", "count matrix", layout.spaceranger_version)
     # The shared count readers return in-memory frames; AnnData's annotations
     # additionally cover Dataset2D, used only for backed tables.
     prepare_anndata_dataframe(cast("pd.DataFrame", adata.obs), context=context)

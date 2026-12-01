@@ -167,11 +167,6 @@ class VisiumHDLayout:
     nucleus_counts: NucleusCountSource | None
     images: ImageLayout | None
 
-    @property
-    def version(self) -> str | None:
-        """Return the normalized Space Ranger version the consumed sources agree on, if any."""
-        return self.identity.format_version
-
 
 def _context(artifact: str) -> ReaderErrorContext:
     return ReaderErrorContext(reader="visium_hd", artifact=artifact)
@@ -405,9 +400,13 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         sources.append(cell_counts)
     if nucleus_counts is not None:
         sources.append(nucleus_counts.raw_two_micron_counts)
-    if feature is not None:
-        sources.append(feature)
-
     return VisiumHDLayout(
-        reconcile_identities(sources), feature, base_positions, base_scale, bins, segmentation, nucleus_counts, images
+        reconcile_identities(sources, feature_slice=feature),
+        feature,
+        base_positions,
+        base_scale,
+        bins,
+        segmentation,
+        nucleus_counts,
+        images,
     )

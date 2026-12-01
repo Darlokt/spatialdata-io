@@ -67,10 +67,11 @@ class TestMacsima:
         assert get_transformation(image, "global") == Scale([0.10003, 0.10003], axes=("x", "y"))
 
     @pytest.mark.parametrize(
-        ("channels", "version", "software"), [(V0_CHANNELS, 0, "0.15.3"), (V1_CHANNELS, 1, "1.1.1")]
+        ("channels", "version", "software", "wire"),
+        [(V0_CHANNELS, 0, "v0.15.3", None), (V1_CHANNELS, 1, "1.1.1", "v1.1")],
     )
     def test_single_folder_per_schema_version(
-        self, tmp_path: Path, channels: tuple[ChannelSpec, ...], version: SchemaVersion, software: str
+        self, tmp_path: Path, channels: tuple[ChannelSpec, ...], version: SchemaVersion, software: str, wire: str | None
     ) -> None:
         pixels = write_stack(tmp_path / "run", channels, version=version)
         executed: list[object] = []
@@ -88,7 +89,47 @@ class TestMacsima:
         # Both fixtures list their channels in cycle-then-name order.
         np.testing.assert_array_equal(image.data.compute(), np.stack(pixels))
         assert result.attrs["spatialdata_io_reader"] == "macsima"
-        assert result.attrs["spatialdata_io_format_version"] == software
+        assert result.attrs.get("spatialdata_io_format_version") == wire
+        assert result.attrs["macsima"] == {
+            "stacks": {"run": {"software_versions": [software], "format_versions": [wire] if wire else []}}
+        }
+
+    @pytest.mark.parametrize(
+        ("later_format", "software"), [("v1.1", "MACS iQ View Next 9.2"), ("v9.2", "MACS iQ View Next 9.2"), ("", "")]
+    )
+    def test_accepts_unknown_software_release_and_tracks_declared_versions(
+        self, tmp_path: Path, later_format: str, software: str
+    ) -> None:
+        root = tmp_path / "run"
+        later = replace(V1_CHANNELS[1], software_version=software, extra_annotations={"MetadataVersion": later_format})
+        pixels = write_stack(root, (V1_CHANNELS[0], later), version=1)
+
+        result = macsima(root)
+
+        np.testing.assert_array_equal(_image(result, "run_image").data.compute(), np.stack(pixels))
+        assert result.tables["run_table"].var_names.tolist() == ["CD3", "DAPI"]
+        common = "v1.1" if later_format == "v1.1" else None
+        assert result.attrs.get("spatialdata_io_format_version") == common
+        assert result.attrs["macsima"] == {
+            "stacks": {
+                "run": {
+                    "software_versions": sorted({"1.1.1", software} - {""}),
+                    "format_versions": sorted({"v1.1", later_format} - {""}),
+                }
+            }
+        }
+
+    def test_rejects_mixed_acquisition_profiles_only_within_the_selected_stack(self, tmp_path: Path) -> None:
+        root = tmp_path / "run"
+        write_channel(root, V1_CHANNELS[0], version=1, index=0, stored_name="scan.tif")
+        legacy = replace(V0_CHANNELS[0], cycle=2, well="D01", software_version="1.1.1")
+        write_channel(root, legacy, version=0, index=1, stored_name="mics.tif")
+
+        with pytest.raises(ReaderFormatError, match="one acquisition annotation profile per stack"):
+            macsima(root)
+        result = macsima(root, exclude_cycles=(2,))
+        assert result.tables["run_table"].var_names.tolist() == ["CD3"]
+        assert result.attrs["spatialdata_io_format_version"] == "v1.1"
 
     @pytest.mark.parametrize("version", [0, 1])
     @pytest.mark.parametrize("failure", ["calibration", "exposure"])
@@ -130,8 +171,13 @@ class TestMacsima:
             assert isinstance(scale, Scale)
             np.testing.assert_array_equal(scale.scale, [size, size])
         assert result.attrs["spatialdata_io_reader"] == "macsima"
-        # Mixed software versions have no single format version.
         assert "spatialdata_io_format_version" not in result.attrs
+        assert result.attrs["macsima"] == {
+            "stacks": {
+                "first_run": {"software_versions": ["v0.15.3"], "format_versions": []},
+                "second": {"software_versions": ["1.1.1"], "format_versions": ["v1.1"]},
+            }
+        }
 
     def test_warnings_name_the_reader_at_the_callers_line(self, tmp_path: Path) -> None:
         channels = (ChannelSpec("CD3", 1, "APC", shape=(4, 5)), ChannelSpec("CD4", 2, "PE", shape=(3, 6)))
@@ -358,7 +404,7 @@ class TestMacsimaRejects:
         assert not executed
         assert caught.value.context.reader == "macsima"
         assert caught.value.context.artifact == "channel image"
-        assert caught.value.context.detected_version == "1.1.1"
+        assert caught.value.context.detected_version == "v1.1"
         assert caught.value.path == source
         assert str(2**64) in caught.value.found
 

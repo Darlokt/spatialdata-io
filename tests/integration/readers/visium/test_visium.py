@@ -45,6 +45,8 @@ def _write_h5(path: Path, *, library_id: bytes | None = b"sample") -> None:
     with h5py.File(path, "w") as source:
         if library_id is not None:
             source.attrs["library_ids"] = np.asarray([library_id])
+        source.attrs["filetype"] = "matrix"
+        source.attrs["version"] = 2
         source.attrs["chemistry_description"] = b"Synthetic chemistry"
         source.attrs["software_version"] = b"spaceranger-9.9.9"
 
@@ -452,10 +454,11 @@ class TestVisiumSyntheticWorkflow:
 
         assert result.attrs["spatialdata_io_software_version"] == __version__
         assert result.attrs["spatialdata_io_reader"] == "visium"
+        assert "spatialdata_io_format_version" not in result.attrs
         if counts_kind == "h5":
-            assert result.attrs["spatialdata_io_format_version"] == "9.9.9"
+            assert result.attrs["visium"] == {"count_matrix_format_version": 2, "spaceranger_version": "9.9.9"}
         else:
-            assert "spatialdata_io_format_version" not in result.attrs
+            assert "visium" not in result.attrs
 
         full_pyramid = result.images["sample_full_image"]
         assert isinstance(full_pyramid, DataTree)
@@ -558,6 +561,8 @@ class TestVisiumSyntheticWorkflow:
         result.write(store)
         restored = SpatialData.read(store)
 
+        assert restored.attrs == result.attrs
+        assert restored.tables["table"].uns["spatial"]["sample"]["metadata"]["software_version"] == "spaceranger-9.9.9"
         assert set(restored.images) == {"sample_full_image", "sample_hires_image", "sample_lowres_image"}
         # Without explicit scale factors the full-resolution image is single-scale.
         assert isinstance(restored.images["sample_full_image"], DataArray)
@@ -824,17 +829,37 @@ class TestVisiumImagesAndNames:
         assert result.tables["table"].var_names.tolist() == expected
         assert result.tables["table"].var["gene_ids"].tolist() == ["gene-id-a", "gene-id-b", "antibody-id"]
 
-    def test_raw_software_version_stays_in_uns(self, tmp_path: Path) -> None:
-        _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
+    @pytest.mark.parametrize(
+        ("software_version", "has_matrix_version"),
+        [("spaceranger-4.1.0-rc1+vendor", True), ("development-build", False), (None, True), (None, False)],
+    )
+    def test_producer_metadata_stays_in_scope(
+        self, tmp_path: Path, software_version: str | None, *, has_matrix_version: bool
+    ) -> None:
+        path = tmp_path / "filtered_feature_bc_matrix.h5"
+        _write_h5(path)
+        with h5py.File(path, "r+") as source:
+            if software_version is None:
+                del source.attrs["software_version"]
+            else:
+                source.attrs["software_version"] = software_version
+            if not has_matrix_version:
+                del source.attrs["version"]
         _write_spatial(tmp_path, version="v2")
 
         result = visium(tmp_path)
 
-        assert result.tables["table"].uns["spatial"]["sample"]["metadata"] == {
-            "chemistry_description": "Synthetic chemistry",
-            "software_version": "spaceranger-9.9.9",
-        }
-        assert result.attrs["spatialdata_io_format_version"] == "9.9.9"
+        source_metadata = {"chemistry_description": "Synthetic chemistry"}
+        version_metadata: dict[str, int | str] = {"count_matrix_format_version": 2} if has_matrix_version else {}
+        if software_version is not None:
+            source_metadata["software_version"] = software_version
+            version_metadata["spaceranger_version"] = software_version.removeprefix("spaceranger-")
+        assert result.tables["table"].uns["spatial"]["sample"]["metadata"] == source_metadata
+        if version_metadata:
+            assert result.attrs["visium"] == version_metadata
+        else:
+            assert "visium" not in result.attrs
+        assert "spatialdata_io_format_version" not in result.attrs
 
 
 class TestVisiumDownloadedWorkflow:
@@ -861,7 +886,8 @@ class TestVisiumDownloadedWorkflow:
         assert result.tables["table"].n_obs == len(result.shapes[dataset_id])
         assert isinstance(result.tables["table"].X, sparse.sparray)
         assert result.tables["table"].var_names.is_unique
-        assert result.attrs["spatialdata_io_format_version"] == software_version
+        assert "spatialdata_io_format_version" not in result.attrs
+        assert result.attrs["visium"] == {"spaceranger_version": software_version, "count_matrix_format_version": 2}
 
 
 class TestVisiumPathPolicy:

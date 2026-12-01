@@ -40,9 +40,12 @@ class TestPyxa:
         np.testing.assert_array_equal(table.X.indices, [0, 2, 1])
         np.testing.assert_array_equal(table.X.data, [2, 1, 1])
 
-    @pytest.mark.parametrize("split", [False, True], ids=["zip", "instrument"])
-    def test_registered_query_and_round_trip(self, tmp_path: Path, *, split: bool) -> None:
+    @pytest.mark.parametrize(("split", "suffix"), [(False, "v1"), (True, "v1"), (False, "v12")])
+    def test_registered_query_and_round_trip(self, tmp_path: Path, *, split: bool, suffix: str) -> None:
         root = write_export(tmp_path / "source", split=split)
+        if suffix != "v1":
+            for path in root.glob("*_v1.*"):
+                path.rename(path.with_name(path.name.replace("_v1.", f"_{suffix}.")))
         executed = []
         with Callback(pretask=lambda key, *_: executed.append(key)):
             data = pyxa(root, image_level=1, boundaries="both", include_transcripts=True, include_studio=True)
@@ -50,6 +53,7 @@ class TestPyxa:
         store = tmp_path / "region.zarr"
         data.write(store)
         for obj in (data, sd.read_zarr(store)):
+            assert obj.attrs["spatialdata_io_format_version"] == suffix
             table = obj.tables["table"]
             assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]
             assert table.var_names.tolist() == ["GeneB", "Blank1", "GeneA"]

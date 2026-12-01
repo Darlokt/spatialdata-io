@@ -34,11 +34,10 @@ The public example exports keep one ROI per folder, with file names such as `C-0
 
 ## Channel metadata
 
-Every channel file must contain exactly one OME image with one plane (`SizeC`, `SizeZ` and `SizeT` of one), whose TIFF shape matches the OME `SizeY` and `SizeX`. The MACSiQView software version selects the annotation schema:
+Every channel file must contain exactly one OME image with one plane (`SizeC`, `SizeZ` and `SizeT` of one), whose TIFF shape matches the OME `SizeY` and `SizeX`. Exactly one of the `MICS cycle type` and `ScanType` annotations must be populated. That key selects the acquisition profile. A newer software release can be read when its export follows one of these profiles. [OMAP-10 export](https://doi.org/10.5281/zenodo.18196366) · [OMAP-23 export](https://doi.org/10.5281/zenodo.18196452)
 
-| Field | Software major 0 | Software major 1 |
+| Field | `MICS cycle type` profile | `ScanType` profile |
 | --- | --- | --- |
-| Version | `Software version` | `SoftwareVersion` |
 | Marker name | screen reagent name before `__` | `Biomarker`, else `Dye` |
 | Clone | screen reagent name after `__` | `Clone` |
 | Fluorophore | `Fluorochrome` | `Fluorochrome`, else `Dye` |
@@ -47,7 +46,9 @@ Every channel file must contain exactly one OME image with one plane (`SizeC`, `
 | ROI | `ROI ID` | `RoiId` |
 | Exposure | `Exposure time`, `Exposure time unit` | `ExposureTime`, `ExposureTimeUnit` |
 
-The well is the external identifier of the OME plate well; a file may record at most one well and, for software major 0, at most one screen reagent. Acquisition types become `stain`, `bleach` or `autofluorescence`; bleach images append `_background` to the marker name. The marker name, cycle and acquisition type are required. Cycles and ROI IDs are non-negative decimal integers from 0 through 18,446,744,073,709,551,615 (the uint64 maximum; `001` is ROI 1), and exposure times are finite, non-negative milliseconds, parsed as float64 (`1e-400` becomes zero). A key the reader uses must not carry different values in different annotation groups; both version keys may be present when they name the same version, with or without a leading `v`. Unsupported software majors, units or values, including integers above this bound, fail with `ReaderFormatError` carrying the reader, artifact and file path, and the detected software version once it is known.
+The well comes from the OME plate's external well identifier. A file may record at most one well. The `MICS cycle type` profile reads at most one screen reagent, and the `ScanType` profile uses the map annotations for the marker and clone. Acquisition types become `stain`, `bleach` or `autofluorescence`. Bleach images append `_background` to the marker name. The marker name, cycle and acquisition type are required. Cycles and ROI IDs are non-negative decimal integers from 0 through 18,446,744,073,709,551,615 (the uint64 maximum). For example, `001` represents ROI 1. Exposure times are finite, non-negative milliseconds, parsed as float64 (`1e-400` becomes zero).
+
+Blank annotation values count as absent. Used keys must agree across annotation groups. Unused keys and fields outside the selected profile are ignored. Missing or competing acquisition type keys and unsupported codes, units or values raise `ReaderFormatError` with the reader, artifact, file path and `MetadataVersion` when present.
 
 ## Elements and coordinates
 
@@ -62,7 +63,7 @@ Channels are ordered by cycle, then by the `name` column (the marker, with `_bac
 
 When a stack contains more stain channels named exactly `nuclei_channel_name` than `split_threshold_nuclei_channel`, all of them form the nuclei stack and the main stack keeps only the first and the last of them: the registration reference and the end-of-run image. `split_threshold_nuclei_channel=None` never splits. Bleach images such as `DAPI_background` are never nuclear channels.
 
-The channels of a stack must share one dtype, one pixel size, one software major, and one well and ROI where these are recorded. Each channel is placed on a common pixel grid by its OME plane position, which must be an integral number of pixels; absent positions mean the origin. Position integrality is checked on the decoded OME float64 values; original XML precision beyond float64 is not recovered. The canvas starts at the smallest plane position and spans every channel; uncovered pixels are zero, and padding emits a warning. A position shared by all channels is therefore not represented in the transformation.
+The selected channels of a stack must share one dtype, one pixel size, one acquisition profile, and one well and ROI where these are recorded. Different stacks can use different profiles. Each channel is placed on a common pixel grid by its OME plane position, which must be an integral number of pixels; absent positions mean the origin. Position integrality is checked on the decoded OME float64 values; original XML precision beyond float64 is not recovered. The canvas starts at the smallest plane position and spans every channel; uncovered pixels are zero, and padding emits a warning. A position shared by all channels is therefore not represented in the transformation.
 
 Every stack is calibrated in micrometres through its square OME pixel size (declared in micrometres or nanometres). Converted sizes must stay finite and positive and agree within a relative tolerance of `1e-12` across axes and channels. The X size of the first selected channel in stack order supplies the scale. One selected stack uses `global`. Multiple stacks are not registered to each other, so each keeps its own micrometre coordinate system named `<stack>`. A split nuclei stack shares its parent frame. Excluding folders can leave one stack, which then uses `global`.
 
@@ -81,7 +82,9 @@ Each table has no observations, `X=None` and one `var` row per image channel, wi
 | `clone` | string | Antibody clone, or missing. |
 | `exposure` | float64 | Exposure time in milliseconds, or NaN. |
 
-The reader name and, when all returned channels agree, the MACSiQView software version are recorded in `sdata.attrs`.
+`sdata.attrs["macsima"]["stacks"][stack_name]` contains the distinct declared `software_versions` and `format_versions`, each as a sorted list. Releases come from `SoftwareVersion` or `Software version`, and preserve the declared spelling. If both keys occur, their values must describe the same release. A leading `v` on a numeric release is equivalent for this comparison. The `SoftwareVersion` spelling supplies the returned text when both keys occur.
+
+Format versions come from `MetadataVersion`. `sdata.attrs["spatialdata_io_format_version"]` is available when every returned channel declares the same metadata version. For example, the OMAP-23 export records metadata `v1.1` and software `1.1.1`. OMAP-10 declares software `v0.15.3` and leaves `MetadataVersion` unset. [OMAP-10 export](https://doi.org/10.5281/zenodo.18196366) · [OMAP-23 export](https://doi.org/10.5281/zenodo.18196452)
 
 ## Options and execution
 

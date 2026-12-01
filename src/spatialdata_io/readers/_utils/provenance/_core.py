@@ -31,8 +31,9 @@ def set_reader_provenance(
     reader
         Already-normalized reader name authored by the calling reader.
     format_version
-        Reliably detected and already-normalized vendor format or software
-        version. A stale format-version entry is removed when this is ``None``.
+        Version declared by the source for its on-disk format. Pass ``None``
+        when the version is unknown, which removes a stale format-version
+        entry. Producer release labels belong in reader-owned metadata.
 
     Notes
     -----

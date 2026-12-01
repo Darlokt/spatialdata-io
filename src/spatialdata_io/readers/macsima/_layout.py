@@ -3,8 +3,8 @@
 MACS iQ View (MACSiQView) exports processed MACSima data as one single-plane
 OME-TIFF per channel image: every stain, bleach and autofluorescence image of
 every acquisition cycle of a region of interest (ROI) is its own file. The
-public OMAP-10 (software major 0, https://doi.org/10.5281/zenodo.18196366) and
-OMAP-23 (major 1, https://doi.org/10.5281/zenodo.18196452) releases keep one
+public OMAP-10 (https://doi.org/10.5281/zenodo.18196366) and OMAP-23
+(https://doi.org/10.5281/zenodo.18196452) releases keep one
 ROI per folder::
 
     OMAP23_small/
@@ -18,8 +18,8 @@ The file names spell the cycle (``C-015``), the acquisition type (``S``
 stain, ``B`` bleach), the fluorochrome, the well (``W-``), the ROI
 (``ROI-``), the antigen (``A-``) and the clone (``C-``). Both releases use
 this scheme, but the reader never interprets it:
-every value comes from the file's OME metadata (see ``_metadata``), where the
-two majors differ, so renamed files remain readable.
+every value comes from the file's OME metadata (see ``_metadata``), so
+renamed files remain readable.
 
 Discovery forms stacks of candidate files. ``"processed_single_folder"``
 stacks every TIFF below the root, at any depth; ``"processed_multiple_folders"``

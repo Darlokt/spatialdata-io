@@ -396,7 +396,7 @@ test_path = "instrument 2 official"
 # -------
 # MACSima OMAP datasets are licensed as CC BY 4.0
 # Pooch loads and verifies the published per-file MD5 checksums from each stable DOI at runtime.
-# OMAP23 for format v1.x.x
+# OMAP-23, ScanType annotations and MetadataVersion v1.1.
 [[datasets]]
 key = "macsima_omap23"
 group = "macsima"
@@ -404,7 +404,7 @@ doi = "10.5281/zenodo.18196452"
 extracted_dir = "OMAP23_small"
 source = "MACSima OMAP23, CC BY 4.0"
 
-# OMAP10 for format v0.x.x
+# OMAP-10, MICS cycle type annotations without a declared MetadataVersion.
 [[datasets]]
 key = "macsima_omap10"
 group = "macsima"
@@ -668,3 +668,12 @@ target = "mosaic_3d.ome.zarr.zip"
 url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/small/segmentation_geometries_v1.parquet"
 known_hash = "sha256:e4e7b7444577a35860386f215720c2a454de21303d0f6c75f24b896b9d783dbe"
 target = "segmentation_geometries_v1.parquet"
+
+# 10x Genomics Atera example ROI, CC BY 4.0
+[[datasets]]
+key = "atera_tiny"
+group = "atera"
+url = "https://cf.10xgenomics.com/samples/atera/1.0.0/tiny_atera_dataset/tiny_atera_dataset_outs.zip"
+known_hash = "sha256:ff31b7eeb0596180015b26781b4a2e88013f765f9aed17967bfa23d2495c0ba0"
+extracted_dir = "atera_tiny"
+source = "10x Genomics Atera native 1.2 example dataset, CC BY 4.0"

@@ -67,7 +67,8 @@ _EXPECTED = {
     ),
 }
 _FILES = {"macsima_omap10": _OMAP10_FILES, "macsima_omap23": _OMAP23_FILES}
-_SOFTWARE = {"macsima_omap10": "0.15.3", "macsima_omap23": "1.1.1"}
+_SOFTWARE = {"macsima_omap10": "v0.15.3", "macsima_omap23": "1.1.1"}
+_FORMATS = {"macsima_omap10": None, "macsima_omap23": "v1.1"}
 
 
 def _image(result: SpatialData, name: str) -> DataArray:
@@ -96,7 +97,16 @@ class TestMacsimaData:
         table = result.tables[f"{name}_table"]
         assert isinstance(table.var, pd.DataFrame)
         pd.testing.assert_frame_equal(table.var, _EXPECTED[dataset], check_dtype=False, check_index_type=False)
-        assert result.attrs["spatialdata_io_format_version"] == _SOFTWARE[dataset]
+        format_version = _FORMATS[dataset]
+        assert result.attrs.get("spatialdata_io_format_version") == format_version
+        assert result.attrs["macsima"] == {
+            "stacks": {
+                name: {
+                    "software_versions": [_SOFTWARE[dataset]],
+                    "format_versions": [format_version] if format_version else [],
+                }
+            }
+        }
 
     @pytest.mark.parametrize(
         ("dataset", "expected"),

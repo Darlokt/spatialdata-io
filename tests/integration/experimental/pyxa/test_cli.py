@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from spatialdata import read_zarr
+from xarray import DataTree
 
 from spatialdata_io._cli import cli
 from tests.integration.experimental.pyxa._fixtures import write_export
@@ -33,6 +34,8 @@ class TestPyxaCommands:
                 "1",
                 "--label-level",
                 "0",
+                "--scale-factors",
+                "2",
                 "--boundaries",
                 "planes",
             ],
@@ -44,6 +47,14 @@ class TestPyxaCommands:
         assert set(data.shapes) == {"cell_boundaries_z"}
         assert set(data.images) == {"mosaic_image"}
         assert data.tables["table"].obs["label_id"].tolist() == [1, 3, 2]
+        image = data.images["mosaic_image"]
+        assert isinstance(image, DataTree)
+        assert dict(image.children["scale0"].sizes) == {"c": 1, "z": 3, "y": 3, "x": 4}
+        assert dict(image.children["scale1"].sizes) == {"c": 1, "z": 1, "y": 1, "x": 2}
+        labels = data.labels["cell_labels"]
+        assert isinstance(labels, DataTree)
+        assert dict(labels.children["scale0"].sizes) == {"z": 5, "y": 5, "x": 7}
+        assert dict(labels.children["scale1"].sizes) == {"z": 2, "y": 2, "x": 3}
 
     @pytest.mark.parametrize("option", ["--image-level", "--label-level"])
     def test_requires_nonnegative_levels(self, tmp_path: Path, runner: CliRunner, option: str) -> None:

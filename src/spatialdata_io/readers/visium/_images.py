@@ -248,7 +248,7 @@ def read_images(
 ) -> tuple[dict[str, DataArray | DataTree], float | None]:
     """Return the lazy image elements and the full-resolution pixel size, if calibrated."""
     images: dict[str, DataArray | DataTree] = {}
-    version = layout.format_version
+    version = layout.spaceranger_version
     fullres_shape = None
     microns_per_pixel = None
     if layout.fullres_image is not None:

@@ -34,7 +34,7 @@ pyramid level (default `0`). Neither applies to PNG or JPEG. Pixel decoding
 remains lazy. TIFF selection reads source tiles or
 strips; PNG and JPEG computations decode the whole encoded frame. Chunking and
 generated pyramids follow the [raster options](../user/rasters.md); generated
-levels may not shrink the image below one pixel.
+levels must retain at least one sample on every spatial axis, including Z.
 
 For the selected level-zero OME series, complete positive physical sizes in
 µm, nm or mm calibrate all retained spatial axes into micrometres. Anisotropy

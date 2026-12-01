@@ -131,9 +131,9 @@ class VisiumLayout:
     fullres_image: ArtifactFile | None
 
     @property
-    def format_version(self) -> str | None:
-        """Return the Space Ranger version recorded in an HDF5 count matrix, if recognized."""
-        return self.counts.metadata.format_version if isinstance(self.counts, H5Counts) else None
+    def spaceranger_version(self) -> str | None:
+        """Return the Space Ranger version recorded in an HDF5 count matrix, if present."""
+        return self.counts.metadata.spaceranger_version if isinstance(self.counts, H5Counts) else None
 
 
 def _context(artifact: str, version: str | None = None) -> ReaderErrorContext:
@@ -312,7 +312,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
     """Discover exactly one supported single-library Visium layout."""
     root = normalize_dataset_root(path, context=_context("dataset root"), path_policy=path_policy)
     counts = _discover_counts(root, counts_source)
-    version = counts.metadata.format_version if isinstance(counts, H5Counts) else None
+    version = counts.metadata.spaceranger_version if isinstance(counts, H5Counts) else None
 
     positions, position_format = _discover_positions(root, positions_file, version=version)
     scale_context = _context("scale factors", version)

@@ -6,8 +6,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- Read a native 10x Atera ROI with lazy morphology, masks and transcripts, full-resolution
+  polygons and optional feature-projected sparse counts. Atera and experimental Pyxa
+  accept `scale_factors` to generate image and label pyramids from the selected
+  native grids. [Atera reader guide](docs/readers/atera.md) · [Raster options](docs/user/rasters.md)
+
 - Experimental Stellaromics Pyxa v1 RNA import with centroid-linked counts, optional
-  transcript points, native slice polygons, XY footprints and registered DAPI imagery.
+  transcript points, native slice polygons, XY footprints and registered mosaic imagery.
   Select `label_level` to include lazy 3D labels and a voxel ambiguity mask. [Pyxa reader guide](docs/readers/pyxa.md)
 
 - PhenoCycler reads processed Akoya QPTIFF scans and inForm component images
@@ -59,6 +64,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   download it and run its integration test locally. [Test datasets](docs/development/datasets.md)
 
 ### Changed
+
+- CODEX and MACSima recognize their acquisition metadata by its fields.
+  Visium and Visium HD record the producing Space Ranger software separately
+  from the encodings of their selected files. PhenoCycler reads the Fusion
+  acquisition generation from the scan when checking bit-depth companions.
+  [Reader version policy](docs/development/readers.md#bind-format-differences-at-discovery)
 
 - Require SpatialData 0.8 or newer for linked expression tables with AnnData 0.13.
 

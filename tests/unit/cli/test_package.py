@@ -14,6 +14,7 @@ from click.testing import CliRunner
 from spatialdata_io._cli import cli
 
 _COMMANDS = {
+    "atera",
     "codex",
     "cosmx",
     "curio",

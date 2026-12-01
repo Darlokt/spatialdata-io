@@ -133,11 +133,12 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         float64. Requires a table. The caller asserts that it belongs to
         each selected table.
     experiment_file
-        Akoya experiment JSON (version ``1.5.0.38`` or ``1.7.0.6``) whose
-        ``xyResolution`` in nm/pixel calibrates the table. It is never
-        discovered automatically; selecting it asserts that it belongs to the
-        table. Requires a table. Resolved like ``cell_table_file``. Together with
-        ``pixel_size_um``, both must agree exactly (``xyResolution / 1000``).
+        Associated Akoya acquisition JSON whose positive ``xyResolution`` in
+        nm/pixel calibrates the table. Numeric ``zPitch`` and positive integer
+        ``tileWidth`` and ``tileHeight`` identify the layout. Selecting the file
+        asserts that this calibration belongs to the table. Requires a table.
+        Resolved like ``cell_table_file``. If given, ``pixel_size_um`` must
+        equal ``xyResolution / 1000`` exactly.
     image_to_table
         Invertible finite XY ``Affine`` from image pixel coordinates (pixel
         centres at ``column + 0.5, row + 0.5``) to native table ``x, y``.
@@ -157,7 +158,8 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         Requires a TIFF image. QPTIFF scan layout is selected by its metadata.
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
-        image; empty for a single scale. Nondefault values require an image.
+        image and each supplied mask. Empty keeps a single scale. Nondefault
+        values require an image.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes; by default
         one channel per chunk and square 1024-pixel tiles. Nondefault values
@@ -272,9 +274,11 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
           verified stage positions on the same slide share a micrometre
           ``global`` frame.
 
-        ``attrs`` record the reader and package version. The Akoya version is
-        recorded when supplied by ``experiment_file``, or when all regions
-        are CIM scans with the same QPI description version.
+        ``attrs`` record the reader and package version. The Akoya producer
+        release from ``experiment_file`` is stored in
+        ``attrs["akoya"]["experiment_version"]`` when supplied. A common CIM
+        QPI description version across all selected regions is recorded as
+        ``attrs["spatialdata_io_format_version"]``.
         Image pixels are not read until computed, and a partial computation
         decodes only the TIFF tiles or strips it overlaps. All files are
         closed on return; caller-owned objects are not modified.
@@ -302,8 +306,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         multi-series TIFF without ``tiff_series``, declared image axes that
         cannot be mapped to CYX, missing or duplicate fields,
         nonfinite intensities or coordinates, several regions, negative,
-        non-integral or duplicate cell IDs, or an unsupported experiment
-        version.
+        non-integral or duplicate cell IDs, or malformed experiment calibration.
     """
     validate_calibration(pixel_size_um, image_to_table)
     validate_image_options(data_axes, tiff_series)
@@ -368,14 +371,17 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         tables["table" if source.name is None else f"{source.name}_table"] = table
 
     result = SpatialData(images=images, labels=masks, tables=tables, shapes=shapes)
-    if metadata:
-        result.attrs["akoya"] = {"regions": metadata}
-    version: str | None = calibration.version if calibration is not None else None
-    if version is None and len(metadata) == len(layout.regions):
+    akoya: dict[str, object] = {"regions": metadata} if metadata else {}
+    if calibration is not None and calibration.producer_version is not None:
+        akoya["experiment_version"] = calibration.producer_version
+    if akoya:
+        result.attrs["akoya"] = akoya
+    format_version: str | None = None
+    if len(metadata) == len(layout.regions):
         versions = {scan.get("description_version") for scan in metadata.values()}
         if len(versions) == 1 and isinstance(declared_version := versions.pop(), str):
-            version = declared_version
-    set_reader_provenance(result.attrs, reader="codex", format_version=version)
+            format_version = declared_version
+    set_reader_provenance(result.attrs, reader="codex", format_version=format_version)
     return result
 
 

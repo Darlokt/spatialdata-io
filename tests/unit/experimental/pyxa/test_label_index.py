@@ -17,7 +17,6 @@ import shapely
 from numpy.testing import assert_array_equal
 
 from spatialdata_io.experimental.pyxa import _label_index
-from spatialdata_io.experimental.pyxa._images import MosaicGrid
 from spatialdata_io.experimental.pyxa._label_index import (
     LabelIndex,
     SamplingGrid,
@@ -26,6 +25,7 @@ from spatialdata_io.experimental.pyxa._label_index import (
     label_candidates,
     sampling_grid,
 )
+from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image import ZarrArraySource

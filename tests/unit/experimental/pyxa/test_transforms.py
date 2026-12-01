@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration, calibrate
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import ArtifactFile
 
 if TYPE_CHECKING:
@@ -52,5 +52,11 @@ class TestCalibrate:
         pixels = np.arange(65_540, dtype=np.float64)
         observed = pixels * 0.1
         observed[-2] += 1e-8
-        with pytest.raises(ReaderFormatError, match="inconsistent paired"):
-            calibrate(pd.DataFrame({"X_pixels": pixels, "X_um": observed}), ArtifactFile(tmp_path / "cells"))
+        with pytest.raises(ReaderFormatError, match="inconsistent paired") as error:
+            calibrate(
+                pd.DataFrame({"X_pixels": pixels, "X_um": observed}),
+                ArtifactFile(tmp_path / "cells"),
+                context=ReaderErrorContext("pyxa", "cell metadata", "v12"),
+            )
+        assert error.value.context.artifact == "cell metadata"
+        assert error.value.context.detected_version == "v12"

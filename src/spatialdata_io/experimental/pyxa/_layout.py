@@ -1,4 +1,4 @@
-"""Discover one Pyxa v1 region and bind its selected artifacts.
+"""Discover one versioned Pyxa RNA region and bind its selected artifacts.
 
 The flat export puts the following files in one directory::
 
@@ -7,13 +7,14 @@ The flat export puts the following files in one directory::
     cell_assigned_gene_v1.csv              # optional molecules
     pyxa_studio_v1.csv                     # optional filtered analysis
     segmentation_geometries_v1.parquet     # optional cell-by-plane WKB
-    mosaic_3d.ome.zarr[.zip]                # optional DAPI volume
+    mosaic_3d.ome.zarr[.zip]                # optional registered mosaic volume
 
 The instrument layout places the first five files in ``ag_output/`` and the
-mosaic in ``Region/mosaic/``. The ``_v1`` suffix identifies the artifact
-profile. Discovery rejects competing table roots, versioned alternatives of
-a selected artifact and competing image stores. An explicit ``mosaic_path``
-selects the store by filesystem kind and may resolve outside the dataset when
+mosaic in ``Region/mosaic/``. The numeric filename suffix identifies the selected
+export revision. The header and artifact role determine how to read each table.
+Discovery rejects competing table roots, multiple candidates or different
+versions among selected roles, and competing image stores. An explicit
+``mosaic_path`` selects the store by filesystem kind and may resolve outside the dataset when
 given as an absolute path.
 
 CSV sources carry their parsed headers and Arrow projections. Every read
@@ -24,11 +25,18 @@ levels of one mosaic store.
 
 from __future__ import annotations
 
+import errno
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.experimental.pyxa._schemas import bind_counts, bind_metadata, bind_studio, bind_transcripts
+from spatialdata_io.experimental.pyxa._schemas import (
+    bind_counts,
+    bind_metadata,
+    bind_studio,
+    bind_transcripts,
+)
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import (
     list_directory,
@@ -44,8 +52,17 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile, DatasetRoot, PathPolicy
 
 _LAYOUT = ReaderErrorContext("pyxa", "region layout")
-_MOSAIC = ReaderErrorContext("pyxa", "mosaic", "v1")
+_MOSAIC = ReaderErrorContext("pyxa", "mosaic")
 _MOSAIC_NAME = "mosaic_3d.ome.zarr"
+_REQUIRED_ROLES = ("cell_by_gene", "cell_metadata")
+_ARTIFACT_SUFFIXES = {
+    "cell_by_gene": ".csv",
+    "cell_metadata": ".csv",
+    "cell_assigned_gene": ".csv",
+    "pyxa_studio": ".csv",
+    "segmentation_geometries": ".parquet",
+}
+_VERSIONED_NAME = re.compile(r"(?P<role>[a-z_]+)_(?P<version>v[0-9]+)(?P<suffix>\.csv|\.parquet)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +81,7 @@ class PyxaLayout:
     """Required expression and cell sources with each independently selected product."""
 
     root: DatasetRoot
+    format_version: str
     counts: TabularSource
     metadata: TabularSource
     transcripts: TabularSource | None
@@ -73,22 +91,70 @@ class PyxaLayout:
 
 
 @dataclass(frozen=True, slots=True)
+class _VersionedArtifact:
+    """A logical vendor filename and its named export profile."""
+
+    role: str
+    path: Path
+    version: str
+
+
+def _versioned_artifacts(entries: tuple[Path, ...]) -> tuple[_VersionedArtifact, ...]:
+    candidates: list[_VersionedArtifact] = []
+    for path in entries:
+        match = _VERSIONED_NAME.fullmatch(path.name)
+        if match is not None and _ARTIFACT_SUFFIXES.get(match["role"]) == match["suffix"]:
+            candidates.append(_VersionedArtifact(match["role"], path, match["version"]))
+    return tuple(candidates)
+
+
+@dataclass(frozen=True, slots=True)
 class _Region:
     """One resolved table directory and its deterministic, nonrecursive listing."""
 
     root: DatasetRoot
     tables: Path
     entries: tuple[Path, ...]
+    artifacts: tuple[_VersionedArtifact, ...]
 
-    def file(self, role: str, suffix: str = ".csv") -> ArtifactFile:
-        context = ReaderErrorContext("pyxa", role, "v1")
-        name = f"{role}_v1{suffix}"
-        other = [
-            p.name for p in self.entries if p.name.startswith(f"{role}_v") and p.suffix == suffix and p.name != name
-        ]
-        if other:
-            raise ReaderFormatError(context=context, path=self.tables, expected=name, found=f"other versions {other}")
-        return require_metadata_file(self.root, self.tables / name, context=context)
+    def selected_files(self, roles: tuple[str, ...]) -> tuple[str, dict[str, ArtifactFile]]:
+        """Resolve selected roles from one supported export profile."""
+        selected: dict[str, _VersionedArtifact] = {}
+        for role in roles:
+            matches = [source for source in self.artifacts if source.role == role]
+            if len(matches) > 1:
+                raise ReaderFormatError(
+                    context=ReaderErrorContext("pyxa", role),
+                    path=self.tables,
+                    expected="one versioned artifact for the selected role",
+                    found=f"competing artifacts {[source.path.name for source in matches]}",
+                )
+            if matches:
+                selected[role] = matches[0]
+        versions = {source.version for source in selected.values()}
+        if len(versions) > 1:
+            raise ReaderFormatError(
+                context=_LAYOUT,
+                path=self.tables,
+                expected="the same export profile for all selected artifacts",
+                found=f"mixed versions in {[source.path.name for source in selected.values()]}",
+            )
+        if not versions:
+            pattern = f"{roles[0]}_v<digits>{_ARTIFACT_SUFFIXES[roles[0]]}"
+            reason = _LAYOUT.describe_failure(found="no selected RNA artifacts", expected=pattern)
+            raise FileNotFoundError(errno.ENOENT, reason, str(self.tables))
+        version = versions.pop()
+        files = {
+            role: require_metadata_file(
+                self.root,
+                selected[role].path
+                if role in selected
+                else self.tables / f"{role}_{version}{_ARTIFACT_SUFFIXES[role]}",
+                context=ReaderErrorContext("pyxa", role, version),
+            )
+            for role in roles
+        }
+        return version, files
 
     def mosaic(self, override: str | Path | None, *, image_level: int | None, label_level: int | None) -> MosaicSource:
         path, storage = self._mosaic_path(override)
@@ -128,21 +194,22 @@ class _Region:
 def _region(path: str | Path, path_policy: PathPolicy) -> _Region:
     root = normalize_dataset_root(path, context=_LAYOUT, path_policy=path_policy)
     entries = list_directory(root.path, context=_LAYOUT)
+    flat = _versioned_artifacts(entries)
     tables = root.path / "ag_output"
     if tables not in entries:
-        return _Region(root, root.path, entries)
+        return _Region(root, root.path, entries, flat)
     instrument_entries = list_directory(require_metadata_directory(root, tables, context=_LAYOUT), context=_LAYOUT)
-    prefix = ("cell_metadata_v", "cell_by_gene_v")
-    if any(entry.name.startswith(prefix) for entry in entries):
-        if any(entry.name.startswith(prefix) for entry in instrument_entries):
+    instrument = _versioned_artifacts(instrument_entries)
+    if any(source.role in _REQUIRED_ROLES for source in flat):
+        if any(source.role in _REQUIRED_ROLES for source in instrument):
             raise ReaderFormatError(
                 context=_LAYOUT,
                 path=root.path,
                 expected="one flat or instrument export",
                 found="flat tables alongside ag_output tables",
             )
-        return _Region(root, root.path, entries)
-    return _Region(root, tables, instrument_entries)
+        return _Region(root, root.path, entries, flat)
+    return _Region(root, tables, instrument_entries, instrument)
 
 
 def _check_level(level: int | None, option: str) -> None:
@@ -188,12 +255,21 @@ def discover_layout(  # noqa: PLR0913 - each selected source has its own layout 
             msg = "pyxa: mosaic_path requires image_level or label_level."
             raise ValueError(msg)
     region = _region(path, path_policy)
+    roles = list(_REQUIRED_ROLES)
+    if include_transcripts:
+        roles.append("cell_assigned_gene")
+    if include_studio:
+        roles.append("pyxa_studio")
+    if boundaries != "none" or label_level is not None:
+        roles.append("segmentation_geometries")
+    version, files = region.selected_files(tuple(roles))
     return PyxaLayout(
         region.root,
-        bind_counts(region.file("cell_by_gene")),
-        bind_metadata(region.file("cell_metadata")),
-        bind_transcripts(region.file("cell_assigned_gene")) if include_transcripts else None,
-        bind_studio(region.file("pyxa_studio")) if include_studio else None,
-        region.file("segmentation_geometries", ".parquet") if boundaries != "none" or label_level is not None else None,
+        version,
+        bind_counts(files["cell_by_gene"], version=version),
+        bind_metadata(files["cell_metadata"], version=version),
+        bind_transcripts(files["cell_assigned_gene"], version=version) if include_transcripts else None,
+        bind_studio(files["pyxa_studio"], version=version) if include_studio else None,
+        files.get("segmentation_geometries"),
         region.mosaic(mosaic_path, image_level=image_level, label_level=label_level) if needs_mosaic else None,
     )

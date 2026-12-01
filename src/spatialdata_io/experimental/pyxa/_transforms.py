@@ -1,6 +1,6 @@
 """Verify the native segmentation grid against paired Pyxa centroid coordinates.
 
-Each row of ``cell_metadata_v1.csv`` reports a centroid in segmentation pixels
+Each row of ``cell_metadata_v<N>.csv`` reports a centroid in segmentation pixels
 and in micrometres. Fit one positive through-origin scale per axis from the
 pair with the largest absolute pixel coordinate. Check every pair in bounded
 blocks, allowing eight float64 epsilons relative to the larger magnitude of
@@ -11,7 +11,7 @@ A constant axis cannot establish an independently verifiable scale.
 Contradictory pairs fail even on a constant axis. Shape vertices stay in
 native XY with a transform to ``global`` only when both scales are available.
 A source plane ``k`` covers ``[k, k+1)`` native Z and its centre is
-``(k + 0.5) * scale_z`` micrometres. The DAPI grid has separate NGFF calibration.
+``(k + 0.5) * scale_z`` micrometres. The mosaic grid has separate NGFF calibration.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from spatialdata_io.experimental.pyxa._schemas import METADATA_CONTEXT
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
@@ -41,7 +42,9 @@ class SegmentationCalibration:
     z: float | None
 
 
-def calibrate(metadata: pd.DataFrame, path: ArtifactFile) -> SegmentationCalibration:
+def calibrate(
+    metadata: pd.DataFrame, path: ArtifactFile, *, context: ReaderErrorContext = METADATA_CONTEXT
+) -> SegmentationCalibration:
     """Check all paired centroids against one positive through-origin scale on each axis."""
 
     def axis_scale(axis: str) -> float | None:
@@ -60,7 +63,7 @@ def calibrate(metadata: pd.DataFrame, path: ArtifactFile) -> SegmentationCalibra
                 tolerance = 8 * np.finfo(np.float64).eps * np.maximum(1, np.maximum(np.abs(actual), np.abs(predicted)))
                 if not valid or not np.isfinite(predicted).all() or np.any(np.abs(predicted - actual) > tolerance):
                     raise ReaderFormatError(
-                        context=ReaderErrorContext("pyxa", "cell metadata", "v1"),
+                        context=context,
                         path=path,
                         expected=f"a positive through-origin {axis} pixel to micrometre scale",
                         found="inconsistent paired centroid coordinates",

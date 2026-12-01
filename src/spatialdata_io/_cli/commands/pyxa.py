@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import click
 
-from spatialdata_io._cli._common import dataset_io_options, path_policy_option
+from spatialdata_io._cli._common import dataset_io_options, path_policy_option, scale_factors_option
 
 if TYPE_CHECKING:
     from typing import Literal, TypedDict, Unpack
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         boundaries: Literal["none", "planes", "footprints", "both"]
         image_level: int | None
         label_level: int | None
+        scale_factors: tuple[int, ...]
         mosaic_path: Path | None
         invalid_geometries: Literal["keep", "drop", "raise"]
         path_policy: Literal["strict", "relaxed"]
@@ -47,14 +48,15 @@ if TYPE_CHECKING:
     help="Read native plane boundaries, cell footprints, or both.",
 )
 @click.option(
-    "--image-level", type=click.IntRange(min=0), default=None, help="Include this native DAPI level, finest first."
+    "--image-level", type=click.IntRange(min=0), default=None, help="Include this native mosaic level, finest first."
 )
 @click.option(
     "--label-level",
     type=click.IntRange(min=0),
     default=None,
-    help="Sample 3D cell labels and their ambiguity mask on this native DAPI level, finest first.",
+    help="Sample 3D cell labels and their ambiguity mask on this native mosaic level, finest first.",
 )
+@scale_factors_option
 @click.option(
     "--mosaic-path", type=click.Path(path_type=Path), default=None, help="Override the mosaic directory or ZIP."
 )
@@ -77,6 +79,7 @@ def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOpt
         boundaries=options["boundaries"],
         image_level=options["image_level"],
         label_level=options["label_level"],
+        scale_factors=options["scale_factors"],
         mosaic_path=options["mosaic_path"],
         invalid_geometries=options["invalid_geometries"],
         path_policy=options["path_policy"],

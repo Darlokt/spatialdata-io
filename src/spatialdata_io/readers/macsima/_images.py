@@ -32,7 +32,7 @@ _IMAGE_AXES = ("c", "y", "x")
 
 def _channel_array(channel: PlannedChannel) -> da.Array:
     """Read one channel lazily and zero-pad it onto the stack canvas."""
-    context = ReaderErrorContext("macsima", "channel image", detected_version=channel.source.software_version)
+    context = ReaderErrorContext("macsima", "channel image", detected_version=channel.source.format_version)
     raster = read_tiff(channel.source.tiff, series=0, level=0, context=context)
     plane = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     if channel.padding == NO_PADDING:

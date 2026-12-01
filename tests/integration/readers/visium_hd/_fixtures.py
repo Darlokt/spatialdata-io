@@ -58,7 +58,7 @@ def barcode(size: int, row: int, col: int) -> str:
 
 
 def write_counts(path: Path, values: NDArray[np.int32], barcodes: list[str], version: str | None) -> None:
-    """Write a v3 10x HDF5 matrix using native sparse arrays and byte strings."""
+    """Write a 10x HDF5 matrix using native sparse arrays and byte strings."""
     matrix = csr_array(values)
     path.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(path, "w") as handle:
@@ -158,6 +158,7 @@ def write_bundle(  # noqa: PLR0913, RUF100 - Independently select supported fixt
     with h5py.File(root / f"{prefix}{feature_slice_name}", "w") as handle:
         handle.attrs["software_version"] = f"spaceranger-{version}"
         handle.attrs["filetype"] = "feature_slice"
+        handle.attrs["version"] = "0.1.0"
         handle.attrs["metadata_json"] = json.dumps(metadata)
     # Cell 1 includes base bins 0 and 1; cell 2 includes 17 and 20; cell 3 is empty.
     cells = np.array([base[0] + base[1], base[17] + base[20], [0, 0, 0]], dtype=np.int32)

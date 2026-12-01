@@ -70,6 +70,7 @@ dev = [
   "zizmor>=1.28",
 ]
 test = [
+  "numcodecs",         # Native Atera compressed-string fixtures.
   # PyArrow 22 cannot read two deliberately truncated Xenium test fixtures.
   # https://github.com/scverse/spatialdata-io/issues/334
   "pyarrow!=22",
@@ -250,6 +251,7 @@ markers = [
   "mcmicro: tests for the mcmicro reader",
   "merscope: tests for the merscope reader",
   "phenocycler: tests for the PhenoCycler reader",
+  "atera: tests for the Atera reader",
   "pyxa: tests for the Pyxa reader",
   "seqfish: tests for the seqfish reader",
   "skip_with_pyarrow_strings",

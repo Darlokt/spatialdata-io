@@ -327,6 +327,24 @@ class TestReadBoundaries:
         with pytest.raises(ReaderFormatError, match=error):
             read_boundaries(path, cell_ids=pd.Index(["a"]), calibration=_CALIBRATED, boundaries="planes", policy="keep")
 
+    @pytest.mark.parametrize(("version", "accepted"), [("1.1.0", True), ("2.0.0", False), ("1.x", False)])
+    def test_geoparquet_version_family(self, tmp_path: Path, version: str, *, accepted: bool) -> None:
+        path = _write(tmp_path / "geometry.parquet", [("a", 0, _VALID)])
+        data = pq.read_table(path)
+        geo = json.loads(data.schema.metadata[b"geo"])
+        geo["version"] = version
+        pq.write_table(data.replace_schema_metadata({b"geo": json.dumps(geo).encode()}), path)
+        if accepted:
+            result = read_boundaries(
+                path, cell_ids=pd.Index(["a"]), calibration=_CALIBRATED, boundaries="planes", policy="keep"
+            )
+            assert result["cell_boundaries_z"].geometry.iloc[0].equals_exact(_VALID, 0)
+        else:
+            with pytest.raises(ReaderFormatError, match="GeoParquet"):
+                read_boundaries(
+                    path, cell_ids=pd.Index(["a"]), calibration=_CALIBRATED, boundaries="planes", policy="keep"
+                )
+
     @pytest.mark.parametrize("edges", ["planar", "spherical"])
     def test_explicit_geoparquet_edges(self, tmp_path: Path, edges: str) -> None:
         path = _write(tmp_path / "geometry.parquet", [("a", 0, _VALID)])
@@ -335,7 +353,7 @@ class TestReadBoundaries:
         geo["columns"]["geometry"]["edges"] = edges
         pq.write_table(data.replace_schema_metadata({b"geo": json.dumps(geo).encode()}), path)
         if edges == "spherical":
-            with pytest.raises(ReaderFormatError, match="planar edges"):
+            with pytest.raises(ReaderFormatError, match=r"planar edges.*edges 'spherical'"):
                 read_boundaries(
                     path, cell_ids=pd.Index(["a"]), calibration=_CALIBRATED, boundaries="planes", policy="keep"
                 )

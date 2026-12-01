@@ -9,8 +9,12 @@ python -m spatialdata_io xenium --help
 ```
 
 Dataset commands take an input directory and write a SpatialData Zarr store.
+The `atera` command opens the 2D focus image and cell labels by default. Use `--include-table` for sparse counts and `--morphology-3d-level 0` for the 3D stack at its finest XY resolution. [Atera reader guide](readers/atera.md)
+
 CODEX and PhenoCycler also accept an individual scan as input. The `pyxa` command accepts
-`--label-level` to include cell labels and their ambiguity mask on a native DAPI grid. [Pyxa reader guide](readers/pyxa.md)
+`--label-level` to include cell labels and their ambiguity mask on a native mosaic grid.
+For Atera and Pyxa, repeat `--scale-factors` to generate coarser levels from the selected rasters.
+[Pyxa reader guide](readers/pyxa.md) · [Pyramid options](user/rasters.md)
 The `generic` command takes a single file and can also append an element to a
 store. For the expected input layout and interpretation of the output, see the
 [reader guides](readers/index.md). For datasets stored with git-annex or DVC,

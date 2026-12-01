@@ -1,12 +1,12 @@
 """Read Pyxa counts, align cell annotations and link expression to 3D centroids.
 
-In ``cell_by_gene_v1.csv``, each row is one literal ``cell_id`` and the other
+In ``cell_by_gene_v<N>.csv``, each row is one literal ``cell_id`` and the other
 columns are the ordered panel, including controls. Parse the wide records in
 1 MiB Arrow blocks as uint64 counts, convert each block to canonical CSR,
 then stack once. The shared count converter selects float32 or float64
 storage without rounding integer counts. Zero-count rows remain in the table.
 
-``cell_metadata_v1.csv`` supplies a unique, independently indexed XYZ point
+``cell_metadata_v<N>.csv`` supplies a unique, independently indexed XYZ point
 in global micrometres per cell. Counts and metadata must describe the same
 population, but can order it differently. The table follows the count rows,
 keeps pixel coordinates and physical Z in ``obs``, and declares physical XY in
@@ -38,11 +38,8 @@ from spatialdata.transformations import Identity
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.experimental.pyxa._schemas import (
     CELL_ID,
-    COUNTS_CONTEXT,
-    METADATA_CONTEXT,
     MICRON_COLUMNS,
     STRING_DTYPE,
-    STUDIO_CONTEXT,
     UMAP_COLUMNS,
     cell_annotations,
     cell_index,
@@ -63,7 +60,6 @@ if TYPE_CHECKING:
     from spatialdata_io.experimental.pyxa._schemas import TabularSource
 
 CENTROIDS = "cell_centroids"
-_TABLE_CONTEXT = ReaderErrorContext("pyxa", "cell table", "v1")
 # Each CSV record must fit one block. The typed uint64 values in an Arrow batch
 # can take up to eight times the byte block target before the tensor and CSR.
 _COUNT_BATCH_BYTES = 1024 * 1024
@@ -86,8 +82,8 @@ def _read_counts(source: TabularSource) -> tuple[sparse.csr_array, pd.Index]:
     identifiers: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
     with (
-        open_csv_stream(source.path, context=COUNTS_CONTEXT, compressed=False) as handle,
-        csv_errors(context=COUNTS_CONTEXT, path=source.path),
+        open_csv_stream(source.path, context=source.context, compressed=False) as handle,
+        csv_errors(context=source.context, path=source.path),
         pacsv.open_csv(
             handle,
             read_options=pacsv.ReadOptions(
@@ -105,17 +101,18 @@ def _read_counts(source: TabularSource) -> tuple[sparse.csr_array, pd.Index]:
         for batch in reader:
             identifiers.append(batch.column(0))
             counts = batch.select(range(1, batch.num_columns))
-            blocks.append(count_batch_to_csr(counts, path=source.path, context=COUNTS_CONTEXT))
+            blocks.append(count_batch_to_csr(counts, path=source.path, context=source.context))
     if not blocks:
         raise ReaderFormatError(
-            context=COUNTS_CONTEXT, path=source.path, found="no count rows", expected="at least one cell"
+            context=source.context, path=source.path, found="no count rows", expected="at least one cell"
         )
-    index = cell_index(pa.chunked_array(identifiers, type=pa.string()), source.path, COUNTS_CONTEXT)
+    index = cell_index(pa.chunked_array(identifiers, type=pa.string()), source.path, source.context)
     return (blocks[0] if len(blocks) == 1 else sparse.vstack(blocks, format="csr")), index
 
 
-def _read_annotations(source: TabularSource, context: ReaderErrorContext) -> pd.DataFrame:
+def _read_annotations(source: TabularSource) -> pd.DataFrame:
     """Read primary metadata or Studio with the selected schema."""
+    context = source.context
     with (
         open_csv_stream(source.path, context=context, compressed=False) as handle,
         csv_errors(context=context, path=source.path),
@@ -136,21 +133,21 @@ def _read_annotations(source: TabularSource, context: ReaderErrorContext) -> pd.
 
 def _read_cell_metadata(source: TabularSource) -> pd.DataFrame:
     """Read indexed, typed cell metadata in its own record order."""
-    metadata = _read_annotations(source, METADATA_CONTEXT)
+    metadata = _read_annotations(source)
     if metadata.empty:
         raise ReaderFormatError(
-            context=METADATA_CONTEXT, path=source.path, found="no cell metadata rows", expected="at least one cell"
+            context=source.context, path=source.path, found="no cell metadata rows", expected="at least one cell"
         )
     return metadata
 
 
 def _read_studio(source: TabularSource, cell_ids: pd.Index) -> tuple[pd.Categorical, NDArray[np.float64]]:
     """Validate the Studio subset and align lexical clusters and XYZ UMAP to count order."""
-    studio = _read_annotations(source, STUDIO_CONTEXT)
+    studio = _read_annotations(source)
     foreign = studio.index.difference(cell_ids, sort=False)
     if len(foreign):
         raise ReaderFormatError(
-            context=STUDIO_CONTEXT,
+            context=source.context,
             path=source.path,
             found=f"Studio cell IDs absent from counts {foreign[:5].tolist()!r}",
             expected="a subset of the counted cells",
@@ -175,7 +172,7 @@ def read_cells(
     order = None if metadata_ids.equals(cell_ids) else metadata_ids.get_indexer(cell_ids)
     if len(metadata_ids) != len(cell_ids) or (order is not None and (order < 0).any()):
         raise ReaderFormatError(
-            context=METADATA_CONTEXT,
+            context=metadata.context,
             path=metadata.path,
             found="different count and metadata cell populations",
             expected="the same cell IDs in both artifacts",
@@ -192,7 +189,7 @@ def read_cells(
     if with_label_ids:
         if len(metadata_ids) > _MAX_LABEL_ID:
             raise ReaderFormatError(
-                context=METADATA_CONTEXT,
+                context=metadata.context,
                 path=metadata.path,
                 found=f"{len(metadata_ids)} cells",
                 expected="at most 2**32 - 1 cells for positive uint32 labels",
@@ -204,10 +201,11 @@ def read_cells(
         observations["Cluster"], obsm["X_umap"] = _read_studio(studio, cell_ids)
 
     features = tuple(counts.schema.names[1:])
+    table_context = ReaderErrorContext("pyxa", "cell table", counts.context.detected_version)
     table = AnnData(
         X=expression,
-        obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
-        var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(features)), context=_TABLE_CONTEXT),
+        obs=prepare_anndata_dataframe(observations, context=table_context),
+        var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(features)), context=table_context),
     )
     for name, coordinates in obsm.items():
         table.obsm[name] = coordinates
@@ -231,7 +229,7 @@ def read_cells(
         table,
         TableLinkage((CENTROIDS,), "region", CELL_ID),
         expected_instance_ids={CENTROIDS: metadata_ids},
-        context=_TABLE_CONTEXT,
+        context=table_context,
         path=metadata.path,
     )
     return Cells(linked, centroids, source_metadata, features, instance_ids)

@@ -43,7 +43,8 @@ def _channel(name: str, metadata: ChannelMetadata) -> PlannedChannel:
     source = ChannelSource(
         tiff=TiffMetadata(path=ArtifactFile(Path("/data/channel.tif")), series=(), ome=None),
         software_version="1.1.1",
-        major=1,
+        format_version="v1.1",
+        acquisition="ScanType",
         metadata=metadata,
         pixel_size_um=0.17,
         offset_yx=(0, 0),

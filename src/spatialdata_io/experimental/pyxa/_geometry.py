@@ -1,6 +1,6 @@
 """Read native Pyxa cell slices and derive their XY footprints.
 
-Each row in ``segmentation_geometries_v1.parquet`` identifies one cell and
+Each row in ``segmentation_geometries_v<N>.parquet`` identifies one cell and
 signed ``ZIndex``. Its WKB encodes a Polygon or MultiPolygon in segmentation
 pixels with explicit null CRS. A plane can contain holes and disconnected
 components. ``cell_boundaries_z`` keeps the source row index and annotations.
@@ -24,6 +24,8 @@ with the cell and plane indices. These policies never filter expression.
 
 from __future__ import annotations
 
+import re
+import reprlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -71,12 +73,14 @@ _PARALLEL_FOOTPRINT_CELLS = 32
 _FOOTPRINT_WORKERS = 8
 _PLANE_FIELDS = ("cell_id", "ZIndex", "geometry")
 _ANNOTATIONS = ("cell_id", "ZIndex", "Border", "FOV", "ROI")
+# GeoParquet 1.x guarantees forward compatibility for recognized encodings.
+_GEOPARQUET_VERSION = re.compile(r"1\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
 def _validate_geoparquet(schema: pa.Schema, path: ArtifactFile) -> None:
     """Require the explicit planar, CRS-free WKB profile."""
     data = (schema.metadata or {}).get(b"geo", b"")
-    expected = "GeoParquet 1.0.0 metadata declaring primary WKB geometry with planar edges and null CRS"
+    expected = "GeoParquet 1.x metadata declaring primary WKB geometry with planar edges and null CRS"
     if not data or len(data) > _MAX_GEO_METADATA_BYTES:
         raise ReaderFormatError(
             context=BOUNDARY_CONTEXT, path=path, expected=expected, found="missing or oversized geo metadata"
@@ -90,17 +94,29 @@ def _validate_geoparquet(schema: pa.Schema, path: ArtifactFile) -> None:
     metadata = parse_json_object(decoded, context=BOUNDARY_CONTEXT, path=path)
     columns = metadata.get("columns")
     geometry = columns.get("geometry") if isinstance(columns, dict) else None
+    fields = geometry if isinstance(geometry, dict) else {}
+    version = metadata.get("version")
+    primary = metadata.get("primary_column")
+    encoding = fields.get("encoding")
+    edges = fields.get("edges", "planar")
+    crs = fields.get("crs", "missing")
     if not (
-        metadata.get("version") == "1.0.0"
-        and metadata.get("primary_column") == "geometry"
-        and isinstance(geometry, dict)
-        and geometry.get("encoding") == "WKB"
-        and geometry.get("edges", "planar") == "planar"
-        and "crs" in geometry
-        and geometry["crs"] is None
+        isinstance(version, str)
+        and _GEOPARQUET_VERSION.fullmatch(version)
+        and primary == "geometry"
+        and encoding == "WKB"
+        and edges == "planar"
+        and crs is None
     ):
         raise ReaderFormatError(
-            context=BOUNDARY_CONTEXT, path=path, expected=expected, found="unsupported GeoParquet geometry metadata"
+            context=BOUNDARY_CONTEXT,
+            path=path,
+            expected=expected,
+            found=(
+                f"unsupported GeoParquet metadata with version {reprlib.repr(version)}, "
+                f"primary column {reprlib.repr(primary)}, encoding {reprlib.repr(encoding)}, "
+                f"edges {reprlib.repr(edges)} and CRS {reprlib.repr(crs)}"
+            ),
         )
 
 

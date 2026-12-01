@@ -1,0 +1,292 @@
+"""Decode full-resolution Atera outlines and register them to the masks.
+
+The root ``polygon_set_names`` maps a role such as ``cell`` to a numbered
+``polygon_sets/{k}`` group. Each row has padded float32 ``vertices`` in XY
+micrometres, a ``num_vertices`` count including the closing vertex, a
+zero-based owning ``cell_index`` and a ``method`` code indexing the root
+``segmentation_methods``. Native rows are read in batches. Zero vertices
+indicate an absent outline and leave other row ordinals intact.
+
+A cell shape is indexed by the packed ID at ``cell_index`` and its mask
+label is ``cell_index + 1``. A nucleus shape uses its own row ordinal plus
+one and carries its parent cell ID. Cell boundary linkage requires one
+source outline per cell before applying the invalid-geometry policy.
+
+The vertices trace mask pixel centres in the producer's pixel-index frame.
+A positive half-mask-pixel translation along X and Y registers the stored
+coordinates to SpatialData's mask frame. The outlines represent a simplified
+segmentation for visualization. The masks retain the original pixel labels.
+
+See the `10x cells and segmentation schema
+<https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cell>`_.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+import pandas as pd
+import shapely
+from geopandas import GeoDataFrame
+from spatialdata.models import ShapesModel
+from spatialdata.transformations import Translation
+
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.geometry import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers.atera._schemas import array, group_at
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+    from zarr import Array, Group
+    from zarr.core.metadata import ArrayMetadata
+
+    from spatialdata_io.readers._utils.paths import ArtifactFile
+
+_MIN_RING_VERTICES = 4
+_VERTEX_RANK = 2
+_COORDINATE_BATCH_BYTES = 16 * 2**20
+_MAX_ORDINAL = np.iinfo(np.uint32).max
+
+
+@dataclass(frozen=True, slots=True)
+class BoundarySource:
+    """Validated shape roles, methods and mask spacing of one cells archive."""
+
+    path: ArtifactFile
+    version: str
+    names: tuple[str, ...]
+    methods: tuple[str, ...]
+    pixel_sizes: tuple[float, float]
+
+    @classmethod
+    def from_group(
+        cls, group: Group, *, artifact: ArtifactFile, version: str, pixel_sizes: tuple[float, float]
+    ) -> BoundarySource:
+        """Read the root-level strings shared by selected boundary sets."""
+        context = ReaderErrorContext("atera", "polygon sets", version)
+        names = _unique_strings(group, "polygon_set_names", artifact, context)
+        methods = _unique_strings(group, "segmentation_methods", artifact, context)
+        return cls(artifact, version, names, methods, pixel_sizes)
+
+
+@dataclass(frozen=True, slots=True)
+class _PolygonArrays:
+    """Aligned arrays of one polygon set while its archive is open."""
+
+    vertices: Array[ArrayMetadata]
+    counts: Array[ArrayMetadata]
+    owners: Array[ArrayMetadata]
+    methods: Array[ArrayMetadata]
+
+
+def _unique_strings(group: Group, key: str, artifact: ArtifactFile, context: ReaderErrorContext) -> tuple[str, ...]:
+    raw = group.attrs.get(key)
+    values = tuple(item for item in raw if isinstance(item, str) and item) if isinstance(raw, list) else ()
+    if not isinstance(raw, list) or not values or len(values) != len(raw) or len(values) != len(set(values)):
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected=f"{key} to list unique, nonempty names",
+            found=f"{key}={raw!r}",
+        )
+    return values
+
+
+def _decode(
+    vertices: NDArray[np.float32],
+    counts: NDArray[np.int32],
+    *,
+    source: BoundarySource,
+    context: ReaderErrorContext,
+    start: int,
+) -> NDArray[np.object_]:
+    pairs = vertices.reshape(len(counts), -1, 2)
+    coords = pairs[np.arange(pairs.shape[1])[None, :] < counts[:, None]]
+    if not np.isfinite(coords).all():
+        raise ReaderFormatError(
+            context=context,
+            path=source.path,
+            expected="finite active polygon vertices",
+            found=f"a nonfinite vertex in the batch starting at row {start}",
+        )
+    if not np.array_equal(pairs[:, 0], pairs[np.arange(len(counts)), counts - 1]):
+        raise ReaderFormatError(
+            context=context,
+            path=source.path,
+            expected="each active polygon ring to repeat its first XY vertex at the end",
+            found=f"an unclosed ring in the batch starting at row {start}",
+        )
+    ring_offsets = np.empty(len(counts) + 1, dtype=np.int64)
+    ring_offsets[0] = 0
+    np.cumsum(counts, dtype=np.int64, out=ring_offsets[1:])
+    polygon_offsets = np.arange(len(counts) + 1, dtype=np.int64)
+    return shapely.from_ragged_array(shapely.GeometryType.POLYGON, coords, (ring_offsets, polygon_offsets))
+
+
+def _polygon_arrays(polygons: Group, source: BoundarySource, context: ReaderErrorContext) -> _PolygonArrays:
+    vertices = array(polygons, "vertices")
+    counts = array(polygons, "num_vertices")
+    owners = array(polygons, "cell_index")
+    methods = array(polygons, "method")
+    if (
+        vertices.ndim != _VERTEX_RANK
+        or np.dtype(vertices.dtype) != np.float32
+        or not vertices.shape[1]
+        or vertices.shape[1] % 2
+    ):
+        raise ReaderFormatError(
+            context=context,
+            path=source.path,
+            expected="float32 vertices in a matrix of padded XY pairs",
+            found=f"vertices with shape {vertices.shape} and dtype {vertices.dtype}",
+        )
+    rows = vertices.shape[0]
+    if rows > _MAX_ORDINAL:
+        raise ReaderFormatError(
+            context=context, path=source.path, expected="polygon ordinals representable as uint32", found=f"{rows} rows"
+        )
+    for column, dtype in ((counts, np.int32), (owners, np.uint32), (methods, np.uint32)):
+        if column.shape != (rows,) or np.dtype(column.dtype) != dtype:
+            raise ReaderFormatError(
+                context=context,
+                path=source.path,
+                expected=f"shape ({rows},) and dtype {np.dtype(dtype)}",
+                found=f"{column.path} with shape {column.shape} and dtype {column.dtype}",
+            )
+    return _PolygonArrays(vertices, counts, owners, methods)
+
+
+def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two independent policies.
+    group: Group,
+    source: BoundarySource,
+    *,
+    kind: Literal["cell", "nucleus"],
+    cell_ids: pd.Index,
+    policy: Literal["keep", "drop", "raise"],
+    require_complete: bool = False,
+) -> GeoDataFrame:
+    """Build the selected shapes from bounded batches of full-resolution rings."""
+    context = ReaderErrorContext("atera", f"{kind} boundaries", source.version)
+    try:
+        set_index = source.names.index(kind)
+    except ValueError as error:
+        raise ReaderFormatError(
+            context=context, path=source.path, expected=f"a {kind!r} polygon set", found=repr(source.names)
+        ) from error
+    polygons = group_at(group, f"polygon_sets/{set_index}")
+    arrays = _polygon_arrays(polygons, source, context)
+    rows, width = arrays.vertices.shape
+    geometry = np.empty(rows, dtype=np.object_)
+    owner_rows = np.empty(rows, dtype=np.uint32)
+    codes = np.empty(rows, dtype=np.uint32)
+    labels = np.empty(rows, dtype=np.uint32) if kind == "nucleus" else None
+    # Align to native vertex row chunks where the coordinate batch budget permits.
+    batch_rows = min(
+        arrays.vertices.chunks[0], max(1, _COORDINATE_BATCH_BYTES // (width * np.dtype(np.float32).itemsize))
+    )
+    size = 0
+    for start in range(0, rows, batch_rows):
+        stop = min(start + batch_rows, rows)
+        batch_counts = np.asarray(arrays.counts[start:stop], dtype=np.int32)
+        batch_owners = np.asarray(arrays.owners[start:stop], dtype=np.uint32)
+        if (batch_owners >= len(cell_ids)).any():
+            raise ReaderFormatError(
+                context=context,
+                path=source.path,
+                expected=f"cell_index to refer to one of {len(cell_ids)} cells",
+                found=f"an out-of-range owner in the batch starting at row {start}",
+            )
+        present = batch_counts != 0
+        if not present.any():
+            continue
+        active_counts = batch_counts[present]
+        if (active_counts < _MIN_RING_VERTICES).any() or (active_counts > width // 2).any():
+            raise ReaderFormatError(
+                context=context,
+                path=source.path,
+                expected=f"num_vertices to be zero or between {_MIN_RING_VERTICES} and {width // 2}",
+                found=f"an unrepresentable ring in the batch starting at row {start}",
+            )
+        active_codes = np.asarray(arrays.methods[start:stop], dtype=np.uint32)[present]
+        if (active_codes >= len(source.methods)).any():
+            raise ReaderFormatError(
+                context=context,
+                path=source.path,
+                expected="method codes indexing segmentation_methods",
+                found=f"an out-of-range code in the batch starting at row {start}",
+            )
+        target = slice(size, size + len(active_counts))
+        batch_vertices = np.asarray(arrays.vertices[start:stop], dtype=np.float32)
+        active_vertices = batch_vertices if present.all() else batch_vertices[present]
+        geometry[target] = _decode(active_vertices, active_counts, source=source, context=context, start=start)
+        owner_rows[target] = batch_owners[present]
+        codes[target] = active_codes
+        if labels is not None:
+            labels[target] = np.arange(start + 1, stop + 1, dtype=np.uint32)[present]
+        size = target.stop
+
+    cell_index = cell_ids.take(owner_rows[:size])
+    if kind == "cell":
+        _check_cell_outlines(
+            cell_index, len(cell_ids), require_complete=require_complete, path=source.path, context=context
+        )
+    ids = cell_index if labels is None else pd.Index(labels[:size], name="label_id")
+    annotations = {"label_id": owner_rows[:size] + np.uint32(1)} if kind == "cell" else {"cell_id": cell_index}
+    active_geometry = geometry[:size]
+    frame = GeoDataFrame(
+        {
+            **annotations,
+            "segmentation_method": pd.Categorical.from_codes(codes[:size], pd.Index(source.methods), ordered=True),
+        },
+        index=ids,
+        geometry=active_geometry,
+    )
+    return _apply_policy(frame, active_geometry, source=source, context=context, policy=policy)
+
+
+def _check_cell_outlines(
+    index: pd.Index,
+    cell_count: int,
+    *,
+    require_complete: bool,
+    path: ArtifactFile,
+    context: ReaderErrorContext,
+) -> None:
+    if not index.is_unique:
+        raise ReaderFormatError(
+            context=context, path=path, expected="at most one outline per cell", found="duplicate cell owners"
+        )
+    if require_complete and len(index) != cell_count:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            expected="a source cell outline for every cell of a boundary-linked table",
+            found=f"{cell_count - len(index)} missing source outlines",
+        )
+
+
+def _apply_policy(
+    frame: GeoDataFrame,
+    geometry: NDArray[np.object_],
+    *,
+    source: BoundarySource,
+    context: ReaderErrorContext,
+    policy: Literal["keep", "drop", "raise"],
+) -> GeoDataFrame:
+    if policy != "keep":
+        invalid = invalid_geometry_mask(geometry)
+        if policy == "raise":
+            raise_invalid_geometries(invalid, frame.index, context=context, path=source.path)
+        elif invalid.any():
+            frame = frame.loc[~invalid]
+    if frame.empty:
+        raise ReaderFormatError(
+            context=context,
+            path=source.path,
+            expected="at least one output polygon for the requested boundaries",
+            found=f"no polygons after omitting absent outlines and applying invalid_geometries={policy!r}",
+        )
+    transform = Translation([size / 2 for size in source.pixel_sizes], axes=("x", "y"))
+    return ShapesModel.parse(frame, transformations={"global": transform})

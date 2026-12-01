@@ -1,8 +1,8 @@
-"""Central pyramid and chunk defaults of every reader that returns images or labels.
+"""Central defaults for readers that expose generated pyramids or chunk sizes.
 
 This module has no dependencies. Readers, converters, raster option validation
 and the lightweight command-line interface import defaults directly from here.
-Changing a value here changes every reader signature and command.
+The same value appears at the Python and CLI entry points for each option.
 """
 
 from __future__ import annotations

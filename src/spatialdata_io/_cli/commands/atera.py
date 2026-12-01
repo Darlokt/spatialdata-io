@@ -1,0 +1,143 @@
+"""Write selected native Atera ROI products to a SpatialData Zarr store."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import click
+
+from spatialdata_io._cli._common import dataset_io_options, path_policy_option, scale_factors_option
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from typing import Literal, TypedDict, Unpack
+
+    class _AteraSwitches(TypedDict):
+        include_table: bool
+        include_cell_labels: bool
+        include_nucleus_labels: bool
+        include_cell_boundaries: bool
+        include_nucleus_boundaries: bool
+        include_transcripts: bool
+        invalid_geometries: Literal["keep", "drop", "raise"]
+        path_policy: Literal["strict", "relaxed"]
+
+
+def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | None:
+    if value == "none":
+        return None
+    try:
+        index = int(value)
+    except ValueError as error:
+        message = "use a nonnegative integer or 'none'"
+        raise click.BadParameter(message, ctx=_ctx, param=param) from error
+    return click.IntRange(min=0).convert(index, param, _ctx)
+
+
+@click.command(name="atera")
+@dataset_io_options
+@click.option(
+    "--include-table/--no-include-table", default=False, show_default=True, help="Materialize sparse cell counts."
+)
+@click.option(
+    "--table-target",
+    type=click.Choice(["cell_labels", "cell_boundaries", "none"]),
+    default="cell_labels",
+    show_default=True,
+    help="Target of table rows, or none for an unlinked table.",
+)
+@click.option(
+    "--feature-types", multiple=True, default=(), help="Feature type to include. Repeat for more types, or pass all."
+)
+@click.option(
+    "--feature-ids", multiple=True, default=(), help="Stable matrix feature ID to include. Repeat for more IDs."
+)
+@click.option(
+    "--include-cell-labels/--no-include-cell-labels", default=True, show_default=True, help="Include the cell mask."
+)
+@click.option(
+    "--include-nucleus-labels/--no-include-nucleus-labels",
+    default=False,
+    show_default=True,
+    help="Include the nucleus mask.",
+)
+@click.option(
+    "--include-cell-boundaries/--no-include-cell-boundaries",
+    default=False,
+    show_default=True,
+    help="Include cell polygons.",
+)
+@click.option(
+    "--include-nucleus-boundaries/--no-include-nucleus-boundaries",
+    default=False,
+    show_default=True,
+    help="Include nucleus polygons.",
+)
+@click.option(
+    "--invalid-geometries",
+    type=click.Choice(["keep", "drop", "raise"]),
+    default="keep",
+    show_default=True,
+    help="How to handle invalid polygons.",
+)
+@click.option(
+    "--include-transcripts/--no-include-transcripts", default=False, show_default=True, help="Include raw transcripts."
+)
+@click.option(
+    "--transcript-features",
+    multiple=True,
+    default=(),
+    help="Transcript feature name to include. Repeat for more names.",
+)
+@click.option(
+    "--morphology-level",
+    callback=_level,
+    default="0",
+    metavar="N|none",
+    show_default=True,
+    help="XY resolution of the 2D focus image, finest first. Use none to omit it.",
+)
+@click.option(
+    "--morphology-3d-level",
+    callback=_level,
+    default="none",
+    metavar="N|none",
+    show_default=True,
+    help="XY resolution of the 3D stack, finest first. Keeps all Z planes. Use none to omit it.",
+)
+@scale_factors_option
+@path_policy_option
+def atera_command(  # noqa: PLR0913
+    input_path: Path,
+    output_path: Path,
+    *,
+    table_target: Literal["cell_labels", "cell_boundaries", "none"],
+    feature_types: tuple[str, ...],
+    feature_ids: tuple[str, ...],
+    transcript_features: tuple[str, ...],
+    morphology_level: int | None,
+    morphology_3d_level: int | None,
+    scale_factors: tuple[int, ...],
+    **switches: Unpack[_AteraSwitches],
+) -> None:
+    """Read one 10x Genomics Atera ROI and write a SpatialData store."""
+    from spatialdata_io.readers.atera import atera  # noqa: PLC0415
+
+    atera(
+        input_path,
+        table_target=None if table_target == "none" else table_target,
+        feature_types="all" if feature_types == ("all",) else feature_types or None,
+        feature_ids=feature_ids or None,
+        transcript_features=transcript_features or None,
+        morphology_level=morphology_level,
+        morphology_3d_level=morphology_3d_level,
+        scale_factors=scale_factors,
+        include_table=switches["include_table"],
+        include_cell_labels=switches["include_cell_labels"],
+        include_nucleus_labels=switches["include_nucleus_labels"],
+        include_cell_boundaries=switches["include_cell_boundaries"],
+        include_nucleus_boundaries=switches["include_nucleus_boundaries"],
+        include_transcripts=switches["include_transcripts"],
+        invalid_geometries=switches["invalid_geometries"],
+        path_policy=switches["path_policy"],
+    ).write(output_path)

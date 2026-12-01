@@ -27,6 +27,25 @@ when verified calibration establishes it. Document the pixel frame otherwise,
 along with origin, orientation and any registration assumptions.
 [Coordinate systems](../user/coordinates.md)
 
+## Read channel identity from the acquisition
+
+For a linked OME series, inspect the entry TIFF once. Use its logical C axis,
+ordered OME channel records and plane-to-file mappings together. Preserve
+each recorded channel and verify that the count agrees with the data. Use the
+shared OME convention for missing or duplicate display names when stable OME
+IDs are available. A vendor guide may illustrate a two- or four-stain panel.
+Those examples belong in documentation and fixtures. Deriving an accepted
+channel list from them would reject a different panel with valid metadata.
+For a format with a separate acquisition manifest, establish how its channel
+records map to physical planes and check that mapping at the reader boundary.
+
+Treat focused 2D imagery and an acquired 3D stack as distinct products.
+Each product supplies its own channels, stored levels and calibration.
+Document which axes change between levels and what omitting a product means.
+Test an unfamiliar set of channel names, a changed order and distinct pixel
+values in each channel. A label-only check cannot detect a swapped pixel
+plane. [Atera morphology](../readers/atera.md#images-masks-and-coordinates)
+
 ## Choose TIFF pages and physical coordinates
 
 A TIFF series groups arrays by storage properties. Some instruments also assign
@@ -76,6 +95,15 @@ SpatialData places that centre at intrinsic coordinate 0.5. Along each axis
 the transform is therefore `origin + (u - 0.5) * spacing` for intrinsic
 coordinate `u`. Check the first centre and an off-origin centre on a cropped
 level with its own translation.
+
+### Generate a pyramid from a stored level
+
+Select the native grid and its transformation first. Validate the requested
+factors against every spatial axis of that grid, including Z for a volume.
+Pass `RasterOptions.model_scale_factors` to the SpatialData image or labels
+model. SpatialData owns resampling and the generated level coordinates. Test
+that `scale0` retains the source channels, values and calibration, and that
+the requested levels survive a Zarr round trip.
 
 ## Polygonal outputs
 

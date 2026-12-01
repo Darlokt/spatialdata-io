@@ -11,32 +11,35 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers.macsima._schemas import ChannelMetadata, channel_var_columns, normalize_image_type
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers.macsima._schemas import SchemaMajor
+    from spatialdata_io.readers.macsima._schemas import AcquisitionProfile
 
-_CONTEXT = ReaderErrorContext("macsima", "channel image", detected_version="1.1.1")
+_CONTEXT = ReaderErrorContext("macsima", "channel image", detected_version="v1.1")
 _PATH = Path("channel.tif")
 
 
 class TestNormalizeImageType:
-    """Each software major has its own acquisition vocabulary."""
+    """Each acquisition profile has its own vocabulary."""
 
     @pytest.mark.parametrize(
-        ("value", "major", "expected"),
+        ("value", "profile", "expected"),
         [
-            ("AntigenCycle", 0, "stain"),
-            ("BleachCycle", 0, "bleach"),
-            ("S", 1, "stain"),
-            ("B", 1, "bleach"),
-            ("AF", 1, "autofluorescence"),
+            ("AntigenCycle", "MICS cycle type", "stain"),
+            ("BleachCycle", "MICS cycle type", "bleach"),
+            ("S", "ScanType", "stain"),
+            ("B", "ScanType", "bleach"),
+            ("AF", "ScanType", "autofluorescence"),
         ],
     )
-    def test_normalizes_known_values(self, value: str, major: SchemaMajor, expected: str) -> None:
-        assert normalize_image_type(value, major=major, context=_CONTEXT, path=_PATH) == expected
+    def test_normalizes_known_values(self, value: str, profile: AcquisitionProfile, expected: str) -> None:
+        assert normalize_image_type(value, profile=profile, context=_CONTEXT, path=_PATH) == expected
 
-    @pytest.mark.parametrize(("value", "major"), [("AF", 0), ("S", 0), ("AntigenCycle", 1), ("stain", 1)])
-    def test_rejects_values_of_another_version_or_unknown(self, value: str, major: SchemaMajor) -> None:
-        with pytest.raises(ReaderFormatError, match=rf"detected version '1.1.1'.*found image type '{value}'"):
-            normalize_image_type(value, major=major, context=_CONTEXT, path=_PATH)
+    @pytest.mark.parametrize(
+        ("value", "profile"),
+        [("AF", "MICS cycle type"), ("S", "MICS cycle type"), ("AntigenCycle", "ScanType"), ("stain", "ScanType")],
+    )
+    def test_rejects_values_of_another_profile_or_unknown(self, value: str, profile: AcquisitionProfile) -> None:
+        with pytest.raises(ReaderFormatError, match=rf"detected version 'v1\.1'.*found image type '{value}'"):
+            normalize_image_type(value, profile=profile, context=_CONTEXT, path=_PATH)
 
 
 class TestChannelVarColumns:

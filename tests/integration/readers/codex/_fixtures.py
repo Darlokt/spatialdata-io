@@ -14,6 +14,11 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
+def experiment_metadata(version: str = "1.7.0.6", resolution_nm: float = 500) -> dict[str, str | int | float]:
+    """Return the calibration fields shared by the HuBMAP Akoya acquisition schemas."""
+    return {"version": version, "xyResolution": resolution_nm, "zPitch": 1500.0, "tileWidth": 1920, "tileHeight": 1440}
+
+
 def cell_frame() -> pd.DataFrame:
     """Return numeric processor fields in deliberately non-sorted source order."""
     return pd.DataFrame(

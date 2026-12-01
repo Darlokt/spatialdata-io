@@ -30,6 +30,45 @@ can contain the same voxel centre. The sample demonstrates the overlap.
 Marking that voxel ambiguous is the reader's policy.
 [Experimental readers](../contributing_io.md#experimental-readers)
 
+## Bind format differences at discovery
+
+Read the version from the artifact that declares it. An ROI manifest, a nested
+store and an AnnData slot can each have a different version. The analysis
+software release identifies the producer. Keep those meanings separate in
+provenance and errors. A working example from one release establishes a
+tested version. An exact release gate needs additional evidence that the
+version changes how the reader must interpret the input.
+
+Use Xenium as the reference for a reader with multiple format families.
+`_metadata.py` reads `experiment.xenium`. Its `Experiment` carries both
+the declared format version and the family selected by `_version.py`.
+`_layout.py` binds each selected artifact to its encoding and its family's
+column types. Integer cell IDs, encoded cell IDs and indexed polygon sets
+need different interpretations. A wrong choice can attach valid counts to
+the wrong cell. Element builders receive the resolved sources once.
+[Xenium layouts and identifiers](../readers/xenium.md)
+
+| Xenium family | How a cell maps to its mask label |
+| --- | --- |
+| Integer cell IDs | The cell ID itself is the label. |
+| Encoded cell IDs | The cells archive supplies the corresponding `seg_mask_value`. |
+| Indexed polygon sets | The label is the polygon's one-based ordinal within its set. Its `cell_index` identifies the owner. |
+
+Keep a producer label in the spelling the source provides, including release
+suffixes. If multiple files must come from the same run, compare the relevant
+identifiers across the selected files. Two artifact types in one run can
+legitimately declare different encoding versions. For example, a Space Ranger
+count matrix and an HD feature slice each carry a version for their own HDF5
+structure. [Visium HD](../readers/visium_hd.md)
+
+For a single known structure, a changed version label can use the existing
+parser when the artifact roles, units, encodings and ID conventions still
+apply. Pyxa discovers the numeric suffix of its RNA files. Atera reads its
+manifest version. Both record the input they actually read. Describe any
+scientific conventions that the files leave implicit, and identify which
+versions have vendor examples. Add a family parser when a second meaning is
+established. [Pyxa export](../readers/pyxa.md) · [Atera layout](../readers/atera.md)
+
 ## Use the common reader parameters
 
 Every dataset reader takes `path` (a local `str` or `Path`) as its first argument
@@ -46,7 +85,7 @@ choose whether and where to call `sdata.write()`.
 | Option | Where it applies | Convention |
 | --- | --- | --- |
 | `path_policy` | Dataset directories | Default to `"strict"`. Explicit absolute file overrides may be external. Discovered artifacts and relative overrides must resolve inside the root unless the caller selects `"relaxed"` for symlinked data. [Path rules](../user/paths.md) |
-| `scale_factors`, `chunks` | Readers offering generated pyramids and output rechunking | Use the shared defaults and repeatable CLI options. Readers selecting a stored level can preserve its native grid and chunks. [Raster options](../user/rasters.md) |
+| `scale_factors`, `chunks` | Raster outputs | Use the shared defaults and repeatable CLI options for the supported selections. A reader can generate levels from a selected native grid and preserve its base chunks, as Atera and Pyxa do. [Raster options](../user/rasters.md) |
 | `invalid_geometries` | Readers with polygonal shapes | Default to `"keep"`. Define which linked rows or elements `"drop"` removes. `"raise"` identifies invalid geometries. |
 | `include_*` or product selections | Optional format products | Use booleans for independent switches and explicit names for format choices, such as `bin_sizes` or `z_layers`. Discover only the artifacts needed for the selected products and their dependencies. |
 | `data_axes`, `tiff_series`, `tiff_level` | Formats that permit an explicit raster selection | Accept the applicable options directly. Describe source axes as a string and TIFF selections as zero-based indices. |
@@ -55,7 +94,7 @@ Keep a derived element on the dataset reader when it uses the same region's
 artifacts and belongs in the returned `SpatialData`. One optional level can
 express both inclusion and resolution. In Pyxa, `label_level=None` omits
 labels and `label_level=0` samples the finest grid. It needs the mosaic
-registration even when the caller omits DAPI pixels. A separate entry point
+registration even when the caller omits the image. A separate entry point
 fits an independently usable artifact with its own inputs and return type,
 such as `xenium_explorer_selection()` for an exported selection file.
 
@@ -75,6 +114,8 @@ assemble `SpatialData` and attach provenance.
 | `__init__.py` | Export the public reader and any intentional public operations. |
 | `_reader.py` | Validate public options and orchestrate products, dependencies and assembly. |
 | `_layout.py` | Normalize the root, detect the format version and resolve artifacts. Pair version-specific sources with their encoding and column types. |
+| `_metadata.py` | Read bounded acquisition declarations into typed values. Xenium's experiment, panels and metrics have distinct parsers. Keep pixel decoding and element construction with their product owners. |
+| `_version.py` | Interpret format declarations where compatibility or family selection has its own rules. Xenium maps documented major versions to families, including its legacy unversioned case. |
 | `_schemas.py` | Declare tabular types and roles, required and optional fields, nullability, duplicate and additional-column policy, and reader-owned column validation. |
 | `_tables.py` | Open table sources, project fields, build expression, align annotations and prepare the owned AnnData. |
 
@@ -114,7 +155,7 @@ feature roles, identity and geometry filtering in the reader. Generic image
 and GeoJSON entry points build a single element directly and need no dataset
 layout object.
 
-For a complete example with real filenames and expected output, see [How the Visium reader works](visium-walkthrough.md).
+For a walkthrough of a single-library reader, see [How the Visium reader works](visium-walkthrough.md). For version-specific input trees and their effects on element identity, see [Xenium](../readers/xenium.md).
 
 ## Write module docstrings
 
@@ -125,17 +166,21 @@ maintainer to trace the input through the decisions the module owns to its
 output. A package initializer that only re-exports an entry point can name
 that entry point and its scope.
 
-Document the facts a maintainer would need to preserve when changing the code.
-The relevant details depend on the module's responsibility.
+Use Xenium's `_version.py`, `_cells.py` and `_transcripts.py` as examples.
+The version docstring identifies the manifest fields and the older runs that
+omit them. The cell-store and transcript docstrings describe how source IDs,
+array order and physical coordinates reach the output. Cite the manufacturer
+where it defines a field or distinguishes two plausible interpretations.
+[Xenium formats and identifiers](../readers/xenium.md)
 
 - **Layout and schema.** Name the actual artifacts, fields or version markers.
   Explain how the reader identifies alternatives and handles ambiguity. Use a
   short file tree or an example record when the distinction depends on names.
 - **Scientific meaning.** State how source axes, units, identifiers and order
   map to the result. Explain the evidence for a coordinate transform or table
-  linkage. For example, QPI channels follow physical TIFF page order after
-  filtering on the XML image type. A thumbnail can match a measurement's
-  dimensions.
+  linkage. For example, a polygon ordinal in the Xenium cells archive
+  identifies a segmentation instance. The transcript cell ID refers to the
+  assigned cell. Explain how each maps to the returned identifiers.
 - **Execution and ownership.** Identify what is read eagerly, what is deferred,
   which selections bound a read, and who owns any resource needed later.
   For example, the TIFF task reopens its file and can read several contiguous

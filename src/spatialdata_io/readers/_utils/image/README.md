@@ -38,8 +38,11 @@ A vendor reader owns:
 
 ## Shared raster options
 
-Every reader that returns images or labels exposes `scale_factors` and `chunks`
-with one meaning, validated by `make_raster_options()`:
+Readers that offer generated pyramids and output rechunking expose
+`scale_factors` and `chunks` with one meaning, validated by
+`make_raster_options()`. Atera and Pyxa retain native base chunks and expose
+the shared factors. Pass `RasterOptions.model_scale_factors` to the
+SpatialData image or labels model for the selected grid.
 
 - `scale_factors`: integer downsampling factors of at least two, one per
   generated pyramid level, applied equally to images and labels;

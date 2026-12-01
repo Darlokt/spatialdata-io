@@ -13,7 +13,7 @@ pixels are self-contained after writing.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import dask.array as da
 import numpy as np
@@ -29,12 +29,13 @@ if TYPE_CHECKING:
 
     import pandas as pd
     from numpy.typing import NDArray
-    from xarray import DataArray
+    from xarray import DataArray, DataTree
 
-    from spatialdata_io.experimental.pyxa._images import MosaicGrid
     from spatialdata_io.experimental.pyxa._label_index import LabelIndex, SamplingGrid
+    from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.image import RasterOptions
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
 _CHUNKS = (8, 256, 256)
@@ -105,14 +106,15 @@ def _read_tile(
     return tile
 
 
-def read_labels(
+def read_labels(  # noqa: PLR0913 - explicit inputs select and register native segmentation.
     path: ArtifactFile,
     *,
     cell_ids: pd.Index,
     grid: MosaicGrid,
     calibration: SegmentationCalibration,
     policy: InvalidGeometryPolicy,
-) -> dict[str, DataArray]:
+    raster: RasterOptions,
+) -> dict[str, DataArray | DataTree]:
     """Index native polygons and construct lazy label and ambiguity rasters.
 
     Source cell IDs are unique and already sorted by the caller, with ranks
@@ -133,11 +135,13 @@ def read_labels(
         grid=sampling,
         tile_chunks=_CHUNKS,
     )
-    # The single-level model call returns a DataArray without scale_factors.
     return {
-        name: cast(
-            "DataArray",
-            Labels3DModel.parse(tiles[field], dims=("z", "y", "x"), transformations={"global": grid.transformation()}),
+        name: Labels3DModel.parse(
+            tiles[field],
+            dims=("z", "y", "x"),
+            transformations={"global": grid.transformation()},
+            scale_factors=raster.model_scale_factors,
+            chunks=_CHUNKS if raster.scale_factors else None,
         )
         for name, field in (("cell_labels", "label"), ("cell_label_ambiguity", "ambiguity"))
     }

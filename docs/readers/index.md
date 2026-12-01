@@ -10,11 +10,12 @@ Use the instrument or pipeline that produced your files to choose a reader.
 
 | Technology or pipeline | Input to look for | Tested versions or export layouts |
 | --- | --- | --- |
+| [Atera](atera.md) | Native 10x Atera ROI counts, morphology, segmentation and transcripts | Atera output format 1.2 |
 | [CODEX](codex.md) | Processor cell tables and stitched marker TIFFs, or processed CODEX QPTIFF scans | Regional and montage layouts. Calibration JSON tested with 1.5.0.38 and 1.7.0.6 |
 | [CosMx](cosmx.md) | Flat-file export with expression and cell metadata CSVs | 2021 SMI and AtoMx flat-file layouts |
 | [Curio Seeker](curio.md) | Primary pipeline H5AD with cluster, metric and feature files | Unversioned Primary Analysis Pipeline export |
 | [DBiT-seq](dbit.md) | H5AD and two-axis barcode map | Unversioned barcode-grid export |
-| [MACSima](macsima.md) | MACS iQ View processed channel TIFFs | MACSiQView major 0 and 1 (tested with 0.15.3 and 1.1.1) |
+| [MACSima](macsima.md) | MACS iQ View processed channel TIFFs | OME annotations with `MICS cycle type` or `ScanType`, tested on 0.15.3 and 1.1.1 exports |
 | [MCMICRO](mcmicro.md) | MCQuant tables and `qc/params.yml` | Whole-slide and Coreograph tissue-microarray layouts |
 | [MERSCOPE](merscope.md) | Vizgen region directory, optionally with a VPT analysis | Instrument output and VPT Cellpose, Cellpose2 and Watershed layouts |
 | [PhenoCycler](phenocycler.md) | Whole-slide QPTIFF or component TIFF | Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager, Vectra Polaris 1.1, PhenoImager HT 2.2 and inForm 2.2.1 |
@@ -29,6 +30,7 @@ Use the instrument or pipeline that produced your files to choose a reader.
 :hidden:
 :maxdepth: 1
 
+atera
 codex
 cosmx
 curio

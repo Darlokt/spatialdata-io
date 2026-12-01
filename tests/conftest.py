@@ -32,6 +32,7 @@ def _load_dataset_manifest() -> ModuleType:
 _DATASET_MANIFEST = _load_dataset_manifest()
 
 _READER_MARKS = {
+    "atera",
     "codex",
     "cosmx",
     "curio",

@@ -1,10 +1,9 @@
 """MACSiQView annotation vocabularies, units, and the channel-table contract.
 
 MACSiQView writes one OME-TIFF per channel and describes the acquisition in
-OME map annotations whose keys differ between software majors 0 and 1. This
-module declares the accepted source vocabularies and units, and the column
-types of the metadata-only channel table. Key selection and fallback order
-belong to the version parsers in ``_metadata.py``.
+OME map annotations. This module declares the supported vocabularies and
+units, and the column types of the metadata-only channel table. Key
+selection and fallback order belong to ``_metadata.py``.
 """
 
 from __future__ import annotations
@@ -24,14 +23,12 @@ if TYPE_CHECKING:
     from pandas.api.extensions import ExtensionArray
 
 type ImageType = Literal["stain", "bleach", "autofluorescence"]
-type SchemaMajor = Literal[0, 1]
+type AcquisitionProfile = Literal["MICS cycle type", "ScanType"]
 
-# Source vocabularies of the acquisition type ("MICS cycle type" in v0,
-# "ScanType" in v1), normalized to one cross-version vocabulary.
-_IMAGE_TYPES: Mapping[SchemaMajor, Mapping[str, ImageType]] = MappingProxyType(
+_IMAGE_TYPES: Mapping[AcquisitionProfile, Mapping[str, ImageType]] = MappingProxyType(
     {
-        0: MappingProxyType({"AntigenCycle": "stain", "BleachCycle": "bleach"}),
-        1: MappingProxyType({"S": "stain", "B": "bleach", "AF": "autofluorescence"}),
+        "MICS cycle type": MappingProxyType({"AntigenCycle": "stain", "BleachCycle": "bleach"}),
+        "ScanType": MappingProxyType({"S": "stain", "B": "bleach", "AF": "autofluorescence"}),
     }
 )
 
@@ -73,9 +70,11 @@ def channel_var_columns(rows: Sequence[ChannelMetadata]) -> dict[str, ExtensionA
     }
 
 
-def normalize_image_type(value: str, *, major: SchemaMajor, context: ReaderErrorContext, path: Path) -> ImageType:
-    """Map one version-specific acquisition type to the cross-version vocabulary."""
-    vocabulary = _IMAGE_TYPES[major]
+def normalize_image_type(
+    value: str, *, profile: AcquisitionProfile, context: ReaderErrorContext, path: Path
+) -> ImageType:
+    """Map one acquisition annotation to the canonical image type."""
+    vocabulary = _IMAGE_TYPES[profile]
     if value not in vocabulary:
         raise ReaderFormatError(
             context=context, path=path, found=f"image type {value!r}", expected=f"one of {sorted(vocabulary)}"

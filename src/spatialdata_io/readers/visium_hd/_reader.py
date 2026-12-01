@@ -70,7 +70,7 @@ def _calibrate_bins(
     make_var_names_unique: bool,
 ) -> tuple[SlideFrame, AnnData | None]:
     """Align any selected 2 µm observations as part of the native calibration scan."""
-    version = layout.version
+    version = layout.identity.spaceranger_version
     base = next((source for source in layout.bins if source.size_um == SPOT_PITCH_UM), None)
     if base is None:
         return fit_slide_frame(layout.base_positions, shape, version=version, microscope=microscope), None
@@ -264,7 +264,7 @@ def _segmentations(
     if selected is None:
         return shapes, tables
 
-    version = layout.version
+    version = layout.identity.spaceranger_version
     population = (
         None
         if selected.counts is None
@@ -375,12 +375,11 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         └── tissue_image.tif                   # optional full-resolution image (or microscope_image/)
 
     10x sample downloads may prefix the root files with a dataset name. The
-    layout is recognized from the artifacts present, not from the Space
-    Ranger version; the reader is tested with Space Ranger 3.0, 3.1, 4.0 and
-    4.1. Each consumed count matrix and feature slice reports its version as
-    ``software_version``; those spelled ``[spaceranger-]X.Y.Z`` must agree, and
-    at most one distinct ``library_ids`` entry may occur. The format guide
-    describes discovery in detail.
+    layout is recognized from the artifacts present and their fields. Known
+    ``software_version`` producer labels must agree across the consumed
+    HDF5 sources after removing any leading ``spaceranger-`` prefix. At most
+    one distinct ``library_ids`` entry may occur. The format guide describes
+    discovery in detail.
 
     Parameters
     ----------
@@ -522,19 +521,14 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         are stored in ``attrs["visium_hd"]`` and in each image's ``attrs``.
         There is no pixel coordinate system.
 
-        ``attrs`` record the reader, the package version, the Space Ranger
-        version as format version (``4.0.1`` for ``spaceranger-4.0.1``; none
-        if no source reports an ``X.Y.Z`` version), and ``attrs["visium_hd"]``
-        the library ID (or ``None``) and Space Ranger's nominal
-        ``microns_per_pixel``. Image pixels are not read until computed;
-        shapes and tables are eager. No source file is modified and lazy
-        images keep reading their source files.
-
-    Warns
-    -----
-    UserWarning
-        Once if the detected Space Ranger release is not one of the tested
-        releases 3.0, 3.1, 4.0 and 4.1; the read proceeds.
+        ``attrs`` record the reader and package version. ``attrs["visium_hd"]``
+        includes the library ID and Space Ranger's nominal
+        ``microns_per_pixel``. When present, ``spaceranger_version`` contains
+        the normalized producer label, ``source_software_versions`` retains
+        its distinct original spellings, and ``count_matrix_format_versions``
+        and ``feature_slice_format_version`` record the selected artifacts'
+        declared schema versions. Image pixels are lazy, while shapes and
+        tables are eager. Lazy images retain paths to their source files.
 
     Raises
     ------
@@ -579,7 +573,7 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
     )
 
     layout = discover_layout(path, options.selection, path_policy=path_policy)
-    version = layout.version
+    version = layout.identity.spaceranger_version
 
     metadata = None if layout.feature_slice is None else read_source_metadata(layout.feature_slice, version=version)
     scales = read_bin_scale_factors(layout.base_scale_factors, 2, version=version)
@@ -646,12 +640,20 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         raise ValueError(message)
 
     result = SpatialData(images=images, labels=labels, shapes=shapes, tables=tables)
-    result.attrs["visium_hd"] = {
+    source_attrs: dict[str, object] = {
         "library_id": layout.identity.library_id,
         "microns_per_pixel": scales.microns_per_pixel,
         "coordinate_units": "micrometres",
         "image_affine_max_residual_um": frame.max_residual_um,
         "image_affine_rms_residual_um": frame.rms_residual_um,
     }
-    set_reader_provenance(result.attrs, reader="visium_hd", format_version=version)
+    if version is not None:
+        source_attrs["spaceranger_version"] = version
+        source_attrs["source_software_versions"] = list(layout.identity.source_software_versions)
+    if layout.identity.count_matrix_format_versions:
+        source_attrs["count_matrix_format_versions"] = list(layout.identity.count_matrix_format_versions)
+    if layout.identity.feature_slice_format_version is not None:
+        source_attrs["feature_slice_format_version"] = layout.identity.feature_slice_format_version
+    result.attrs["visium_hd"] = source_attrs
+    set_reader_provenance(result.attrs, reader="visium_hd")
     return result

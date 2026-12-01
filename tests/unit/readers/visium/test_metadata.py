@@ -90,14 +90,15 @@ class TestCountMetadata:
             ("spaceranger-1.1.0", "1.1.0"),
             ("spaceranger-2.1.0", "2.1.0"),
             ("3.0.1", "3.0.1"),
-            ("spaceranger-2.1", None),
-            ("spaceranger-2.1.0-rc1", None),
-            ("cellranger-7.0.0", None),
+            ("spaceranger-2.1", "2.1"),
+            ("spaceranger-2.1.0-rc1", "2.1.0-rc1"),
+            ("cellranger-7.0.0", "cellranger-7.0.0"),
+            ("spaceranger-", "spaceranger-"),
             (None, None),
         ],
     )
-    def test_format_version(self, software_version: str | None, expected: str | None) -> None:
-        assert CountMetadata(None, None, software_version).format_version == expected
+    def test_spaceranger_version(self, software_version: str | None, expected: str | None) -> None:
+        assert CountMetadata(None, None, software_version).spaceranger_version == expected
 
 
 class TestReadCountMetadata:
@@ -112,10 +113,21 @@ class TestReadCountMetadata:
             source.attrs["library_ids"] = library_ids
             source.attrs["chemistry_description"] = "chemistry"
             source.attrs["software_version"] = b"spaceranger-2.1.0"
+            source.attrs["version"] = np.int32(2)
 
         result = read_count_metadata(ArtifactFile(path))
 
-        assert result == CountMetadata("library", "chemistry", "spaceranger-2.1.0")
+        assert result == CountMetadata("library", "chemistry", "spaceranger-2.1.0", matrix_format_version=2)
+
+    @pytest.mark.parametrize("value", [True, 0, -2, "2", np.asarray([2])])
+    def test_rejects_malformed_matrix_format_version(self, tmp_path: Path, value: object) -> None:
+        path = ArtifactFile(tmp_path / "counts.h5")
+        with h5py.File(path, "w") as source:
+            source.attrs["version"] = value
+
+        with pytest.raises(ReaderFormatError, match="positive integer matrix format version") as caught:
+            read_count_metadata(path)
+        assert caught.value.path == path
 
     def test_absent_attributes_are_none(self, tmp_path: Path) -> None:
         path = tmp_path / "counts.h5"

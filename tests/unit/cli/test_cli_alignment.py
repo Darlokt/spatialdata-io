@@ -30,6 +30,7 @@ class _ReaderCase:
 
 
 _READER_CASES = (
+    pytest.param(_ReaderCase("spatialdata_io.readers.atera", "atera", "atera"), marks=pytest.mark.atera),
     pytest.param(_ReaderCase("spatialdata_io.readers.codex", "codex", "codex"), marks=pytest.mark.codex),
     pytest.param(_ReaderCase("spatialdata_io.readers.cosmx", "cosmx", "cosmx"), marks=pytest.mark.cosmx),
     pytest.param(_ReaderCase("spatialdata_io.readers.curio", "curio", "curio"), marks=pytest.mark.curio),
@@ -51,9 +52,8 @@ _READER_CASES = (
     _ReaderCase("spatialdata_io.readers.visium_hd", "visium_hd", "visium-hd"),
     _ReaderCase("spatialdata_io.readers.xenium", "xenium", "xenium"),
 )
-# Curio is tabular. Pyxa reads a selected stored level with its native chunks.
-_WITHOUT_RASTER_OPTIONS = frozenset({"curio", "pyxa"})
-_RASTER_DEFAULTS = {"scale_factors": DEFAULT_SCALE_FACTORS, "chunks": DEFAULT_CHUNKS}
+# Curio returns no raster. Atera and Pyxa preserve their selected base chunks.
+_WITHOUT_CHUNKS = frozenset({"atera", "curio", "pyxa"})
 # Options that a command requires besides the dataset root and output store.
 _REQUIRED_ARGUMENTS = {
     "iss": ("--raw-image-file", "raw.tif", "--labels-file", "labels.tif", "--table-file", "table.h5ad"),
@@ -88,12 +88,16 @@ class TestCliAlignment:
         parameters = inspect.signature(reader).parameters
         command = {parameter.name: parameter for parameter in cli.commands[case.command].params}
 
-        if case.reader in _WITHOUT_RASTER_OPTIONS:
-            assert not _RASTER_DEFAULTS.keys() & parameters.keys()
-            return
-        for name, default in _RASTER_DEFAULTS.items():
-            assert parameters[name].default == default
-            assert command[name].default == default
+        for name, default, supported in (
+            ("scale_factors", DEFAULT_SCALE_FACTORS, case.reader != "curio"),
+            ("chunks", DEFAULT_CHUNKS, case.reader not in _WITHOUT_CHUNKS),
+        ):
+            if supported:
+                assert parameters[name].default == default
+                assert command[name].default == default
+            else:
+                assert name not in parameters
+                assert name not in command
 
 
 class TestPathPolicyAlignment:

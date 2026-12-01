@@ -1,27 +1,24 @@
 """Resolve the CODEX table pixel size and validate the explicit image registration.
 
-A cell table states positions in native region pixels and carries no pixel
-size. The caller supplies one of two calibrations; nothing is inferred from
-directory proximity, file names or image dimensions:
+A cell table records positions in native region pixels. The caller selects
+its calibration to locate those positions in micrometres.
 
-- ``pixel_size_um``: micrometres per native acquisition/table pixel;
-- an explicitly associated Akoya ``experiment.json`` declaring ``xyResolution``
-  in nm/pixel. Supported declarations, with their ``version`` field::
+- ``pixel_size_um`` gives micrometres per native acquisition/table pixel.
+- ``experiment_file`` selects an Akoya ``experiment.json`` declaring
+  ``xyResolution`` in nm/pixel. The HuBMAP acquisition schemas share
+  ``zPitch``, ``tileWidth`` and ``tileHeight`` with ``xyResolution``. These
+  fields identify the native layout. An optional producer release is
+  retained as provenance.
 
-      {"version": "1.5.0.38", "xyResolution": 377.4463383838384, ...}
-      {"version": "1.7.0.6",  "xyResolution": 377.40384615384613, ...}
-
-  Examples: https://github.com/hubmapconsortium/codex-metadata-converters/tree/737f4fa15a5dfd126be9d0748647bee26c407dee/converter/examples
-
-If both are given they must agree exactly. A stitched image has its own pixel
-grid; only the caller's ``image_to_table`` affine relates it to table pixels.
+If both calibrations are given they must agree exactly. The caller's
+``image_to_table`` affine relates the stitched image grid to table pixels.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import numpy as np
 from spatialdata.transformations import Affine, Identity
@@ -32,8 +29,6 @@ from spatialdata_io.readers.phenocycler._transforms import has_finite_inverse, v
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths import ArtifactFile
-
-type AkoyaVersion = Literal["1.5.0.38", "1.7.0.6"]
 
 _CALLER_SOURCE = "Caller-declared micrometres per native acquisition/table pixel."
 _EXPERIMENT_SOURCE = "Caller-associated Akoya experiment xyResolution in nm/pixel, divided by 1000."
@@ -50,14 +45,13 @@ class Calibration:
         Micrometres per native table pixel.
     source
         Human-readable origin, recorded in the positions metadata.
-    version
-        Akoya version of the experiment declaration, or ``None`` for a
-        caller-declared pixel size.
+    producer_version
+        Software release from the experiment declaration when supplied.
     """
 
     pixel_size_um: float
     source: str
-    version: AkoyaVersion | None
+    producer_version: str | None
 
 
 def validate_calibration(pixel_size_um: float | None, image_to_table: Affine | None) -> None:
@@ -83,15 +77,29 @@ def read_experiment(path: ArtifactFile) -> Calibration:
     context = ReaderErrorContext("codex", "experiment calibration")
     metadata = read_json_object(path, context=context)
 
-    version: AkoyaVersion
-    match metadata.get("version"):
-        case "1.5.0.38" | "1.7.0.6" as declared:
-            version = declared
-        case other:
-            raise ReaderFormatError(
-                context=context, path=path, found=repr(other), expected="Akoya version 1.5.0.38 or 1.7.0.6"
-            )
-    context = ReaderErrorContext("codex", "experiment calibration", detected_version=version)
+    producer_version = metadata.get("version")
+    if producer_version is not None and (not isinstance(producer_version, str) or not producer_version.strip()):
+        raise ReaderFormatError(
+            context=context, path=path, found=repr(producer_version), expected="a nonblank producer version string"
+        )
+    context = ReaderErrorContext("codex", "experiment calibration", detected_version=producer_version)
+
+    # Both HuBMAP Akoya acquisition schemas require these fields with the same types.
+    # They identify the layout carrying the nanometre convention, independent of the software release.
+    pitch = metadata.get("zPitch")
+    width = metadata.get("tileWidth")
+    height = metadata.get("tileHeight")
+    if (
+        isinstance(pitch, bool)
+        or not isinstance(pitch, (int, float))
+        or any(type(size) is not int or size <= 0 for size in (width, height))
+    ):
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            expected="Akoya acquisition metadata with numeric zPitch and positive integer tileWidth and tileHeight",
+            found=f"zPitch={pitch!r}, tileWidth={width!r}, tileHeight={height!r}",
+        )
 
     # Strict JSON numbers are finite; booleans are ints in Python but never a size.
     value = metadata.get("xyResolution")
@@ -104,7 +112,7 @@ def read_experiment(path: ArtifactFile) -> Calibration:
         raise ReaderFormatError(
             context=context, path=path, found=repr(value), expected="representable positive micrometre scale"
         )
-    return Calibration(size_um, _EXPERIMENT_SOURCE, version)
+    return Calibration(size_um, _EXPERIMENT_SOURCE, producer_version)
 
 
 def resolve_calibration(pixel_size_um: float | None, experiment: ArtifactFile | None) -> Calibration | None:

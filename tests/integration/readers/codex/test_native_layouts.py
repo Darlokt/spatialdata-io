@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -19,6 +20,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
+    experiment_metadata,
     write_csv,
     write_fcs,
     write_image,
@@ -253,7 +255,13 @@ class TestCodexNativeLayouts:
         path = tmp_path / "reg001.qptiff"
         write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
         write_processor_table(tmp_path, 1)
-        separate = codex(tmp_path, pixel_size_um=0.25)
+        version = "2031.4.0-beta.2"
+        experiment = tmp_path / "experiment.json"
+        experiment.write_text(json.dumps(experiment_metadata(version, 250)))
+        separate = codex(tmp_path, experiment_file=experiment)
+        assert separate.attrs["akoya"]["experiment_version"] == version
+        assert separate.attrs["akoya"]["regions"]["reg001"]["description_version"] == "5"
+        assert separate.attrs["spatialdata_io_format_version"] == "5"
         transform = get_transformation(separate.images["reg001_image"], to_coordinate_system="image_um")
         assert isinstance(transform, BaseTransformation)
         np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))

@@ -180,6 +180,10 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
               JSON object) and ``metadata`` (HDF5 ``chemistry_description``
               and ``software_version`` when present).
 
+        ``attrs["visium"]`` records the HDF5 count matrix's optional producer
+        label as ``spaceranger_version`` and its schema declaration as
+        ``count_matrix_format_version``.
+
         ``shapes[dataset_id]``
             One circle per table row, indexed by barcode (``spot_id``), centred
             on the spot with radius ``spot_diameter_fullres / 2``. The radius
@@ -279,7 +283,7 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
     if dataset_id is None:
         dataset_id = _derived_dataset_id(layout.counts)
 
-    vendor_scales = read_scale_factors(layout.scale_factors, version=layout.format_version)
+    vendor_scales = read_scale_factors(layout.scale_factors, version=layout.spaceranger_version)
     frames = make_frames(dataset_id, vendor_scales)
     images, microns_per_pixel = read_images(layout, dataset_id=dataset_id, frames=frames, options=image_options)
 
@@ -303,5 +307,17 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
     table = link_table(prepared.adata, dataset_id=dataset_id, shape_index=circles.index, layout=layout)
 
     result = SpatialData(images=images, shapes={dataset_id: circles}, tables={"table": table})
-    set_reader_provenance(result.attrs, reader="visium", format_version=layout.format_version)
+    if isinstance(layout.counts, H5Counts):
+        source = layout.counts.metadata
+        versions = {
+            name: value
+            for name, value in (
+                ("spaceranger_version", source.spaceranger_version),
+                ("count_matrix_format_version", source.matrix_format_version),
+            )
+            if value is not None
+        }
+        if versions:
+            result.attrs["visium"] = versions
+    set_reader_provenance(result.attrs, reader="visium")
     return result

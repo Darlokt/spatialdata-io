@@ -7,19 +7,16 @@ root attributes::
     library_ids = [b"<library ID>"]  # optional; exactly one when present
 
 Text may be stored as fixed- or variable-length strings and must be nonempty
-UTF-8 (shared ``decode_hdf5_text``). ``spaceranger-X.Y.Z`` or ``X.Y.Z`` is
-normalized to ``X.Y.Z``, the detected format version recorded in provenance
-and error contexts; other spellings (``spaceranger-4.0.1-rc1``, ``4.1``) and a
-missing attribute give no format version, as in the classic Visium reader.
-Nothing branches on the version: the layout is recognized from the artifacts
-present (``hd_feature_slice.h5`` in 3.0, ``segmented_outputs/`` since 4.0,
-centroid properties since 4.1). The reader is tested with Space Ranger 3.0,
-3.1, 4.0 and 4.1; another release is read with one ``UserWarning`` that it is
-untested.
+UTF-8 (shared ``decode_hdf5_text``). The producer label retains its literal
+value and a form with the ``spaceranger-`` prefix removed when present. The
+layout is recognized from the artifacts and their fields, including the
+feature-slice filename, segmentation directory and centroid properties.
 
-Consumed sources must come from one run. Every detected format version must be
-the same full version (sources without one do not take part), and at most one
-distinct library ID may occur (sources without one do not take part either).
+Consumed sources must come from one run. Known producer labels and known
+library IDs must agree across selected artifacts. The optional root
+``version`` attribute declares the individual HDF5 schema. Count matrix
+versions are positive integers and feature-slice versions are text. These
+declarations are scoped by artifact type.
 
 Each bin directory has ``spatial/scalefactors_json.json``; at 8 µm in the
 public 4.0.1 tiny mouse brain example::
@@ -66,14 +63,13 @@ https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/output
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.metadata import decode_hdf5_text, parse_json_object, read_json_object
 from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 
@@ -84,17 +80,16 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
-_VERSION = re.compile(r"(?:spaceranger-)?(\d+\.\d+\.\d+)")
-# Releases whose outputs are covered by fixtures; others read with a warning.
-_TESTED_RELEASES = ((3, 0), (3, 1), (4, 0), (4, 1))
-
 
 @dataclass(frozen=True, slots=True)
 class Identity:
-    """Optional source library identity and normalized Space Ranger version."""
+    """Optional run identity and separately scoped HDF5 schema declarations."""
 
-    format_version: str | None
+    spaceranger_version: str | None
     library_id: str | None
+    source_software_versions: tuple[str, ...] = ()
+    count_matrix_format_versions: tuple[int, ...] = ()
+    feature_slice_format_version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,20 +145,21 @@ def read_bin_scale_factors(path: ArtifactFile, size_um: int, *, version: str | N
     return factors
 
 
-def read_identity(path: ArtifactFile) -> Identity:
-    """Read a source's normalized Space Ranger version and library ID, either possibly absent."""
-    context = ReaderErrorContext("visium_hd", "count identity")
+def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identity:
+    """Read the selected HDF5 artifact's run identity and format declaration."""
+    artifact = "feature slice identity" if feature_slice else "count identity"
+    context = ReaderErrorContext("visium_hd", artifact)
     try:
         with h5py.File(path, "r") as source:
+            software: tuple[str, ...] = ()
             version: str | None = None
             if "software_version" in source.attrs:
                 text = decode_hdf5_text(
                     source.attrs["software_version"], attribute="software_version", context=context, path=path
                 )
-                match = _VERSION.fullmatch(text)
-                if match is not None:
-                    version = match[1]
-                    context = ReaderErrorContext("visium_hd", "count identity", version)
+                version = text.removeprefix("spaceranger-") or text
+                software = (text,)
+                context = ReaderErrorContext("visium_hd", artifact, version)
 
             raw: object = source.attrs.get("library_ids")
             if isinstance(raw, np.ndarray) and raw.ndim:
@@ -175,19 +171,36 @@ def read_identity(path: ArtifactFile) -> Identity:
             library_id = (
                 None if raw is None else decode_hdf5_text(raw, attribute="library_ids", context=context, path=path)
             )
+            declared: object = source.attrs.get("version")
+            if declared is None:
+                return Identity(version, library_id, software)
+            if feature_slice:
+                return Identity(
+                    version,
+                    library_id,
+                    software,
+                    feature_slice_format_version=decode_hdf5_text(
+                        declared, attribute="version", context=context, path=path
+                    ),
+                )
+            if isinstance(declared, bool) or not isinstance(declared, int | np.integer) or declared <= 0:
+                raise ReaderFormatError(
+                    context=context,
+                    path=path,
+                    found=f"version={declared!r}",
+                    expected="a positive integer matrix format version",
+                )
+            return Identity(version, library_id, software, (int(declared),))
     except OSError as error:
         add_reader_context(error, context=context, path=path)
         raise
 
-    return Identity(version, library_id)
 
-
-def reconcile_identities(paths: Sequence[ArtifactFile]) -> Identity:
-    """Read each distinct consumed source once and reconcile its export identity.
-
-    Sources without a detected version or library ID do not constrain that
-    field; the known values must agree. An untested release warns once.
-    """
+def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: ArtifactFile | None = None) -> Identity:
+    """Reconcile declared run identities across the selected HDF5 artifacts."""
+    paths = dict.fromkeys(counts)
+    if feature_slice is not None:
+        paths[feature_slice] = None
     if not paths:
         raise ReaderFormatError(
             context=ReaderErrorContext("visium_hd", "count identity"),
@@ -197,18 +210,24 @@ def reconcile_identities(paths: Sequence[ArtifactFile]) -> Identity:
 
     version: str | None = None
     library_id: str | None = None
-    for path in dict.fromkeys(paths):
-        candidate = read_identity(path)
-        context = ReaderErrorContext("visium_hd", "count identity", candidate.format_version or version)
-        if candidate.format_version is not None:
-            if version is not None and candidate.format_version != version:
+    software_versions: set[str] = set()
+    matrix_versions: set[int] = set()
+    feature_version: str | None = None
+    for path in paths:
+        is_feature_slice = path == feature_slice
+        candidate = read_identity(path, feature_slice=is_feature_slice)
+        artifact = "feature slice identity" if is_feature_slice else "count identity"
+        context = ReaderErrorContext("visium_hd", artifact, candidate.spaceranger_version or version)
+        if candidate.spaceranger_version is not None:
+            if version is not None and candidate.spaceranger_version != version:
                 raise ReaderFormatError(
                     context=context,
                     path=path,
-                    found=f"software_version={candidate.format_version!r}",
+                    found=f"software_version={candidate.spaceranger_version!r}",
                     expected=f"software_version={version!r} shared by all consumed sources",
                 )
-            version = candidate.format_version
+            version = candidate.spaceranger_version
+            software_versions.update(candidate.source_software_versions)
         if candidate.library_id is not None:
             if library_id is not None and candidate.library_id != library_id:
                 raise ReaderFormatError(
@@ -219,13 +238,13 @@ def reconcile_identities(paths: Sequence[ArtifactFile]) -> Identity:
                 )
             library_id = candidate.library_id
 
-    if version is not None and tuple(map(int, version.split(".")[:2])) not in _TESTED_RELEASES:
-        tested = ", ".join(f"{major}.{minor}" for major, minor in _TESTED_RELEASES)
-        warn_user(
-            f"visium_hd: Space Ranger {version} is untested (tested releases: {tested}); "
-            "its layout is read from the artifacts present."
-        )
-    return Identity(version, library_id)
+        matrix_versions.update(candidate.count_matrix_format_versions)
+        if is_feature_slice:
+            feature_version = candidate.feature_slice_format_version
+
+    return Identity(
+        version, library_id, tuple(sorted(software_versions)), tuple(sorted(matrix_versions)), feature_version
+    )
 
 
 def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErrorContext) -> NDArray[np.float64] | None:

@@ -1,25 +1,24 @@
-"""Inspect one MACSima channel TIFF and interpret its major 0 or 1 OME metadata.
+"""Inspect one MACSima channel TIFF and interpret its OME acquisition metadata.
 
 Each processed MACSima channel is a single-plane OME-TIFF: one OME ``Image``
 whose ``Pixels`` have ``SizeC``, ``SizeZ`` and ``SizeT`` of one and match the
 TIFF's YX shape. MACS iQ View describes the acquisition in OME map
 annotations, grouped into several ``MapAnnotation`` records that repeat some
-keys. The software version selects the keys::
+keys. Each acquisition profile has a distinct type annotation::
 
     <OME>
       <Plate><Well ExternalIdentifier="D01"/></Plate>              # the well
-      <Screen><Reagent Name="CD15__VIMC6"/></Screen>                # major 0: marker__clone
+      <Screen><Reagent Name="CD15__VIMC6"/></Screen>                # MICS cycle type: marker__clone
       <Image><Pixels PhysicalSizeX="0.17" PhysicalSizeXUnit="µm" ...>
         <Plane PositionX="0" PositionXUnit="pixel" .../>            # optional
       </Pixels></Image>
       <StructuredAnnotations><MapAnnotation><Value>
-        <M K="SoftwareVersion">1.1.1</M> ...
+        <M K="ScanType">S</M> ...
     </OME>
 
 ===========  ======================================================  ======================================
-Field        Software major 0                                        Software major 1
+Field        ``MICS cycle type`` profile                             ``ScanType`` profile
 ===========  ======================================================  ======================================
-Version      ``Software version``                                    ``SoftwareVersion``
 Marker       screen reagent name before ``__``                       ``Biomarker``, else ``Dye``
 Clone        screen reagent name after ``__``                        ``Clone``
 Fluorophore  ``Fluorochrome``                                        ``Fluorochrome``, else ``Dye``
@@ -29,21 +28,24 @@ ROI          ``ROI ID``                                              ``RoiId``, 
 Exposure     ``Exposure time``, ``Exposure time unit``               ``ExposureTime``, ``ExposureTimeUnit``
 ===========  ======================================================  ======================================
 
-- Blank values count as absent. A key the reader uses must have one value
-  across all groups; unread keys may differ (``Name`` names both the
-  instrument and the objective). Both version keys may be present when they
-  name the same version, with or without a leading ``v``.
+- Exactly one acquisition type key must be populated. Blank values count as
+  absent. A key the reader uses must have one value across all groups; unread
+  keys may differ (``Name`` names both the instrument and the objective).
+- The optional ``MetadataVersion`` identifies the wire metadata version. The
+  optional ``SoftwareVersion`` or ``Software version`` identifies the producer.
+  Both producer aliases may be present when they name the same release.
 - Marker, cycle and acquisition type are required. Cycles and ROI IDs are
   non-negative decimal integers within uint64; exposures are finite,
   non-negative milliseconds parsed as float64.
 - The pixel size must be square, declared in µm or nm, and finite and
   positive in µm. Plane positions are optional; when present they must be
-  integral and in pixel units (major 1 writes pixels).
+  integral and in pixel units.
 """
 
 from __future__ import annotations
 
 import math
+import re
 import warnings
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -54,8 +56,8 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers._utils.image import inspect_tiff, ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers.macsima._schemas import (
     EXPOSURE_UNIT,
+    AcquisitionProfile,
     ChannelMetadata,
-    SchemaMajor,
     normalize_image_type,
 )
 
@@ -71,7 +73,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
 _ARTIFACT = "channel image"
-_VERSION_KEYS = ("SoftwareVersion", "Software version")  # v1, v0
+_SOFTWARE_VERSION_KEYS = ("SoftwareVersion", "Software version")
 # MACSiQView declares pixel sizes in µm or nm; other units are unproved.
 _PIXEL_SIZE_UNITS = frozenset({UnitsLength.MICROMETER, UnitsLength.NANOMETER})
 
@@ -85,8 +87,9 @@ class ChannelSource:
     """
 
     tiff: TiffMetadata
-    software_version: str
-    major: SchemaMajor
+    software_version: str | None
+    format_version: str | None
+    acquisition: AcquisitionProfile
     metadata: ChannelMetadata
     pixel_size_um: float
     offset_yx: tuple[int, int]
@@ -123,16 +126,10 @@ class _Annotations:
             raise self.origin.error(found=f"conflicting values for {key!r}", expected="one value per annotation key")
         return self.values.get(key)
 
-    def required(self, key: str) -> str:
-        value = self.get(key)
-        if value is None:
-            raise self.origin.error(found=f"no {key!r} annotation", expected=f"a non-empty {key!r} annotation")
-        return value
-
 
 @dataclass(frozen=True, slots=True)
 class _SourceFields:
-    """Raw annotation strings selected by one version parser, before validation."""
+    """Raw annotation strings selected by one acquisition profile."""
 
     name: str | None
     cycle: str | None
@@ -160,26 +157,16 @@ def _annotations(ome: OME, origin: _Origin) -> _Annotations:
     return _Annotations(values, frozenset(conflicting), origin)
 
 
-def _software_version(annotations: _Annotations) -> tuple[str, SchemaMajor]:
-    """Return the version without a ``v`` prefix and its supported major."""
-    versions = {
-        value.strip().removeprefix("v").removeprefix("V")
-        for key in _VERSION_KEYS
-        if (value := annotations.get(key)) is not None
-    }
-    if len(versions) != 1:
+def _software_version(annotations: _Annotations) -> str | None:
+    """Keep the literal producer release and require any alias to agree."""
+    versions = tuple(value for key in _SOFTWARE_VERSION_KEYS if (value := annotations.get(key)) is not None)
+    identities = {re.sub(r"^[vV](?=[0-9])", "", value.strip()) for value in versions}
+    if len(identities) > 1:
         raise annotations.origin.error(
-            found=f"software versions {sorted(versions)}",
-            expected=f"exactly one version in the {' or '.join(map(repr, _VERSION_KEYS))} annotation",
+            found=f"conflicting software versions {sorted(versions)}",
+            expected="one MACS iQ View release across 'SoftwareVersion' and 'Software version'",
         )
-
-    version = versions.pop()
-    major = version.split(".", 1)[0]
-    if major not in {"0", "1"}:
-        raise annotations.origin.error(
-            found=f"software version {version!r}", expected="MACSiQView major version 0 or 1"
-        )
-    return version, 0 if major == "0" else 1
+    return versions[0] if versions else None
 
 
 def _non_negative_int(text: str, field: str, origin: _Origin) -> int:
@@ -228,15 +215,15 @@ def _reagent_name(ome: OME, origin: _Origin) -> str:
     return (reagents[0].name or "") if reagents else ""
 
 
-def _fields_v0(ome: OME, annotations: _Annotations) -> _SourceFields:
-    """Select software major 0 fields; the screen reagent names the marker."""
+def _mics_fields(ome: OME, annotations: _Annotations, image_type: str) -> _SourceFields:
+    """Select the MICS cycle fields and the screen reagent that names the marker."""
     # The reagent name is "<marker>__<clone>", or just the marker for dyes.
     marker, _, clone = _reagent_name(ome, annotations.origin).partition("__")
     return _SourceFields(
         name=marker if marker.strip() else None,
         # Old exports lack "Cycle" and only record the MICS cycle ID.
         cycle=annotations.get("Cycle") or annotations.get("MICS cycle ID"),
-        image_type=annotations.required("MICS cycle type"),
+        image_type=image_type,
         roi=annotations.get("ROI ID"),
         fluorophore=annotations.get("Fluorochrome"),
         clone=clone if clone.strip() else None,
@@ -245,13 +232,13 @@ def _fields_v0(ome: OME, annotations: _Annotations) -> _SourceFields:
     )
 
 
-def _fields_v1(annotations: _Annotations) -> _SourceFields:
-    """Select software major 1 fields; antibodies are biomarkers and stains are dyes."""
+def _scan_fields(annotations: _Annotations, image_type: str) -> _SourceFields:
+    """Select the scan fields; antibodies are biomarkers and stains are dyes."""
     dye = annotations.get("Dye")
     return _SourceFields(
         name=annotations.get("Biomarker") or dye,
         cycle=annotations.get("Cycle"),
-        image_type=annotations.required("ScanType"),
+        image_type=image_type,
         roi=annotations.get("RoiId"),
         fluorophore=annotations.get("Fluorochrome") or dye,
         clone=annotations.get("Clone"),
@@ -260,16 +247,30 @@ def _fields_v1(annotations: _Annotations) -> _SourceFields:
     )
 
 
+def _acquisition(ome: OME, annotations: _Annotations) -> tuple[AcquisitionProfile, _SourceFields]:
+    mics_type = annotations.get("MICS cycle type")
+    scan_type = annotations.get("ScanType")
+    match (mics_type, scan_type):
+        case (str(value), None):
+            return "MICS cycle type", _mics_fields(ome, annotations, value)
+        case (None, str(value)):
+            return "ScanType", _scan_fields(annotations, value)
+    raise annotations.origin.error(
+        found=f"acquisition annotations 'MICS cycle type'={mics_type!r} and 'ScanType'={scan_type!r}",
+        expected="exactly one non-empty 'MICS cycle type' or 'ScanType' annotation",
+    )
+
+
 def _channel_metadata(
-    fields: _SourceFields, *, major: SchemaMajor, well: str | None, origin: _Origin
+    fields: _SourceFields, *, profile: AcquisitionProfile, well: str | None, origin: _Origin
 ) -> ChannelMetadata:
-    """Validate and type the fields selected by one version parser."""
+    """Validate and type the fields selected by the acquisition profile."""
     if fields.name is None:
         raise origin.error(found="no marker name", expected="a marker or dye name")
     if fields.cycle is None:
         raise origin.error(found="no cycle annotation", expected="the acquisition cycle")
 
-    image_type = normalize_image_type(fields.image_type, major=major, context=origin.context, path=origin.path)
+    image_type = normalize_image_type(fields.image_type, profile=profile, context=origin.context, path=origin.path)
     return ChannelMetadata(
         # Bleach images share the marker of their stain image.
         name=f"{fields.name}_background" if image_type == "bleach" else fields.name,
@@ -324,7 +325,7 @@ def _offset_yx(pixels: Pixels, origin: _Origin) -> tuple[int, int]:
 
     y, x = plane.position_y, plane.position_x
     units = (plane.position_y_unit, plane.position_x_unit)
-    # MACSiQView v1 records positions in pixels; any other unit would require
+    # MACSiQView records positions in pixels; any other unit would require
     # an unproved stage-to-pixel conversion, and truncation would shift data.
     if y is None or x is None or not (y.is_integer() and x.is_integer()) or units != (UnitsLength.PIXEL,) * 2:
         raise origin.error(
@@ -346,7 +347,7 @@ def read_channel(path: ArtifactFile) -> ChannelSource | None:
     Raises
     ------
     ReaderFormatError
-        If OME content violates the supported v0/v1 contract.
+        If OME content violates a supported acquisition profile.
     RasterFormatError
         If the TIFF or its OME-XML is malformed.
     OSError
@@ -368,17 +369,19 @@ def read_channel(path: ArtifactFile) -> ChannelSource | None:
     pixels = ome.images[0].pixels
 
     annotations = _annotations(ome, origin)
-    version, major = _software_version(annotations)
-    # Errors after version detection also name the detected software version.
-    origin = _Origin(path, ReaderErrorContext("macsima", _ARTIFACT, detected_version=version))
+    declared_version = annotations.get("MetadataVersion")
+    format_version = declared_version.strip() if declared_version is not None else None
+    origin = _Origin(path, ReaderErrorContext("macsima", _ARTIFACT, detected_version=format_version))
     annotations = replace(annotations, origin=origin)
-    fields = _fields_v0(ome, annotations) if major == 0 else _fields_v1(annotations)
+    software_version = _software_version(annotations)
+    profile, fields = _acquisition(ome, annotations)
 
     return ChannelSource(
         tiff=tiff,
-        software_version=version,
-        major=major,
-        metadata=_channel_metadata(fields, major=major, well=_well(ome, origin), origin=origin),
+        software_version=software_version,
+        format_version=format_version,
+        acquisition=profile,
+        metadata=_channel_metadata(fields, profile=profile, well=_well(ome, origin), origin=origin),
         pixel_size_um=_isotropic_pixel_size_um(tiff, pixels, origin),
         offset_yx=_offset_yx(pixels, origin),
         shape_yx=_shape_yx(tiff, pixels, origin),

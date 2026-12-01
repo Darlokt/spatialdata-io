@@ -1,4 +1,4 @@
-"""Build lazy XYZ transcript points from ``cell_assigned_gene_v1.csv``.
+"""Build lazy XYZ transcript points from ``cell_assigned_gene_v<N>.csv``.
 
 The plain CSV contains one transcript record per physical line. The same
 gene and XYZ can occur under different cell IDs where polygons overlap.
@@ -28,7 +28,6 @@ from spatialdata.transformations import Identity
 from spatialdata_io.experimental.pyxa._schemas import (
     CELL_ID,
     MICRON_COLUMNS,
-    TRANSCRIPTS_CONTEXT,
     UNASSIGNED_SUFFIX,
     validate_transcript_rows,
 )
@@ -40,7 +39,6 @@ if TYPE_CHECKING:
     import dask.dataframe as dd
 
     from spatialdata_io.experimental.pyxa._schemas import TabularSource
-    from spatialdata_io.readers._utils.paths import ArtifactFile
 
 _AXES = ("x", "y", "z")
 _COORDINATE_NAMES = dict(zip(MICRON_COLUMNS, _AXES, strict=True))
@@ -52,15 +50,15 @@ def _normalize_partition(
     *,
     features: pd.Index,
     cell_ids: pd.Index,
-    path: ArtifactFile,
+    source: TabularSource,
 ) -> pd.DataFrame:
     """Validate exact assignments and transform one owned Arrow partition for PointsModel."""
-    validate_transcript_rows(frame, path)
+    validate_transcript_rows(frame, source.path, source.context)
     genes = categorize_features(frame["Gene"], features)
     if genes is None:
         raise ReaderFormatError(
-            context=TRANSCRIPTS_CONTEXT,
-            path=path,
+            context=source.context,
+            path=source.path,
             found="unknown transcript features",
             expected="gene names from the complete count feature vocabulary",
         )
@@ -70,8 +68,8 @@ def _normalize_partition(
     unique = pd.Index(frame.loc[assigned, CELL_ID].unique())
     if len(unique) and (cell_ids.get_indexer(unique) < 0).any():
         raise ReaderFormatError(
-            context=TRANSCRIPTS_CONTEXT,
-            path=path,
+            context=source.context,
+            path=source.path,
             found="unknown assigned cell IDs",
             expected="cell population IDs or an unassigned ID ending in '_-1'",
         )
@@ -85,14 +83,14 @@ def _normalize_partition(
 
 def read_transcripts(source: TabularSource, *, features: tuple[str, ...], cell_ids: pd.Index) -> dd.DataFrame:
     """Return one lazy point per source record, with known feature categories."""
-    frame = read_csv_blocks(source.path, header=source.header, schema=source.schema, context=TRANSCRIPTS_CONTEXT)
+    frame = read_csv_blocks(source.path, header=source.header, schema=source.schema, context=source.context)
     vocabulary = pd.Index(features)
     meta = source.schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = meta.rename(columns=_COORDINATE_NAMES).astype(_COORDINATE_DTYPES)
     meta["Gene"] = pd.Categorical([], categories=vocabulary)
     meta["assigned"] = pd.Series(dtype=pd.ArrowDtype(pa.bool_()))
     normalized = frame.map_partitions(
-        _normalize_partition, features=vocabulary, cell_ids=cell_ids, path=source.path, meta=meta
+        _normalize_partition, features=vocabulary, cell_ids=cell_ids, source=source, meta=meta
     )
     with suppress_points_index_warning():
         return PointsModel.parse(

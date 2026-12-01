@@ -21,6 +21,20 @@ Each factor of two halves the size of the preceding level along the spatial axes
 `image_level`. The image keeps its native chunks, voxel spacing and origin.
 Use `label_level` to derive cell labels on an independently selected native grid.
 
+Atera selects stored XY resolutions independently for the 2D focus image
+(`morphology_level`) and the 3D stain stack (`morphology_3d_level`). Each
+accepts zero for its finest level or `None` to omit that product. Both keep
+their native chunks. The stack retains every Z plane at each level.
+[Atera image selections](../readers/atera.md#images-masks-and-coordinates)
+
+For either Atera or Pyxa, add `scale_factors=(2, 2)` to return a pyramid for
+each selected image and mask. On the CLI use `--scale-factors 2 --scale-factors 2`.
+The selected native resolution becomes `scale0`. The two additional
+levels have one half and one quarter of its size along each spatial axis,
+rounded down. This includes Z for generated volumes. A factor must leave at
+least one voxel on every spatial axis of every selected raster. For example,
+a five-plane native stack can generate levels of depth two and one.
+
 ## Choose chunk sizes
 
 | Raster | Default chunk shape | Axis order |

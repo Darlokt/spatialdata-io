@@ -56,29 +56,32 @@ class RasterOptions:
         _, y, x = self.chunks
         return {"y": y, "x": x}
 
+    def validate_pyramid_extent(self, shape: tuple[int, ...], /, *, element: str) -> None:
+        """Require one pixel or voxel on every spatial axis of the coarsest level."""
+        if self.scale_factors and min(shape) < prod(self.scale_factors):
+            extent = " x ".join(map(str, shape))
+            message = (
+                f"Requested scale factors {self.scale_factors} exceed the spatial extent of {element} "
+                f"({extent} pixels)."
+            )
+            raise ValueError(message)
+
     def validate_image_pyramid(self, data: da.Array, /, *, element: str) -> None:
-        """Reject scale factors that would reduce an image below one pixel.
+        """Reject scale factors that would reduce an image below one pixel or voxel.
 
         Parameters
         ----------
         data
-            Lazy image whose last two axes are ``y`` and ``x``. Only its shape
-            is inspected.
+            Lazy CYX or CZYX image. Only its shape is inspected.
         element
             Reader description of the element for the error message.
 
         Raises
         ------
         ValueError
-            If the product of the factors exceeds the smaller y/x extent.
+            If the product of the factors exceeds a spatial extent.
         """
-        extent = data.shape[-2:]
-        if self.scale_factors and min(extent) < prod(self.scale_factors):
-            message = (
-                f"Requested scale factors {self.scale_factors} exceed the spatial extent of {element} "
-                f"({extent[0]} x {extent[1]} pixels)."
-            )
-            raise ValueError(message)
+        self.validate_pyramid_extent(tuple(int(size) for size in data.shape[1:]), element=element)
 
     def validate_label_pyramid(self, data: da.Array, /, *, element: str) -> None:
         """Reject generated label levels that would change IDs or vanish.
@@ -86,8 +89,7 @@ class RasterOptions:
         Parameters
         ----------
         data
-            Lazy labels whose last two axes are ``y`` and ``x``. Only the shape
-            and dtype are inspected.
+            Lazy YX or ZYX labels. Only the shape and dtype are inspected.
         element
             Reader description of the element for error messages.
 
@@ -95,7 +97,7 @@ class RasterOptions:
         ------
         ValueError
             If labels wider than 32 bits would be downsampled, which rounds
-            IDs above 2**53, or the factors exceed the spatial extent.
+            IDs above 2**53, or the factors exceed a spatial extent.
         """
         if self.scale_factors and data.dtype.itemsize > _MAX_EXACT_LABEL_BYTES:
             message = (
@@ -103,7 +105,7 @@ class RasterOptions:
                 "Use scale_factors=() to keep 64-bit IDs exact."
             )
             raise ValueError(message)
-        self.validate_image_pyramid(data, element=element)
+        self.validate_pyramid_extent(tuple(int(size) for size in data.shape), element=element)
 
 
 def make_raster_options(

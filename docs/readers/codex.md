@@ -161,12 +161,22 @@ element when a mask occupies `labels`.
 ## Calibration and registration
 
 For a single region without calibration, circles use `table_pixels` and the
-table retains native XY in `obs`. To produce `obsm["spatial"]` and a `global` frame in micrometres,
-supply the positive finite `pixel_size_um` for the table, or select its
-associated Akoya experiment JSON. Versions `1.5.0.38` and `1.7.0.6` declare
-`xyResolution` in nm/pixel. If supplied together, `pixel_size_um` must equal
-`xyResolution / 1000`. Selecting an experiment asserts that its calibration
-belongs to this table.
+table retains native XY in `obs`. To produce `obsm["spatial"]` and a `global`
+frame in micrometres, supply `pixel_size_um` for the table or explicitly select
+its associated Akoya acquisition JSON. The HuBMAP Akoya acquisition layout
+defines `xyResolution` in nm/pixel. The reader identifies this layout by its
+numeric `zPitch` and positive integer `tileWidth` and `tileHeight`. A positive
+finite `xyResolution` supplies the spacing. Use `pixel_size_um` for other
+metadata layouts. Selecting an experiment asserts that its calibration belongs
+to the table. If both options are supplied, `pixel_size_um` must equal
+`xyResolution / 1000` exactly.
+[HuBMAP acquisition units](https://github.com/hubmapconsortium/codex-pipeline/blob/23ee6afac99c5b22caf17da03b0018da67f5ed34/README.md#L61-L71)
+[Akoya acquisition schemas and samples](https://github.com/hubmapconsortium/codex-metadata-converters/tree/737f4fa15a5dfd126be9d0748647bee26c407dee/converter/examples)
+
+The experiment's optional `version` is recorded as
+`attrs["akoya"]["experiment_version"]`. When all selected regions are CIM
+scans with the same QPI description version, that version is recorded in
+`attrs["spatialdata_io_format_version"]`.
 
 ```python
 from spatialdata_io import codex

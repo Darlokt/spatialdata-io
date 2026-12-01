@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -26,7 +27,7 @@ from spatialdata_io import codex as root_codex
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
-from tests.integration.readers.codex._fixtures import cell_frame, write_csv, write_fcs, write_image
+from tests.integration.readers.codex._fixtures import cell_frame, experiment_metadata, write_csv, write_fcs, write_image
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -593,30 +594,31 @@ class TestCodexCalibration:
         assert result.shapes["1"]["radius"].tolist() == [1, 1, 1]
 
     @pytest.mark.parametrize("absolute", [False, True])
-    def test_explicit_experiment_association(self, tmp_path: Path, *, absolute: bool) -> None:
+    @pytest.mark.parametrize("version", ["1.7.0.6", "2031.4.0-beta.2"])
+    def test_explicit_experiment_association(self, tmp_path: Path, version: str, *, absolute: bool) -> None:
         write_csv(tmp_path / "cells.csv")
         sidecar = tmp_path / "experiment.json"
-        sidecar.write_text('{"version":"1.7.0.6","xyResolution":500}')
+        sidecar.write_text(json.dumps(experiment_metadata(version)))
         selected = sidecar if absolute else Path("experiment.json")
         result = codex(tmp_path, experiment_file=selected)
         np.testing.assert_array_equal(result.tables["table"].obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
         assert result.attrs == {
             "spatialdata_io_reader": "codex",
             "spatialdata_io_software_version": __version__,
-            "spatialdata_io_format_version": "1.7.0.6",
+            "akoya": {"experiment_version": version},
         }
         calibration = result.tables["table"].uns[POSITIONS_KEY]["coordinates"]["spatial"]["calibration"]["global"]
         assert calibration.startswith("Caller-associated Akoya experiment")
         with pytest.raises(ValueError, match="conflicts"):
             codex(tmp_path, experiment_file=selected, pixel_size_um=0.6)
         matching = codex(tmp_path, experiment_file=selected, pixel_size_um=0.5)
-        assert matching.attrs["spatialdata_io_format_version"] == "1.7.0.6"
+        assert matching.attrs["akoya"]["experiment_version"] == version
         assert "spatialdata_io_format_version" not in codex(tmp_path, pixel_size_um=0.5).attrs
 
     def test_no_automatic_sidecar_or_image_association(self, tmp_path: Path) -> None:
         write_csv(tmp_path / "cells.csv")
         write_image(tmp_path / "stitched.tif")
-        (tmp_path / "experiment.json").write_text('{"version":"1.7.0.6","xyResolution":500}')
+        (tmp_path / "experiment.json").write_text(json.dumps(experiment_metadata()))
         result = codex(tmp_path, pixel_size_um=0.5)
         frames = get_transformation(result.images["images"], get_all=True)
         assert isinstance(frames, dict)

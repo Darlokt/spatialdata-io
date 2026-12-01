@@ -40,7 +40,14 @@ Discovery looks only at the dataset root and `spatial/`:
 - `counts_source`, `positions_file`, `scale_factors_file` and `fullres_image_file` replace the discovered artifacts. Relative paths resolve against the dataset root; absolute paths may point elsewhere. `counts_source` is read as HDF5 when its suffix is `.h5` or `.hdf5`, otherwise as a MEX directory, for example `counts_source="raw_feature_bc_matrix.h5"` to keep spots outside the tissue.
 - Symlinks follow `path_policy` ([Dataset paths and symlinks](../user/paths.md)), including the three MEX member files.
 
-The HDF5 matrix's `software_version` attribute (`spaceranger-2.1.0`) gives the format version `2.1.0`, recorded as `attrs["spatialdata_io_format_version"]` and named in later format errors. Other spellings and MEX sources give no format version. The layout does not depend on the version.
+For an HDF5 matrix, `attrs["visium"]` records `spaceranger_version` from the
+optional `software_version` attribute, removing a leading `spaceranger-`
+prefix while retaining the rest of the label. The original label remains in
+the table's `uns["spatial"][dataset_id]["metadata"]`.
+`count_matrix_format_version` records the matrix's separate positive integer
+`version` attribute when present. These attributes describe the selected
+source. Layout discovery uses the files and their fields. MEX sources have
+no corresponding attributes. [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518)
 
 ## Spot positions and scale factors
 

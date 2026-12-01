@@ -46,12 +46,12 @@ if TYPE_CHECKING:
     import pandas as pd
     from numpy.typing import NDArray
 
-    from spatialdata_io.experimental.pyxa._images import MosaicGrid
+    from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
-_CONTEXT = ReaderErrorContext("pyxa", "persistent label index", "v1")
+_CONTEXT = ReaderErrorContext("pyxa", "persistent label index")
 _INDEX_VERSION = 1
 _BUILD_TIMEOUT_SECONDS = 3600
 _MAX_EXACT_DEPTH = 65_536

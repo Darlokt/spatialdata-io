@@ -1,0 +1,155 @@
+"""Read one stored level of each selected Atera morphology image lazily.
+
+The 2D focus series can link channel peers such as
+``morphology_2d/ch0000_dapi.ome.tif`` and ``ch0001_18s.ome.tif``. The
+separate volume can start at ``morphology_3d/ch0000_dapi_3d.ome.tif``.
+OME channel records and plane mappings determine names and order. The
+reader returns uint16 CYX or CZYX, with native chunks and every declared
+channel. Native volume levels retain all Z planes.
+
+OME and manifest metadata calibrate the base grid. At each coarser native
+level the stored dimensions must identify one common integer XY reduction,
+allowing floor rounding at odd edges. The focus image uses global ROI
+micrometres. The volume uses ``morphology_3d_um`` because its Z spacing is
+known and its first-plane offset relative to transcript Z is undetermined.
+Generated pyramid levels start from the selected native grid.
+
+See the `10x morphology output description
+<https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-understanding-outputs>`_.
+"""
+
+from __future__ import annotations
+
+from itertools import pairwise
+from typing import TYPE_CHECKING
+
+import numpy as np
+from spatialdata.models import Image2DModel, Image3DModel
+from spatialdata.transformations import Scale
+
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.image import (
+    inspect_tiff,
+    normalize_raster_axes,
+    ome_channel_names,
+    ome_pixel_sizes_um,
+    read_tiff,
+    require_matching_pixel_sizes,
+    select_tiff_series,
+)
+
+if TYPE_CHECKING:
+    from xarray import DataArray, DataTree
+
+    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers.atera._layout import Morphology
+
+
+def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErrorContext, path: ArtifactFile) -> int:
+    """Find the unique common integer reduction at each native XY level.
+
+    The source exposes full-resolution OME pixel sizes. For a lower level,
+    an input width ``n`` and a stored width ``m`` establish the interval
+    ``n // (m + 1) < factor <= n // m`` when ``m > 1``. A singleton
+    has no upper bound because a native dimension stays at least one pixel.
+    """
+    reduction = 1
+    for previous, current in pairwise(grids):
+        axes = tuple(zip(previous, current, strict=True))
+        smallest = max(2, *(size // (result + 1) + 1 for size, result in axes))
+        largest = min((size // result for size, result in axes if result > 1), default=0)
+        if smallest != largest:
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                expected="one unambiguous integer XY reduction between successive, floor-rounded native grids",
+                found=f"native YX grids {previous} then {current}",
+            )
+        reduction *= smallest
+    return reduction
+
+
+def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) -> DataArray | DataTree:
+    """Open one linked series and map a stored XY level to its source grid."""
+    context = ReaderErrorContext("atera", "3D morphology" if source.z_step is not None else "2D morphology", version)
+    metadata = inspect_tiff(source.path, context=context)
+    series = select_tiff_series(metadata, None, context=context)
+    levels = metadata.series[series].levels
+    if source.level >= len(levels):
+        msg = f"{context.describe(path=source.path)} has {len(levels)} level(s), requested level {source.level}."
+        raise ValueError(msg)
+    prefix = levels[: source.level + 1]
+    grids = tuple(dict(zip(level.axes, level.shape, strict=True)) for level in prefix)
+    original = grids[0]
+    ome = metadata.ome
+    if ome is None:
+        raise ReaderFormatError(
+            context=context, path=source.path, expected="an OME morphology series", found="TIFF without OME metadata"
+        )
+    pixels = ome.images[series].pixels
+    axes = {"Y", "X"}
+    if pixels.size_c > 1:
+        axes.add("C")
+    if source.z_step is not None and pixels.size_z > 1:
+        axes.add("Z")
+    if (
+        pixels.type.value != np.dtype(np.uint16).name
+        or original.get("X") != pixels.size_x
+        or original.get("Y") != pixels.size_y
+        or pixels.size_t != 1
+        or any(
+            level.dtype != np.uint16
+            or set(sizes) != axes
+            or sizes.get("Z", 1) != pixels.size_z
+            or sizes.get("C", 1) != pixels.size_c
+            for level, sizes in zip(prefix, grids, strict=True)
+        )
+    ):
+        summary = [(size, level.dtype) for size, level in zip(grids, prefix, strict=True)]
+        raise ReaderFormatError(
+            context=context,
+            path=source.path,
+            expected=f"uint16 OME levels with axes {sorted(axes)} and the declared channel and plane counts",
+            found=f"OME type {pixels.type.value}, level grids and dtypes {summary}",
+        )
+    factor = _native_reduction(tuple((sizes["Y"], sizes["X"]) for sizes in grids), context=context, path=source.path)
+    calibration = ome_pixel_sizes_um(metadata, series=series, axes=("x", "y", "z"), context=context)
+    require_matching_pixel_sizes(
+        calibration,
+        (source.pixel_size, source.pixel_size, source.z_step),
+        axes="xyz",
+        context=context,
+        path=source.path,
+        expected="agreement with experiment.spatial",
+    )
+    channels = ome_channel_names(metadata, series=series, count=pixels.size_c, samples=False, context=context)
+    decoded = read_tiff(metadata, series=series, level=source.level, context=context)
+    xy = source.pixel_size * factor
+    if source.z_step is None:
+        dims = ("c", "y", "x")
+        cyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims, add_missing={"c"})
+        raster.validate_image_pyramid(cyx, element=context.artifact)
+        return Image2DModel.parse(
+            cyx,
+            dims=dims,
+            c_coords=channels,
+            rgb=False,
+            transformations={"global": Scale([xy, xy], axes=("x", "y"))},
+            scale_factors=raster.model_scale_factors,
+            chunks=tuple(map(max, cyx.chunks)),
+        )
+
+    dims_3d = ("c", "z", "y", "x")
+    czyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims_3d, add_missing={"c", "z"})
+    raster.validate_image_pyramid(czyx, element=context.artifact)
+    # The export calibrates Z spacing but does not locate plane centres against the transcript Z origin.
+    return Image3DModel.parse(
+        czyx,
+        dims=dims_3d,
+        c_coords=channels,
+        rgb=False,
+        transformations={"morphology_3d_um": Scale([xy, xy, source.z_step], axes=("x", "y", "z"))},
+        scale_factors=raster.model_scale_factors,
+        chunks=tuple(map(max, czyx.chunks)),
+    )

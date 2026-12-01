@@ -1,0 +1,226 @@
+"""Read mask grids and their independent identity index from ``cells.zarr.zip``.
+
+Selected nodes in a store with ``N`` cells and a shared ``(Y, X)`` mask grid.
+
+::
+
+    cells.zarr.zip/
+    ├── cell_id                     # (N, 2) uint32 prefix and suffix
+    ├── masks/
+    │   ├── 0                       # nucleus ordinals, (Y, X) uint32
+    │   ├── 1                       # cell ordinals, (Y, X) uint32
+    │   └── homogeneous_transform   # (4, 4) float32, micrometres to pixels
+    └── polygon_sets/               # named through the root polygon_set_names
+
+Zero is mask background. A cell label is its ``cell_id`` row index plus one.
+A nucleus label is its own polygon-set row index plus one. Several nuclei
+can have the same owning cell. Verify the transform against the manifest and
+invert the XY gains to register the masks in global micrometres.
+
+Mask-only reads inspect headers and the transform. Geometry and linked
+tables also read and pack ``cell_id``. Mask tasks reopen the ZIP on demand.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+import pandas as pd
+from spatialdata.models import Labels2DModel
+from spatialdata.transformations import Scale
+
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.image import ZarrArraySource, read_zarr
+from spatialdata_io.readers.atera._geometry import BoundarySource, read_boundaries
+from spatialdata_io.readers.atera._schemas import array, open_group, pack_ids
+from spatialdata_io.readers.atera._version import store_version
+
+if TYPE_CHECKING:
+    from geopandas import GeoDataFrame
+    from xarray import DataArray, DataTree
+    from zarr import Group
+
+    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.paths import ArtifactFile
+
+_TRANSFORM_SHAPE = (4, 4)
+_MASK_RANK = 2
+_MAX_ORDINAL = np.iinfo(np.uint32).max
+# The source gain is float32 and can round to a neighbouring representation.
+_TRANSFORM_RTOL = 4 * float(np.finfo(np.float32).eps)
+
+
+@dataclass(frozen=True, slots=True)
+class Cells:
+    """Selected label and boundary elements with independent identity indexes.
+
+    ``cell_ids`` retains the cells archive order for table linkage.
+    """
+
+    labels: dict[str, DataArray | DataTree]
+    shapes: dict[str, GeoDataFrame]
+    cell_ids: pd.Index | None
+
+
+def _number_cells(group: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> int:
+    attrs = group.attrs
+    name = attrs.get("name")
+    if name != "CellSegmentationDataset":
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected="name='CellSegmentationDataset'",
+            found=f"name={name!r}",
+        )
+    count = attrs.get("number_cells")
+    if type(count) is not int or not 0 <= count <= _MAX_ORDINAL:
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected=f"an integer number_cells in [0, {_MAX_ORDINAL}]",
+            found=f"number_cells={count!r}",
+        )
+    return count
+
+
+def _read_ids(group: Group, artifact: ArtifactFile, context: ReaderErrorContext, count: int) -> pd.Index:
+    ids = array(group, "cell_id")
+    if ids.shape != (count, 2) or np.dtype(ids.dtype) != np.uint32:
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected=f"a uint32 cell_id array with shape ({count}, 2)",
+            found=f"cell_id with shape {ids.shape} and dtype {ids.dtype}",
+        )
+    decoded = pd.Index(pack_ids(np.asarray(ids[:], dtype=np.uint32)), name="cell_id")
+    if not decoded.is_unique or -1 in decoded:
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected="unique packed cell IDs without the unassigned sentinel",
+            found="duplicate or unassigned cell IDs",
+        )
+    return decoded
+
+
+def _mask_spacing(
+    group: Group, artifact: ArtifactFile, context: ReaderErrorContext, pixel_size: float
+) -> tuple[float, float]:
+    units = group.attrs.get("spatial_units")
+    if units != "microns":
+        raise ReaderFormatError(
+            context=context, path=artifact, expected="spatial_units='microns'", found=f"spatial_units={units!r}"
+        )
+    transform = array(group, "masks/homogeneous_transform")
+    if transform.shape != _TRANSFORM_SHAPE or np.dtype(transform.dtype) != np.float32:
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected="a 4 x 4 float32 masks/homogeneous_transform",
+            found=f"transform with shape {transform.shape} and dtype {transform.dtype}",
+        )
+    matrix = np.asarray(transform[:], dtype=np.float64)
+    expected = np.diag([1 / pixel_size, 1 / pixel_size, 1, 1])
+    if not np.isfinite(matrix).all() or not np.allclose(matrix, expected, rtol=_TRANSFORM_RTOL, atol=0):
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected=(
+                f"physical-to-mask diagonal transform with zero translation and inverse XY gains "
+                f"matching the manifest pixel size {pixel_size} µm"
+            ),
+            found=f"masks/homogeneous_transform {matrix.tolist()}",
+        )
+    # Invert the verified diagonal transform; xarray labels remain in YX order.
+    return 1 / float(matrix[0, 0]), 1 / float(matrix[1, 1])
+
+
+def _mask_source(group: Group, artifact: ArtifactFile, context: ReaderErrorContext, key: str) -> ZarrArraySource:
+    node = array(group, key)
+    dtype = np.dtype(node.dtype)
+    if node.ndim != _MASK_RANK or min(node.shape) <= 0 or dtype != np.uint32:
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected=f"a nonempty YX uint32 label array at {key}",
+            found=f"shape {node.shape} and dtype {dtype}",
+        )
+    return ZarrArraySource(artifact, "zip", key, 2, node.shape, node.chunks, dtype)
+
+
+def _labels(
+    sources: dict[str, ZarrArraySource], *, pixel_sizes: tuple[float, float], version: str, raster: RasterOptions
+) -> dict[str, DataArray | DataTree]:
+    labels: dict[str, DataArray | DataTree] = {}
+    for name, source in sources.items():
+        context = ReaderErrorContext("atera", name, version)
+        transformation = Scale(list(pixel_sizes), axes=("x", "y"))
+        data = read_zarr(source, context=context)
+        raster.validate_label_pyramid(data, element=name)
+        labels[name] = Labels2DModel.parse(
+            data,
+            dims=("y", "x"),
+            transformations={"global": transformation},
+            scale_factors=raster.model_scale_factors,
+            chunks=source.chunks,
+        )
+    return labels
+
+
+def read_cells(  # noqa: PLR0913 - Product switches determine which native artifacts are accessed.
+    artifact: ArtifactFile,
+    *,
+    pixel_size: float,
+    cell_labels: bool,
+    nucleus_labels: bool,
+    cell_boundaries: bool,
+    nucleus_boundaries: bool,
+    table_target: Literal["cell_labels", "cell_boundaries"] | None,
+    invalid_geometries: Literal["keep", "drop", "raise"],
+    raster: RasterOptions,
+) -> Cells:
+    """Return selected native masks, boundaries and packed cell identities."""
+    mask_sources: dict[str, ZarrArraySource] = {}
+    shapes: dict[str, GeoDataFrame] = {}
+    boundaries_selected = cell_boundaries or nucleus_boundaries
+    with open_group(artifact) as group:
+        version = store_version(group, artifact)
+        context = ReaderErrorContext("atera", "cells archive", version)
+        count = _number_cells(group, artifact, context)
+        cell_ids = (
+            _read_ids(group, artifact, context, count) if table_target is not None or boundaries_selected else None
+        )
+        pixel_sizes = (
+            _mask_spacing(group, artifact, context, pixel_size)
+            if cell_labels or nucleus_labels or boundaries_selected
+            else (pixel_size, pixel_size)
+        )
+        if cell_labels:
+            mask_sources["cell_labels"] = _mask_source(group, artifact, context, "masks/1")
+        if nucleus_labels:
+            mask_sources["nucleus_labels"] = _mask_source(group, artifact, context, "masks/0")
+        if len({source.shape for source in mask_sources.values()}) > 1:
+            raise ReaderFormatError(
+                context=context,
+                path=artifact,
+                expected="cell and nucleus masks on the same YX grid",
+                found=f"mask shapes {[source.shape for source in mask_sources.values()]}",
+            )
+        if cell_ids is not None and boundaries_selected:
+            source = BoundarySource.from_group(group, artifact=artifact, version=version, pixel_sizes=pixel_sizes)
+            if cell_boundaries:
+                shapes["cell_boundaries"] = read_boundaries(
+                    group,
+                    source,
+                    kind="cell",
+                    cell_ids=cell_ids,
+                    policy=invalid_geometries,
+                    require_complete=table_target == "cell_boundaries",
+                )
+            if nucleus_boundaries:
+                shapes["nucleus_boundaries"] = read_boundaries(
+                    group, source, kind="nucleus", cell_ids=cell_ids, policy=invalid_geometries
+                )
+    return Cells(_labels(mask_sources, pixel_sizes=pixel_sizes, version=version, raster=raster), shapes, cell_ids)

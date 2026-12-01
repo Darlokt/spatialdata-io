@@ -24,17 +24,16 @@ A 10x HDF5 count matrix carries the run's identity as root attributes::
     library_ids = [b"V1_Adult_Mouse_Brain"]  # exactly one; optional
     chemistry_description = b"Spatial 3' v1"  # optional
     software_version = b"spaceranger-2.1.0"  # optional
+    version = 2  # optional; matrix format version
 
 Text may be stored as fixed- or variable-length strings and must be nonempty
-UTF-8 (shared ``decode_hdf5_text``). The software version normalized to
-``<major>.<minor>.<patch>`` (``2.1.0``) is the detected format version; other
-spellings are kept as text but give no format version. A MEX count directory
-has no such attributes.
+UTF-8 (shared ``decode_hdf5_text``). The producer label retains its literal
+value and a form with the ``spaceranger-`` prefix removed when present. The
+matrix schema version is separate. A MEX count directory has no such attributes.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -50,8 +49,6 @@ if TYPE_CHECKING:
 HIRES_SCALE = "tissue_hires_scalef"
 LOWRES_SCALE = "tissue_lowres_scalef"
 SPOT_DIAMETER = "spot_diameter_fullres"
-
-_SOFTWARE_VERSION = re.compile(r"(?:spaceranger-)?(\d+\.\d+\.\d+)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,12 +68,15 @@ class CountMetadata:
     library_id: str | None
     chemistry_description: str | None
     software_version: str | None
-    format_version: str | None = field(init=False)
+    matrix_format_version: int | None = None
+    spaceranger_version: str | None = field(init=False)
 
     def __post_init__(self) -> None:
         """Normalize the version while retaining the literal vendor attribute."""
-        match = None if self.software_version is None else _SOFTWARE_VERSION.fullmatch(self.software_version)
-        object.__setattr__(self, "format_version", None if match is None else match[1])
+        version = self.software_version
+        if version is not None:
+            version = version.removeprefix("spaceranger-") or version
+        object.__setattr__(self, "spaceranger_version", version)
 
 
 def _positive_number(values: dict[str, object], key: str, *, path: ArtifactFile, context: ReaderErrorContext) -> float:
@@ -130,7 +130,24 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
                 else decode_hdf5_text(attributes[name], attribute=name, context=context, path=path)
                 for name in ("chemistry_description", "software_version")
             )
-            return CountMetadata(_library_id(attributes, path=path, context=context), chemistry, software)
+            matrix_version: object = attributes.get("version")
+            if matrix_version is not None and (
+                isinstance(matrix_version, bool)
+                or not isinstance(matrix_version, int | np.integer)
+                or matrix_version <= 0
+            ):
+                raise ReaderFormatError(
+                    context=context,
+                    path=path,
+                    found=f"version={matrix_version!r}",
+                    expected="a positive integer matrix format version",
+                )
+            return CountMetadata(
+                _library_id(attributes, path=path, context=context),
+                chemistry,
+                software,
+                None if matrix_version is None else int(matrix_version),
+            )
     except OSError as error:
         add_reader_context(error, context=context, path=path)
         raise

@@ -14,13 +14,14 @@ import shapely
 from dask import compute
 from numpy.testing import assert_array_equal
 from spatialdata.transformations import get_transformation
+from xarray import DataArray
 
 from spatialdata_io.experimental.pyxa import _labels
-from spatialdata_io.experimental.pyxa._images import MosaicGrid
 from spatialdata_io.experimental.pyxa._label_index import _cache_directory
 from spatialdata_io.experimental.pyxa._labels import _Tile, read_labels
+from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
-from spatialdata_io.readers._utils.image import ZarrArraySource
+from spatialdata_io.readers._utils.image import ZarrArraySource, make_raster_options
 from spatialdata_io.readers._utils.paths import ArtifactDirectory
 from tests.unit.experimental.pyxa.test_geometry import _write
 
@@ -90,8 +91,11 @@ class TestReadLabels:
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
             policy="keep",
+            raster=make_raster_options(),
         )
         labels, mask = elements["cell_labels"], elements["cell_label_ambiguity"]
+        assert isinstance(labels, DataArray)
+        assert isinstance(mask, DataArray)
         sample.assert_not_called()
         assert labels.dims == mask.dims == ("z", "y", "x")
         assert labels.dtype == np.uint32
@@ -120,7 +124,9 @@ class TestReadLabels:
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
             policy="raise",
+            raster=make_raster_options(),
         )["cell_labels"]
+        assert isinstance(labels, DataArray)
         payload = pickle.dumps(labels.data)
         assert b"private-unrepresented-cell-sentinel" not in payload
         restored = pickle.loads(payload)  # noqa: S301 - Locally serialized graph.
@@ -146,8 +152,12 @@ class TestReadLabels:
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
             policy="keep",
+            raster=make_raster_options(),
         )
-        label, mask = compute(*(element.data[4, 4, 6] for element in elements.values()))
+        labels, ambiguity = elements["cell_labels"], elements["cell_label_ambiguity"]
+        assert isinstance(labels, DataArray)
+        assert isinstance(ambiguity, DataArray)
+        label, mask = compute(labels.data[4, 4, 6], ambiguity.data[4, 4, 6])
         assert label.dtype == np.uint32
         assert label == maximum
         assert not mask
@@ -171,7 +181,9 @@ class TestReadLabels:
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
             policy="keep",
+            raster=make_raster_options(),
         )["cell_labels"]
+        assert isinstance(labels, DataArray)
         with pytest.raises(RuntimeError, match="injected candidate decode"):
             labels.data[4, 4, 6].compute(scheduler="synchronous")
         assert len(opened) == 1

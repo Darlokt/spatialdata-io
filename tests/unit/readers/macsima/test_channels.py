@@ -59,7 +59,8 @@ def _source(  # noqa: PLR0913, RUF100 - Each keyword varies one planned property
     return ChannelSource(
         tiff=TiffMetadata(path=ArtifactFile(Path(path or f"/data/run/{name}_{cycle}.tif")), series=(), ome=None),
         software_version="1.1.1",
-        major=1,
+        format_version="v1.1",
+        acquisition="ScanType",
         metadata=metadata,
         pixel_size_um=0.17,
         offset_yx=offset,
@@ -168,7 +169,7 @@ class TestPlanStack:
         [
             (replace(_source("CD4", 2), dtype=np.dtype(np.uint8)), "dtype"),
             (replace(_source("CD4", 2), pixel_size_um=0.34), r"pixel size \(µm\)"),
-            (replace(_source("CD4", 2), major=0), "MACSiQView major version"),
+            (replace(_source("CD4", 2), acquisition="MICS cycle type"), "acquisition annotation profile"),
             (_source("CD4", 2, well="D02"), "well"),
             (_source("CD4", 2, roi=2), "ROI"),
         ],

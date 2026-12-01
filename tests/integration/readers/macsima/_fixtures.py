@@ -39,6 +39,7 @@ class ChannelSpec:
     roi: int = 1
     file_name: str | None = None
     extra_annotations: Mapping[str, str] = field(default_factory=dict)
+    software_version: str | None = None
 
 
 V0_CHANNELS = (
@@ -82,7 +83,10 @@ def _annotations(spec: ChannelSpec, version: SchemaVersion) -> tuple[dict[str, s
     """Mirror the annotation grouping of the public v0 and v1 exports."""
     if version == 0:
         return (
-            {"Instrument name": "SN0126.v1.5.1", "Software version": "v0.15.3"},
+            {
+                "Instrument name": "SN0126.v1.5.1",
+                "Software version": "v0.15.3" if spec.software_version is None else spec.software_version,
+            },
             {"Fluorochrome": spec.fluorophore, "Dilution factor": "50"},
             {
                 "Exposure time": spec.exposure_ms,
@@ -115,7 +119,10 @@ def _annotations(spec: ChannelSpec, version: SchemaVersion) -> tuple[dict[str, s
             **spec.extra_annotations,
         },
         {"Name": "s-fluor-20x", "WorkingDistance": "6.4"},
-        {"Name": "MACSima Imaging System 1.5.1", "SoftwareVersion": "1.1.1"},
+        {
+            "Name": "MACSima Imaging System 1.5.1",
+            "SoftwareVersion": "1.1.1" if spec.software_version is None else spec.software_version,
+        },
         {
             "Clone": spec.clone,
             "Fluorochrome": spec.fluorophore,

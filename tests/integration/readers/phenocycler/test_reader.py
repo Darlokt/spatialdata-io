@@ -38,13 +38,23 @@ class TestPhenocycler:
         [
             ("Fusion 1.0.5", FUSION_PROFILE, "fusion1", "uint8", False, "Tonsil_Scan1.qptiff"),
             ("Fusion 2.3.1", FUSION_PROFILE, "fusion2", "uint16", False, "Tonsil_Scan1.qptiff"),
+            ("Fusion 12.4.0", FUSION_PROFILE, "fusion12", "uint16", False, "Tonsil_Scan1.qptiff"),
             ("Fusion 2.3.1", OPAL_PROFILE, "fusion2", "uint8", False, "Tonsil_Scan1.qptiff"),
             ("CODEX Instrument Manager", CIM_PROFILE, "cim_qptiff", "uint16", False, "Tonsil_Scan1.qptiff"),
             ("VectraPolaris 1.1", None, "qpi_other", "uint8", True, "Tonsil_Scan1.qptiff"),
             ("PhenoImager HT 2.2", OPAL_PROFILE, "qpi_other", "uint16", False, "Tonsil_Scan1.qptiff"),
             ("inForm 2.2.1", None, "qpi_other", "float32", False, "Tonsil_Scan1.tif"),
         ],
-        ids=["fusion1", "fusion2", "fusion-opal", "cim", "vectra-rgb", "phenoimager-fl", "inform-components"],
+        ids=[
+            "fusion1",
+            "fusion2",
+            "future-fusion",
+            "fusion-opal",
+            "cim",
+            "vectra-rgb",
+            "phenoimager-fl",
+            "inform-components",
+        ],
     )
     def test_full_resolution_workflow(  # noqa: PLR0913 - each parameter names a source format fact.
         self,
@@ -74,6 +84,7 @@ class TestPhenocycler:
         assert get_transformation(image, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
         scan = result.attrs["akoya"]["regions"]["Tonsil"]
         assert scan["generation"] == generation
+        assert scan["software"] == software
         assert scan["description_version"] == result.attrs["spatialdata_io_format_version"] == "5"
         assert scan["pixel_size_um"] == [0.5, 0.5]
         assert [channel["page_index"] for channel in scan["channels"]] == ([0, 0, 0] if rgb else [0, 3])
@@ -251,6 +262,12 @@ class TestPhenocycler:
         write_qptiff(tmp_path / "sample.er.qptiff", stage_position=(1.1, 0.0))
         assert list(phenocycler(tmp_path).images) == ["sample_image"]
         with pytest.raises(ReaderFormatError, match="different channel or spatial grid"):
+            phenocycler(tmp_path, read_all_bit_depths=True)
+
+    def test_distinct_fusion_generations_cannot_be_bit_depth_variants(self, tmp_path: Path) -> None:
+        write_qptiff(tmp_path / "sample.qptiff", dtype="uint8", software="Fusion 14.2")
+        write_qptiff(tmp_path / "sample.er.qptiff", dtype="uint16", software="Fusion 12.8")
+        with pytest.raises(ReaderFormatError, match="same-generation variants"):
             phenocycler(tmp_path, read_all_bit_depths=True)
 
     def test_region_selection_defers_path_validation(self, tmp_path: Path) -> None:

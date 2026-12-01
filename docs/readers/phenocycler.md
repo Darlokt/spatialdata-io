@@ -38,6 +38,10 @@ The variants must agree on channel order and grid. Where both profiles
 declare a cycle, channel number, clone, reporter, reagent barcode, dye or
 marker class for the same measurement, their values must agree. Either
 export may omit these optional fields.
+For Fusion scans, the numeric major in `AcquisitionSoftware` identifies the
+acquisition generation. Both bit-depth variants must have the same generation.
+The region metadata retains the software label and the QPI page's independent
+`DescriptionVersion`.
 Use `regions=["Tonsil"]` for a subset of a directory. The reader preserves
 distinct scan suffixes when stripping them would merge scans. It validates
 the selected scan artifacts and their associated sidecars.

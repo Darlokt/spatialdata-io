@@ -78,7 +78,7 @@ class TestMakeRasterOptions:
 
 
 class TestValidateImagePyramid:
-    """Generated levels must keep at least one pixel along y and x."""
+    """Generated levels must keep at least one sample on every spatial axis."""
 
     @pytest.mark.parametrize(("factors", "shape"), [((), (1, 1, 1)), ((2, 2), (1, 4, 9)), ((4,), (2, 7, 4))])
     def test_accepts_factors_within_the_extent(self, factors: tuple[int, ...], shape: tuple[int, ...]) -> None:
@@ -89,6 +89,11 @@ class TestValidateImagePyramid:
 
         with pytest.raises(ValueError, match=r"scale factors \(2, 2\) exceed the spatial extent of an image \(3 x 9"):
             make_raster_options((2, 2)).validate_image_pyramid(data, element="an image")
+
+    def test_z_limits_generated_volume(self) -> None:
+        data = da.from_delayed(_fail_if_computed(), shape=(1, 3, 5, 7), dtype=np.uint16)
+        with pytest.raises(ValueError, match=r"3 x 5 x 7 pixels"):
+            make_raster_options((2, 2)).validate_image_pyramid(data, element="volume")
 
 
 class TestValidateLabelPyramid:

@@ -258,7 +258,7 @@ class TestDiscoverLayout:
 
         assert isinstance(layout.counts, H5Counts)
         assert layout.counts.metadata == CountMetadata("library", "Spatial 3' v1", "spaceranger-2.1.0")
-        assert layout.format_version == "2.1.0"
+        assert layout.spaceranger_version == "2.1.0"
 
         (tmp_path / "spatial" / "tissue_positions.csv").write_text("a,1,0,0,1\n", encoding="utf-8")
         with pytest.raises(ReaderFormatError, match="six positional") as caught:
@@ -277,7 +277,7 @@ class TestDiscoverLayout:
             "matrix.mtx.gz" if compressed else "matrix.mtx"
         )
         assert layout.counts.filename_prefix is None
-        assert layout.format_version is None
+        assert layout.spaceranger_version is None
 
     @pytest.mark.parametrize("name", ["counts.H5", "counts.hdf5"])
     def test_explicit_hdf5_is_selected_by_suffix(self, tmp_path: Path, name: str) -> None:

@@ -130,3 +130,12 @@ Vendor-reported cell centres can have a different origin. Test native and
 physical values, XY order, frame membership and preservation after a Zarr round
 trip. Table linkage is recorded separately in `uns["spatialdata_attrs"]`.
 [AnnData fields in reader output](../user/tables.md#where-to-find-annotations-and-positions)
+
+## 10x matrix orientation
+
+A standalone 10x HDF5 matrix stores features by barcodes in CSC. The shared counts
+reader returns barcodes by features in CSR. Native Atera AnnData ZIPs already have
+cells on the first axis, including the optional CSC file optimized for feature
+selection. For three cells and four features both Atera stores describe a 3 × 4
+matrix. Validate both annotated axes before reading a projected CSC column and
+keep the authoritative CSR annotations. [Atera reader](../readers/atera.md)

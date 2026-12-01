@@ -81,7 +81,11 @@ class TestReadChannel:
 
         assert source is not None
         assert source.tiff.path == path
-        assert (source.software_version, source.major) == ("0.15.3", 0)
+        assert (source.software_version, source.format_version, source.acquisition) == (
+            "v0.15.3",
+            None,
+            "MICS cycle type",
+        )
         assert source.metadata == ChannelMetadata(
             name="CD15",
             cycle=1,
@@ -101,7 +105,7 @@ class TestReadChannel:
         source = read_channel(_write_xml(tmp_path, _xml(V1_CHANNELS[1])))
 
         assert source is not None
-        assert (source.software_version, source.major) == ("1.1.1", 1)
+        assert (source.software_version, source.format_version, source.acquisition) == ("1.1.1", "v1.1", "ScanType")
         # Dyes have an empty biomarker; the zero-padded ROI ID is a number.
         assert source.metadata == ChannelMetadata(
             name="DAPI",
@@ -128,6 +132,36 @@ class TestReadChannel:
         metadata = _read(tmp_path, spec, version)
 
         assert (metadata.name, metadata.image_type) == (name, image_type)
+
+    @pytest.mark.parametrize(
+        ("schema", "release", "profile", "wire"),
+        [
+            (0, "Version 9.0 Early Access", "MICS cycle type", None),
+            (1, "v0.15.3", "ScanType", "v1.1"),
+            (1, "V28.3.1+Build.2", "ScanType", "v1.1"),
+            (1, "", "ScanType", "v1.1"),
+        ],
+    )
+    def test_acquisition_selection_is_independent_of_producer_release(
+        self, tmp_path: Path, schema: SchemaVersion, release: str, profile: str, wire: str | None
+    ) -> None:
+        spec = ChannelSpec("CD3", 1, "APC", clone="REA1151", software_version=release)
+        source = read_channel(_write_xml(tmp_path, _xml(spec, version=schema)))
+
+        assert source is not None
+        assert source.acquisition == profile
+        assert source.software_version == (release or None)
+        assert source.format_version == wire
+        assert (source.metadata.name, source.metadata.clone) == ("CD3", "REA1151")
+
+    def test_ignores_blank_discriminator_and_unread_foreign_fields(self, tmp_path: Path) -> None:
+        spec = ChannelSpec("CD3", 1, "APC", extra_annotations={"MICS cycle type": "  ", "Exposure time unit": "ms"})
+
+        source = read_channel(_write_xml(tmp_path, _xml(spec)))
+
+        assert source is not None
+        assert source.acquisition == "ScanType"
+        assert source.metadata.name == "CD3"
 
     def test_v0_uses_the_mics_cycle_id_without_cycle(self, tmp_path: Path) -> None:
         xml = _xml(ChannelSpec("CD3", 4, "PE", clone="REA1"), version=0).replace('<M K="Cycle">4</M>', "")
@@ -271,25 +305,37 @@ class TestReadChannelRejects:
         assert f"{field} {text!r}" in message
         assert str(path) in message
         assert "reader 'macsima'" in message
-        assert f"detected version '{'0.15.3' if version == 0 else '1.1.1'}'" in message
+        assert caught.value.context.detected_version == (None if version == 0 else "v1.1")
 
     @pytest.mark.parametrize(
         ("xml", "match"),
         [
             pytest.param(
-                _V1.replace('<M K="SoftwareVersion">1.1.1</M>', ""), r"software versions \[\]", id="no-version"
-            ),
-            pytest.param(_V1.replace(">1.1.1<", ">2.0.0<"), "major version 0 or 1", id="unsupported-major"),
-            pytest.param(_V1.replace(">1.1.1<", ">one<"), "major version 0 or 1", id="non-numeric-version"),
-            pytest.param(
                 _V1.replace(
                     '<M K="SoftwareVersion">1.1.1</M>',
                     '<M K="SoftwareVersion">1.1.1</M><M K="Software version">v0.15.3</M>',
                 ),
-                r"software versions \['0\.15\.3', '1\.1\.1'\]",
+                r"conflicting software versions \['1\.1\.1', 'v0\.15\.3'\]",
                 id="conflicting-version-keys",
             ),
-            pytest.param(_V1.replace('<M K="ScanType">S</M>', ""), "no 'ScanType' annotation", id="no-scan-type"),
+            pytest.param(
+                _V1.replace(
+                    '<M K="MetadataVersion">v1.1</M>',
+                    '<M K="MetadataVersion">v1.1</M><M K="MetadataVersion">v9.1</M>',
+                ),
+                "conflicting values for 'MetadataVersion'",
+                id="conflicting-metadata-versions",
+            ),
+            pytest.param(
+                _V1.replace('<M K="ScanType">S</M>', ""),
+                "exactly one non-empty 'MICS cycle type' or 'ScanType'",
+                id="missing-discriminator",
+            ),
+            pytest.param(
+                _V1.replace('<M K="ScanType">S</M>', '<M K="ScanType">S</M><M K="MICS cycle type">AntigenCycle</M>'),
+                r"'MICS cycle type'='AntigenCycle' and 'ScanType'='S'",
+                id="ambiguous-acquisition-profile",
+            ),
             pytest.param(
                 _V1.replace('<M K="ScanType">S</M>', '<M K="ScanType">X</M>'), "image type 'X'", id="unknown-type"
             ),
@@ -355,7 +401,7 @@ class TestReadChannelRejects:
         assert "channel.tif" in str(caught.value)
 
     def test_errors_name_the_detected_version(self, tmp_path: Path) -> None:
-        with pytest.raises(ReaderFormatError, match=r"detected version '1\.1\.1'"):
+        with pytest.raises(ReaderFormatError, match=r"detected version 'v1\.1'"):
             read_channel(_write_xml(tmp_path, _V1.replace('<M K="ScanType">S</M>', "")))
 
     def test_version_keys_may_repeat_one_version_with_a_prefix(self, tmp_path: Path) -> None:

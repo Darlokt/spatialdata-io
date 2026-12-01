@@ -1,4 +1,4 @@
-"""Declare Arrow column types and identity rules for the Pyxa v1 export.
+"""Declare Arrow column types and identity rules for a Pyxa RNA export.
 
 CSV fields are named and may appear in any order. The count matrix binds
 ``cell_id`` first for projection and collects the remaining feature names in
@@ -19,7 +19,7 @@ interprets WKB and checks cell-plane membership after these field checks.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -32,11 +32,11 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
-COUNTS_CONTEXT = ReaderErrorContext("pyxa", "count matrix", "v1")
-METADATA_CONTEXT = ReaderErrorContext("pyxa", "cell metadata", "v1")
-STUDIO_CONTEXT = ReaderErrorContext("pyxa", "Studio annotations", "v1")
-TRANSCRIPTS_CONTEXT = ReaderErrorContext("pyxa", "transcripts", "v1")
-BOUNDARY_CONTEXT = ReaderErrorContext("pyxa", "segmentation geometries", "v1")
+COUNTS_CONTEXT = ReaderErrorContext("pyxa", "count matrix")
+METADATA_CONTEXT = ReaderErrorContext("pyxa", "cell metadata")
+STUDIO_CONTEXT = ReaderErrorContext("pyxa", "Studio annotations")
+TRANSCRIPTS_CONTEXT = ReaderErrorContext("pyxa", "transcripts")
+BOUNDARY_CONTEXT = ReaderErrorContext("pyxa", "segmentation geometries")
 _INVALID_TEXT = pc.MatchSubstringOptions(r"^$|\x00")
 
 CELL_ID = "cell_id"
@@ -91,15 +91,17 @@ class TabularSource:
     path: ArtifactFile
     header: tuple[str, ...]
     schema: pa.Schema
+    context: ReaderErrorContext
 
 
-def bind_counts(path: ArtifactFile) -> TabularSource:
+def bind_counts(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
     """Bind the required literal cell ID followed by features in source order."""
-    header = csv_header(path, context=COUNTS_CONTEXT)
+    context = replace(COUNTS_CONTEXT, detected_version=version)
+    header = csv_header(path, context=context)
     features = tuple(name for name in header if name != CELL_ID)
     if CELL_ID not in header or not features:
         raise ReaderFormatError(
-            context=COUNTS_CONTEXT,
+            context=context,
             path=path,
             found=f"columns {header!r}",
             expected="one cell_id column and at least one count feature",
@@ -107,13 +109,13 @@ def bind_counts(path: ArtifactFile) -> TabularSource:
     invalid = [name for name in features if not name or "\x00" in name or name in _ANNOTATION_NAMES]
     if invalid:
         raise ReaderFormatError(
-            context=COUNTS_CONTEXT,
+            context=context,
             path=path,
             found=f"invalid or annotation column names {invalid!r}",
             expected="nonempty feature names exclusively in addition to cell_id",
         )
     schema = pa.schema([(CELL_ID, pa.string()), *((name, pa.uint64()) for name in features)])
-    return TabularSource(path, header, schema)
+    return TabularSource(path, header, schema, context)
 
 
 def _bind_projected(path: ArtifactFile, schema: pa.Schema, context: ReaderErrorContext) -> TabularSource:
@@ -124,22 +126,22 @@ def _bind_projected(path: ArtifactFile, schema: pa.Schema, context: ReaderErrorC
         raise ReaderFormatError(
             context=context, path=path, found=f"missing columns {missing!r}", expected=f"columns {schema.names!r}"
         )
-    return TabularSource(path, header, schema)
+    return TabularSource(path, header, schema, context)
 
 
-def bind_metadata(path: ArtifactFile) -> TabularSource:
+def bind_metadata(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
     """Bind the primary cell metadata fields."""
-    return _bind_projected(path, METADATA_TYPES, METADATA_CONTEXT)
+    return _bind_projected(path, METADATA_TYPES, replace(METADATA_CONTEXT, detected_version=version))
 
 
-def bind_studio(path: ArtifactFile) -> TabularSource:
+def bind_studio(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
     """Bind the Studio cluster and complete three-dimensional UMAP."""
-    return _bind_projected(path, STUDIO_TYPES, STUDIO_CONTEXT)
+    return _bind_projected(path, STUDIO_TYPES, replace(STUDIO_CONTEXT, detected_version=version))
 
 
-def bind_transcripts(path: ArtifactFile) -> TabularSource:
+def bind_transcripts(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
     """Bind source positions, feature names and assignment annotations."""
-    return _bind_projected(path, TRANSCRIPT_TYPES, TRANSCRIPTS_CONTEXT)
+    return _bind_projected(path, TRANSCRIPT_TYPES, replace(TRANSCRIPTS_CONTEXT, detected_version=version))
 
 
 def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
@@ -200,7 +202,11 @@ def cell_annotations(table: pa.Table, path: ArtifactFile, context: ReaderErrorCo
     """Validate and index the owned primary metadata or Studio annotations."""
     for name in table.column_names[1:]:
         _validate_field(table[name], name, path, context)
-    if context == METADATA_CONTEXT and table.num_rows and pc.call_function("min", [table["Volume_um3"]]).as_py() < 0:
+    if (
+        "Volume_um3" in table.column_names
+        and table.num_rows
+        and pc.call_function("min", [table["Volume_um3"]]).as_py() < 0
+    ):
         raise ReaderFormatError(
             context=context, path=path, found="negative Volume_um3", expected="nonnegative cell volumes"
         )
@@ -210,7 +216,7 @@ def cell_annotations(table: pa.Table, path: ArtifactFile, context: ReaderErrorCo
     return frame
 
 
-def validate_transcript_rows(frame: pd.DataFrame, path: ArtifactFile) -> None:
+def validate_transcript_rows(frame: pd.DataFrame, path: ArtifactFile, context: ReaderErrorContext) -> None:
     """Reject invalid fields in one decoded transcript partition."""
     for name in TRANSCRIPT_TYPES.names:
-        _validate_field(pa.array(frame[name]), name, path, TRANSCRIPTS_CONTEXT)
+        _validate_field(pa.array(frame[name]), name, path, context)
