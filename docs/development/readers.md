@@ -23,6 +23,13 @@ only on synthetic input. A directory layout can identify the parser to use while
 leaving the producer release unknown. For example, FCS 3.1 identifies a cell
 table's encoding. A CODEX Processor version needs its own evidence.
 
+When published exports are the available specification, pin the export and
+any producer script used to interpret it. Identify which facts the files
+establish and which choices the reader makes. For example, two Pyxa outlines
+can contain the same voxel centre. The sample demonstrates the overlap.
+Marking that voxel ambiguous is the reader's policy.
+[Experimental readers](../contributing_io.md#experimental-readers)
+
 ## Use the common reader parameters
 
 Every dataset reader takes `path` (a local `str` or `Path`) as its first argument
@@ -39,10 +46,18 @@ choose whether and where to call `sdata.write()`.
 | Option | Where it applies | Convention |
 | --- | --- | --- |
 | `path_policy` | Dataset directories | Default to `"strict"`. Explicit absolute file overrides may be external. Discovered artifacts and relative overrides must resolve inside the root unless the caller selects `"relaxed"` for symlinked data. [Path rules](../user/paths.md) |
-| `scale_factors`, `chunks` | Images and labels | Default to one scale and one channel per 1024 × 1024 spatial chunk. Labels use the spatial sizes. Expose factors and sizes as repeatable CLI options. [Raster options](../user/rasters.md) |
+| `scale_factors`, `chunks` | Readers offering generated pyramids and output rechunking | Use the shared defaults and repeatable CLI options. Readers selecting a stored level can preserve its native grid and chunks. [Raster options](../user/rasters.md) |
 | `invalid_geometries` | Readers with polygonal shapes | Default to `"keep"`. Define which linked rows or elements `"drop"` removes. `"raise"` identifies invalid geometries. |
 | `include_*` or product selections | Optional format products | Use booleans for independent switches and explicit names for format choices, such as `bin_sizes` or `z_layers`. Discover only the artifacts needed for the selected products and their dependencies. |
 | `data_axes`, `tiff_series`, `tiff_level` | Formats that permit an explicit raster selection | Accept the applicable options directly. Describe source axes as a string and TIFF selections as zero-based indices. |
+
+Keep a derived element on the dataset reader when it uses the same region's
+artifacts and belongs in the returned `SpatialData`. One optional level can
+express both inclusion and resolution. In Pyxa, `label_level=None` omits
+labels and `label_level=0` samples the finest grid. It needs the mosaic
+registration even when the caller omits DAPI pixels. A separate entry point
+fits an independently usable artifact with its own inputs and return type,
+such as `xenium_explorer_selection()` for an exported selection file.
 
 Use a format-specific identifier only where the source or output needs one,
 such as Stereo-seq's `sample_id`. Keep generic single-file reads separate:
@@ -82,9 +97,8 @@ position. Linking the completed table after filtering and target construction
 keeps each declared region and identifier aligned with the result. In the
 [Pyxa reader](../readers/pyxa.md), the count table always targets one XYZ point
 per metadata cell. Its slice polygons and transcripts carry repeated cell IDs
-as annotations. The optional voxel labels use stable IDs mapped in the same table.
-Sampling can omit cells or leave ownership ambiguous, so centroid linkage
-remains valid at every resolution without scanning a raster for its IDs.
+as annotations. See [choosing a table target](tables.md#choose-the-table-target)
+when several elements represent the same cells.
 
 Use the [implementation contracts](contracts.md#choose-a-shared-utility) to
 choose the right decoder and validation boundary. Keep coordinate meaning,
@@ -148,7 +162,9 @@ claims against the implementation and the fixtures for the affected formats.
   appropriate autosummary block in `docs/api.md`. Add its guide to the
   appropriate toctree in `docs/readers/index.md`. Describe the expected file
   trees, reader options, products, coordinate and linkage semantics, deferred
-  work and failure behavior. Sphinx generates the CLI reference from the
+  work and failure behavior. Show how a user can query or save the returned
+  data. Put fixture download instructions and benchmark procedures in the
+  developer guides. Sphinx generates the CLI reference from the
   registered command, so keep Click help and the guide's CLI examples
   consistent with the reader.
 - Declare new direct runtime imports in `pyproject.toml`. Check source, tests,

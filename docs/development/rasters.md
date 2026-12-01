@@ -61,6 +61,15 @@ or pixel centre. A filename match, equal dimensions or an integer size ratio
 alone leaves the origin and crop undetermined.
 [CODEX calibration](../readers/codex.md#calibration-and-registration)
 
+When a pyramid declares a transform per level, use each selected level's own
+registration. Establish whether the declared origin refers to a voxel centre
+or an outer edge.
+For example, Pyxa places the centre at index zero at its declared origin.
+SpatialData places that centre at intrinsic coordinate 0.5. Along each axis
+the transform is therefore `origin + (u - 0.5) * spacing` for intrinsic
+coordinate `u`. Check the first centre and an off-origin centre on a cropped
+level with its own translation.
+
 ## Polygonal outputs
 
 Polygonal readers share the `invalid_geometries` policy through `geometry`.
@@ -70,6 +79,21 @@ before checking validity. `"keep"` preserves the source topology by default,
 entities as documented by each reader. Apply drops consistently to all
 affected products before table linkage.
 
+When deriving voxel labels from outlines, specify the sampling position,
+which source plane contains it, how holes and disconnected components are
+handled, and what happens on an edge or where cells overlap. Check those
+choices against the original polygons at known voxel centres. Include a cell
+small enough to disappear at a coarser level. [Pyxa derived labels](../readers/pyxa.md#derived-3d-labels)
+
+## Lazy rasters backed by a spatial index
+
+Some geometry files offer no bounded lookup for a requested tile. If the
+reader builds a persistent spatial index, document the work and disk space
+needed on first use, where workers must be able to open it, and when users
+can remove it. Include the source identity and all choices affecting indexed
+content in the cache key. Coordinate concurrent builds of the same entry and
+publish it only after successful validation. Each tile task opens the
+completed index and fetches candidate polygons by their bounding boxes.
 
 ## Verify a bounded image read
 

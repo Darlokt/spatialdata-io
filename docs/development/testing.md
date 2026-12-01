@@ -63,6 +63,14 @@ the workflow the change affects. State which operation was timed and whether
 the cache was warm. For a table parser, compare aligned identifiers and CSR
 values and indices row by row. Equal totals can hide a row or feature swap.
 
+For an indexed, derived raster, measure the first index build and a read that
+reuses it. For a viewport, count candidate polygons or bytes fetched as well
+as output chunks. Compare voxel owners and any ambiguity flags against
+point-in-polygon tests on the source geometry. For a persistence check,
+write a small result, take the sources and cache out of reach, and reopen it.
+Time an actual `SpatialData.write()` when reporting full-store performance.
+The writer can evaluate shared tasks separately for each element.
+
 ## Test against a public dataset
 
 Use the [test dataset guide](datasets.md) to find a registered fixture, install

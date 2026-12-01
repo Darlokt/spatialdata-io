@@ -138,7 +138,8 @@ SPATIALDATA_IO_TEST_DATA_DIR="$data_dir" hatch test -- -m 'xenium and data' -k x
 
 ## Use the fixture in a test
 
-Put the test under `tests/integration/readers/<reader>/`. The shared
+Mirror the reader namespace under `tests/integration/`, for example
+`tests/integration/readers/xenium/` or `tests/integration/experimental/pyxa/`. The shared
 `require_test_dataset` fixture resolves `extracted_dir/test_path` below the
 test data parent, skips when that directory is absent and gives the test the
 `data` marker through the collection hook. The test directory supplies the

@@ -66,6 +66,22 @@ instance column, because NumPy promotes the pair to float64. Source domains
 that fit in uint16 or uint32 can use those widths and combine with int64
 without promotion to floating point. [Table linkage and storage](../user/tables.md)
 
+## Choose the table target
+
+Identify what one observation represents and which element supplies a unique
+instance for that observation. A vendor instance mask can supply the target
+when the format defines the correspondence. For Pyxa, counts and XYZ centroids
+independently enumerate the same cells. A cell can have many slice polygons
+and disappear entirely when sampled on a coarse voxel grid. The counts
+therefore stay linked to centroids across optional selections.
+
+A positive integer assigned to a source cell lets users look up a raster
+value in the table. The mapping alone cannot establish that the chosen grid
+contains a voxel with that value. Preserve source molecule assignments even
+when coordinates coincide, since records can carry distinct cell IDs. Where the
+producer supplies per-cell counts, comparing them by cell and feature gives
+an independent check on the interpretation. [Pyxa cell expression](../readers/pyxa.md#cell-expression-and-molecules)
+
 ## Write an AnnData position declaration
 
 Use `spatialdata_io._positions.PositionsMetadata` and `POSITIONS_KEY` when
