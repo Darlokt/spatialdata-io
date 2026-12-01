@@ -10,6 +10,13 @@ alignment lets Dask cull unneeded reads. Apply requested rechunking after
 forming the native graph. `image.read_png()` and `image.read_jpeg()` defer
 whole-frame decoding. Raster construction runs zero pixel tasks.
 
+For local Zarr arrays, build a `ZarrArraySource` from the selected array's
+metadata while its store is open. Pass it to `image.read_zarr()` to build a
+lazy array in storage order. Each task reopens its directory or ZIP store to
+read one logical chunk. For a sharded array this is an inner chunk. Bounded
+byte-range reads from ZIP shards require uncompressed, unencrypted archive
+members.
+
 The reader selects axes, channel identity, series, level, model options and
 transformations from format evidence or explicit user options. Use
 `image.normalize_raster_axes()` or `image.normalize_cyx_image()` where the

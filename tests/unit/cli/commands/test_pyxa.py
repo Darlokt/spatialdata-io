@@ -1,0 +1,66 @@
+"""Public options for importing a Pyxa region."""
+
+from __future__ import annotations
+
+from inspect import signature
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from spatialdata_io._cli import cli
+from spatialdata_io.experimental import pyxa
+
+if TYPE_CHECKING:
+    from click.testing import CliRunner
+    from pytest_mock import MockerFixture
+
+
+@pytest.mark.pyxa
+class TestPyxaCommand:
+    def test_selected_level_and_flags_are_forwarded(
+        self, tmp_path: Path, mocker: MockerFixture, runner: CliRunner
+    ) -> None:
+        reader = mocker.patch("spatialdata_io.experimental.pyxa.pyxa")
+        result = runner.invoke(
+            cli,
+            [
+                "pyxa",
+                "-i",
+                str(tmp_path),
+                "-o",
+                str(tmp_path / "out"),
+                "--include-studio",
+                "--include-transcripts",
+                "--boundaries",
+                "both",
+                "--image-level",
+                "2",
+                "--label-level",
+                "0",
+                "--mosaic-path",
+                "image.zip",
+                "--invalid-geometries",
+                "drop",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        reader.assert_called_once_with(
+            tmp_path,
+            include_transcripts=True,
+            include_studio=True,
+            boundaries="both",
+            image_level=2,
+            label_level=0,
+            mosaic_path=Path("image.zip"),
+            invalid_geometries="drop",
+            path_policy="strict",
+        )
+        reader.return_value.write.assert_called_once_with(tmp_path / "out")
+
+    def test_image_selection_defaults_match_native_reader(self) -> None:
+        options = {p.name: p for p in cli.commands["pyxa"].params}
+        parameters = signature(pyxa).parameters
+        assert set(options) - {"input_path", "output_path"} == set(parameters) - {"path"}
+        for name in set(parameters) - {"path"}:
+            assert options[name].default == parameters[name].default

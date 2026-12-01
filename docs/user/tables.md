@@ -35,7 +35,7 @@ Check the reader guide before using a source summary as a library size.
 
 ### Raw-count precision
 
-For seqFISH, MERSCOPE, CosMx, raw Stereo-seq and the 10x-backed readers,
+For seqFISH, MERSCOPE, CosMx, Pyxa, raw Stereo-seq and the 10x-backed readers,
 completed integer counts use float32 through 2²⁴ and float64 through 2⁵³.
 Larger integer results raise an error to avoid rounding. Data already stored
 in floating point are validated at their available precision. Related count
@@ -57,6 +57,12 @@ image. The instance ID selects the object within it, for example a label
 value. The **pair** identifies the object. Two samples can use the same numeric
 label in different images. Keep source string identifiers as strings so that
 values such as `"007"` remain distinct from `"7"`.
+
+In a [Pyxa RNA region](../readers/pyxa.md), the unique index of the 3D
+`cell_centroids` points is the expression table's target. The `cell_id` on
+slice polygons and transcript points can occur many times. Use it to look up
+the source cell for each geometry or molecule. When voxel labels are requested,
+`table.obs["label_id"]` maps positive raster values to those same cells.
 
 Inspect a linked table in Python:
 

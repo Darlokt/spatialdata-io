@@ -24,6 +24,7 @@ _COMMANDS = {
     "mcmicro",
     "merscope",
     "phenocycler",
+    "pyxa",
     "seqfish",
     "steinbock",
     "stereoseq",

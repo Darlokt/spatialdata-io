@@ -19,6 +19,8 @@ and registration, semantic identifiers, and the returned element names.
 - For TIFF, PNG or JPEG, use [`image`](rasters.md) for codecs,
   metadata inspection and lazy I/O. The reader decides where the image
   belongs and what its axes, channels and calibration mean.
+- For local Zarr v2 or v3 raster arrays, use [`image.read_zarr()`](rasters.md)
+  after inspecting the selected array's metadata in the reader.
 
 The shared boundary gives formats the same validation and resource behavior.
 For example, `table` can check that table IDs exactly match a supplied shape

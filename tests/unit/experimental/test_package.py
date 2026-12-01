@@ -15,8 +15,9 @@ from spatialdata_io.experimental.iss import iss
 class TestExperimentalPackage:
     """Expose ISS without root aliases or legacy converter re-exports."""
 
-    def test_exports_only_iss(self) -> None:
-        assert experimental.__all__ == ["iss"]
+    def test_experimental_exports(self) -> None:
+        assert experimental.__all__ == ["iss", "pyxa"]
+        assert "pyxa" not in dir(spatialdata_io)
         assert experimental.iss is iss
         assert not hasattr(experimental, "from_legacy_anndata")
         assert not hasattr(experimental, "to_legacy_anndata")

@@ -28,6 +28,7 @@ from spatialdata_io.readers._utils.image._ome import (
 from spatialdata_io.readers._utils.image._options import RasterOptions, make_raster_options
 from spatialdata_io.readers._utils.image._png import read_png
 from spatialdata_io.readers._utils.image._types import LazyRaster
+from spatialdata_io.readers._utils.image._zarr import ZarrArraySource, read_zarr
 from spatialdata_io.readers._utils.image.tiff import (
     TiffMetadata,
     TiffPageMetadata,
@@ -43,6 +44,7 @@ __all__ = [
     "RasterOptions",
     "TiffMetadata",
     "TiffPageMetadata",
+    "ZarrArraySource",
     "channel_source",
     "inspect_tiff",
     "inspect_tiff_if_recognized",
@@ -55,6 +57,7 @@ __all__ = [
     "read_jpeg",
     "read_png",
     "read_tiff",
+    "read_zarr",
     "require_matching_pixel_sizes",
     "select_tiff_series",
     "validate_data_axes",

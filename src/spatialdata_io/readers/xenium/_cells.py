@@ -31,8 +31,8 @@ import zarr
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.image import ZarrArraySource
 from spatialdata_io.readers.xenium._cell_ids import decode_cell_ids
-from spatialdata_io.readers.xenium._labels import MaskSource
 from spatialdata_io.readers.xenium._schemas import cast_column, summary_columns
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ class CellStore:
     cell_methods: NDArray[np.str_] | None
     nucleus_centroids: NDArray[np.float64]
     nucleus_counts: NDArray[np.uint64] | None
-    masks: Mapping[MaskRole, MaskSource]
+    masks: Mapping[MaskRole, ZarrArraySource]
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,9 +215,9 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
     return centroids, counts_column.to_numpy()
 
 
-def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, MaskSource]:
+def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
     """Describe the present masks and cross-check their transform against ``pixel_size``."""
-    masks: dict[MaskRole, MaskSource] = {}
+    masks: dict[MaskRole, ZarrArraySource] = {}
     for role, key in _MASK_KEYS.items():
         node = store.group.get(key)
         if node is None:
@@ -225,7 +225,15 @@ def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, MaskSource]:
         # Every XOA version writes uint32 masks; this also keeps label pyramids exact.
         if not isinstance(node, zarr.Array) or node.ndim != _MASK_RANK or np.dtype(node.dtype) != np.uint32:
             raise store.error(found=f"{key} {node!r}", expected="a 2-D uint32 label mask")
-        masks[role] = MaskSource(store.path, key, (node.shape[0], node.shape[1]), (node.chunks[0], node.chunks[1]))
+        masks[role] = ZarrArraySource(
+            path=store.path,
+            storage="zip",
+            key=node.path,
+            zarr_format=2,
+            shape=node.shape,
+            chunks=node.chunks,
+            dtype=np.dtype(node.dtype),
+        )
     if not masks:
         return masks
     if len({mask.shape for mask in masks.values()}) != 1:
@@ -282,7 +290,7 @@ def read_cells_store(
         elif nucleus_cells is None:
             # Transcript-assignment imports have one polygon set and masks that 10x
             # documents as absent or empty; they are never offered as labels.
-            masks = dict[MaskRole, MaskSource]()
+            masks = dict[MaskRole, ZarrArraySource]()
         nucleus_centroids, nucleus_counts = _summary(store, len(cell_ids))
 
     return CellStore(cell_ids, cell_labels, nucleus_cells, cell_methods, nucleus_centroids, nucleus_counts, masks)
@@ -290,7 +298,7 @@ def read_cells_store(
 
 def read_masks_store(
     path: ArtifactFile, family: Family, *, pixel_size: float, context: ReaderErrorContext
-) -> Mapping[MaskRole, MaskSource]:
+) -> Mapping[MaskRole, ZarrArraySource]:
     """Describe masks without loading identities, polygon memberships, methods or summary values.
 
     Family markers and named polygon-set structure still determine mask eligibility.

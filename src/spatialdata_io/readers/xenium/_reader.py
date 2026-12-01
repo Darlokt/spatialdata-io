@@ -46,9 +46,8 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image import RasterOptions, ZarrArraySource
     from spatialdata_io.readers.xenium._cells import CellStore, MaskRole
-    from spatialdata_io.readers.xenium._labels import MaskSource
     from spatialdata_io.readers.xenium._layout import TableTarget, XeniumLayout
     from spatialdata_io.readers.xenium._metadata import Experiment, GenePanel, ProteinPanel
     from spatialdata_io.readers.xenium._tables import Cells, Counts, FeatureSelection
@@ -216,22 +215,23 @@ def _shapes(
 
 
 def _labels(
-    layout: XeniumLayout, masks: Mapping[MaskRole, MaskSource], selection: Selection, raster: RasterOptions
+    layout: XeniumLayout, masks: Mapping[MaskRole, ZarrArraySource], selection: Selection, raster: RasterOptions
 ) -> dict[str, DataArray | DataTree]:
     labels: dict[str, DataArray | DataTree] = {}
     for role, requested in (("cell", selection.cell_labels), ("nucleus", selection.nucleus_labels)):
         if not requested:
             continue
+        context = layout.experiment.context(f"{role} labels")
         mask = masks.get(role)
         if mask is None:
             raise ReaderFormatError(
-                context=layout.experiment.context(f"{role} labels"),
+                context=context,
                 path=layout.cells_store,
                 found=f"no usable {role} mask (absent, or a single-polygon-set Xenium Ranger import)",
                 expected=f"a {role} mask in cells.zarr.zip; use include_{role}_labels=False",
             )
         pixel_size = layout.experiment.pixel_size
-        labels[f"{role}_labels"] = read_labels(mask, pixel_size=pixel_size, raster=raster, element=f"{role} labels")
+        labels[f"{role}_labels"] = read_labels(mask, pixel_size=pixel_size, raster=raster, context=context)
     return labels
 
 
@@ -548,7 +548,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     experiment = layout.experiment
 
     store = None
-    masks: Mapping[MaskRole, MaskSource] = {}
+    masks: Mapping[MaskRole, ZarrArraySource] = {}
     if layout.cells_store is not None:
         context = experiment.context("cells.zarr.zip")
         if selection.table or selection.cell_polygons or selection.nucleus_polygons:

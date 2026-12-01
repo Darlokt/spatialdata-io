@@ -42,7 +42,7 @@ dependencies = [
   # Included for environment reports in the bug report template.
   "session-info2",
   "shapely",
-  "spatialdata>=0.7.3a0",
+  "spatialdata>=0.8",
   "tifffile>=2026.5.2",
   "xarray",
   "zarr>=3.2",
@@ -250,6 +250,7 @@ markers = [
   "mcmicro: tests for the mcmicro reader",
   "merscope: tests for the merscope reader",
   "phenocycler: tests for the PhenoCycler reader",
+  "pyxa: tests for the Pyxa reader",
   "seqfish: tests for the seqfish reader",
   "skip_with_pyarrow_strings",
   "slow: tests with comparatively high runtime",

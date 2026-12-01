@@ -6,6 +6,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- Experimental Stellaromics Pyxa v1 RNA import with centroid-linked counts, optional
+  transcript points, native slice polygons, XY footprints and registered DAPI imagery.
+  Select `label_level` to include lazy 3D labels and a voxel ambiguity mask. [Pyxa reader guide](docs/readers/pyxa.md)
+
 - PhenoCycler reads processed Akoya QPTIFF scans and inForm component images
   with per-channel metadata and physical coordinates when calibrated. CODEX
   also reads native Processor marker sets and selected regions.
@@ -55,6 +59,8 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   download it and run its integration test locally. [Test datasets](docs/development/datasets.md)
 
 ### Changed
+
+- Require SpatialData 0.8 or newer for linked expression tables with AnnData 0.13.
 
 - Tiled TIFF reads can decode a single native tile directly through tifffile.
   This reduces per-tile overhead for crops and whole-image reads while keeping

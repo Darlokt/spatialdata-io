@@ -41,6 +41,7 @@ _READER_CASES = (
     pytest.param(
         _ReaderCase("spatialdata_io.readers.phenocycler", "phenocycler", "phenocycler"), marks=pytest.mark.phenocycler
     ),
+    pytest.param(_ReaderCase("spatialdata_io.experimental.pyxa", "pyxa", "pyxa"), marks=pytest.mark.pyxa),
     pytest.param(_ReaderCase("spatialdata_io.readers.seqfish", "seqfish", "seqfish"), marks=pytest.mark.seqfish),
     pytest.param(
         _ReaderCase("spatialdata_io.readers.steinbock", "steinbock", "steinbock"), marks=pytest.mark.steinbock
@@ -50,8 +51,8 @@ _READER_CASES = (
     _ReaderCase("spatialdata_io.readers.visium_hd", "visium_hd", "visium-hd"),
     _ReaderCase("spatialdata_io.readers.xenium", "xenium", "xenium"),
 )
-# Readers without images or labels.
-_WITHOUT_RASTER_OPTIONS = frozenset({"curio"})
+# Curio is tabular. Pyxa reads a selected stored level with its native chunks.
+_WITHOUT_RASTER_OPTIONS = frozenset({"curio", "pyxa"})
 _RASTER_DEFAULTS = {"scale_factors": DEFAULT_SCALE_FACTORS, "chunks": DEFAULT_CHUNKS}
 # Options that a command requires besides the dataset root and output store.
 _REQUIRED_ARGUMENTS = {

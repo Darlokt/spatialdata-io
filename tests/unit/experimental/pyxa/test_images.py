@@ -1,0 +1,218 @@
+"""NGFF registration and failures at the Pyxa mosaic metadata boundary."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import numpy as np
+import pytest
+
+from spatialdata_io.experimental.pyxa._images import inspect_mosaic, read_image
+from spatialdata_io.experimental.pyxa._layout import MosaicSource
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+from tests.integration.experimental.pyxa._fixtures import write_mosaic
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from pytest_mock import MockerFixture
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Path:
+    path = tmp_path / "mosaic.ome.zarr"
+    write_mosaic(path)
+    return path
+
+
+class TestInspectMosaic:
+    def test_selects_the_stored_grid_including_independent_origins(self, store: Path) -> None:
+        grids = inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=1))
+        grid = grids.image
+        assert grid is not None
+        assert grids.labels is None
+        assert grid.shape == (3, 3, 4)
+        assert grid.spacing == (2.0, 1.0, 1.0)
+        assert grid.origin == (-0.25, 0.25, 0.75)
+        assert grid.array.chunks == (1, 1, 2, 2, 2)
+        assert grid.array.key == "scale1/image"
+        matrix = grid.transformation().to_affine_matrix(("z", "y", "x"), ("z", "y", "x"))
+        np.testing.assert_array_equal(matrix @ [2.5, 1.5, 3.5, 1], [3.75, 1.25, 3.75, 1])
+
+    @pytest.mark.parametrize("encoding", ["directory", "zip"])
+    @pytest.mark.parametrize("levels", [(None, 1, [1]), (0, 0, [0]), (1, 0, [1, 0])])
+    def test_only_reads_each_selected_header_once(
+        self,
+        store: Path,
+        mocker: MockerFixture,
+        encoding: Literal["directory", "zip"],
+        levels: tuple[int | None, int, list[int]],
+    ) -> None:
+        image_level, label_level, expected_arrays = levels
+        path: ArtifactDirectory | ArtifactFile
+        if encoding == "zip":
+            path = ArtifactFile(store.with_suffix(".zip"))
+            with ZipFile(path, "w") as archive:
+                for file in sorted(store.rglob("*")):
+                    if file.is_file():
+                        archive.write(file, file.relative_to(store.parent))
+        else:
+            path = ArtifactDirectory(store)
+        opened = mocker.spy(Path, "open")
+        zip_reads = mocker.spy(ZipFile, "read")
+        selected = MosaicSource(path, encoding, "strict", image_level=image_level, label_level=label_level)
+
+        grids = inspect_mosaic(selected)
+
+        expected = ["zarr.json", *(f"scale{index}/image/zarr.json" for index in expected_arrays)]
+        if encoding == "zip":
+            assert [call.args[1] for call in zip_reads.call_args_list] == [f"{store.name}/{key}" for key in expected]
+        else:
+            assert [call.args[0].relative_to(store).as_posix() for call in opened.call_args_list] == expected
+        assert grids.labels is not None
+        assert grids.labels.array.key.endswith(f"scale{label_level}/image")
+        if image_level is None:
+            assert grids.image is None
+        elif image_level == label_level:
+            assert grids.image is grids.labels
+        else:
+            assert grids.image is not None
+            assert grids.image.array.key.endswith(f"scale{image_level}/image")
+            assert grids.image.shape == (3, 3, 4)
+            assert grids.labels.shape == (5, 5, 7)
+            assert grids.image.origin != grids.labels.origin
+
+    def test_distinguishes_the_missing_label_level(self, store: Path) -> None:
+        source = MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0, label_level=3)
+        with pytest.raises(ReaderFormatError, match="label_level 3"):
+            inspect_mosaic(source)
+
+    @pytest.mark.parametrize(
+        ("selection", "needle"),
+        [
+            ("negative_scale", "TCZYX numeric"),
+            ("invalid_transform", "scale then translation"),
+            ("multi_transform", "additional multiscale"),
+            ("escaping_key", "relative array key"),
+            ("units", "in micrometres"),
+            ("no_image", "missing level"),
+            ("wrong_profile", "NGFF 0.5"),
+            ("wrong_channel", "single DAPI channel"),
+            ("overflow", "finite physical"),
+        ],
+    )
+    def test_rejects_bad_registration(self, store: Path, selection: str, needle: str) -> None:
+        file = store / "zarr.json"
+        group = json.loads(file.read_text())
+        profile = group["attributes"]["ome"]
+        ms = profile["multiscales"][0]
+        level = ms["datasets"][0]
+        if selection == "negative_scale":
+            level["coordinateTransformations"][0]["scale"][3] = -1
+        elif selection == "invalid_transform":
+            level["coordinateTransformations"].reverse()
+        elif selection == "multi_transform":
+            ms["coordinateTransformations"] = [{"type": "identity"}]
+        elif selection == "escaping_key":
+            level["path"] = "../foreign"
+        elif selection == "units":
+            ms["axes"][-1]["unit"] = "nanometer"
+        elif selection == "no_image":
+            ms["datasets"] = []
+        elif selection == "wrong_channel":
+            profile["omero"]["channels"][0]["label"] = "other"
+        elif selection == "overflow":
+            level["coordinateTransformations"][0]["scale"][-1] = 1e308
+        else:
+            profile["version"] = "0.4"
+        file.write_text(json.dumps(group))
+        with pytest.raises(ReaderFormatError, match=needle):
+            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
+
+    @pytest.mark.parametrize(
+        ("datasets", "needle"),
+        [(None, "a list of native mosaic levels"), (["scale0/image"], "scale then translation")],
+    )
+    def test_bad_level_structure(self, store: Path, datasets: object, needle: str) -> None:
+        file = store / "zarr.json"
+        group = json.loads(file.read_text())
+        group["attributes"]["ome"]["multiscales"][0]["datasets"] = datasets
+        file.write_text(json.dumps(group))
+        with pytest.raises(ReaderFormatError, match=needle):
+            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", label_level=0))
+
+    @pytest.mark.parametrize(
+        ("field", "value", "needle"),
+        [
+            ("shape", [2, 1, 1, 1, 1], "singleton time"),
+            ("data_type", "uint16", "uint8 array"),
+            ("dimension_names", list("tcxyz"), "uint8 array"),
+            ("node_type", "group", "regular Zarr"),
+        ],
+    )
+    def test_bad_array_header(self, store: Path, field: str, value: object, needle: str) -> None:
+        file = store / "scale0/image/zarr.json"
+        array = json.loads(file.read_text())
+        array[field] = value
+        file.write_text(json.dumps(array))
+        with pytest.raises(ReaderFormatError, match=needle):
+            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
+
+    @pytest.mark.parametrize("raw", [b"\xff", b" " * (1024 * 1024 + 1)])
+    def test_invalid_metadata_bytes(self, store: Path, raw: bytes) -> None:
+        (store / "zarr.json").write_bytes(raw)
+        with pytest.raises(ReaderFormatError):
+            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
+
+    def test_archive_root_and_incompatible_packaging(self, store: Path, tmp_path: Path) -> None:
+        archive_path = tmp_path / "export.zip"
+        selected = MosaicSource(ArtifactFile(archive_path), "zip", "strict", image_level=0)
+        with ZipFile(archive_path, "w") as archive:
+            for file in sorted(store.rglob("*")):
+                if file.is_file():
+                    archive.write(file, file.relative_to(store))
+        image = inspect_mosaic(selected).image
+        assert image is not None
+        assert image.shape == (5, 5, 7)
+        with ZipFile(archive_path, "a") as archive:
+            archive.write(store / "zarr.json", "other.ome.zarr/zarr.json")
+        with pytest.raises(ReaderFormatError, match="one root"):
+            inspect_mosaic(selected)
+        with ZipFile(archive_path, "w") as archive:
+            archive.write(store / "zarr.json", "zarr.json")
+        with pytest.raises(ReaderFormatError, match="selected array"):
+            inspect_mosaic(selected)
+        with ZipFile(archive_path, "a") as archive:
+            archive.write(store / "scale0/image/zarr.json", "scale0/image/zarr.json", compress_type=ZIP_DEFLATED)
+        with pytest.raises(ReaderFormatError, match="stored and unencrypted"):
+            inspect_mosaic(selected)
+        with ZipFile(archive_path, "w", compression=ZIP_DEFLATED) as archive:
+            archive.write(store / "zarr.json", "zarr.json")
+        with pytest.raises(ReaderFormatError, match="unencrypted group metadata"):
+            inspect_mosaic(selected)
+        archive_path.write_bytes(b"bad")
+        with pytest.raises(ReaderFormatError, match="readable mosaic ZIP"):
+            inspect_mosaic(selected)
+
+    def test_selected_array_metadata_is_contained(self, store: Path, link_outside_root: Callable[[Path], Path]) -> None:
+        link_outside_root(store / "scale0" / "image" / "zarr.json")
+        with pytest.raises(ReaderFormatError, match="outside"):
+            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
+        grid = inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "relaxed", image_level=0)).image
+        assert grid is not None
+        assert grid.shape == (5, 5, 7)
+
+
+class TestReadImage:
+    def test_real_logical_chunks_and_pixels(self, store: Path) -> None:
+        grid = inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=1)).image
+        assert grid is not None
+        image = read_image(grid)
+        assert image.dims == ("c", "z", "y", "x")
+        assert image.data.chunksize == (1, 2, 2, 2)
+        assert image.c.values.tolist() == ["DAPI"]
+        assert image.data[0, 2, 1, 3].compute() == 72

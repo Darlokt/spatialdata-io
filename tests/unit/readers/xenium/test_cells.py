@@ -418,6 +418,9 @@ class TestReadMasksStore:
         assert set(masks) == {"cell", "nucleus"}
         assert masks["cell"].shape == fx.SHAPE
         assert masks["cell"].chunks == fx.MASK_CHUNKS
+        assert masks["cell"].dtype == np.uint32
+        assert masks["cell"].key == "masks/1"
+        assert masks["nucleus"].key == "masks/0"
         assert [call.args[0].path for call in reads.call_args_list] == ["masks/homogeneous_transform"]
         assert close.call_count >= 1
 

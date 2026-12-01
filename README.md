@@ -43,7 +43,8 @@ elements and coordinate units. See the [reader guide index](docs/readers/index.m
 
 The [generic reader](docs/readers/generic.md) handles individual TIFF, BTF, PNG,
 JPEG and polygonal GeoJSON files. The [in situ sequencing (ISS) reader](docs/readers/iss.md)
-is available from `spatialdata_io.experimental`.
+and [Stellaromics Pyxa RNA reader](docs/readers/pyxa.md) are available from
+`spatialdata_io.experimental`.
 
 Trademarks belong to their respective owners.
 

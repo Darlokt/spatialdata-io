@@ -601,3 +601,70 @@ source = "Akoya tonsil table distributed with phenomenalist, commit c35f531 (pac
 url = "https://raw.githubusercontent.com/igordot/phenomenalist/c35f531d0035ac6ea879bfe1b0340c6b5cc6b09e/inst/extdata/tonsil-akoya-2018-500.csv"
 known_hash = "sha256:c96623f3cefc4943a1c4cc1e93e069b690e3f554eedf726ffbaa94bc9046b80e"
 target = "tonsil-akoya-2018-500.csv"
+
+# Stellaromics crop and license: https://huggingface.co/datasets/Stellaromics/demo
+# Preserve the original stored-member OME-Zarr ZIP.
+[[datasets]]
+key = "pyxa_xsmall"
+group = "pyxa"
+extracted_dir = "pyxa_xsmall"
+source = "Stellaromics/demo xsmall Pyxa RNA crop, BSD-3-Clause"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/xsmall/cell_assigned_gene_v1.csv"
+known_hash = "sha256:d7f729a062b90223779450a7ecce2b31b0ebb588197387fbfc86af6444eb913c"
+target = "cell_assigned_gene_v1.csv"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/xsmall/cell_by_gene_v1.csv"
+known_hash = "sha256:0ca3e48964c3431eb95711134d8948cb875a08a856e66c98f49a7bee1e911d36"
+target = "cell_by_gene_v1.csv"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/xsmall/cell_metadata_v1.csv"
+known_hash = "sha256:b09a83a981276a9c0efbb227d495c37e112ec7c6e7231dd04a8226bc183a5927"
+target = "cell_metadata_v1.csv"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/xsmall/mosaic_3d.ome.zarr.zip"
+known_hash = "sha256:917578e4a2953be90f206f6203c19c5acf50087d920266c5ae86b1db42264de5"
+target = "mosaic_3d.ome.zarr.zip"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/xsmall/segmentation_geometries_v1.parquet"
+known_hash = "sha256:5350340793c07cd5002e9f57f9db3f506a071396e45ffe2ae2f7fea723fa4d35"
+target = "segmentation_geometries_v1.parquet"
+
+# Stellaromics crop and license: https://huggingface.co/datasets/Stellaromics/demo
+# Preserve the original stored-member OME-Zarr ZIP.
+[[datasets]]
+key = "pyxa_small"
+opt_in = true
+group = "pyxa"
+extracted_dir = "pyxa_small"
+source = "Stellaromics/demo small Pyxa RNA crop, BSD-3-Clause"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/small/cell_assigned_gene_v1.csv"
+known_hash = "sha256:8d59d6731779f2dae0cecdd2f9688cda19caa864973ce299b91729e6eb6cad6a"
+target = "cell_assigned_gene_v1.csv"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/small/cell_by_gene_v1.csv"
+known_hash = "sha256:9264b50f5f90bb083ff36722f9dce7b0e7c70f7372285ac587de5047119370af"
+target = "cell_by_gene_v1.csv"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/small/cell_metadata_v1.csv"
+known_hash = "sha256:b0d499406f863521e1c7b344d36d37b4cd5a1ff6441ce1d412bd499e0bce5380"
+target = "cell_metadata_v1.csv"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/small/mosaic_3d.ome.zarr.zip"
+known_hash = "sha256:58e2f7ed11d038632b213df30963efacc47684fa28e1a83895a20c431870d21e"
+target = "mosaic_3d.ome.zarr.zip"
+
+[[datasets.assets]]
+url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/small/segmentation_geometries_v1.parquet"
+known_hash = "sha256:e4e7b7444577a35860386f215720c2a454de21303d0f6c75f24b896b9d783dbe"
+target = "segmentation_geometries_v1.parquet"

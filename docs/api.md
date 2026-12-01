@@ -48,14 +48,15 @@ relative file options against the selected file's parent directory. See
 ## Experimental readers
 
 The ISS reader imports a caller-selected image, segmentation and H5AD table
-from an in situ sequencing workflow. Its entry point is
-`spatialdata_io.experimental.iss`.
+from an in situ sequencing workflow. The Pyxa reader imports a registered 3D
+RNA region. Select a native mosaic grid to include lazy 3D cell labels. Import these functions from `spatialdata_io.experimental`.
 
 ```{eval-rst}
 .. autosummary::
     :toctree: generated
 
     experimental.iss
+    experimental.pyxa
 ```
 
 ## Conversion functions

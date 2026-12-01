@@ -17,6 +17,10 @@ python -m spatialdata_io xenium --input run --output run.zarr \
 In Python the same options are `scale_factors=(2, 2)` and `chunks=(1, 512, 512)`.
 Each factor of two halves the size of the preceding level along the spatial axes.
 
+[Pyxa](../readers/pyxa.md) selects an existing 3D level with
+`image_level`. The image keeps its native chunks, voxel spacing and origin.
+Use `label_level` to derive cell labels on an independently selected native grid.
+
 ## Choose chunk sizes
 
 | Raster | Default chunk shape | Axis order |

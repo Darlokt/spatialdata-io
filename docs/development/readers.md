@@ -79,7 +79,12 @@ loading a raster or constructing a SpatialData object. Validate cross-artifact
 relationships where the inputs meet. For example, a schema can validate barcode
 spelling, while table assembly can check that every expression barcode has a
 position. Linking the completed table after filtering and target construction
-keeps each declared region and identifier aligned with the result.
+keeps each declared region and identifier aligned with the result. In the
+[Pyxa reader](../readers/pyxa.md), the count table always targets one XYZ point
+per metadata cell. Its slice polygons and transcripts carry repeated cell IDs
+as annotations. The optional voxel labels use stable IDs mapped in the same table.
+Sampling can omit cells or leave ownership ambiguous, so centroid linkage
+remains valid at every resolution without scanning a raster for its IDs.
 
 Use the [implementation contracts](contracts.md#choose-a-shared-utility) to
 choose the right decoder and validation boundary. Keep coordinate meaning,

@@ -1,7 +1,7 @@
 # Raster I/O boundary
 
 This package is the nominal pixel-decoding boundary for `spatialdata-io` readers.
-It turns one validated raster file into a lazy Dask array.
+It turns one validated raster file or store into a lazy Dask array.
 
 ## Responsibilities
 
@@ -12,6 +12,7 @@ The package owns:
 - complete typed OME metadata parsing;
 - path-based, serializable Dask graphs;
 - task-local file and store ownership;
+- Zarr v2 and v3 reads aligned to logical chunks in local directories or ZIP stores;
 - delayed PNG and JPEG decoding;
 - explicit, lazy axis selection and normalization;
 - validation of a caller's `data_axes` override and TIFF series and level
@@ -137,7 +138,7 @@ them. Interleaved samples are the axis `s` for every format: TIFF `S`, and the
 gray+alpha, RGB or RGBA components of PNG and JPEG. `color` is the colour model
 the source declares for that axis (see below).
 
-Entry points take an `ArtifactFile` already validated by the shared path
+TIFF, PNG and JPEG entry points take an `ArtifactFile` already validated by the shared path
 package and do not resolve or kind-check it again; the canonical path is
 stored in delayed tasks. Every entry point takes the reader's
 `ReaderErrorContext`: inspection failures keep their type and gain a note
@@ -219,6 +220,27 @@ calibration. A supported non-OME format may use them only when its documented
 contract establishes their scientific meaning.
 
 ## Laziness and resource ownership
+
+`read_zarr(source, context=...)` builds a Dask array in storage order from a
+`ZarrArraySource`. The reader records the canonical path, explicit store kind,
+exact array key, format version, shape, dtype and logical chunks while the
+selected array's metadata is open. This leaves NGFF axes and level selection,
+label semantics and transformations with the calling reader. Sharded arrays
+use the inner chunk geometry from `array.chunks`.
+
+Constructing the graph performs no store or pixel I/O. Each task reopens its
+directory or ZIP store read-only, reads one logical chunk, and closes the
+store. This also rereads the selected array metadata and, for ZIP, the
+archive's central directory per task. For ZIP members stored without outer
+compression or encryption, Zarr can seek to the shard index and the encoded
+bytes of the selected inner chunk. An outer compressed ZIP member can amplify
+seeks to byte ranges within that member. Data chunks may still use the
+source's Zarr codecs.
+
+Directory tasks check the keys they actually read. Strict path policy requires
+metadata, chunks and shard members to resolve inside the canonical store.
+Relaxed policy permits symlinks to external targets. Missing internal chunks
+retain their usual Zarr fill semantics.
 
 TIFF tiles are native chunks. Strips, and tiles as wide as the image, store
 whole rows; consecutive ones are grouped into row bands of at most

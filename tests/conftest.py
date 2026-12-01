@@ -42,6 +42,7 @@ _READER_MARKS = {
     "mcmicro",
     "merscope",
     "phenocycler",
+    "pyxa",
     "seqfish",
     "steinbock",
     "stereoseq",
