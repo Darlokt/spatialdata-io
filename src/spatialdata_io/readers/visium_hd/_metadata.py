@@ -56,9 +56,9 @@ instead (see ``_transforms``) and keeps it only as a cross-check.
         },
     }
 
-Each matrix pair is two finite invertible mutual inverses or two nulls. Only
-the forward CytAssist matrix is used (to place the CytAssist image); the
-microscope registration is refitted from the positions. Other keys
+Each matrix pair is two finite invertible mutual inverses or two nulls. The
+forward microscope matrix is checked against the native positions and the
+forward CytAssist matrix places that image. Other keys
 (``sample_id``, ``hd_layout_json``, ...) are ignored. See
 https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs
 """
@@ -112,6 +112,7 @@ class SourceMetadata:
 
     nrows: int
     ncols: int
+    microscope: NDArray[np.float64] | None
     cytassist: NDArray[np.float64] | None
 
 
@@ -290,7 +291,7 @@ def _matrix_pair(
 
 
 def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMetadata:
-    """Validate feature metadata, retaining dimensions and the forward CytAssist map."""
+    """Validate feature metadata, retaining dimensions and the forward registration maps."""
     context = ReaderErrorContext("visium_hd", "feature slice metadata", version)
     try:
         with h5py.File(path, "r") as source:
@@ -311,7 +312,7 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
             expected="nullable forward/inverse matrix pairs",
         )
 
-    _matrix_pair(matrices, "microscope", path=path, context=context)
+    microscope = _matrix_pair(matrices, "microscope", path=path, context=context)
     cytassist = _matrix_pair(matrices, "cytassist", path=path, context=context)
 
     pitch = _positive(values, "spot_pitch", path=path, context=context)
@@ -326,5 +327,6 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
     return SourceMetadata(
         _dimension(values, "nrows", path=path, context=context),
         _dimension(values, "ncols", path=path, context=context),
+        microscope,
         cytassist,
     )

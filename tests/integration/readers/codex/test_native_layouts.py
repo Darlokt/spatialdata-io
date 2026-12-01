@@ -202,10 +202,11 @@ class TestCodexNativeLayouts:
         assert not result.images
         assert result.tables["reg002_table"].obs["region"].tolist() == ["reg002"] * 3
 
-    def test_cim_scan_variants_are_validated_and_prefer_extended_range(self, tmp_path: Path) -> None:
+    def test_cim_reads_only_the_selected_variant(self, tmp_path: Path) -> None:
         standard = tmp_path / "example_reg002.qptiff"
         extended = tmp_path / "example_reg002.er.qptiff"
-        write_qptiff(standard, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE, dtype="uint8")
+        # A stale companion must be irrelevant to the extended-range read.
+        standard.mkdir()
         pixels = write_qptiff(extended, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
         result = codex(tmp_path)
         image = result.images["reg002_image"]
@@ -213,11 +214,23 @@ class TestCodexNativeLayouts:
         assert image.dtype == np.dtype(np.uint16)
         np.testing.assert_array_equal(image.data.compute(), pixels)
 
-        write_qptiff(
+        standard.rmdir()
+        ordinary = write_qptiff(
             standard, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE, dtype="uint8", shape=(16, 32)
         )
-        with pytest.raises(ReaderFormatError, match="same-generation variants with matching channels, XY shape"):
-            codex(tmp_path)
+        for selected in (codex(standard), codex(tmp_path, image_file=standard.name)):
+            image = selected.images["reg002_image"]
+            assert isinstance(image, DataArray)
+            assert image.dtype == np.dtype(np.uint8)
+            np.testing.assert_array_equal(image.data.compute(), ordinary)
+
+    def test_cim_region_selection_defers_path_validation(self, tmp_path: Path) -> None:
+        write_qptiff(tmp_path / "reg001.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        (tmp_path / "reg002.qptiff").symlink_to(tmp_path / "missing")
+
+        assert list(codex(tmp_path, regions=["reg001"]).images) == ["reg001_image"]
+        with pytest.raises(FileNotFoundError, match=r"reg002\.qptiff"):
+            codex(tmp_path, regions=["reg002"])
 
     def test_codex_restricts_qptiff_to_cim(self, tmp_path: Path) -> None:
         path = tmp_path / "fusion.qptiff"
@@ -313,6 +326,53 @@ class TestLabelLinkage:
         matrix = get_transformation(mask, "global")
         assert not isinstance(matrix, dict)
         np.testing.assert_allclose(matrix.to_affine_matrix(xy, xy), [[1, 0, 5], [0, 1, 10], [0, 0, 1]])
+        query = stored.query.bounding_box(
+            axes=xy,
+            min_coordinate=np.array([5.0, 11.0]),
+            max_coordinate=np.array([7.0, 13.0]),
+            target_coordinate_system="global",
+        )
+        assert query.tables["table"].obs["cell_id"].tolist() == [11]
+
+    @pytest.mark.parametrize(("region", "centroids"), [("1", "1"), ("Labels", "cell_centroids")])
+    def test_unregistered_mask_keeps_centroid_queries_after_round_trip(
+        self, tmp_path: Path, region: str, centroids: str
+    ) -> None:
+        write_csv(tmp_path / "cells.csv", cell_frame().assign(region=region))
+        write_image(tmp_path / "stitched.tif")
+        pixels = np.zeros((32, 40), dtype=np.uint16)
+        pixels[1, :3] = [11, 2, 7]
+        tifffile.imwrite(tmp_path / "mask.tif", pixels)
+
+        tasks: list[str] = []
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(tmp_path, labels="mask.tif", pixel_size_um=0.5)
+        assert not tasks
+        output = tmp_path / "result.zarr"
+        result.write(output)
+        stored = read_zarr(output)
+        assert list(stored.labels) == ["labels"]
+        assert list(stored.shapes) == [centroids]
+        assert get_transformation(stored.labels["labels"], get_all=True) == get_transformation(
+            stored.images["images"], get_all=True
+        )
+        table = stored.tables["table"]
+        assert table.uns["spatialdata_io_mask_region"] == "labels"
+        assert table.uns["spatialdata_io_source_region"] == region
+        assert get_table_keys(table) == (centroids, "region", "cell_id")
+        assert table.obs["cell_id"].tolist() == [7, 2, 11]
+        positions = table.obsm["spatial"]
+        assert isinstance(positions, np.ndarray)
+        np.testing.assert_allclose(positions, [[10, 0.75], [1.25, 15], [6.5, 4]])
+        query = stored.query.bounding_box(
+            axes=("x", "y"),
+            min_coordinate=np.array([9.0, 0.0]),
+            max_coordinate=np.array([11.0, 2.0]),
+            target_coordinate_system="global",
+        )
+        assert list(query.shapes) == [centroids]
+        assert not query.labels
+        assert query.tables["table"].obs["cell_id"].tolist() == [7]
 
     @pytest.mark.parametrize("bad_id", [0, 256])
     def test_link_requires_nonbackground_representable_ids(self, tmp_path: Path, bad_id: int) -> None:
@@ -324,7 +384,7 @@ class TestLabelLinkage:
         with pytest.raises(ReaderFormatError, match="nonzero cell IDs representable"):
             codex(tmp_path, labels="mask.tif")
 
-    def test_mixed_mask_and_circle_targets_remain_regional(self, tmp_path: Path) -> None:
+    def test_unregistered_regional_mask_preserves_both_centroid_elements(self, tmp_path: Path) -> None:
         for index in (1, 2):
             write_processor_markers(tmp_path, f"reg{index:03d}")
             write_processor_table(tmp_path, index)
@@ -335,8 +395,9 @@ class TestLabelLinkage:
         tifffile.imwrite(path, pixels)
         result = codex(tmp_path, labels={"reg001": path})
         assert list(result.labels) == ["reg001_labels"]
-        assert list(result.shapes) == ["reg002"]
-        assert result.tables["reg001_table"].obs["region"].tolist() == ["reg001_labels"] * 3
+        assert list(result.shapes) == ["reg001", "reg002"]
+        assert result.tables["reg001_table"].obs["region"].tolist() == ["reg001"] * 3
+        assert result.tables["reg001_table"].uns["spatialdata_io_mask_region"] == "reg001_labels"
         assert result.tables["reg002_table"].obs["region"].tolist() == ["reg002"] * 3
         assert get_transformation(result.labels["reg001_labels"], get_all=True) == get_transformation(
             result.images["reg001_image"], get_all=True

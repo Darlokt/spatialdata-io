@@ -15,7 +15,7 @@ from numpy.testing import assert_array_equal
 from scipy.sparse import csr_array, csr_matrix, sparray, spmatrix
 from spatialdata import SpatialData, concatenate, join_spatialelement_table
 from spatialdata.transformations import Identity, Scale, get_transformation
-from xarray import DataTree
+from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.stereoseq import stereoseq
@@ -46,6 +46,53 @@ def _counts(table: ad.AnnData, *, layer: str | None = None) -> csr_array:
 
 class TestStereoseq:
     """Check supported compositions against explicit source values and identities."""
+
+    @pytest.mark.parametrize("image_entry", ["file", "directory", "external-symlink"])
+    def test_bin1_counts_skip_unselected_image_directory(
+        self, tmp_path: Path, mocker: MockerFixture, image_entry: str
+    ) -> None:
+        fixture = write_dataset(tmp_path / "task", family="outs", products=("square",))
+        directory = fixture.image_directory
+        if image_entry == "file":
+            directory.rmdir()
+            directory.write_text("unselected artifact", encoding="utf-8")
+        elif image_entry == "external-symlink":
+            directory.rmdir()
+            target = tmp_path / "outside"
+            target.mkdir()
+            directory.symlink_to(target, target_is_directory=True)
+        else:
+            (directory / "other_HE_regist.tif").touch()
+        list_entries = mocker.spy(type(directory), "iterdir")
+
+        result = stereoseq(fixture.root, bin_sizes=(1,))
+
+        assert [call.args[0] for call in list_entries.call_args_list] == [
+            fixture.root,
+            fixture.root / "outs",
+            fixture.square.parent,
+        ]
+        assert not result.images
+        assert not result.labels
+        table = result.tables["bin1_table"]
+        assert table.var_names.tolist() == ["z", "a"]
+        assert_array_equal(_counts(table).data, [6, 3])
+        assert_array_equal(table.obsm["spatial_grid"], [[5, 6], [1, 2]])
+
+    def test_selected_count_population_ignores_other_samples_in_shared_directory(self, tmp_path: Path) -> None:
+        fixture = write_dataset(tmp_path, family="outs", products=("square", "cells", "adjusted_cells"))
+        fixture.cells.rename(fixture.cells.with_name("other.cellbin.gef"))
+        fixture.adjusted_cells.rename(fixture.adjusted_cells.with_name("adjusted.adjusted.cellbin.gef"))
+        (fixture.square.parent / "third.raw.gef").touch()
+
+        result = stereoseq(fixture.root, bin_sizes=(1,))
+
+        assert list(result.tables) == ["bin1_table"]
+        assert_array_equal(_counts(result.tables["bin1_table"]).data, [6, 3])
+        assert list(stereoseq(fixture.root, cell_bins="unadjusted").tables) == ["cells_table"]
+        assert list(stereoseq(fixture.root, cell_bins="adjusted").tables) == ["adjusted_cells_table"]
+        with pytest.raises(ReaderFormatError, match="sample_id"):
+            stereoseq(fixture.root, bin_sizes=(1,), cell_bins="unadjusted")
 
     def test_square_bins_concatenate_with_signed_ids(self, tmp_path: Path) -> None:
         fixture = write_dataset(tmp_path, products=("square",))
@@ -320,21 +367,53 @@ class TestStereoseq:
             analysis_files=(fixture.analysis,) if "analysis" in products else (),
             image_roles=("registered",),
         )
-        for elements in (result.images, result.labels, result.points, result.shapes):
-            for element in elements.values():
-                # A calibrated read has only the micrometre frame.
-                transformations = get_transformation(element, get_all=True)
-                assert isinstance(transformations, dict)
-                assert set(transformations) == {"global"}
-                transform = get_transformation(element, to_coordinate_system="global")
-                assert not isinstance(transform, dict)
-                assert_array_equal(
-                    transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")) @ [10, 20, 1], [5, 10, 1]
-                )
+        for element in (*result.points.values(), *result.shapes.values()):
+            assert get_transformation(element, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
+        image = result.images["HE_registered"]
+        transform = get_transformation(image, to_coordinate_system="global")
+        assert not isinstance(transform, dict)
+        assert_array_equal(
+            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")) @ [5.5, 6.5, 1],
+            [2.5, 3, 1],
+        )
         if "cells" in products:
             assert_array_equal(result.tables["cells_table"].obsm["spatial_grid"], [[10, 20], [30, 40]])
         if "square" in products:
             assert_array_equal(result.tables["bin50_table"].obsm["spatial_grid"], [[5, 6], [1, 2]])
+
+    def test_registered_image_and_mask_centres_match_square_sites(self, tmp_path: Path) -> None:
+        fixture = write_dataset(tmp_path, family="outs", products=("square", "registered"))
+        with h5py.File(fixture.square, "r+") as handle:
+            handle["geneExp/bin1/expression"].attrs.update(minX=7, minY=9)
+        mask = np.zeros((16, 24), dtype=np.uint8)
+        mask[6, 5], mask[2, 1] = 11, 33
+        tifffile.imwrite(fixture.image_directory / f"{fixture.sample_id}_HE_mask.tif", mask)
+
+        result = stereoseq(fixture.root, bin_sizes=(1,), image_roles=("registered", "mask"), scale_factors=())
+        image = result.images["HE_registered"]
+        labels = result.labels["HE_mask"]
+        assert isinstance(image, DataArray)
+        assert isinstance(labels, DataArray)
+        table = result.tables["bin1_table"]
+        assert table.uns["stereoseq"]["origin"] == [7, 9]
+        assert_array_equal(table.obsm["spatial_grid"], [[5, 6], [1, 2]])
+        positions = table.obsm["spatial"]
+        assert isinstance(positions, np.ndarray)
+        assert_array_equal(positions, [[2.5, 3], [0.5, 1]])
+        points = result.points["bin1_genes"]
+        assert get_transformation(points, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
+        assert_array_equal(points.compute()[["x", "y"]], [[5, 6], [1, 2]])
+
+        xy_um = np.column_stack((positions, [1, 1]))
+        for raster in (image, labels):
+            transform = get_transformation(raster, to_coordinate_system="global")
+            assert not isinstance(transform, dict)
+            matrix = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
+            assert_array_equal(np.linalg.solve(matrix, xy_um.T).T, [[5.5, 6.5, 1], [1.5, 2.5, 1]])
+        assert image.data[0, 6, 5].compute() == 149
+        assert labels.data[6, 5].compute() == 11
+        assert image.data[0, 2, 1].compute() == 49
+        assert labels.data[2, 1].compute() == 33
 
     @pytest.mark.parametrize("family", ["compact_numbered", "numbered", "outs"])
     @pytest.mark.parametrize("companion", ["square", "cells"])
@@ -355,8 +434,51 @@ class TestStereoseq:
         transform = get_transformation(image, to_coordinate_system="global")
         assert not isinstance(transform, dict)
         assert_array_equal(
-            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")), np.diag([0.5, 0.5, 1])
+            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+            [[0.5, 0, -0.25], [0, 0.5, -0.25], [0, 0, 1]],
         )
+
+    @pytest.mark.parametrize("with_companion", [False, True])
+    def test_named_image_ignores_gef_for_another_sample(self, tmp_path: Path, *, with_companion: bool) -> None:
+        fixture = write_dataset(
+            tmp_path, family="outs", products=("registered", "square") if with_companion else ("registered",)
+        )
+        (fixture.cells.parent / "other.cellbin.gef").write_bytes(b"unselected sample")
+
+        result = stereoseq(fixture.root, image_roles=("registered",))
+
+        image = result.images["HE_registered"]
+        assert image.data[0, 6, 5].compute() == 149
+        assert not result.tables
+        if with_companion:
+            transform = get_transformation(image, to_coordinate_system="global")
+            assert not isinstance(transform, dict)
+            assert_array_equal(
+                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+                [[0.5, 0, -0.25], [0, 0.5, -0.25], [0, 0, 1]],
+            )
+        else:
+            assert get_transformation(image, get_all=True) == {"image_pixels": Identity()}
+
+    def test_unnamed_expression_uses_unique_companion_or_explicit_sample(self, tmp_path: Path) -> None:
+        fixture = write_dataset(tmp_path, family="outs", products=("square", "expression", "expression_tissue_cut"))
+
+        result = stereoseq(fixture.root, image_roles=("expression", "tissue_cut"))
+
+        for raster in (result.images["expression"], result.labels["expression_tissue_cut"]):
+            transform = get_transformation(raster, to_coordinate_system="global")
+            assert not isinstance(transform, dict)
+            assert_array_equal(
+                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+                [[0.5, 0, -0.25], [0, 0.5, -0.25], [0, 0, 1]],
+            )
+        (fixture.square.parent / "other.cellbin.gef").write_bytes(b"unselected sample")
+        with pytest.raises(ReaderFormatError, match="sample_id"):
+            stereoseq(fixture.root, image_roles=("expression",))
+        chosen = stereoseq(fixture.root, sample_id=fixture.sample_id, image_roles=("expression",))
+        transforms = get_transformation(chosen.images["expression"], get_all=True)
+        assert isinstance(transforms, dict)
+        assert set(transforms) == {"global"}
 
     def test_saw7_cell_correction_distance_mask(self, tmp_path: Path) -> None:
         # A8/A9 place this cellCorrect output in 051.cellcut, not 04.register.

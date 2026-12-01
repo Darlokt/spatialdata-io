@@ -18,7 +18,9 @@ Every flat file may instead be gzip-compressed (`.csv.gz`); one artifact cannot 
 
 ## File prefix and element names
 
-`file_prefix` selects the flat files. It defaults to the prefix of the only `*_exprMat_file` file, so a directory holding several exports needs it. A prefix may contain any character except path separators and NUL, including spaces, as some vendor exports do.
+`file_prefix` selects the flat files. It defaults to the prefix of the only `*_exprMat_file` file. A prefix may contain any character except path separators and NUL, including spaces, as some vendor exports do.
+
+`include_images` and `include_labels` independently select the available FOV composites and cell masks. Both default to `True`. The raster directories belong to a single acquisition. FOV numbers and cell IDs can repeat in another acquisition, and the raster filenames do not reliably identify the matching CSV prefix. To include rasters, pass a directory containing one acquisition. To read flat files from a mixed directory, select their prefix and omit the rasters.
 
 `dataset_id` only names the transcripts element `<dataset_id>_transcripts`; image, label and table names do not use it. An explicit value must be a valid SpatialData element name and is checked before any file is read. By default it is the file prefix, with every character SpatialData does not accept replaced by `_` and one warning:
 
@@ -28,8 +30,8 @@ from spatialdata_io import cosmx
 # Files "Lung 5_exprMat_file.csv", ...: warns and names the points "Lung_5_transcripts".
 sdata = cosmx("export")
 
-# Select one of several exports and choose the name explicitly:
-sdata = cosmx("export", file_prefix="Lung 5", dataset_id="lung5")  # "lung5_transcripts"
+# Read counts and transcripts from one acquisition in a shared directory.
+sdata = cosmx("exports", file_prefix="Lung 5", dataset_id="lung5", include_images=False, include_labels=False)
 ```
 
 ## Table
@@ -52,7 +54,7 @@ Cell positions:
 
 `uns["spatialdata_io_positions"]` declares these units, positions and frames.
 
-With a `CellLabels` directory, `region` links every cell to `<fov>_labels` with instance key `cell_ID`, and every FOV with cells must have labels. A present empty directory, including one containing only dotfiles, fails during discovery. Missing labels for any FOV with cells fail before count parsing or raster construction. Cell IDs must fit their own FOV's inspected integer label dtype; this check does not read label pixels or establish full pixel membership. Without that directory the table is returned unlinked. An empty optional `CellComposite` directory is allowed.
+When cell labels are returned, `region` links every cell to `<fov>_labels` with instance key `cell_ID`, and every FOV with cells must have labels. A selected empty `CellLabels` directory, including one containing only dotfiles, fails during discovery. Missing labels for any FOV with cells fail before count parsing or raster construction. Cell IDs must fit their own FOV's inspected integer label dtype; this check does not read label pixels or establish full pixel membership. When labels are absent or excluded, the table is unlinked. An empty optional `CellComposite` directory is allowed.
 
 ## Coordinates
 
@@ -76,7 +78,7 @@ is validated and its rows are unused.
 
 Each FOV's local-to-global map is a translation per axis, possibly with a reversed axis: `global = ±local + offset`. Exports differ in the sign of the y axis. The sign and offset are derived from every metadata cell and accepted only when one offset lies within the printed rounding interval of all of them; no affine is fitted. A pixel FOV-position file (`fov,x_px,y_px` or `FOV,x_global_px,y_global_px,...`) must agree with the cells and places FOVs without cells; millimetre-only position files are accepted but not used. For a positive axis, the printed position's rounding interval is intersected with the cell-derived offset interval. The printed center is preserved when feasible; otherwise the midpoint of their intersection is used. This selects a feasible placement within source precision and cannot recover an unprinted exact origin. Reflected axes use cell evidence for their offsets. Stage positions alone do not establish stage-to-pixel calibration; no universal micrometre-per-pixel constant or scale fitted from a single FOV is applied. A FOV with rasters but no cells and no pixel position fails. A wholly cell-empty export is unsupported because it cannot establish the dataset's axis signs, even when pixel FOV positions are present.
 
-The raster convention has only been evidenced for exports whose global axes run in the same direction as the local axes. Rasters in an export with a reversed global axis therefore fail, while its table and transcripts are read. When both axes are positive, an FOV listed only in the pixel-position file also gets a local transcript frame, even if it contains no cells or rasters.
+The raster convention has only been established for exports whose global axes run in the same direction as the local axes. Reading rasters from an export with a reversed global axis raises an error. Use `include_images=False, include_labels=False` to read its table and transcripts. When both axes are positive, an FOV listed only in the pixel-position file also gets a local transcript frame, even if it contains no cells or rasters.
 
 Printed rounding half-widths are rounded once to the nearest float64 value and must remain finite and positive, including for coordinates written as zero. Extreme decimal exponents that overflow or collapse that width to zero fail with the source artifact identified. Cell-derived intervals include a float64 round-off allowance; they cannot resolve discrepancies below floating-point precision. Placement requires finite offset intervals and finite selected offsets; a nonfinite sign candidate cannot establish a placement. The final raster affine, including pixel-center placement and any caller calibration, must also remain finite.
 

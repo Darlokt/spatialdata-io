@@ -13,7 +13,7 @@ from spatialdata_io.readers.stereoseq import _layout
 from spatialdata_io.readers.stereoseq._layout import (
     AnalysisSource,
     _analysis_source,
-    _count_sample,
+    _count_identity,
     _image_identity,
     _image_parts,
     _inventory,
@@ -23,7 +23,7 @@ from spatialdata_io.readers.stereoseq._layout import (
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers.stereoseq._layout import Family, ImageRole, StereoseqLayout
+    from spatialdata_io.readers.stereoseq._layout import CountPopulation, Family, ImageRole, StereoseqLayout
 
 
 def _file(path: Path) -> Path:
@@ -103,29 +103,42 @@ class TestAnalysisSource:
         assert _analysis_source(ArtifactFile(Path(f"sample.cellbin_{value}.h5ad"))).resolution == name
 
 
-class TestCountSample:
-    """Compound count suffixes are removed as complete vendor suffixes."""
+class TestCountIdentity:
+    """Compound count suffixes give the exact sample and automatically discoverable population."""
 
-    @pytest.mark.parametrize("suffix", [".adjusted.cellbin.gef", ".cellbin.gef", ".tissue.gef", ".raw.gef", ".gef"])
-    def test_preserves_dots(self, suffix: str) -> None:
-        assert _count_sample(Path(f"chip.v2{suffix}")) == "chip.v2"
+    @pytest.mark.parametrize(
+        ("suffix", "population"),
+        [
+            (".adjusted.cellbin.gef", "adjusted"),
+            (".cellbin.gef", "unadjusted"),
+            (".tissue.gef", "square"),
+            (".raw.gef", None),
+            (".gef", "square"),
+        ],
+    )
+    def test_preserves_dots_and_distinguishes_populations(
+        self, suffix: str, population: CountPopulation | None
+    ) -> None:
+        assert _count_identity(Path(f"chip.v2{suffix}")) == ("chip.v2", population)
 
     def test_ignores_other_files(self) -> None:
-        assert _count_sample(Path("readme.txt")) is None
+        assert _count_identity(Path("readme.txt")) is None
 
     @pytest.mark.parametrize("qualifier", ["HE", "region.label", "region.raw.label"])
     def test_explicit_sample_disambiguates_square_population_qualifiers(self, qualifier: str) -> None:
         path = Path(f"chip.v2.{qualifier}.gef")
-        assert _count_sample(path) == f"chip.v2.{qualifier}"
-        assert _count_sample(path, sample_id="chip.v2") == "chip.v2"
+        assert _count_identity(path) == (f"chip.v2.{qualifier}", "square")
+        assert _count_identity(path, sample_id="chip.v2") == ("chip.v2", "square")
 
     @pytest.mark.parametrize("suffix", [".adjusted.cellbin.gef", ".cellbin.gef", ".tissue.gef", ".raw.gef"])
     def test_explicit_selector_does_not_weaken_exact_product_suffix_identity(self, suffix: str) -> None:
-        assert _count_sample(Path(f"chip.v2.other{suffix}"), sample_id="chip.v2") == "chip.v2.other"
+        identity = _count_identity(Path(f"chip.v2.other{suffix}"), sample_id="chip.v2")
+        assert identity is not None
+        assert identity[0] == "chip.v2.other"
 
     @pytest.mark.parametrize("name", ["chip.v20.HE.gef", "chip.v2..gef", "chip.v2..HE.gef"])
     def test_requires_complete_sample_prefix_and_nonempty_qualifiers(self, name: str) -> None:
-        assert _count_sample(Path(name), sample_id="chip.v2") != "chip.v2"
+        assert _count_identity(Path(name), sample_id="chip.v2") == (name.removesuffix(".gef"), "square")
 
 
 class TestImageParts:
@@ -187,10 +200,13 @@ class TestInventory:
     ) -> None:
         file = _file(tmp_path / directory / "sample.gef")
 
-        family, files = _inventory(DatasetRoot(ArtifactDirectory(tmp_path), "strict"))
+        family, counts, images = _inventory(
+            DatasetRoot(ArtifactDirectory(tmp_path), "strict"), square=True, cells=False, image_roles=()
+        )
 
         assert family == expected
-        assert files == (file,)
+        assert counts == (() if expected == "flat" else (file,))
+        assert not images
 
     @pytest.mark.parametrize("directory", ["02.count", "03.count", "feature_expression"])
     def test_scans_known_directory_once(self, tmp_path: Path, mocker: MockerFixture, directory: str) -> None:
@@ -198,16 +214,18 @@ class TestInventory:
         _file(tmp_path / "unrelated" / "nested" / "different.gef")
 
         spy = mocker.spy(Path, "iterdir")
-        _, files = _inventory(DatasetRoot(ArtifactDirectory(tmp_path), "strict"))
+        _, counts, _ = _inventory(
+            DatasetRoot(ArtifactDirectory(tmp_path), "strict"), square=True, cells=False, image_roles=()
+        )
 
-        assert len(files) == 1
+        assert len(counts) == 1
         assert [call.args[0] for call in spy.call_args_list] == [tmp_path, tmp_path / directory]
 
     @pytest.mark.parametrize("directory", ["03.count", "outs"])
     def test_rejects_wrong_kind_structural_artifact(self, tmp_path: Path, directory: str) -> None:
         _file(tmp_path / directory)
         with pytest.raises(NotADirectoryError):
-            _discover(tmp_path)
+            _discover(tmp_path, bins=(1,))
 
     def test_rejects_mixed_families(self, tmp_path: Path) -> None:
         (tmp_path / "02.count").mkdir()
@@ -223,7 +241,7 @@ class TestInventory:
         outside.mkdir()
         (root / "03.count").symlink_to(outside, target_is_directory=True)
         with pytest.raises(ReaderFormatError, match="contain"):
-            _discover(root)
+            _discover(root, bins=(1,))
 
     def test_rejects_task_and_direct_outs_combination(self, tmp_path: Path) -> None:
         (tmp_path / "outs").mkdir()
@@ -408,6 +426,23 @@ class TestDiscoverLayout:
         assert selected is not None
         assert selected.file == chosen
 
+    def test_analysis_and_discovered_count_samples_must_agree(self, tmp_path: Path) -> None:
+        _file(tmp_path / "outs" / "feature_expression" / "square.gef")
+        analysis = _file(tmp_path / "outs" / "analysis" / "other.bin1_0.5.h5ad")
+        with pytest.raises(ReaderFormatError, match=r"samples \['other', 'square'\]"):
+            _discover(tmp_path, bins=(1,), analysis_files=(analysis,))
+
+    def test_image_selection_checks_directory_kind(self, tmp_path: Path) -> None:
+        _file(tmp_path / "outs" / "image")
+        with pytest.raises(NotADirectoryError, match="image"):
+            _discover(tmp_path, image_roles=("registered",))
+
+    def test_image_only_checks_count_directory_for_calibration(self, tmp_path: Path) -> None:
+        _file(tmp_path / "outs" / "image" / "sample_HE_regist.tif")
+        _file(tmp_path / "outs" / "feature_expression")
+        with pytest.raises(NotADirectoryError, match="feature_expression"):
+            _discover(tmp_path, image_roles=("registered",))
+
     def test_missing_selected_artifact_uses_precise_path_error(self, tmp_path: Path) -> None:
         _file(tmp_path / "03.count" / "sample.raw.gef")
         with pytest.raises(FileNotFoundError):
@@ -499,6 +534,25 @@ class TestDiscoverLayout:
         assert result.analyses == (AnalysisSource(ArtifactFile(path), "adjusted_cells", "0_5", "chip.v2"),)
         assert result.square is None
         assert result.cells == result.images == ()
+
+    def test_explicit_counts_skip_structural_product_search(self, tmp_path: Path) -> None:
+        _file(tmp_path / "outs")
+        source = _file(tmp_path / "sample.gef")
+
+        result = _discover(tmp_path, bins=(1,), square_counts_file=source.name)
+
+        assert result.sample_id == "sample"
+        assert result.square is not None
+        assert result.square.file == source
+
+    def test_count_directory_symlink_retains_its_vendor_role(self, tmp_path: Path) -> None:
+        target = _file(tmp_path / "files" / "sample.gef")
+        (tmp_path / "feature_expression").symlink_to(target.parent, target_is_directory=True)
+
+        result = _discover(tmp_path, bins=(1,))
+
+        assert result.square is not None
+        assert result.square.file == target
 
     def test_rejects_selected_analysis_sample_disagreement(self, tmp_path: Path) -> None:
         path = _file(tmp_path / "other.cell.cluster.h5ad")
@@ -632,6 +686,25 @@ class TestImages:
         result = _discover(tmp_path, sample_id="sample", image_roles=("registered",))
 
         assert [source.name for source in result.images] == ["DAPI_registered", "HE_registered"]
+
+    def test_only_requested_image_roles_supply_sample_names(self, tmp_path: Path) -> None:
+        _file(tmp_path / "outs" / "image" / "first_HE_regist.tif")
+        _file(tmp_path / "outs" / "image" / "second_HE_mask.tif")
+
+        assert _discover(tmp_path, image_roles=("registered",)).sample_id == "first"
+        with pytest.raises(ReaderFormatError, match=r"samples \['first', 'second'\]"):
+            _discover(tmp_path, image_roles=("registered", "mask"))
+
+    def test_calibration_companion_does_not_resolve_named_raster_ambiguity(self, tmp_path: Path) -> None:
+        first = _file(tmp_path / "outs" / "image" / "first_HE_regist.tif")
+        _file(tmp_path / "outs" / "image" / "second_HE_regist.tif")
+        companion = _file(tmp_path / "outs" / "feature_expression" / "first.tissue.gef")
+
+        with pytest.raises(ReaderFormatError, match=r"samples \['first', 'second'\]"):
+            _discover(tmp_path, image_roles=("registered",))
+        chosen = _discover(tmp_path, sample_id="first", image_roles=("registered",))
+        assert [source.file for source in chosen.images] == [first]
+        assert [source.file for source in chosen.calibration] == [companion]
 
     def test_grid_expression_and_tissue_mask_remain_distinct(self, tmp_path: Path) -> None:
         expression = _file(tmp_path / "05.tissuecut" / "bin1_img.tif")

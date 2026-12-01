@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
         file_prefix: str | None
         dataset_id: str | None
+        include_images: bool
+        include_labels: bool
         include_transcripts: bool
         pixel_size_um: float | None
         scale_factors: tuple[int, ...]
@@ -36,6 +38,15 @@ if TYPE_CHECKING:
     "--dataset-id", type=str, default=None, help="Prefix of the transcripts element name; defaults to the file prefix."
 )
 @click.option(
+    "--include-images/--no-include-images", default=True, show_default=True, help="Read available FOV composites."
+)
+@click.option(
+    "--include-labels/--no-include-labels",
+    default=True,
+    show_default=True,
+    help="Read available cell masks and link the table.",
+)
+@click.option(
     "--include-transcripts/--no-include-transcripts", default=True, show_default=True, help="Return lazy transcripts."
 )
 @click.option(
@@ -52,6 +63,8 @@ def cosmx_command(input_path: Path, output_path: Path, **options: Unpack[_CosmxO
         input_path,
         file_prefix=options["file_prefix"],
         dataset_id=options["dataset_id"],
+        include_images=options["include_images"],
+        include_labels=options["include_labels"],
         include_transcripts=options["include_transcripts"],
         pixel_size_um=options["pixel_size_um"],
         scale_factors=options["scale_factors"],

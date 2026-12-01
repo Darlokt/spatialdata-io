@@ -41,9 +41,10 @@ A flat directory of exported files is the fourth family; its count files need
 explicit ``*_counts_file`` paths. ``<r>`` is the clustering resolution; older
 numbered exports may omit bin and resolution from analysis names.
 
-Discovery lists each recognized directory once, selects the sample (inferred
-when unique), resolves the default square source (the unique tissue or full
-GEF) and the cell GEFs, and maps image file names to element names
+Discovery lists the directories needed for selected products or image
+calibration once, selects the sample (inferred when unique), resolves the
+default square source (the unique tissue or full GEF) and the cell GEFs,
+and maps image file names to element names
 (``<stain>_<role>``); stains that are not valid element names are sanitized
 with a warning. Caller overrides and analysis paths may lie anywhere; discovered
 artifacts must stay inside the dataset under ``path_policy``.
@@ -67,6 +68,7 @@ from spatialdata_io.readers._utils.paths import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from spatialdata_io.readers._utils.paths import (
@@ -78,6 +80,7 @@ if TYPE_CHECKING:
 
 type Family = Literal["compact_numbered", "numbered", "outs", "flat"]
 type ImageRole = Literal["registered", "mask", "tissue_cut", "distance_mask", "expression"]
+type CountPopulation = Literal["square", "unadjusted", "adjusted"]
 
 _DIRECTORIES: dict[Family, tuple[str, ...]] = {
     "compact_numbered": (
@@ -103,6 +106,19 @@ _CELL_DIRECTORIES: dict[Family, tuple[str, ...]] = {
     "numbered": ("051.cellcut",),
     "outs": ("feature_expression",),
     "flat": (),
+}
+_COUNT_ARTIFACTS: dict[CountPopulation, str] = {
+    "square": "square_counts_file",
+    "unadjusted": "cell_counts_file",
+    "adjusted": "adjusted_cell_counts_file",
+}
+# Specific suffixes must precede the plain .gef form. Raw GEFs require an override.
+_COUNT_SUFFIXES: dict[str, CountPopulation | None] = {
+    ".adjusted.cellbin.gef": "adjusted",
+    ".cellbin.gef": "unadjusted",
+    ".tissue.gef": "square",
+    ".raw.gef": None,
+    ".gef": "square",
 }
 _DECIMAL = r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
 _BIN_ANALYSIS = re.compile(
@@ -176,8 +192,10 @@ def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
     )
 
 
-def _inventory(root: DatasetRoot) -> tuple[Family, tuple[Path, ...]]:
-    """Scan each relevant immediate directory once and reject mixed structural families."""
+def _inventory(
+    root: DatasetRoot, *, square: bool, cells: bool, image_roles: tuple[ImageRole, ...]
+) -> tuple[Family, tuple[Path, ...], tuple[Path, ...]]:
+    """Detect the family by name, then list only the required count and raster directories."""
     context = ReaderErrorContext("stereoseq", "dataset layout")
     entries: dict[str, Path] = {entry.name: entry for entry in list_directory(root.path, context=context)}
     families = [family for family, names in _DIRECTORIES.items() if entries.keys() & set(names)]
@@ -188,21 +206,35 @@ def _inventory(root: DatasetRoot) -> tuple[Family, tuple[Path, ...]]:
         raise _error(root.path, f"conflicting families {families}", "one SAW layout family")
 
     family: Family = families[0] if families else "flat"
+    if family == "flat":
+        return family, (), tuple(sorted(entries.values())) if image_roles else ()
+
+    count_dirs = set(_SQUARE_DIRECTORIES[family] if square else ())
+    if cells:
+        count_dirs.update(_CELL_DIRECTORIES[family])
+    image_dirs = {name for role in image_roles for name in _image_directories(family, role)}
+    directories = count_dirs | image_dirs
+    if not directories:
+        return family, (), ()
+
     base: ArtifactDirectory = root.path
     if "outs" in entries:
         base = require_metadata_directory(root, "outs", context=ReaderErrorContext("stereoseq", "outs"))
         entries = {entry.name: entry for entry in list_directory(base, context=context)}
 
-    if family == "flat":
-        return family, tuple(sorted(entries.values()))
+    count_files: list[Path] = []
+    image_files: list[Path] = []
+    for name in sorted(entries.keys() & directories):
+        directory_context = ReaderErrorContext("stereoseq", name)
+        directory = require_metadata_directory(root, base / name, context=directory_context)
+        # Keep the vendor directory name when an in-root symlink resolves elsewhere.
+        files = [base / name / file.name for file in list_directory(directory, context=directory_context)]
+        if name in count_dirs:
+            count_files.extend(files)
+        if name in image_dirs:
+            image_files.extend(files)
 
-    files: list[Path] = []
-    for name in _DIRECTORIES[family]:
-        if name in entries:
-            directory = require_metadata_directory(root, base / name, context=ReaderErrorContext("stereoseq", name))
-            files.extend(list_directory(directory, context=ReaderErrorContext("stereoseq", name)))
-
-    return family, tuple(files)
+    return family, tuple(count_files), tuple(image_files)
 
 
 def _analysis_source(file: ArtifactFile) -> AnalysisSource:
@@ -230,27 +262,59 @@ def _analysis_source(file: ArtifactFile) -> AnalysisSource:
     raise _error(file, f"analysis filename {name!r}", "a documented square/cell clustering H5AD filename")
 
 
+def _analysis_sources(root: DatasetRoot, files: tuple[str | Path, ...]) -> tuple[AnalysisSource, ...]:
+    context = ReaderErrorContext("stereoseq", "dataset layout")
+    sources = tuple(_analysis_source(require_caller_file(root, file, context=context)) for file in files)
+    identities: set[tuple[str, str | int, str | None]] = set()
+    for source in sources:
+        if source.population is not None:
+            key = (source.sample_id, source.population, source.resolution)
+            if key in identities:
+                raise _error(
+                    source.file, "duplicate analysis identity", "distinct population/clustering-resolution products"
+                )
+            identities.add(key)
+    if len({source.file for source in sources}) != len(sources):
+        raise _error(root.path, "duplicate analysis artifact", "distinct selected analysis files")
+    return sources
+
+
 def _resolution_name(value: str) -> str:
     """Turn the regex-validated filename resolution into an element-name fragment."""
     return value.replace(".", "_").replace("+", "").lower()
 
 
-def _count_sample(path: Path, *, sample_id: str | None = None) -> str | None:
-    for suffix in (".adjusted.cellbin.gef", ".cellbin.gef", ".tissue.gef", ".raw.gef"):
-        if path.name.endswith(suffix):
-            return path.name.removesuffix(suffix)
-
-    if path.name.endswith(".gef"):
-        identity = path.name.removesuffix(".gef")
+def _count_identity(path: Path, *, sample_id: str | None = None) -> tuple[str, CountPopulation | None] | None:
+    for suffix, population in _COUNT_SUFFIXES.items():
+        if not path.name.endswith(suffix):
+            continue
+        identity = path.name.removesuffix(suffix)
         # A caller-selected square source can be <SN>.<stain>.gef or
         # <SN>.<label>[.raw].label.gef. Only an explicit sample selector
         # disambiguates those qualifiers from dots within the sample itself.
-        if sample_id is not None and identity.startswith(f"{sample_id}."):
+        if suffix == ".gef" and sample_id is not None and identity.startswith(f"{sample_id}."):
             qualifiers = identity.removeprefix(f"{sample_id}.").split(".")
             if all(qualifiers):
-                return sample_id
-        return identity
+                return sample_id, population
+        return identity, population
     return None
+
+
+def _count_candidates(
+    files: tuple[Path, ...], family: Family, populations: set[CountPopulation]
+) -> dict[CountPopulation, dict[str, list[Path]]]:
+    """Index permitted GEF candidates by their requested population and exact sample."""
+    candidates: dict[CountPopulation, dict[str, list[Path]]] = {population: {} for population in _COUNT_ARTIFACTS}
+    for file in files:
+        identity = _count_identity(file)
+        if identity is None:
+            continue
+        sample, population = identity
+        if population is not None and population in populations:
+            directories = _SQUARE_DIRECTORIES[family] if population == "square" else _CELL_DIRECTORIES[family]
+            if file.parent.name in directories:
+                candidates[population].setdefault(sample, []).append(file)
+    return candidates
 
 
 def _image_parts(path: Path) -> tuple[str, ImageRole, int] | None:
@@ -295,46 +359,41 @@ def _image_identity(stem: str, family: Family, sample: str | None) -> tuple[str,
 def _select_sample(
     root: DatasetRoot,
     family: Family,
-    files: tuple[Path, ...],
-    analyses: tuple[AnalysisSource, ...],
-    requested: str | None,
+    count_and_analysis_samples: set[str],
+    image_files: tuple[Path, ...],
+    image_roles: tuple[ImageRole, ...],
 ) -> str | None:
-    samples = {sample for path in files if (sample := _count_sample(path)) is not None}
-    samples.update(source.sample_id for source in analyses)
+    if count_and_analysis_samples:
+        return _unique_sample(root, count_and_analysis_samples)
 
-    if not samples:
-        for path in files:
-            parts = _image_parts(path)
-            if parts is not None and parts[0]:
-                samples.add(_image_identity(parts[0], family, requested)[0])
+    samples: set[str] = set()
+    for path in image_files:
+        parts = _image_parts(path)
+        if (
+            parts is not None
+            and parts[0]
+            and parts[1] in image_roles
+            and (family == "flat" or path.parent.name in _image_directories(family, parts[1]))
+        ):
+            samples.add(_image_identity(parts[0], family, None)[0])
+    return _unique_sample(root, samples)
 
-    if requested is not None:
-        return requested
+
+def _unique_sample(root: DatasetRoot, samples: set[str]) -> str | None:
     if len(samples) > 1:
         raise _error(root.path, f"samples {sorted(samples)}", "sample_id when more than one sample is present")
     return next(iter(samples), None)
 
 
-def _count_paths(
-    files: tuple[Path, ...], sample: str | None, suffixes: tuple[str, ...], directories: tuple[str, ...]
-) -> tuple[Path, ...]:
-    return tuple(
-        path
-        for path in files
-        if path.parent.name in directories and any(path.name == f"{sample}{suffix}" for suffix in suffixes)
-    )
-
-
-def _count_file(  # noqa: PLR0913, RUF100 - one resolver for every count role keeps selection explicit.
+def _count_file(
     root: DatasetRoot,
-    files: tuple[Path, ...],
-    sample: str | None,
+    candidates: Sequence[Path],
     *,
     override: ArtifactFile | None,
-    suffixes: tuple[str, ...],
-    artifact: str,
+    population: CountPopulation,
     family: Family,
 ) -> ArtifactFile:
+    artifact = _COUNT_ARTIFACTS[population]
     context = ReaderErrorContext("stereoseq", artifact)
 
     if override is not None:
@@ -342,33 +401,29 @@ def _count_file(  # noqa: PLR0913, RUF100 - one resolver for every count role ke
     if family == "flat":
         raise _error(root.path, f"flat {artifact} without explicit path", f"an explicit {artifact} source override")
 
-    directories = _SQUARE_DIRECTORIES[family] if artifact == "square_counts_file" else _CELL_DIRECTORIES[family]
-    candidates = _count_paths(files, sample, suffixes, directories)
-
     selected = require_unique_path(candidates, context=context, search_path=root.path)
     return require_metadata_file(root, selected, context=context)
 
 
 def _calibration_sources(
-    root: DatasetRoot, family: Family, files: tuple[Path, ...], sample: str | None
-) -> tuple[SquareSource | CellSource, ...]:
+    root: DatasetRoot, candidates: dict[CountPopulation, dict[str, list[Path]]], sample: str | None
+) -> tuple[str | None, tuple[SquareSource | CellSource, ...]]:
     """Resolve optional exact-sample GEF companions from the existing inventory."""
+    if sample is None:
+        # Unnamed expression rasters can use a unique companion sample.
+        sample = _unique_sample(root, {name for by_sample in candidates.values() for name in by_sample})
+    if sample is None:
+        return None, ()
+
     sources: list[SquareSource | CellSource] = []
-    choices: tuple[tuple[tuple[str, ...], Literal["square", "unadjusted", "adjusted"]], ...] = (
-        ((".tissue.gef", ".gef"), "square"),
-        ((".cellbin.gef",), "unadjusted"),
-        ((".adjusted.cellbin.gef",), "adjusted"),
-    )
     context = ReaderErrorContext("stereoseq", "image calibration companion")
-    for suffixes, kind in choices:
-        directories = _SQUARE_DIRECTORIES[family] if kind == "square" else _CELL_DIRECTORIES[family]
-        candidates = _count_paths(files, sample, suffixes, directories)
-        if candidates:
+    for kind, by_sample in candidates.items():
+        if paths := by_sample.get(sample):
             file = require_metadata_file(
-                root, require_unique_path(candidates, context=context, search_path=root.path), context=context
+                root, require_unique_path(paths, context=context, search_path=root.path), context=context
             )
             sources.append(SquareSource(file, "all") if kind == "square" else CellSource(file, kind))
-    return tuple(sources)
+    return sample, tuple(sources)
 
 
 def _image_directories(family: Literal["compact_numbered", "numbered", "outs"], role: ImageRole) -> tuple[str, ...]:
@@ -428,22 +483,6 @@ def _images(
     return tuple(sorted(selected.values(), key=lambda source: source.name))
 
 
-def _validate_override_samples(
-    root: DatasetRoot,
-    overrides: tuple[ArtifactFile | None, ...],
-    sample: str | None,
-    requested: str | None,
-) -> None:
-    """Reconcile explicit source populations with the selected sample once."""
-    for position, file in enumerate(overrides):
-        if file is not None:
-            identity = _count_sample(file, sample_id=requested if position == 0 else None)
-            if identity is not None and identity != sample:
-                raise _error(
-                    root.path, "count override/sample disagreement", "selected count artifacts from the selected sample"
-                )
-
-
 def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public product selections.
     path: str | Path,
     *,
@@ -461,61 +500,68 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public product selec
     context = ReaderErrorContext("stereoseq", "dataset layout")
     root = normalize_dataset_root(path, context=context, path_policy=path_policy)
 
-    family, files = _inventory(root)
-    analyses = tuple(_analysis_source(require_caller_file(root, file, context=context)) for file in analysis_files)
-    overrides = tuple(
-        None if file is None else require_caller_file(root, file, context=context)
-        for file in (square_counts_file, cell_counts_file, adjusted_cell_counts_file)
+    selected_counts: dict[CountPopulation, str | Path | None] = {}
+    if bins:
+        selected_counts["square"] = square_counts_file
+    if cell_bins in ("unadjusted", "both"):
+        selected_counts["unadjusted"] = cell_counts_file
+    if cell_bins in ("adjusted", "both"):
+        selected_counts["adjusted"] = adjusted_cell_counts_file
+
+    calibrate_images = bool(image_roles) and not (selected_counts or analysis_files)
+    discovered_counts = {population for population, override in selected_counts.items() if override is None}
+    count_populations = set(_COUNT_ARTIFACTS) if calibrate_images else discovered_counts
+    family, count_files, image_files = _inventory(
+        root,
+        square="square" in count_populations,
+        cells=bool(count_populations & {"unadjusted", "adjusted"}),
+        image_roles=image_roles,
     )
+    candidates = _count_candidates(count_files, family, count_populations)
+    analyses = _analysis_sources(root, analysis_files)
+    overrides = {
+        population: require_caller_file(root, file, context=context)
+        for population, file in selected_counts.items()
+        if file is not None
+    }
 
-    selected_overrides = tuple(file for file in overrides if file is not None)
-    sample = _select_sample(root, family, (*files, *selected_overrides), analyses, sample_id)
-    _validate_override_samples(root, overrides, sample, sample_id)
+    override_samples = {
+        identity[0]
+        for population, file in overrides.items()
+        if (identity := _count_identity(file, sample_id=sample_id if population == "square" else None)) is not None
+    }
+    if sample_id is not None and override_samples - {sample_id}:
+        raise _error(
+            root.path, "count override/sample disagreement", "selected count artifacts from the selected sample"
+        )
 
-    identities: set[tuple[str, str | int, str | None]] = set()
-    for source in analyses:
-        if source.population is not None:
-            key = (source.sample_id, source.population, source.resolution)
-            if key in identities:
-                raise _error(
-                    source.file, "duplicate analysis identity", "distinct population/clustering-resolution products"
-                )
-            identities.add(key)
-
-    if len({source.file for source in analyses}) != len(analyses):
-        raise _error(root.path, "duplicate analysis artifact", "distinct selected analysis files")
+    sample = sample_id
+    if sample is None:
+        samples = override_samples | {name for population in discovered_counts for name in candidates[population]}
+        samples.update(source.sample_id for source in analyses)
+        sample = _select_sample(root, family, samples, image_files, image_roles)
     if any(source.sample_id != sample for source in analyses):
         raise _error(root.path, "analysis/sample disagreement", "selected analyses from the selected sample")
 
     # Resolve only requested count populations; missing unselected products are
     # irrelevant to this invocation.
     square: SquareSource | None = None
-    if bins:
+    cells: list[CellSource] = []
+    for population in selected_counts:
         file = _count_file(
             root,
-            files,
-            sample,
-            override=overrides[0],
-            suffixes=(".tissue.gef", ".gef"),
-            artifact="square_counts_file",
+            candidates[population].get(sample, ()) if sample is not None else (),
+            override=overrides.get(population),
+            population=population,
             family=family,
         )
-        square = SquareSource(file, bins)
+        if population == "square":
+            square = SquareSource(file, bins)
+        else:
+            cells.append(CellSource(file, population))
 
-    cells: list[CellSource] = []
-    cell_choices: tuple[tuple[Literal["unadjusted", "adjusted"], ArtifactFile | None, str, str], ...] = (
-        ("unadjusted", overrides[1], ".cellbin.gef", "cell_counts_file"),
-        ("adjusted", overrides[2], ".adjusted.cellbin.gef", "adjusted_cell_counts_file"),
-    )
-    for kind, override, suffix, artifact in cell_choices:
-        if cell_bins in (kind, "both"):
-            file = _count_file(
-                root, files, sample, override=override, suffixes=(suffix,), artifact=artifact, family=family
-            )
-            cells.append(CellSource(file, kind))
-
-    images = _images(root, family, files, sample, image_roles)
-    calibration = (
-        _calibration_sources(root, family, files, sample) if images and not (square or cells or analyses) else ()
-    )
+    images = _images(root, family, image_files, sample, image_roles)
+    calibration: tuple[SquareSource | CellSource, ...] = ()
+    if calibrate_images:
+        sample, calibration = _calibration_sources(root, candidates, sample)
     return StereoseqLayout(root, sample, square, tuple(cells), analyses, images, calibration)

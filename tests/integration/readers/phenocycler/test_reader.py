@@ -176,7 +176,12 @@ class TestPhenocycler:
         subset = phenocycler(tmp_path, regions=["B"])
         assert get_transformation(subset.images["B_image"], "global") == transform
         assert list(phenocycler(extended).images) == ["A_image"]
-        assert list(phenocycler(first, read_all_bit_depths=True).images) == ["A_image", "A_8bit_image"]
+        assert phenocycler(first).images["A_image"].dtype == np.dtype("uint8")
+        for source in (first, extended):
+            variants = phenocycler(source, read_all_bit_depths=True)
+            assert list(variants.images) == ["A_image", "A_8bit_image"]
+            assert variants.images["A_image"].dtype == np.dtype("uint16")
+            assert variants.images["A_8bit_image"].dtype == np.dtype("uint8")
         assert phenocycler(tmp_path, regions=["A"]).images["A_image"].dtype == np.dtype("uint16")
 
     def test_unrelated_and_uncalibrated_frames(self, tmp_path: Path) -> None:
@@ -244,5 +249,18 @@ class TestPhenocycler:
     def test_invalid_companion_is_not_registered(self, tmp_path: Path) -> None:
         write_qptiff(tmp_path / "sample.qptiff", dtype="uint8", stage_position=(1.0, 0.0))
         write_qptiff(tmp_path / "sample.er.qptiff", stage_position=(1.1, 0.0))
+        assert list(phenocycler(tmp_path).images) == ["sample_image"]
         with pytest.raises(ReaderFormatError, match="different channel or spatial grid"):
             phenocycler(tmp_path, read_all_bit_depths=True)
+
+    def test_region_selection_defers_path_validation(self, tmp_path: Path) -> None:
+        write_qptiff(tmp_path / "selected.er.qptiff")
+        (tmp_path / "selected.qptiff").mkdir()
+        (tmp_path / "other.qptiff").symlink_to(tmp_path / "missing")
+
+        chosen = phenocycler(tmp_path, regions=["selected"])
+        assert list(chosen.images) == ["selected_image"]
+        with pytest.raises(IsADirectoryError, match=r"selected\.qptiff"):
+            phenocycler(tmp_path, regions=["selected"], read_all_bit_depths=True)
+        with pytest.raises(FileNotFoundError, match=r"other\.qptiff"):
+            phenocycler(tmp_path, regions=["other"])

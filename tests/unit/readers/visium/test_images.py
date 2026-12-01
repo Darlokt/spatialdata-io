@@ -21,7 +21,13 @@ from spatialdata_io.readers._utils.image import LazyRaster
 from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
 from spatialdata_io.readers._utils.paths import ArtifactFile
 from spatialdata_io.readers.visium._geometry import VisiumFrames, make_frames
-from spatialdata_io.readers.visium._images import ImageOptions, image_kind, make_image_options, read_images
+from spatialdata_io.readers.visium._images import (
+    ImageOptions,
+    image_kind,
+    make_image_options,
+    read_images,
+    validate_preview_grid,
+)
 from spatialdata_io.readers.visium._layout import H5Counts, VisiumLayout
 from spatialdata_io.readers.visium._metadata import CountMetadata, ScaleFactors
 
@@ -111,6 +117,50 @@ class TestImageKind:
     def test_rejects_unsupported_suffixes(self, name: str) -> None:
         with pytest.raises(ValueError, match="fullres_image_file must be a TIFF/BigTIFF"):
             image_kind(name)
+
+
+class TestValidatePreviewGrid:
+    """Space Ranger dimensions allow rounding and padding on each preview axis."""
+
+    @pytest.mark.parametrize(
+        ("shape", "scale", "reference", "hires_scale"),
+        [
+            ((600, 540), 0.1, (6000, 5394), None),
+            ((600, 540), 0.1, (6000, 5394), 1.0),
+            ((576, 600), 0.051033426, (1921, 2000), 0.17011142),
+            ((4, 2), 0.25, (7, 5), 0.5),
+        ],
+    )
+    def test_rounding_or_padding(
+        self,
+        tmp_path: Path,
+        shape: tuple[int, int],
+        scale: float,
+        reference: tuple[int, int],
+        hires_scale: float | None,
+    ) -> None:
+        validate_preview_grid(
+            shape,
+            scale,
+            reference,
+            reference_hires_scale=hires_scale,
+            context=_FULLRES_CONTEXT,
+            path=ArtifactFile(tmp_path / "preview.png"),
+        )
+
+    @pytest.mark.parametrize(("shape", "scale"), [((600, 537), 0.1), ((597, 540), 0.1), ((600, 540), 1e308)])
+    def test_incompatible_axis(self, tmp_path: Path, shape: tuple[int, int], scale: float) -> None:
+        path = ArtifactFile(tmp_path / "preview.png")
+        with pytest.raises(ReaderFormatError, match="hires image") as error:
+            validate_preview_grid(
+                shape,
+                scale,
+                (6000, 5394),
+                reference_hires_scale=0.1 if scale > 1 else 1.0,
+                context=_FULLRES_CONTEXT,
+                path=path,
+            )
+        assert error.value.path == path
 
 
 class TestMakeImageOptions:

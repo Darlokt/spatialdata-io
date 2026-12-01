@@ -307,12 +307,15 @@ class TestStereoseq:
         assert_array_equal(result.tables["bin1_table"].obsm["spatial"], [[2.5, 3], [0.5, 1]])
 
         assert result.tables["cells_table"].uns["stereoseq"]["origin"] == [100, 200]
-        for element in (*result.images.values(), *result.points.values()):
-            transform = get_transformation(element, to_coordinate_system="global")
-            assert not isinstance(transform, dict)
-            assert_array_equal(
-                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")) @ [10, 20, 1], [5, 10, 1]
-            )
+        for points in result.points.values():
+            assert get_transformation(points, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
+        image = next(iter(result.images.values()))
+        transform = get_transformation(image, to_coordinate_system="global")
+        assert not isinstance(transform, dict)
+        assert_array_equal(
+            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")) @ [10.5, 20.5, 1],
+            [5, 10, 1],
+        )
 
     def test_coinciding_analysis_names_fail(self, tmp_path: Path) -> None:
         fixture = write_dataset(tmp_path, family="outs", products=("analysis",))

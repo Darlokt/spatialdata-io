@@ -16,6 +16,8 @@ both spellings. The file prefix is the caller's ``file_prefix`` or, by default,
 the prefix of the only ``*_exprMat_file.csv[.gz]`` in the directory; it may
 contain any character except path separators and NUL, including spaces. The
 element names derived from it are chosen by the reader, not here.
+FOV rasters belong to a single acquisition. Selecting a CSV prefix cannot
+identify the owner of the raster directories when several exports share a root.
 
 FOV numbers come from the ``_F<number>`` raster suffix (positive uint64, with
 leading zeros permitted, so ``F002`` and ``F2`` are the same FOV) and are
@@ -61,7 +63,7 @@ _SUFFIXES: dict[Artifact, str] = {
     TRANSCRIPTS: "tx_file",
 }
 _EXTENSIONS = (".csv", ".csv.gz")
-_COUNTS_NAME = re.compile(rf"(?P<prefix>.+)_{_SUFFIXES[COUNTS]}\.csv(?:\.gz)?")
+_FLAT_NAME = re.compile(rf"(?P<prefix>.+)_(?P<product>{'|'.join(_SUFFIXES.values())})\.csv(?:\.gz)?", re.DOTALL)
 _FOV_FILE = re.compile(r".*_F(?P<fov>[0-9]+)\.(?P<suffix>[A-Za-z]+)")
 type RasterEncoding = Literal["jpeg", "png", "tiff"]
 
@@ -130,19 +132,6 @@ def validate_file_prefix(file_prefix: object) -> None:
     if not file_prefix or any(character in file_prefix for character in "/\\\x00"):
         message = f"file_prefix must be nonempty and cannot contain path separators or NUL; found {file_prefix!r}."
         raise ValueError(message)
-
-
-def _infer_file_prefix(root: DatasetRoot, names: tuple[str, ...]) -> str:
-    """Infer the file prefix from the single count matrix."""
-    matches = [match for name in names if (match := _COUNTS_NAME.fullmatch(name)) is not None]
-    if len(matches) != 1:
-        raise _error(
-            root.path,
-            COUNTS,
-            found=f"{len(matches)} count matrices",
-            expected="exactly one <prefix>_exprMat_file.csv[.gz]; pass file_prefix otherwise",
-        )
-    return matches[0]["prefix"]
 
 
 def _present(root: DatasetRoot, names: tuple[str, ...], prefix: str, artifact: Artifact) -> str | None:
@@ -218,8 +207,14 @@ def _labels(root: DatasetRoot) -> CellLabels | None:
     return CellLabels(directory, files)
 
 
-def discover_layout(
-    path: str | Path, *, file_prefix: str | None, include_transcripts: bool, path_policy: PathPolicy = "strict"
+def discover_layout(  # noqa: PLR0913 - Independent product selections.
+    path: str | Path,
+    *,
+    file_prefix: str | None,
+    include_images: bool = True,
+    include_labels: bool = True,
+    include_transcripts: bool,
+    path_policy: PathPolicy = "strict",
 ) -> CosmxLayout:
     """Resolve every requested artifact once, without reading rows or pixels.
 
@@ -227,13 +222,39 @@ def discover_layout(
     """
     root = normalize_dataset_root(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     names = tuple(entry.name for entry in list_directory(root.path, context=_ROOT_CONTEXT))
-    prefix = _infer_file_prefix(root, names) if file_prefix is None else file_prefix
+    products = [match for name in names if (match := _FLAT_NAME.fullmatch(name))]
+    if file_prefix is None:
+        counts_prefixes = {match["prefix"] for match in products if match["product"] == _SUFFIXES[COUNTS]}
+        if len(counts_prefixes) != 1:
+            raise _error(
+                root.path,
+                COUNTS,
+                found=f"{len(counts_prefixes)} count matrices",
+                expected="exactly one <prefix>_exprMat_file.csv[.gz]; pass file_prefix otherwise",
+            )
+        file_prefix = next(iter(counts_prefixes))
 
-    counts = _required(root, names, prefix, COUNTS)
-    metadata = _required(root, names, prefix, METADATA)
-    positions = _optional(root, names, prefix, POSITIONS)
-    transcripts = _required(root, names, prefix, TRANSCRIPTS) if include_transcripts else None
-    images = _fov_files(root, "CellComposite", IMAGES, _IMAGE_SUFFIXES)
+    counts = _required(root, names, file_prefix, COUNTS)
+    metadata = _required(root, names, file_prefix, METADATA)
+    positions = _optional(root, names, file_prefix, POSITIONS)
+    transcripts = _required(root, names, file_prefix, TRANSCRIPTS) if include_transcripts else None
+    prefixes = {match["prefix"] for match in products}
+    if len(prefixes) > 1 and (
+        (include_images and "CellComposite" in names) or (include_labels and "CellLabels" in names)
+    ):
+        raise ReaderFormatError(
+            context=_ROOT_CONTEXT,
+            path=root.path,
+            found=f"ambiguous raster ownership among exports {sorted(prefixes)!r}",
+            expected="a single acquisition for FOV rasters, or include_images=False and include_labels=False",
+        )
+    images = _fov_files(root, "CellComposite", IMAGES, _IMAGE_SUFFIXES) if include_images else None
     return CosmxLayout(
-        prefix, counts, metadata, positions, transcripts, () if images is None else images[1], _labels(root)
+        file_prefix,
+        counts,
+        metadata,
+        positions,
+        transcripts,
+        () if images is None else images[1],
+        _labels(root) if include_labels else None,
     )

@@ -45,6 +45,11 @@ Processor 1.8 also supports processed CODEX QPTIFF output. For whole-slide
 scans, see [PhenoCycler and Akoya QPTIFF](phenocycler.md).
 [Akoya Processor installation and versions](https://help.codex.bio/codex/processor/installation/download-and-install)
 
+For CODEX Instrument Manager QPTIFF scans, directory reads prefer an
+extended-range `.er.qptiff` when the same scan has both encodings. To read
+the ordinary QPTIFF, pass it directly or use `image_file`. The reader
+validates only the selected scan files.
+
 ## Legacy Nolan Lab montages
 
 The Nolan Lab Uploader is a separate pipeline used by earlier datasets.
@@ -138,17 +143,19 @@ Pass `labels="cells.tif"` for one selected region or a mapping such as
 reader returns `labels["reg001_labels"]`. A flat export uses `labels["labels"]`
 and accepts a single path or the mapping key `"images"`.
 Supplying a mask associates its instance values with the table's
-`cell_id`. The table links to the labels and keeps the normalized region name in
+`cell_id`. The table keeps the normalized region name in
 `uns["spatialdata_io_source_region"]`. Cell IDs must be positive and fit
 the mask dtype. The reader checks those constraints without scanning label
 pixels, so the caller must verify that both exports use the same IDs.
-Regions without a mask retain their centroid circles.
 
 The mask belongs to the selected image. Matching grids require an explicit
 association and equal YX extents. Supply `labels_to_image` for a cropped
-or resampled mask. The optional `image_to_table` independently registers
-image pixels to table coordinates. Supplying mask IDs alone establishes
-cell identity and leaves the centroid calibration independent.
+or resampled mask. When you also supply `image_to_table`, the table links to
+the mask in the registered frame. With no `image_to_table`, the table links to
+its centroid circles and records the mask element name in
+`uns["spatialdata_io_mask_region"]`. Centroid queries then use the table's
+own frame. A flat region named `labels` uses `cell_centroids` for its centroid
+element when a mask occupies `labels`.
 [Mask coordinates and CLI example](phenocycler.md#segmentation-masks)
 
 ## Calibration and registration

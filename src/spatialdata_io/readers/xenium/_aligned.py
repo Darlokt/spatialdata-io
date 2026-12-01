@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -70,6 +71,14 @@ _MIN_KEYPOINTS = 3
 _CONTEXT = ReaderErrorContext("xenium", "aligned image")
 
 
+def _invertible_xy(matrix: NDArray[np.float64]) -> bool:
+    """Test the four finite XY coefficients exactly, including subnormal scales."""
+    # An extreme scale can overflow or underflow a floating-point determinant
+    # even when the two columns are identical.
+    a, b, c, d = (Fraction(float(value)) for value in matrix[:2, :2].flat)
+    return a * d != b * c
+
+
 def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
     """Read a 3 x 3 alignment matrix without header, with last row ``[0, 0, 1]``.
 
@@ -95,7 +104,7 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
         matrix.shape != _MATRIX_SHAPE
         or not np.isfinite(matrix).all()
         or not np.array_equal(matrix[2], [0.0, 0.0, 1.0])
-        or np.linalg.det(matrix[:2, :2]) == 0
+        or not _invertible_xy(matrix)
     ):
         raise ReaderFormatError(
             context=context,
@@ -164,12 +173,24 @@ def read_global_transformation(
     context: ReaderErrorContext,
 ) -> Affine:
     """Read the registration and map image pixels to Xenium morphology micrometres."""
-    matrix = (
-        read_keypoint_alignment(alignment.file, context=replace(context, artifact="image alignment keypoints"))
-        if isinstance(alignment, AlignmentKeypoints)
-        else read_alignment(alignment, context=replace(context, artifact="image alignment"))
-    )
-    return Affine(np.diag([pixel_size, pixel_size, 1.0]) @ matrix, input_axes=("x", "y"), output_axes=("x", "y"))
+    if isinstance(alignment, AlignmentKeypoints):
+        path = alignment.file
+        context = replace(context, artifact="image alignment keypoints")
+        matrix = read_keypoint_alignment(path, context=context)
+    else:
+        path = alignment
+        context = replace(context, artifact="image alignment")
+        matrix = read_alignment(path, context=context)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        matrix[:2] *= pixel_size
+        if not np.isfinite(matrix).all() or not _invertible_xy(matrix):
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found=f"unrepresentable alignment at {pixel_size} µm/pixel",
+                expected="a finite, invertible image-to-micrometre transform",
+            )
+    return Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
 
 
 def read_post_xenium_image(
@@ -281,7 +302,8 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         If a file is missing or a directory.
     ReaderFormatError
         If the image, its declared axes, its OME channels or the alignment
-        matrix are malformed.
+        matrix are malformed, or if calibration gives a nonfinite or
+        singular image-to-micrometre transform.
     """
     if isinstance(pixel_size, bool) or not isinstance(pixel_size, int | float):
         message = "pixel_size must be a number of micrometres."

@@ -27,7 +27,8 @@ provenance.
 
 `z_layers=None` reads every mosaic layer in ascending order. A sequence such
 as `(2, 0)` selects layers in that order. Use `stains=("DAPI",)` to read just
-the DAPI channel. Each selected layer must have a grayscale plane for every
+the DAPI channel. By default the channel set comprises all stains on the
+selected layers. Files on other layers are skipped. Each selected layer must have a grayscale plane for every
 requested stain. These planes share shape and dtype, and channels are ordered
 by stain name.
 
@@ -44,7 +45,7 @@ characters in a derived name become underscores with a warning.
 
 ## VPT layouts and transcript provenance
 
-Set `vpt_directory` to the replacement analysis directory. Relative paths resolve against the instrument region root; absolute paths may be outside that root. Discovered artifacts, including symlink targets, must remain within their owning instrument or analysis directory unless `path_policy="relaxed"` ([Dataset paths and symlinks](../user/paths.md)).
+Set `vpt_directory` to the replacement analysis directory for tables, boundaries or transcripts. An images-only read uses just the instrument region. Relative paths resolve against the instrument region root; absolute paths may be outside that root. Discovered artifacts, including symlink targets, must remain within their owning instrument or analysis directory unless `path_policy="relaxed"` ([Dataset paths and symlinks](../user/paths.md)).
 
 ```text
 region/
@@ -153,7 +154,7 @@ including controls and zero-count features.
 
 | Optional field | Output |
 | --- | --- |
-| `global_z` | Float64 `z_raw` stack position. The format supplies no physical depth for this value. |
+| `global_z` | Float64 `z_raw` stack position. The reader preserves the source index and does not apply acquisition-specific Z calibration. |
 | `cell_id` | Current or original cell assignment, according to the source of the events. |
 | `fov`, `barcode_id` | Nonnegative uint64 annotations. |
 | `transcript_id` | Text codebook target, which can repeat across events. |

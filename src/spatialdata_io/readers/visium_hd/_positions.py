@@ -21,8 +21,9 @@ position of the bin's first spot, shifted by half the image displacement across
 one full bin. Partial edge bins use the same offset. See
 https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L99-L124
 
-The reader refits ``H`` from the 2 µm positions and validates it against every
-2 µm row and, for each selected coarser size, every row of that file
+The reader takes ``H`` from the feature slice when available and fits it from
+the 2 µm positions otherwise. It validates the map against every 2 µm row
+and, for each selected coarser size, every row of that file
 (selected or not). The tolerance ``MAX_PROJECTIVE_ERROR_PX = 1e-9`` pixels is
 absolute: refitting the vendor matrix reproduces real 2 µm positions to about
 1e-12 pixels, and float64 resolves full-resolution coordinates (below 10^5
@@ -304,20 +305,52 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     return selected.to_frame()
 
 
+def _check_native_registration(  # noqa: PLR0913, RUF100 - Explicit native registration witness and artifact context.
+    matrix: NDArray[np.float64],
+    grid: NDArray[np.float64],
+    pixels: NDArray[np.float64],
+    *,
+    positions: ArtifactFile,
+    registration: ReaderErrorContext,
+    description: str,
+) -> None:
+    """Check every supplied pixel centre against its projective position."""
+    try:
+        with np.errstate(over="ignore", invalid="ignore"):
+            differences = apply_projective(matrix, grid, context=registration) - pixels
+            error_px = np.max(np.hypot(differences[:, 0], differences[:, 1]), initial=0.0)
+    except ReaderFormatError as error:
+        raise ReaderFormatError(
+            context=registration,
+            path=positions,
+            found=f"{description} map has {error.found}",
+            expected=error.expected,
+        ) from error
+    if not error_px <= MAX_PROJECTIVE_ERROR_PX:
+        raise ReaderFormatError(
+            context=registration,
+            path=positions,
+            found=f"{description} projective registration residual {error_px:.6g} pixels",
+            expected=f"one exact homography with residual <= {MAX_PROJECTIVE_ERROR_PX:g} pixels on every bin",
+        )
+
+
 def fit_slide_frame(
     positions: ArtifactFile,
     shape: tuple[int, int],
     *,
     version: str | None,
+    microscope: NDArray[np.float64] | None = None,
     selected: PositionSelection | None = None,
 ) -> SlideFrame:
     """Fit the physical image frame in two bounded scans of all 2 µm positions.
 
     A centered covariance reduction fits the affine using every source bin.
-    Nine well-spread correspondences fit the exact homography. The first scan
-    verifies the complete grid and fills any selected matrix rows. The second
-    scan attests the homography and measures the affine residual with only
-    the four coordinate columns, using the same open Parquet source.
+    The first scan verifies the complete grid and fills any selected matrix
+    rows. It checks a declared homography, or samples nine well-spread
+    correspondences to fit one. The second scan checks the fitted homography
+    when needed and measures the affine residual, using the same open Parquet
+    source and only the four coordinate columns.
     """
     registration = ReaderErrorContext("visium_hd", "2 micrometre positions", version)
     sample_rows = np.unique([0, shape[0] // 2, shape[0] - 1])
@@ -334,9 +367,19 @@ def fit_slide_frame(
             if selected is not None:
                 selected.add(batch, indices)
             grid, pixels = _grid(batch), _pixels(batch)
-            sample = np.isin(grid[:, 1], sample_rows) & np.isin(grid[:, 0], sample_cols)
-            sample_source.append(grid[sample])
-            sample_target.append(pixels[sample])
+            if microscope is None:
+                sample = np.isin(grid[:, 1], sample_rows) & np.isin(grid[:, 0], sample_cols)
+                sample_source.append(grid[sample])
+                sample_target.append(pixels[sample])
+            else:
+                _check_native_registration(
+                    microscope,
+                    grid,
+                    pixels,
+                    positions=positions,
+                    registration=registration,
+                    description="declared microscope",
+                )
 
             values = np.column_stack((pixels, SPOT_PITCH_UM * (grid + 0.5)))
             batch_count = len(values)
@@ -349,7 +392,12 @@ def fit_slide_frame(
             mean += delta * (batch_count / total)
             count = total
 
-        homography = fit_homography(np.concatenate(sample_source), np.concatenate(sample_target), context=registration)
+        homography = microscope
+        if homography is None:
+            homography = fit_homography(
+                np.concatenate(sample_source), np.concatenate(sample_target), context=registration
+            )
+            homography.flags.writeable = False
         linear = np.linalg.solve(covariance[:2, :2], covariance[:2, 2:]).T
         origin = mean[2:] - linear @ mean[:2]
         rigid, affine = _orient_frame(linear, origin)
@@ -359,15 +407,9 @@ def fit_slide_frame(
 
         for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=_COORDINATE_COLUMNS):
             grid, pixels = _grid(batch), _pixels(batch)
-            error_px = np.max(
-                np.linalg.norm(apply_projective(homography, grid, context=registration) - pixels, axis=1), initial=0.0
-            )
-            if error_px > MAX_PROJECTIVE_ERROR_PX:
-                raise ReaderFormatError(
-                    context=registration,
-                    path=positions,
-                    found=f"projective registration residual {error_px:.6g} pixels",
-                    expected=f"one exact homography with residual <= {MAX_PROJECTIVE_ERROR_PX:g} pixels on every bin",
+            if microscope is None:
+                _check_native_registration(
+                    homography, grid, pixels, positions=positions, registration=registration, description="fitted"
                 )
 
             residual = pixels @ linear.T + origin - SPOT_PITCH_UM * (grid + 0.5)
@@ -375,7 +417,7 @@ def fit_slide_frame(
             maximum = max(maximum, float(np.sqrt(np.max(squared, initial=0.0))))
             squared_sum += float(squared.sum())
 
-    for matrix in (homography, rigid, affine):
+    for matrix in (rigid, affine):
         matrix.flags.writeable = False
     return SlideFrame(homography, rigid, affine, maximum, float(np.sqrt(squared_sum / count)))
 

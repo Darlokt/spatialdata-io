@@ -44,6 +44,8 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     *,
     file_prefix: str | None = None,
     dataset_id: str | None = None,
+    include_images: bool = True,
+    include_labels: bool = True,
     include_transcripts: bool = True,
     pixel_size_um: float | None = None,
     scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
@@ -78,6 +80,13 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
         Prefix of the transcripts element name ``<dataset_id>_transcripts``; a
         valid SpatialData element name. ``None`` uses the file prefix, with
         characters SpatialData does not accept replaced by ``_``.
+    include_images
+        Read available FOV composites from ``CellComposite``. FOV raster
+        directories require a single acquisition in the export root.
+    include_labels
+        Read available ``CellLabels`` rasters and link the table to their
+        cell IDs. Disable both raster products to read flat files from a
+        directory containing multiple acquisitions.
     include_transcripts
         Return the lazy transcript points.
     pixel_size_um
@@ -121,7 +130,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
           ``region`` (``<fov>_labels``) and ``spatial_pixel_frame`` (the FOV's
           local frame ``fov_<n>_pixels``, categories in FOV order). With labels, the table links each cell to
           ``<fov>_labels`` by ``cell_ID``; IDs must fit that FOV's label dtype.
-          Without a ``CellLabels`` directory the table is unlinked.
+          When labels are absent or excluded, the table is unlinked.
         - ``obsm``: ``spatial_pixels`` local cell centres and
           ``spatial_global_pixels`` global cell centres, both float64 pixels;
           with ``pixel_size_um`` also ``spatial``, global centres in
@@ -177,8 +186,10 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     positions must agree with the cells. When both axis signs are positive,
     pixel positions also place FOVs without cells or rasters. Wholly
     cell-empty exports cannot determine the axis signs and are unsupported.
-    Rasters in exports with a reversed global axis fail: their raster
-    convention has not been evidenced. AtoMx 3.10.5 pancreas coordinates are
+    For exports with a reversed global axis, read counts and transcripts
+    with ``include_images=False, include_labels=False``. The raster orientation
+    has only been established for exports with positive axes.
+    AtoMx 3.10.5 pancreas coordinates are
     not a translation and remain unsupported. No scale is inferred from
     stage positions, millimetre fields or TIFF metadata.
 
@@ -205,13 +216,20 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     options = _validate_options(
         file_prefix=file_prefix,
         dataset_id=dataset_id,
+        include_images=include_images,
+        include_labels=include_labels,
         include_transcripts=include_transcripts,
         pixel_size_um=pixel_size_um,
         scale_factors=scale_factors,
         chunks=chunks,
     )
     layout = discover_layout(
-        path, file_prefix=file_prefix, include_transcripts=include_transcripts, path_policy=path_policy
+        path,
+        file_prefix=file_prefix,
+        include_images=include_images,
+        include_labels=include_labels,
+        include_transcripts=include_transcripts,
+        path_policy=path_policy,
     )
     transcripts = None
     if layout.transcripts is not None:
@@ -245,7 +263,9 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Mirrors the public reader opti
     *,
     file_prefix: object,
     dataset_id: object,
-    include_transcripts: object,
+    include_images: bool,
+    include_labels: bool,
+    include_transcripts: bool,
     pixel_size_um: object,
     scale_factors: Sequence[int],
     chunks: int | tuple[int, int, int],
@@ -254,9 +274,14 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Mirrors the public reader opti
     validate_file_prefix(file_prefix)
     if dataset_id is not None:
         _element_name(validate_element_name(dataset_id, parameter="dataset_id"))
-    if not isinstance(include_transcripts, bool):
-        message = f"include_transcripts must be a boolean; found {type(include_transcripts).__name__}."
-        raise TypeError(message)
+    for name, value in (
+        ("include_images", include_images),
+        ("include_labels", include_labels),
+        ("include_transcripts", include_transcripts),
+    ):
+        if not isinstance(value, bool):
+            message = f"{name} must be a boolean; found {type(value).__name__}."
+            raise TypeError(message)
     if pixel_size_um is not None:
         message = "pixel_size_um must be a positive finite number or None."
         if isinstance(pixel_size_um, bool) or not isinstance(pixel_size_um, int | float):

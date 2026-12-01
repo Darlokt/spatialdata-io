@@ -10,7 +10,7 @@ import pytest
 from numpy.testing import assert_array_equal
 from scipy import sparse
 from spatialdata.models import get_table_keys
-from spatialdata.transformations import Identity, Scale, get_transformation
+from spatialdata.transformations import Identity, Scale, Sequence, Translation, get_transformation
 
 from spatialdata_io.readers.seqfish import seqfish
 from tests.integration.readers.seqfish._fixtures import write_seqfish_dataset
@@ -77,7 +77,11 @@ class TestSeqfishCharacterization:
             expected_labels[1:3, 2:5] = 9
             expected_labels[4:7, 8:11] = 2
             assert_array_equal(labels.data.compute(), expected_labels)
-            assert get_transformation(image, to_coordinate_system=roi) == Scale([0.5, 0.5], axes=("y", "x"))
+            calibrated_raster = Sequence(
+                [Translation([-0.5, -0.5], axes=("y", "x")), Scale([0.5, 0.5], axes=("y", "x"))]
+            )
+            assert get_transformation(image, to_coordinate_system=roi) == calibrated_raster
+            assert get_transformation(labels, to_coordinate_system=roi) == calibrated_raster
             points = result.points[f"{roi}_TranscriptList"]
             materialized = points.compute()
             assert materialized["name"].tolist() == ["GeneA", "GeneB", "GeneA"]

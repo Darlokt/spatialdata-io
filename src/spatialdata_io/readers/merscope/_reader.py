@@ -83,7 +83,7 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
         reads every plane in ascending order. A scalar is not accepted.
     stains
         Mosaic stain names to include on every selected plane, in lexical
-        channel order. By default all stains are included.
+        channel order. The default uses all stains on the selected planes.
     region_name, slide_name
         Parts of the element-name prefix ``<slide_name>_<region_name>``. They
         must be valid SpatialData element names. By default they are the

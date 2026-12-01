@@ -22,7 +22,7 @@ _CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
 def _files(source: Path) -> RegionFiles:
     path = require_file(source, context=_CONTEXT)
     return RegionFiles(
-        ScanFiles("sample", path, None, "sample.qptiff"),
+        ScanFiles("sample", path, None),
         path if path.suffix == ".xpd" else None,
         path if path.suffix == ".csv" else None,
     )

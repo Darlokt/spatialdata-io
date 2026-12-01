@@ -55,7 +55,10 @@ files use the [dataset path policy](../user/paths.md).
 The 2 µm positions and scale factors calibrate every read, even if only larger
 bins or segmentations are returned. Grid dimensions come from feature-slice
 metadata when present, otherwise from the position columns, followed by exact
-coverage validation. Only selected count populations must be present.
+coverage validation. An explicit `bin_sizes` selection validates those
+directories and the native 2 µm directory. With `bin_sizes="all"`, discovery
+validates every bin directory. Disabling both boundaries and nucleus counts
+skips the segmentation directory.
 
 Identity is reconciled during discovery, before calibration, from every
 distinct selected bin and cell matrix, the raw 2 µm matrix needed for nucleus
@@ -87,8 +90,10 @@ Feature-slice metadata validates the outer JSON and the consumed grid and
 transform fields (`nrows`, `ncols`, `spot_pitch`, `transform_matrices`); other
 keys such as `sample_id` and `hd_layout_json` are ignored.
 
-A null microscope matrix pair is supported by fitting registration directly
-from 2 µm positions. CytAssist placement
+The reader checks the declared microscope registration against the 2 µm
+positions. When the feature slice is absent or its microscope matrix pair is
+null, the reader fits the projective registration directly from 2 µm
+positions. CytAssist placement
 requires the feature slice and its non-null CytAssist matrix pair. Analysis,
 molecule information and 4.1 cell-type annotations are outside this reader's
 contract.
@@ -220,12 +225,17 @@ centres and extents.
 Squares have the exact nominal physical side length, including the last partial
 row or column. They can extend beyond the captured barcodes (for example 4 µm
 at the 16 µm edge of a 3350-square grid). Labels encode the same nominal squares:
-zero is background and table-order instance IDs start at one. Their uint32 grids
-carry exact scale and rigid orientation transforms, without a half-bin shift.
+zero is background and table-order instance IDs start at one. Their lazy
+uint32 grids carry exact scale and rigid orientation transforms, without a
+half-bin shift. Each chunk generates its own pixels when computed. The graph
+stores local offsets and IDs for selected observations, with storage
+proportional to the number of selected rows. For a complete row-major matrix,
+each chunk derives the instance IDs from its position in the grid.
 
 Segmentation vertices and vendor centroids are reprojected through the inverse
-homography fitted from 2 µm positions. The fit is checked against every position
-at a maximum error of 1e-9 pixels. Pre-4.1 boundaries can lack vendor centroids.
+microscope homography. The reader checks the declared or fitted homography
+against every native bin position at a maximum error of 1e-9 pixels.
+Pre-4.1 boundaries can lack vendor centroids.
 
 Microscope pixels retain their source values and carry a least-squares affine
 into the physical frame. Projective registration makes this approximate:
@@ -278,9 +288,12 @@ a selection raise a contextual `ReaderFormatError`. `data_axes` overrides the
 TIFF's declared axes as one case-insensitive string such as `"CYX"`;
 `data_axes` and `tiff_series` raise for a PNG or JPEG image. Declared axes
 that cannot become `c, y, x` raise a contextual `ReaderFormatError`, and
-`data_axes` that do not fit the file raise a `ValueError` naming the image. The
-full-resolution/hires longest-side dimensions are checked against the vendor
-scale factor.
+`data_axes` that do not fit the file raise a `ValueError` naming the image.
+The reader checks each available preview's width and height against the
+original image, or compares lowres against hires when only previews are
+available. The check uses the declared scale factors and allows one pixel of
+rounding or padding per preview axis. For example, Space Ranger 4.0.1 can
+repeat the final lowres row without changing its declared scale factor.
 
 Hires, lowres and requested CytAssist images are resolved independently. For
 each artifact, `spatial/` at the dataset root takes precedence over

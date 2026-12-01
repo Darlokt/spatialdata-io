@@ -8,8 +8,9 @@ the table's native region pixels.
 
 Each selected table carries sparse cycle/channel expression. Its cell IDs
 annotate radius-one display circles at the measured centroids, or a supplied
-instance mask registered to the regional image. Mask linkage preserves cell
-IDs and their native table positions. All raster pixels remain lazy.
+instance mask when the regional image is registered to the table. Mask
+association preserves cell IDs and their native table positions. All raster
+pixels remain lazy.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from spatialdata_io.readers.codex._tables import read_cell_table, set_positions
 from spatialdata_io.readers.phenocycler._images import inspect_scan, read_scan, scan_attributes
 from spatialdata_io.readers.phenocycler._labels import read_mask
 from spatialdata_io.readers.phenocycler._layout import ScanFiles
-from spatialdata_io.readers.phenocycler._transforms import scan_transformations, validate_companion
+from spatialdata_io.readers.phenocycler._transforms import scan_transformations
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -112,9 +113,13 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
     regions
         Distinct named regions to read, in output order. The default reads
         all named regions in lexical order. A flat region has no selector.
+        Only selected scan artifacts are validated. When CIM variants coexist,
+        directory reads select the extended-range scan. Pass an ordinary
+        QPTIFF directly or via ``image_file`` to select it.
     read_tables
-        Read available cell tables and build centroid circles for regions
-        without supplied masks. Set to false to read only the requested rasters.
+        Read available cell tables and build centroid circles except where a
+        supplied mask is registered to the table. Set to false to read only
+        the requested rasters.
     compensation
         Select ``"compensated"`` or ``"uncompensated"`` tables by filename
         suffix for every selected region that has table candidates. A symlink
@@ -170,9 +175,9 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         affines by mask region. An omitted affine declares the same grid.
     path_policy
         How symlinks inside the dataset directory are treated. ``"strict"``
-        requires every discovered artifact and relative file option to resolve
-        inside the directory. ``"relaxed"`` also accepts symlinks to targets
-        stored elsewhere, as in git-annex or DVC datasets. Relative paths may
+        requires visited directories, selected artifacts and relative file
+        options to resolve inside the directory. ``"relaxed"`` also accepts
+        symlinks to targets stored elsewhere, as in git-annex or DVC datasets. Relative paths may
         not leave the directory with ``..`` in either mode, and absolute file
         options may point anywhere. The selected file name determines the
         table and image formats under either policy.
@@ -214,16 +219,20 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         ``labels["<region>_labels"]`` (flat layout: ``labels["labels"]``)
             Lazy YX integer instances on the registered image frame. The supplied
             table must identify cells by their positive mask values. The reader
-            checks the dtype range and preserves the normalized region name in
-            ``table.uns["spatialdata_io_source_region"]``. Membership is a caller
-            assertion: collecting IDs would require reading the mask pixels.
+            checks the dtype range. Membership is a caller assertion because
+            collecting IDs would require reading the mask pixels. With
+            ``image_to_table``, the table links to the mask directly. Otherwise
+            the table links to its centroid circles and records the mask
+            element name in ``uns["spatialdata_io_mask_region"]``. In both cases
+            ``uns["spatialdata_io_source_region"]`` retains the normalized region.
 
-        ``shapes[region]`` (without a supplied mask)
+        ``shapes[region]`` (unless a mask is registered to the table)
             Radius-one circles at the native cell positions, indexed by
             uint64 ``cell_id`` and linked to the table. The element is named after
             the region: literal CSV strings, or positive FCS integers as
             decimal strings. Names must be valid element names other than
-            ``table`` and ``images``.
+            ``table`` and ``images``. A flat region named ``labels``, ignoring
+            case, uses ``cell_centroids`` when a mask occupies ``labels``.
             The circles represent cell positions for display.
         ``images["images"]`` (only with an image)
             Lazy CYX image of the selected series at full resolution, with the
@@ -331,9 +340,9 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
     shapes: dict[str, GeoDataFrame] = {}
     masks: dict[str, DataArray | DataTree] = {}
     for source in layout.regions:
-        mask_name = "labels" if source.name is None else f"{source.name}_labels"
         mask_target = None
         if source.mask is not None:
+            mask_name = "labels" if source.name is None else f"{source.name}_labels"
             image_name = "images" if source.name is None else f"{source.name}_image"
             mask = read_mask(
                 source.mask,
@@ -346,16 +355,17 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
             mask_target = (mask_name, full_mask.dtype)
         if source.cell_table is None:
             continue
-        region, table, geometry = _read_region_table(
+        target, table, geometry = _read_region_table(
             source.cell_table,
             region=source.name,
             mask_target=mask_target,
+            register_mask=image_to_table is not None,
             frame=_table_frame(source.name, multiple=len(layout.regions) > 1, calibrated=calibration is not None),
             calibration=calibration,
         )
         if geometry is not None:
-            shapes[region] = geometry
-        tables["table" if source.name is None else f"{region}_table"] = table
+            shapes[target] = geometry
+        tables["table" if source.name is None else f"{source.name}_table"] = table
 
     result = SpatialData(images=images, labels=masks, tables=tables, shapes=shapes)
     if metadata:
@@ -401,25 +411,22 @@ def _table_frame(region: str | None, *, multiple: bool, calibrated: bool) -> str
     return "global" if calibrated else "table_pixels"
 
 
-def _read_region_table(
+def _read_region_table(  # noqa: PLR0913 - Geometry and mask association have independent inputs.
     source: CellTableSource,
     *,
     region: str | None,
     frame: str,
     calibration: Calibration | None,
-    mask_target: tuple[str, np.dtype[np.integer]] | None = None,
+    mask_target: tuple[str, np.dtype[np.integer]] | None,
+    register_mask: bool,
 ) -> tuple[str, AnnData, GeoDataFrame | None]:
     cells = read_cell_table(source, expected_region=region)
     table = cells.table
     if source.compensation is not None:
         table.uns["spatialdata_io_compensation"] = source.compensation
-    transformation = Identity() if calibration is None else Scale([calibration.pixel_size_um] * 2, axes=("x", "y"))
     target = cells.region
-    shapes = None
-    if mask_target is None:
-        shapes = make_shapes(cells.cell_ids, cells.coordinates, frame=frame, transformation=transformation)
-    else:
-        target, dtype = mask_target
+    if mask_target is not None:
+        mask_name, dtype = mask_target
         if cells.cell_ids.min() == 0 or int(cells.cell_ids.max()) > np.iinfo(dtype).max:
             raise ReaderFormatError(
                 context=ReaderErrorContext("codex", "linked cell table"),
@@ -427,8 +434,19 @@ def _read_region_table(
                 found=f"cell IDs outside the positive range of {dtype}",
                 expected="nonzero cell IDs representable by the supplied label mask",
             )
-        table.obs["region"] = table.obs["region"].cat.rename_categories({cells.region: target})
         table.uns["spatialdata_io_source_region"] = cells.region
+        if register_mask:
+            target = mask_name
+        else:
+            table.uns["spatialdata_io_mask_region"] = mask_name
+            if target.lower() == mask_name.lower():
+                target = "cell_centroids"
+    shapes = None
+    if mask_target is None or not register_mask:
+        transformation = Identity() if calibration is None else Scale([calibration.pixel_size_um] * 2, axes=("x", "y"))
+        shapes = make_shapes(cells.cell_ids, cells.coordinates, frame=frame, transformation=transformation)
+    if target != cells.region:
+        table.obs["region"] = table.obs["region"].cat.rename_categories({cells.region: target})
     if calibration is not None:
         set_positions(
             table,
@@ -452,7 +470,7 @@ def _read_region_table(
         path=source.path,
         expected_instance_ids=None if shapes is None else {target: shapes.index},
     )
-    return cells.region, table, shapes
+    return target, table, shapes
 
 
 def _read_images(  # noqa: PLR0913 - Explicit raster axis, series and registration state.
@@ -531,9 +549,6 @@ def _read_cim_scans(
                 found=scan.generation,
                 expected="a CODEX Instrument Manager scan",
             )
-        if source.lower_bit_depth is not None:
-            companion = inspect_scan(source.lower_bit_depth, context=context)
-            validate_companion(scan, companion, context=context)
     transformations = scan_transformations(scans)
     if len(scans) == 1:
         ((region, scan),) = scans.items()

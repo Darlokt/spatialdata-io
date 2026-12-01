@@ -1,8 +1,8 @@
 """Read SAW registered images and masks lazily through the shared TIFF boundary.
 
 SAW writes every image product as a single-series TIFF registered to the DNB
-expression grid: one pixel is one bin-1 grid position, so images share the
-coordinates of the count products and their transformations.
+expression grid. When calibrated, the raster transform aligns the centre of
+each pixel to its bin-1 grid position in the count products.
 
 - ``<stain>_regist.tif`` (registered microscopy) and ``bin1_img.tif``
   (expression intensity) become ``(c, y, x)`` images with the source dtype and

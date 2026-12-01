@@ -210,9 +210,13 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
           describe the selected spatial axes and agree after conversion from
           µm, nm or mm. The circles and full-resolution image use the common
           pixel size. Each PNG uses that size divided by its Space Ranger scale
-          factor. The reader checks the dimensions of available PNGs against
-          the calibrated full-resolution grid. Partial or unequal
-          OME sizes and reassigned spatial axes retain the pixel frames.
+          factor. Partial or unequal OME sizes and reassigned spatial axes
+          retain the pixel frames.
+
+        The reader checks both axes of each available Space Ranger PNG against
+        the original image, or against the hires PNG when only previews are
+        available. The comparison allows one pixel of rounding or padding per
+        preview axis and uses the declared factors regardless of calibration.
 
         Earlier releases named these frames ``dataset_id``,
         ``dataset_id + "_downscaled_hires"`` and
@@ -251,8 +255,8 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
         without a position row, several HDF5 library IDs, a multi-series
         TIFF without ``tiff_series``, or image axes declared by the file that
         cannot be mapped to CYX. A malformed OME physical size, a nonfinite
-        calibrated spot centre or a PNG size inconsistent with the
-        calibrated grid also raises.
+        calibrated spot centre or PNG dimensions inconsistent with
+        the Space Ranger image scales also raises.
     """
     if dataset_id is not None:
         validate_element_name(dataset_id, parameter="dataset_id", reserved=_RESERVED_NAMES)

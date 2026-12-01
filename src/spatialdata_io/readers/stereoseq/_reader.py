@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Literal
 import geopandas as gpd
 import pandas as pd
 from spatialdata import SpatialData
-from spatialdata.transformations import Identity, Scale
+from spatialdata.transformations import Identity, Scale, Translation
+from spatialdata.transformations import Sequence as TransformSequence
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
@@ -109,11 +110,15 @@ def _image_roles(values: Sequence[ImageRole]) -> tuple[ImageRole, ...]:
     return roles
 
 
-def _transformations(pitch_nm: int | None) -> dict[str, BaseTransformation]:
-    """Map the shared DNB grid to micrometres, or keep it as a pixel frame without a pitch."""
+def _transformations(pitch_nm: int | None, *, raster: bool = False) -> dict[str, BaseTransformation]:
+    """Map DNB indices or registered raster centres to micrometres."""
     if pitch_nm is None:
         return {IMAGE_PIXELS: Identity()}
-    return {"global": Scale([pitch_nm / 1000, pitch_nm / 1000], axes=("x", "y"))}
+    scale = Scale([pitch_nm / 1000, pitch_nm / 1000], axes=("x", "y"))
+    if raster:
+        # A registered TIFF pixel at array index (y, x) corresponds to DNB site (x, y).
+        return {"global": TransformSequence([Translation([-0.5, -0.5], axes=("x", "y")), scale])}
+    return {"global": scale}
 
 
 def _require_products(
@@ -312,9 +317,12 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
     path
         Dataset root, task root containing ``outs``, or ``outs`` itself.
     sample_id
-        Chip serial that selects the source files when the dataset contains
-        several samples; inferred when unique. Dots are kept. It does not name
-        any element.
+        Chip serial for the selected source files, inferred when unique
+        among candidates for the selected count populations and explicit
+        sources. Requested raster names supply the sample when count and
+        analysis names are unavailable. For unnamed expression images
+        alone, a unique compatible GEF sample can identify the sample.
+        Dots are kept.
     bin_sizes
         Stored square bin sizes to read, or ``"all"``. Empty reads no square
         counts. Missing bins fail; none are derived from finer bins.
@@ -397,12 +405,15 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
         Channels are ``r, g, b(, a)`` only when the TIFF declares an RGB colour
         model, otherwise positional. Pixels stay lazy.
 
-        Coordinate systems: points, shapes and rasters store native DNB-grid
-        coordinates (registered images share that grid). ``global`` maps them
-        to micrometres with ``Scale(pitch_nm / 1000)``, using the common pitch
-        of the selected GEFs and H5ADs, or, for images alone, of the sample's
-        GEFs in the dataset. Images without any pitch go to ``image_pixels``
-        instead and have no ``global`` frame. Every table holds float64
+        Coordinate systems: points and shapes store native DNB-grid
+        coordinates. ``global`` maps them to micrometres with
+        ``Scale(pitch_nm / 1000)``, using the common pitch of the selected
+        GEFs and H5ADs. Registered rasters translate SpatialData pixel centres
+        by -0.5 pixels along X and Y before applying this scale, so pixel
+        centres align with the corresponding DNB indices. Image-only reads
+        use the pitch from the sample's GEFs in the dataset when available.
+        Images without any pitch use the ``image_pixels`` frame instead.
+        Every table holds float64
         micrometres in ``obsm["spatial"]`` and the exact grid coordinates in
         ``obsm["spatial_grid"]``, described in
         ``uns["spatialdata_io_positions"]``. Chip origins are recorded, not
@@ -482,6 +493,7 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
     if pitch is None:
         pitch = read_image_pitch(layout.calibration, sample_id=layout.sample_id)
     transformations = _transformations(pitch)
+    raster_transformations = _transformations(pitch, raster=True)
 
     points: dict[str, dd.DataFrame] = {}
     shapes: dict[str, gpd.GeoDataFrame] = {}
@@ -515,12 +527,12 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
 
     result = SpatialData(
         images={
-            image.name: read_image(image, raster=raster, transformations=transformations)
+            image.name: read_image(image, raster=raster, transformations=raster_transformations)
             for image in layout.images
             if image.kind == "image"
         },
         labels={
-            image.name: read_mask(image, raster=raster, transformations=transformations)
+            image.name: read_mask(image, raster=raster, transformations=raster_transformations)
             for image in layout.images
             if image.kind == "labels"
         },

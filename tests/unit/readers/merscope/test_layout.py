@@ -190,6 +190,19 @@ class TestDiscoverLayout:
         assert layout.images is not None
         assert [channel.stain for channel in layout.images.layers[0].channels] == ["Cyto", "DAPI"]
 
+    def test_unselected_planes_are_neither_resolved_nor_checked_for_aliases(self, tmp_path: Path) -> None:
+        _standard(tmp_path)
+        directory = tmp_path / "images"
+        (directory / "mosaic_DAPI_z2.tif").unlink()
+        (directory / "mosaic_DAPI_z2.tif").symlink_to(tmp_path / "missing")
+        (directory / "mosaic_Cyto_z02.tif").touch()
+        (directory / "mosaic_Other_z2.tif").touch()
+        layout = discover_layout(tmp_path, _options(z_layers=[0]))
+        assert layout.images is not None
+        assert [(layer.z, [channel.stain for channel in layer.channels]) for layer in layout.images.layers] == [
+            (0, ["Cyto", "DAPI"])
+        ]
+
     @pytest.mark.parametrize("profile", ["cellpose", "watershed"])
     @pytest.mark.parametrize("current", [False, True])
     def test_vpt_mode_selects_analysis_tables_and_explicit_assignment_population(
@@ -217,6 +230,11 @@ class TestDiscoverLayout:
         _standard(root)
         _files(analysis, "cell_by_gene.csv", "cell_metadata.csv", "cellpose_micron_space.parquet")
         assert isinstance(discover_layout(root, _selection(), vpt_directory=analysis), MerscopeLayout)
+
+    def test_image_only_selection_uses_the_instrument_root(self, tmp_path: Path) -> None:
+        _standard(tmp_path)
+        images = replace(_selection(), table=False, transcripts=False, boundaries=False)
+        assert discover_layout(tmp_path, images, vpt_directory="absent") == discover_layout(tmp_path, images)
 
     @pytest.mark.parametrize(
         ("artifact", "name"),

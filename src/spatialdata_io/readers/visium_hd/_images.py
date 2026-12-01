@@ -77,6 +77,7 @@ from spatialdata_io.readers._utils.image import (
     validate_data_axes,
     validate_tiff_index,
 )
+from spatialdata_io.readers.visium._images import validate_preview_grid
 from spatialdata_io.readers.visium_hd._transforms import apply_projective
 
 if TYPE_CHECKING:
@@ -203,6 +204,14 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
     apply over the capture area. CytAssist is resampled exactly with bilinear
     interpolation at its physical resolution, preserving the source dtype.
     """
+    fullres = None if layout.fullres is None else _read_fullres(layout.fullres, options, version=version)
+    fullres_shape = None if fullres is None else (int(fullres.pixels.shape[2]), int(fullres.pixels.shape[1]))
+    if fullres is None and (
+        options.data_axes is not None or options.tiff_series is not None or options.raster.scale_factors
+    ):
+        message = "data_axes, tiff_series and scale_factors require a full-resolution image."
+        raise ValueError(message)
+
     images: dict[str, DataArray | DataTree] = {}
     hires_shape: tuple[int, int] | None = None
     for name, artifact, path, scale in (
@@ -216,25 +225,24 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
         image = _Image(
             *normalize_cyx_image(read_png(path, context=context), None, tiff=None, context=context, path=path)
         )
+        height, width = (int(size) for size in image.pixels.shape[1:])
+        reference = fullres_shape if fullres_shape is not None else hires_shape
+        if reference is not None:
+            validate_preview_grid(
+                (width, height),
+                scale,
+                reference,
+                reference_hires_scale=scales.hires if fullres_shape is None else None,
+                context=context,
+                path=path,
+            )
         if name == "hires_image":
-            hires_shape = (int(image.pixels.shape[1]), int(image.pixels.shape[2]))
+            hires_shape = (width, height)
         matrix = frame.image_pixels_to_global @ np.diag([1 / scale, 1 / scale, 1.0])
         images[name] = _parse(image, matrix, options.raster)
 
-    if layout.fullres is not None:
-        image = _read_fullres(layout.fullres, options, version=version)
-        extent = image.pixels.shape[1:]
-        if hires_shape is not None and round(max(extent) * scales.hires) != max(hires_shape):
-            raise ReaderFormatError(
-                context=ReaderErrorContext("visium_hd", "full-resolution image", version),
-                path=layout.fullres.path,
-                found=f"shape {extent}, hires shape {hires_shape}, scale {scales.hires}",
-                expected="matching longest sides after the declared hires scale and rounding",
-            )
-        images["full_image"] = _parse(image, frame.image_pixels_to_global, options.raster, pyramid=True)
-    elif options.data_axes is not None or options.tiff_series is not None or options.raster.scale_factors:
-        message = "data_axes, tiff_series and scale_factors require a full-resolution image."
-        raise ValueError(message)
+    if fullres is not None:
+        images["full_image"] = _parse(fullres, frame.image_pixels_to_global, options.raster, pyramid=True)
 
     for image in images.values():
         image.attrs.update(_registration_attrs(frame, scales))

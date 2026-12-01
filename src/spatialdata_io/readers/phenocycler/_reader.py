@@ -93,6 +93,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         Names of scan regions to return in order. Defaults to deterministic
         path order. Names come from a CODEX `regNNN` token or the scan stem,
         with a trailing `_Scan<N>` removed when possible without merging names.
+        Only selected scan artifacts and their sidecars are validated.
     channel_names
         Optional unique, nonempty channel coordinates shared across all
         selected images. There must be one name per channel. Defaults to
@@ -102,10 +103,11 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         Declared RGB samples use `r`, `g`, and `b` by default.
     read_all_bit_depths
         Directory discovery prefers `.er.qptiff` over the ordinary file.
-        An explicit file is read as selected. Enabling this option looks for
-        its counterpart and also returns the ordinary variant as
-        `<region>_8bit_image`. A pair needs unsigned 8-bit and higher-bit-depth
-        samples, matching channel identities and shapes, and agreement on
+        An explicit file is read as selected by default. When this option
+        finds both variants, even after an explicit ordinary-file input,
+        the extended-range scan becomes `<region>_image` and the ordinary
+        scan becomes `<region>_8bit_image`. A pair needs unsigned 8-bit and
+        higher-bit-depth samples, matching channel identities and shapes, and agreement on
         slide, calibration, and stage metadata. Compare profile cycle, channel
         number and reagent identifiers wherever both variants declare them.
         The counterpart uses the primary image's transformations.
@@ -129,10 +131,10 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         cropped, rotated or resized masks. A mapping can specify different
         affines by mask region. An omitted affine declares the same grid.
     path_policy
-        `"strict"` keeps discovered and relative sources inside the dataset
-        directory or explicit file's parent directory. `"relaxed"` also
-        permits external symlink targets. An explicitly supplied absolute file
-        path may refer to a target elsewhere under either policy.
+        `"strict"` keeps visited directories, selected artifacts and relative
+        paths inside the dataset directory or explicit file's parent directory.
+        `"relaxed"` also permits external symlink targets. An explicitly supplied
+        absolute file path may refer to a target elsewhere under either policy.
         Directory symlink ancestry cycles always raise an error.
 
     Returns
@@ -222,7 +224,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         region_attrs[region] = scan_attributes(scan, names) | read_sidecars(
             files, (channel.source_name for channel in scan.channels), detected_version=scan.format_version
         )
-        if read_all_bit_depths and files.scan.lower_bit_depth is not None:
+        if files.scan.lower_bit_depth is not None:
             companion = inspect_scan(files.scan.lower_bit_depth, context=_CONTEXT)
             validate_companion(scan, companion, context=_CONTEXT)
             companion_region = f"{region}_8bit"

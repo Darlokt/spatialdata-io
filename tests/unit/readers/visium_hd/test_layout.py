@@ -242,6 +242,34 @@ class TestDiscoverLayout:
         assert layout.segmentation is None
         assert layout.images is None
 
+    def test_validates_only_selected_bin_and_segmentation_directories(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2, 8), segmented=False)
+        binned = tmp_path / "binned_outputs"
+        bad_bin = binned / "square_016um"
+        bad_bin.touch()
+        (binned / "square_0016um").mkdir()
+        (binned / "square_003um").symlink_to(tmp_path / "missing")
+        segmented = tmp_path / "segmented_outputs"
+        segmented.touch()
+
+        selected = replace(_DEFAULT, bin_sizes=(8,), include_cell_boundaries=False, include_nucleus_boundaries=False)
+        layout = discover_layout(tmp_path, selected)
+        assert tuple(source.size_um for source in layout.bins) == (8,)
+        assert layout.segmentation is None
+        with pytest.raises(ReaderFormatError, match="unique positive even bin sizes"):
+            discover_layout(tmp_path, replace(selected, bin_sizes=(16,)))
+        with pytest.raises(ReaderFormatError, match="unique positive even bin sizes"):
+            discover_layout(tmp_path, replace(selected, bin_sizes="all"))
+        with pytest.raises(NotADirectoryError) as error:
+            discover_layout(tmp_path, replace(selected, include_cell_boundaries=None))
+        assert error.value.filename == str(segmented)
+
+        (binned / "square_002um").rename(tmp_path / "unused")
+        (binned / "square_002um").touch()
+        with pytest.raises(NotADirectoryError) as error:
+            discover_layout(tmp_path, selected)
+        assert error.value.filename == str(binned / "square_002um")
+
     @pytest.mark.parametrize("fullres", ["root", "folder"])
     def test_fullres_auto(self, tmp_path: Path, fullres: Literal["root", "folder"]) -> None:
         write_bundle(tmp_path, fullres=fullres)

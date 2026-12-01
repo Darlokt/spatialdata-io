@@ -36,9 +36,11 @@ from spatialdata_io.readers._utils.paths import (
     require_metadata_directory,
     require_metadata_file,
 )
-from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, resolve_mask_files
+from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, exclude_mask_files, resolve_mask_files
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from spatialdata.transformations import Affine
 
     from spatialdata_io.readers._utils.paths import ArtifactFile, DatasetRoot, PathPolicy
@@ -62,7 +64,32 @@ class ScanFiles:
     region: str
     image: ArtifactFile
     lower_bit_depth: ArtifactFile | None
-    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScanCandidate:
+    """Logical filenames grouped before artifact validation."""
+
+    region: str
+    primary: tuple[Path, ...]
+    lower_bit_depth: tuple[Path, ...] = ()
+
+    def resolve(
+        self,
+        root: DatasetRoot,
+        *,
+        context: ReaderErrorContext,
+        read_all_bit_depths: bool = False,
+        explicit: tuple[Path, ArtifactFile] | None = None,
+    ) -> ScanFiles:
+        """Validate only the primary raster and any requested companion."""
+        primary = _resolve_variant(root, self.primary, context=context, explicit=explicit)
+        lower = (
+            _resolve_variant(root, self.lower_bit_depth, context=context, explicit=explicit)
+            if read_all_bit_depths and self.lower_bit_depth
+            else None
+        )
+        return ScanFiles(self.region, primary, lower)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,44 +130,57 @@ def _region_name(base: str) -> str | None:
     return "reg" + (match.group(1).lstrip("0") or "0").zfill(3)
 
 
-def discover_scans(files: Mapping[Path, ArtifactFile], *, context: ReaderErrorContext) -> tuple[ScanFiles, ...]:
-    """Pair QPI variants and name scans from their validated, lexically ordered candidates."""
-    groups: dict[tuple[Path, str], dict[bool, Path]] = defaultdict(dict)
+def _resolve_variant(
+    root: DatasetRoot,
+    paths: tuple[Path, ...],
+    *,
+    context: ReaderErrorContext,
+    explicit: tuple[Path, ArtifactFile] | None,
+) -> ArtifactFile:
+    path = paths[0]
+    if len(paths) > 1:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"two files at the same bit-depth rank ({path.name!r} and {paths[1].name!r})",
+            expected="one ordinary QPI and at most one extended-range companion per scan",
+        )
+    if explicit is not None and path == explicit[0]:
+        return explicit[1]
+    return require_metadata_file(root, path, context=context)
+
+
+def discover_scans(files: Iterable[Path]) -> tuple[ScanCandidate, ...]:
+    """Pair QPI variants and assign scan names using only directory entries."""
+    groups: dict[tuple[Path, str], dict[bool, list[Path]]] = defaultdict(lambda: {True: [], False: []})
     for path in sorted(files):
-        variants = groups[path.parent, _base(path).lower()]
-        extended = _extended(path)
-        if extended in variants:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"two files at the same bit-depth rank ({variants[extended].name!r} and {path.name!r})",
-                expected="one ordinary QPI and at most one extended-range companion per scan",
-            )
-        variants[extended] = path
+        groups[path.parent, _base(path).lower()][_extended(path)].append(path)
 
     primary = tuple(
-        (variants[True], variants.get(False)) if True in variants else (variants[False], None)
-        for variants in groups.values()
+        (variants[True], variants[False]) if variants[True] else (variants[False], []) for variants in groups.values()
     )
-    raw_bases = (_base(path) for path, _ in primary)
+    raw_bases = (_base(paths[0]) for paths, _ in primary)
     bases = tuple(
         _region_name(base) or sanitize_element_name(base, source="QPI filename", parameter=None) for base in raw_bases
     )
     shortened = tuple(_SCAN_SUFFIX.sub("", base) or base for base in bases)
     counts = Counter(name.lower() for name in shortened)
     regions = tuple(base if counts[short.lower()] > 1 else short for base, short in zip(bases, shortened, strict=True))
-    if clashes := colliding_element_names(regions):
-        paths = [path for (path, _), region in zip(primary, regions, strict=True) if region in clashes]
+    return tuple(
+        ScanCandidate(region, tuple(paths), tuple(other))
+        for region, (paths, other) in zip(regions, primary, strict=True)
+    )
+
+
+def validate_scan_names(scans: Sequence[ScanCandidate], *, context: ReaderErrorContext) -> None:
+    """Reject name collisions among the requested scans."""
+    if clashes := colliding_element_names(scan.region for scan in scans):
         raise ReaderFormatError(
             context=context,
-            path=paths[0],
+            path=next(scan.primary[0] for scan in scans if scan.region in clashes),
             found=f"multiple scans mapping to region names {clashes}",
             expected="distinct region names after removing the QPI extension and scan suffix",
         )
-    return tuple(
-        ScanFiles(region, files[path], files[other] if other is not None else None, path.name)
-        for region, (path, other) in zip(regions, primary, strict=True)
-    )
 
 
 def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
@@ -240,14 +280,19 @@ def _generic_channels(
     return require_metadata_file(root, matches[0], context=_CHANNELS)
 
 
-def _select_regions(scans: tuple[ScanFiles, ...], regions: tuple[str, ...] | None) -> tuple[ScanFiles, ...]:
+def _select_regions(scans: tuple[ScanCandidate, ...], regions: tuple[str, ...] | None) -> tuple[ScanCandidate, ...]:
     if regions is None:
-        return scans
-    sources = {scan.region.lower(): scan for scan in scans}
-    if unknown := [region for region in regions if region.lower() not in sources]:
-        message = f"Unknown regions {unknown}. Available regions: {[scan.region for scan in scans]}."
-        raise ValueError(message)
-    return tuple(sources[region.lower()] for region in regions)
+        selected = scans
+    else:
+        sources: dict[str, list[ScanCandidate]] = defaultdict(list)
+        for scan in scans:
+            sources[scan.region.lower()].append(scan)
+        if unknown := [region for region in regions if region.lower() not in sources]:
+            message = f"Unknown regions {unknown}. Available regions: {[scan.region for scan in scans]}."
+            raise ValueError(message)
+        selected = tuple(scan for region in regions for scan in sources[region.lower()])
+    validate_scan_names(selected, context=_LAYOUT)
+    return selected
 
 
 def normalize_regions(regions: Sequence[str] | None) -> tuple[str, ...] | None:
@@ -277,7 +322,7 @@ def normalize_regions(regions: Sequence[str] | None) -> tuple[str, ...] | None:
 
 def _single_source(
     source: Path, *, read_all_bit_depths: bool, path_policy: PathPolicy
-) -> tuple[DatasetRoot, tuple[Path, ...], dict[Path, ArtifactFile]]:
+) -> tuple[DatasetRoot, tuple[Path, ...], tuple[Path, ...], tuple[Path, ArtifactFile]]:
     root = normalize_dataset_root(source.parent, context=_LAYOUT, path_policy=path_policy)
     lexical: Path = root.path / source.name
     selected = require_caller_file(root, source if source.is_absolute() else source.name, context=_IMAGE)
@@ -286,12 +331,13 @@ def _single_source(
             context=_IMAGE, path=source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff"
         )
     neighbors = list_directory(lexical.parent, context=_LAYOUT)
-    artifacts = {lexical: selected}
+    scans = [lexical]
     if read_all_bit_depths and is_qptiff(lexical):
-        for entry in neighbors:
-            if entry != lexical and is_qptiff(entry) and _base(entry).lower() == _base(lexical).lower():
-                artifacts[entry] = require_metadata_file(root, entry, context=_IMAGE)
-    return root, neighbors, artifacts
+        base = _base(lexical).lower()
+        scans.extend(
+            entry for entry in neighbors if entry != lexical and is_qptiff(entry) and _base(entry).lower() == base
+        )
+    return root, neighbors, tuple(scans), (lexical, selected)
 
 
 def discover_layout(  # noqa: PLR0913 - Scan selection and explicit label registrations.
@@ -305,38 +351,37 @@ def discover_layout(  # noqa: PLR0913 - Scan selection and explicit label regist
 ) -> QpiLayout:
     """Find the selected QPI scans and their bounded sidecar inputs."""
     source = Path(path).expanduser()
-    directory = source.is_dir()
-    if directory:
+    explicit = None
+    if source.is_dir():
         root = normalize_dataset_root(source, context=_LAYOUT, path_policy=path_policy)
         entries = _visible_entries(root)
-        artifacts = {entry: require_metadata_file(root, entry, context=_IMAGE) for entry in entries if is_qptiff(entry)}
+        candidates = tuple(entry for entry in entries if is_qptiff(entry))
     else:
-        root, entries, artifacts = _single_source(
+        root, entries, candidates, explicit = _single_source(
             source, read_all_bit_depths=read_all_bit_depths, path_policy=path_policy
         )
 
     mask_files = resolve_mask_files(root, labels, context=ReaderErrorContext("phenocycler", "segmentation mask"))
     if mask_files:
         excluded = {file.resolve() for file in mask_files.values()}
-        if not directory and source.resolve() in excluded:
+        if explicit is not None and explicit[1].resolve() in excluded:
             message = "The same file cannot supply the image and labels."
             raise ValueError(message)
-        artifacts = {path: file for path, file in artifacts.items() if file.resolve() not in excluded}
-    if not artifacts:
+        candidates = tuple(exclude_mask_files(candidates, excluded))
+    if not candidates:
         raise ReaderFormatError(
             context=_LAYOUT, path=root.path, found="no processed QPTIFF scans", expected="at least one .qptiff scan"
         )
     sidecars = _index_sidecars(entries)
-    by_name = {(artifact, path.name): path for path, artifact in artifacts.items()}
-    scans = discover_scans(artifacts, context=_LAYOUT)
+    scans = discover_scans(candidates)
     processed_counts = Counter(
-        directory for scan in scans if (directory := _processed_dir(by_name[scan.image, scan.name], root)) is not None
+        directory for scan in scans if (directory := _processed_dir(scan.primary[0], root)) is not None
     )
     selected_scans = _select_regions(scans, regions)
     if read_all_bit_depths and (
         clashes := colliding_element_names(
             [scan.region for scan in selected_scans]
-            + [f"{scan.region}_8bit" for scan in selected_scans if scan.lower_bit_depth is not None]
+            + [f"{scan.region}_8bit" for scan in selected_scans if scan.lower_bit_depth]
         )
     ):
         raise ReaderFormatError(
@@ -352,8 +397,9 @@ def discover_layout(  # noqa: PLR0913 - Scan selection and explicit label regist
         region_count=len(selected_scans),
     )
     result = []
-    for scan in selected_scans:
-        entry = by_name[scan.image, scan.name]
+    for candidate in selected_scans:
+        entry = candidate.primary[0]
+        scan = candidate.resolve(root, context=_IMAGE, read_all_bit_depths=read_all_bit_depths, explicit=explicit)
         xpd = _match_sidecar(root, entry, sidecars, _XPD, "xpd")
         channels = _match_sidecar(root, entry, sidecars, _CHANNELS, "channels.csv") or _generic_channels(
             root, entry, sidecars, processed_counts

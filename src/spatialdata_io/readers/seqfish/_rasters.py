@@ -12,7 +12,8 @@ Both rasters are single-series TIFFs read at full resolution:
   the DAPI shape, and every OME physical size it declares must equal the DAPI
   one; a size it does not declare is inherited from DAPI.
 
-Both are mapped into the ROI's micrometre frame with the DAPI pixel scale.
+Both are mapped into the ROI's micrometre frame by shifting pixel centres
+to integer indices and applying the DAPI pixel scale.
 Pixels are not read: the label dtype is checked against the largest table cell
 ID instead of scanning label values. A non-singleton samples axis (RGB) is
 rejected, because DAPI and labels are single-component rasters.
@@ -36,7 +37,7 @@ from spatialdata_io.readers._utils.image import (
     require_matching_pixel_sizes,
     select_tiff_series,
 )
-from spatialdata_io.readers.seqfish._transforms import pixel_scale
+from spatialdata_io.readers.seqfish._transforms import pixel_scale, raster_transform
 
 if TYPE_CHECKING:
     from dask.array import Array
@@ -113,7 +114,7 @@ def read_image(dapi: DapiRaster, *, frame: str, options: RasterOptions) -> DataA
         rgb=False,
         scale_factors=options.model_scale_factors,
         chunks=options.image_chunks(),
-        transformations={frame: dapi.scale},
+        transformations={frame: raster_transform(dapi.scale)},
     )
 
 
@@ -165,5 +166,5 @@ def read_labels(
         dims=_LABEL_AXES,
         scale_factors=options.model_scale_factors,
         chunks=options.label_chunks(),
-        transformations={frame: reference.scale},
+        transformations={frame: raster_transform(reference.scale)},
     )

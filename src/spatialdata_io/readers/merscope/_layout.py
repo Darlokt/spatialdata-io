@@ -267,7 +267,7 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
             continue
         stain, z = match["stain"], int(match["z"])
         available_layers.add(z)
-        if stains is not None and stain not in stains:
+        if (z_layers is not None and z not in z_layers) or (stains is not None and stain not in stains):
             continue
         key = (stain, z)
         if key in files:
@@ -288,6 +288,13 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
 
     channels = sorted({stain for stain, _ in files} if stains is None else stains)
     selected = tuple(sorted(available_layers)) if z_layers is None else z_layers
+    if not channels:
+        raise ReaderFormatError(
+            context=_MOSAIC_CONTEXT,
+            path=directory,
+            found=f"available mosaic layers {sorted(available_layers)!r}",
+            expected=f"mosaics at the requested layers {selected!r}",
+        )
     missing = [(stain, z) for z in selected for stain in channels if (stain, z) not in files]
     if missing:
         raise ReaderFormatError(
@@ -320,7 +327,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
     names = _names(root, region_name, slide_name)
 
     analysis = root
-    if vpt_directory is not None:
+    if vpt_directory is not None and (selection.table or selection.boundaries or selection.transcripts):
         directory = require_caller_directory(root, vpt_directory, context=_VPT_CONTEXT)
         analysis = normalize_dataset_root(directory, context=_VPT_CONTEXT, path_policy=root.path_policy)
 

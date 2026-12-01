@@ -244,13 +244,13 @@ def _fullres(root: DatasetRoot, override: str | Path | None, entries: tuple[Path
     return FullresImageSource(require_metadata_file(root, candidate, context=context), candidate.suffix.lower())
 
 
-def _bin_directories(root: DatasetRoot) -> dict[int, ArtifactDirectory]:
-    """Discover only directly nested vendor bin directories."""
+def _bin_directories(root: DatasetRoot, selection: tuple[int, ...] | Literal["all"]) -> dict[int, ArtifactDirectory]:
+    """Resolve the directly nested selected bins and the native calibration bin."""
     context = _context("bin directories")
-    binned = optional_metadata_directory(root, "binned_outputs", context=context)
-    directories: dict[int, ArtifactDirectory] = {}
-    if binned is None:
-        return directories
+    binned = require_metadata_directory(root, "binned_outputs", context=context)
+    needed = None if selection == "all" else {2, *selection}
+    candidates: dict[int, Path] = {}
+    available: set[int] = set()
 
     for entry in list_directory(binned, context=context):
         match = _BIN_DIRECTORY.fullmatch(entry.name)
@@ -258,16 +258,27 @@ def _bin_directories(root: DatasetRoot) -> dict[int, ArtifactDirectory]:
             continue
 
         size = int(match[1])
-        if size <= 0 or size % 2 or size in directories:
+        if size > 0 and not size % 2:
+            available.add(size)
+        if needed is not None and size not in needed:
+            continue
+        if size <= 0 or size % 2 or size in candidates:
             raise ReaderFormatError(
                 context=context,
                 found=entry.name,
                 expected="unique positive even bin sizes",
                 path=binned,
             )
-        directories[size] = require_metadata_directory(root, entry, context=context)
+        candidates[size] = entry
 
-    return directories
+    if selection != "all" and (absent := set(selection).difference(candidates)):
+        raise ReaderFormatError(
+            context=_context("bin selection"),
+            found=f"missing sizes {sorted(absent)}",
+            expected=f"available sizes {sorted(available)}",
+            path=root.path,
+        )
+    return {size: require_metadata_directory(root, entry, context=context) for size, entry in candidates.items()}
 
 
 def _nucleus_counts(
@@ -301,16 +312,8 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
     """Resolve the selected artifacts and reconcile the identity of every consumed source."""
     root = normalize_dataset_root(path, context=_context("dataset root"), path_policy=path_policy)
     entries = list_directory(root.path, context=_context("dataset root"))
-    directories = _bin_directories(root)
+    directories = _bin_directories(root, selection.bin_sizes)
     selected = tuple(sorted(directories)) if selection.bin_sizes == "all" else selection.bin_sizes
-    absent = set(selected).difference(directories)
-    if absent:
-        raise ReaderFormatError(
-            context=_context("bin selection"),
-            found=f"missing sizes {sorted(absent)}",
-            expected=f"available sizes {sorted(directories)}",
-            path=root.path,
-        )
 
     # Every product shares the physical frame calibrated from the native 2 µm grid.
     base = directories.get(2) or require_metadata_directory(
@@ -346,11 +349,11 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
 
     nucleus_requested = True if selection.include_nucleus_table else selection.include_nucleus_boundaries
     segmented_context = _context("segmented outputs")
-    segmented = (
-        require_metadata_directory(root, "segmented_outputs", context=segmented_context)
-        if selection.include_cell_boundaries or nucleus_requested
-        else optional_metadata_directory(root, "segmented_outputs", context=segmented_context)
-    )
+    segmented = None
+    if selection.include_cell_boundaries is True or nucleus_requested is True:
+        segmented = require_metadata_directory(root, "segmented_outputs", context=segmented_context)
+    elif selection.include_cell_boundaries is None or nucleus_requested is None:
+        segmented = optional_metadata_directory(root, "segmented_outputs", context=segmented_context)
     cell = _boundary(
         root,
         segmented,

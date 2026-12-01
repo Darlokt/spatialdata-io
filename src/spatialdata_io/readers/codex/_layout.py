@@ -44,8 +44,8 @@ from spatialdata_io.readers._utils.paths import (
     require_metadata_file,
     require_unique_path,
 )
-from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, resolve_mask_files
-from spatialdata_io.readers.phenocycler._layout import ScanFiles, discover_scans, is_qptiff
+from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, exclude_mask_files, resolve_mask_files
+from spatialdata_io.readers.phenocycler._layout import ScanFiles, discover_scans, is_qptiff, validate_scan_names
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import Affine
 
     from spatialdata_io.readers._utils.paths import DatasetRoot, PathPolicy
+    from spatialdata_io.readers.phenocycler._layout import ScanCandidate
 
 _CELL_FORMATS: dict[str, Literal["csv", "fcs"]] = {".csv": "csv", ".fcs": "fcs"}
 _TABLE_SIDECARS = frozenset({"channels.csv", "channelnames_report.csv", "tilemap.csv", "regionmap.csv"})
@@ -145,7 +146,9 @@ def _marker_id(path: Path, match: re.Match[str]) -> tuple[int, int, str]:
     return cycle, channel, marker
 
 
-def _entries(root: DatasetRoot, top_level: tuple[Path, ...], *, read_tables: bool) -> tuple[Path, ...]:
+def _entries(
+    root: DatasetRoot, top_level: tuple[Path, ...], *, read_tables: bool, regions: tuple[str, ...] | None
+) -> tuple[Path, ...]:
     """Visit only known Processor/Uploader directories, checking containment before listing."""
     run = optional_unique_path(
         (path for path in top_level if _PROCESSING_RUN.fullmatch(path.name)),
@@ -160,10 +163,13 @@ def _entries(root: DatasetRoot, top_level: tuple[Path, ...], *, read_tables: boo
         entries = top_level if directory == root.path else list_directory(directory, context=_LAYOUT_CONTEXT)
         for path in entries:
             name = path.name.casefold()
+            regional = directory.name.casefold() == "stitched" and _REGION.fullmatch(name) is not None
+            if regional and regions is not None and _regional_name(name) not in regions:
+                continue
             if (
                 path == run
                 or name in {"stitched", "bestfocus"}
-                or (directory.name.casefold() == "stitched" and _REGION.fullmatch(name))
+                or regional
                 or (
                     read_tables
                     and (name in {"segm", "fcs", "compensated", "uncompensated"} or _SEGMENTATION_RUN.fullmatch(name))
@@ -276,24 +282,25 @@ def _image_override(
     root: DatasetRoot, override: str | Path, names_by_directory: dict[Path, list[Path]]
 ) -> tuple[str | None, ImageSource]:
     path = require_caller_file(root, override, context=_IMAGE_CONTEXT)
-    if is_qptiff(path) and not _MASK.search(path.name):
-        (scan,) = discover_scans({path: path}, context=_IMAGE_CONTEXT)
-        return scan.region, scan
-    if path.suffix.casefold() not in _IMAGE_SUFFIXES or _MASK.search(path.name):
+    logical = root.path / Path(override).expanduser()
+    if is_qptiff(logical) and not _MASK.search(logical.name):
+        (scan,) = discover_scans((logical,))
+        return scan.region, scan.resolve(root, context=_IMAGE_CONTEXT, explicit=(logical, path))
+    if logical.suffix.casefold() not in _IMAGE_SUFFIXES or _MASK.search(logical.name):
         raise ReaderFormatError(
             context=_IMAGE_CONTEXT,
             path=path,
-            found=path.name,
+            found=logical.name,
             expected="a stitched TIFF, OME-TIFF, BigTIFF, BTF or CIM QPTIFF image",
         )
-    if match := _MONTAGE.fullmatch(path.name):
-        return _regional_name(match[1]), Montage(path, _channel_file(root, path, names_by_directory))
-    if match := _MARKER.fullmatch(path.name):
-        return _regional_name(match[1]), MarkerSet((MarkerImage(path, *_marker_id(path, match)),))
+    if match := _MONTAGE.fullmatch(logical.name):
+        return _regional_name(match[1]), Montage(path, _channel_file(root, logical, names_by_directory))
+    if match := _MARKER.fullmatch(logical.name):
+        return _regional_name(match[1]), MarkerSet((MarkerImage(path, *_marker_id(logical, match)),))
     return None, path
 
 
-def _marker_set(root: DatasetRoot, candidates: list[tuple[Path, re.Match[str]]]) -> MarkerSet:
+def _marker_set(root: DatasetRoot, region: str, candidates: list[tuple[Path, re.Match[str]]]) -> MarkerSet:
     planes: dict[tuple[int, int], MarkerImage] = {}
     directories = {path.parent for path, _ in candidates}
     if len(directories) > 1:
@@ -304,6 +311,14 @@ def _marker_set(root: DatasetRoot, candidates: list[tuple[Path, re.Match[str]]])
             expected="one directory of marker planes per region",
         )
     for candidate, match in candidates:
+        marker_region = _regional_name(match[1])
+        if marker_region != region:
+            raise ReaderFormatError(
+                context=_IMAGE_CONTEXT,
+                path=candidate,
+                found=f"marker for {marker_region!r}",
+                expected=f"a marker belonging to the parent region {candidate.parent.name!r}",
+            )
         cycle, channel, marker = _marker_id(candidate, match)
         key = (cycle, channel)
         if key in planes:
@@ -361,31 +376,23 @@ def _names_by_directory(entries: Iterable[Path]) -> dict[Path, list[Path]]:
 
 
 def _group_images(
-    root: DatasetRoot,
     entries: tuple[Path, ...],
-) -> tuple[dict[str, list[tuple[Path, re.Match[str]]]], dict[str, list[Path]], dict[str, ScanFiles]]:
+) -> tuple[dict[str, list[tuple[Path, re.Match[str]]]], dict[str, list[Path]], tuple[ScanCandidate, ...]]:
     markers: dict[str, list[tuple[Path, re.Match[str]]]] = defaultdict(list)
     montages: dict[str, list[Path]] = defaultdict(list)
-    qptiffs: dict[Path, ArtifactFile] = {}
+    qptiffs: list[Path] = []
     for path in entries:
         if _MASK.search(path.name):
             continue
         if match := _MARKER.fullmatch(path.name):
-            region = _regional_name(match[1])
             folder = _REGION.fullmatch(path.parent.name)
-            if folder is not None and region != _regional_name(folder[0]):
-                raise ReaderFormatError(
-                    context=_IMAGE_CONTEXT,
-                    path=path,
-                    found=f"marker for {region!r}",
-                    expected=f"a marker belonging to the parent region {folder[0]!r}",
-                )
+            region = _regional_name(match[1] if folder is None else folder[0])
             markers[region].append((path, match))
         elif match := _MONTAGE.fullmatch(path.name):
             montages[_regional_name(match[1])].append(path)
         elif is_qptiff(path):
-            qptiffs[path] = require_metadata_file(root, path, context=_IMAGE_CONTEXT)
-    return markers, montages, {scan.region: scan for scan in discover_scans(qptiffs, context=_IMAGE_CONTEXT)}
+            qptiffs.append(path)
+    return markers, montages, discover_scans(qptiffs)
 
 
 def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file semantics.
@@ -394,7 +401,7 @@ def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file se
     *,
     markers: list[tuple[Path, re.Match[str]]] | None,
     montages: list[Path] | None,
-    scan: ScanFiles | None,
+    scan: ScanCandidate | None,
     names: dict[Path, list[Path]],
 ) -> ImageSource | None:
     if sum(candidate is not None for candidate in (markers, montages, scan)) > 1:
@@ -405,13 +412,13 @@ def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file se
             expected="one marker set, montage or scan per region; select an image_file to override",
         )
     if markers is not None:
-        return _marker_set(root, markers)
+        return _marker_set(root, region, markers)
     if montages is not None:
         candidate = require_unique_path(montages, context=_IMAGE_CONTEXT, search_path=root.path)
         return Montage(
             require_metadata_file(root, candidate, context=_IMAGE_CONTEXT), _channel_file(root, candidate, names)
         )
-    return scan
+    return None if scan is None else scan.resolve(root, context=_IMAGE_CONTEXT)
 
 
 def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
@@ -426,8 +433,8 @@ def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
 ) -> tuple[RegionSource, ...]:
     tables, flat_tables = _group_tables(root, entries if read_tables else ())
     override_name, override_image = (None, None) if image_override is None else image_override
-    markers, montages, scans = _group_images(root, entries if image_override is None else ())
-    image_regions = set(markers) | set(montages) | set(scans)
+    markers, montages, scans = _group_images(entries if image_override is None else ())
+    image_regions = set(markers) | set(montages) | {scan.region for scan in scans}
     if override_name is not None:
         image_regions.add(override_name)
     nested_tables = any(path.parent != root.path for candidates in tables.values() for path in candidates)
@@ -436,6 +443,9 @@ def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
 
     available = image_regions | set(tables)
     chosen = _selected_regions(available, regions, root)
+    selected_scans = [scan for scan in scans if scan.region in chosen]
+    validate_scan_names(selected_scans, context=_IMAGE_CONTEXT)
+    scans_by_region = {scan.region: scan for scan in selected_scans}
     if (cell_table_file is not None or image_override is not None) and len(chosen) != 1:
         message = "cell_table_file and image_file overrides require exactly one selected CODEX region."
         raise ValueError(message)
@@ -467,7 +477,7 @@ def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
                 region,
                 markers=markers.get(region),
                 montages=montages.get(region),
-                scan=scans.get(region),
+                scan=scans_by_region.get(region),
                 names=names,
             ),
         )
@@ -512,16 +522,16 @@ def discover_layout(  # noqa: PLR0913 - Public format choices select independent
             entry for entry in top_level if entry.name == supplied.name or entry.name.casefold() == "channelnames.txt"
         )
 
-    entries = top_level if direct else _entries(root, top_level, read_tables=read_tables)
+    entries = top_level if direct else _entries(root, top_level, read_tables=read_tables, regions=regions)
     mask_files = resolve_mask_files(root, labels, context=ReaderErrorContext("codex", "segmentation mask"))
     if mask_files:
         excluded = {file.resolve() for file in mask_files.values()}
         if image_file is not None and (root.path / Path(image_file).expanduser()).resolve() in excluded:
             message = "The same file cannot supply the image and labels."
             raise ValueError(message)
-        mask_entries = {path for path in entries if path.resolve() in excluded}
-        top_level = tuple(path for path in top_level if path not in mask_entries)
-        entries = tuple(path for path in entries if path not in mask_entries)
+        entries = tuple(exclude_mask_files(entries, excluded))
+        unmasked = set(entries)
+        top_level = tuple(path for path in top_level if path in unmasked)
     image_override = None if image_file is None else _image_override(root, image_file, _names_by_directory(entries))
     named = _named_sources(
         root,

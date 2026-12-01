@@ -536,7 +536,7 @@ class TestVisiumSyntheticWorkflow:
         _write_h5(source / "filtered_feature_bc_matrix.h5")
         _write_spatial(source, version="v2")
         fullres = source / "fullres.tif"
-        tifffile.imwrite(fullres, np.arange(35, dtype=np.uint16).reshape(5, 7), metadata={"axes": "YX"})
+        tifffile.imwrite(fullres, np.arange(48, dtype=np.uint16).reshape(6, 8), metadata={"axes": "YX"})
         result = visium(source, fullres_image_file=fullres.name)
         store = tmp_path / "result.zarr"
 
@@ -642,7 +642,7 @@ class TestVisiumImagesAndNames:
         self, tmp_path: Path, metadata: dict[str, float], data_axes: str | None
     ) -> None:
         source_pixels = np.zeros((80, 96), dtype=np.uint8)
-        _write_calibrated_grid(tmp_path, source_pixels)
+        _write_calibrated_grid(tmp_path, source_pixels.T if data_axes == "XY" else source_pixels)
         original = tmp_path / "original.ome.tif"
         tifffile.imwrite(original, source_pixels, ome=True, metadata=metadata)
 
@@ -652,20 +652,32 @@ class TestVisiumImagesAndNames:
         assert set(result.tables["table"].obsm) == {"spatial_pixels"}
         _assert_table_contract(result)
 
-    @pytest.mark.parametrize("name", ["hires", "lowres"])
-    def test_isotropic_original_rejects_incompatible_png_grid(self, tmp_path: Path, name: str) -> None:
+    @pytest.mark.parametrize(("name", "shape"), [("hires", (37, 48)), ("lowres", (20, 21))])
+    @pytest.mark.parametrize("ome", [False, True])
+    def test_original_rejects_incompatible_png_grid(
+        self, tmp_path: Path, name: str, shape: tuple[int, int], *, ome: bool
+    ) -> None:
         source_pixels = np.zeros((80, 96), dtype=np.uint8)
         _write_calibrated_grid(tmp_path, source_pixels)
-        original = tmp_path / "original.ome.tif"
-        tifffile.imwrite(original, source_pixels, ome=True, metadata={"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5})
+        original = tmp_path / "original.tif"
+        metadata = {"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5} if ome else None
+        tifffile.imwrite(original, source_pixels, ome=ome, metadata=metadata)
         path = tmp_path / "spatial" / f"tissue_{name}_image.png"
-        path.write_bytes(imagecodecs.png_encode(np.zeros((8, 8), dtype=np.uint8)))
+        path.write_bytes(imagecodecs.png_encode(np.zeros(shape, dtype=np.uint8)))
 
         with pytest.raises(ReaderFormatError, match="full-resolution") as caught:
             visium(tmp_path, fullres_image_file=original)
 
         assert caught.value.context.artifact == f"{name} image"
         assert caught.value.path == path
+
+    def test_only_previews_reject_incompatible_grid(self, tmp_path: Path) -> None:
+        _write_calibrated_grid(tmp_path, np.zeros((80, 96), dtype=np.uint8))
+        lowres = tmp_path / "spatial/tissue_lowres_image.png"
+        lowres.write_bytes(imagecodecs.png_encode(np.zeros((16, 24), dtype=np.uint8)))
+        with pytest.raises(ReaderFormatError, match="hires image") as error:
+            visium(tmp_path)
+        assert error.value.path == lowres
 
     @pytest.mark.parametrize("calibrated", [False, True])
     def test_preserves_spot_centres_outside_the_microscope_grid(self, tmp_path: Path, *, calibrated: bool) -> None:

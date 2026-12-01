@@ -1,17 +1,16 @@
-"""Map seqFISH DAPI pixels into the ROI's micrometre frame from OME physical sizes.
+"""Map seqFISH coordinates from the DAPI pixel grid into the ROI's micrometre frame.
 
-``<ROI>_DAPI.tiff`` is an OME-TIFF whose single image declares
-``PhysicalSizeX`` and ``PhysicalSizeY`` (OME defaults an omitted unit to µm).
-The pixel-to-µm transformation is ``Scale([PhysicalSizeY, PhysicalSizeX])``
-on ``(y, x)``; anisotropic pixels keep their two sizes. The same scale maps the
-segmentation and the boundary polygons, which share the DAPI pixel grid.
+The DAPI OME metadata declares independent physical sizes for X and Y.
+GeoJSON boundaries already use vendor pixel-index coordinates. In SpatialData
+rasters, the centre of pixel ``(y, x)`` is at ``(y + 0.5, x + 0.5)``, so the
+DAPI and segmentation transforms subtract 0.5 on each axis before scaling.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from spatialdata.transformations import Scale
+from spatialdata.transformations import Scale, Sequence, Translation
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image import ome_pixel_sizes_um
@@ -46,3 +45,8 @@ def pixel_scale(metadata: TiffMetadata, *, context: ReaderErrorContext) -> Scale
             expected="finite positive physical X/Y sizes in µm, nm or mm",
         )
     return Scale([y, x], axes=("y", "x"))
+
+
+def raster_transform(scale: Scale) -> Sequence:
+    """Map SpatialData's half-integer pixel centres to vendor integer pixel indices before scaling."""
+    return Sequence([Translation([-0.5, -0.5], axes=("y", "x")), scale])

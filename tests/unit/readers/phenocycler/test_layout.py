@@ -43,12 +43,29 @@ class TestDiscoverLayout:
         with pytest.raises(ValueError, match="same file"):
             discover_layout(scan, regions=None, read_all_bit_depths=False, path_policy="strict", labels=alias)
 
+    def test_mask_aliases_are_excluded_before_scan_naming(self, tmp_path: Path) -> None:
+        scan = tmp_path / "sample_Scan1.qptiff"
+        scan.touch()
+        mask = tmp_path / "labels.tif"
+        mask.touch()
+        (tmp_path / "sample_Scan2.qptiff").symlink_to(mask)
+        broken = tmp_path / "unselected.qptiff"
+        broken.symlink_to(broken)
+
+        layout = discover_layout(
+            tmp_path, regions=("sample",), read_all_bit_depths=False, path_policy="strict", labels=mask
+        )
+        (region,) = layout.regions
+        assert region.scan.image == scan
+        assert region.mask is not None
+        assert region.mask.path == mask
+
     def test_retains_scan_suffix_when_needed_and_normalizes_codex_region(self, tmp_path: Path) -> None:
         names = ("dataset_REG0007.qptiff", "A_Scan1.qptiff", "A_scan2.qptiff")
         for name in names:
             (tmp_path / name).touch()
         layout = discover_layout(tmp_path, regions=None, read_all_bit_depths=False, path_policy="strict")
-        assert [(entry.scan.name, entry.scan.region) for entry in layout.regions] == [
+        assert [(entry.scan.image.name, entry.scan.region) for entry in layout.regions] == [
             ("A_Scan1.qptiff", "A_Scan1"),
             ("A_scan2.qptiff", "A_scan2"),
             ("dataset_REG0007.qptiff", "reg007"),
@@ -110,7 +127,7 @@ class TestDiscoverLayout:
         sidecar.touch()
         result = discover_layout(tmp_path, regions=None, read_all_bit_depths=False, path_policy="strict")
         assert result.regions[0].xpd == sidecar
-        assert result.regions[0].scan.name == "sample.qptiff"
+        assert result.regions[0].scan.region == "sample"
 
     def test_documented_hubmap_sidecar_needs_one_corresponding_scan(self, tmp_path: Path) -> None:
         images = tmp_path / "raw" / "images"

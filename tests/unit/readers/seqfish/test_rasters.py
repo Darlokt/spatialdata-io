@@ -212,7 +212,8 @@ class TestReadImage:
         # Upstream overload does not narrow the single-coordinate-system result.
         transformation = cast("BaseTransformation", get_transformation(image, to_coordinate_system="Roi1"))
         np.testing.assert_array_equal(
-            transformation.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")), np.diag([0.2, 0.5, 1])
+            transformation.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+            [[0.2, 0, -0.1], [0, 0.5, -0.25], [0, 0, 1]],
         )
         graph = pickle.loads(pickle.dumps(image.data))  # noqa: S301, RUF100 - Test-owned graph only.
         np.testing.assert_array_equal(graph[:, :4, :6].compute(), source[:, :4, :6])
@@ -299,7 +300,12 @@ class TestReadLabels:
         )
         assert isinstance(result, DataArray)
         assert result.data.chunks == ((48,), (64,))
-        assert get_transformation(result, to_coordinate_system="Roi1") == reference.scale
+        transform = get_transformation(result, to_coordinate_system="Roi1")
+        assert not isinstance(transform, dict)
+        np.testing.assert_array_equal(
+            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+            [[0.2, 0, -0.1], [0, 0.5, -0.25], [0, 0, 1]],
+        )
 
     @pytest.mark.parametrize("chunks", [16, (1, 12, 16)])
     def test_labels_keep_values_dtype_and_requested_spatial_chunks(

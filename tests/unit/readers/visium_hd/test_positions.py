@@ -282,6 +282,20 @@ class TestFitSlideFrame:
         with pytest.raises(ReaderFormatError, match=r"residual.*1e-09"):
             fit_slide_frame(path, GRID_SHAPE, version=VERSION)
 
+    def test_retains_declared_projective_matrix(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, segmented=False)
+        path = _positions(tmp_path)
+        # A noncanonical homogeneous normalization projects to the same grid.
+        declared = HOMOGRAPHY * 2
+        declared.flags.writeable = False
+        frame = fit_slide_frame(path, GRID_SHAPE, version=VERSION, microscope=declared)
+        np.testing.assert_array_equal(frame.spot_to_image, declared)
+        fallback = fit_slide_frame(path, GRID_SHAPE, version=VERSION)
+        np.testing.assert_array_equal(frame.grid_um_to_global, fallback.grid_um_to_global)
+        np.testing.assert_array_equal(frame.image_pixels_to_global, fallback.image_pixels_to_global)
+        assert frame.max_residual_um == fallback.max_residual_um
+        assert frame.rms_residual_um == fallback.rms_residual_um
+
     def test_singular_affine_registration(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
         path = ArtifactFile(tmp_path / "binned_outputs/square_002um/spatial/tissue_positions.parquet")

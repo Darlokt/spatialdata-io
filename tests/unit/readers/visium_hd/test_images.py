@@ -357,22 +357,47 @@ class TestReadImages:
         with pytest.raises(ValueError, match="require a full-resolution"):
             read_images(empty, frame, scales, source, _options(tiff_series=0), version=VERSION)
 
-    def test_longest_side_mismatch(self, tmp_path: Path) -> None:
+    def test_fullres_mismatch(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
         assert layout.fullres is not None
         tifffile.imwrite(layout.fullres.path, np.zeros((98, 90, 3), np.uint16), photometric="rgb")
-        with pytest.raises(ReaderFormatError, match="longest sides"):
+        with pytest.raises(ReaderFormatError, match="full-resolution"):
             read_images(layout, frame, scales, source, _options(), version=VERSION)
 
-    def test_short_side_can_differ_and_fullres_without_hires(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("has_hires", [True, False])
+    def test_wrong_short_side_rejected_with_either_preview(self, tmp_path: Path, *, has_hires: bool) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
         assert layout.fullres is not None
-        tifffile.imwrite(layout.fullres.path, np.zeros((96, 89, 3), np.uint16), photometric="rgb")
-        images = read_images(layout, frame, scales, source, _options(), version=VERSION)
-        assert images["full_image"].shape == (3, 96, 89)
-        assert "full_image" in read_images(
-            replace(layout, hires=None), frame, scales, source, _options(), version=VERSION
-        )
+        tifffile.imwrite(layout.fullres.path, np.zeros((96, 83, 3), np.uint16), photometric="rgb")
+        selected = replace(layout, hires=layout.hires if has_hires else None)
+        with pytest.raises(ReaderFormatError, match="full-resolution") as error:
+            read_images(selected, frame, scales, source, _options(), version=VERSION)
+        assert error.value.path == (layout.hires if has_hires else layout.lowres)
+
+    def test_preview_padding(self, tmp_path: Path) -> None:
+        layout, frame, scales, source = _bundle(tmp_path)
+        assert layout.fullres is not None
+        assert layout.hires is not None
+        assert layout.lowres is not None
+        tifffile.imwrite(layout.fullres.path, np.zeros((48, 54, 3), np.uint16), photometric="rgb")
+        _write_png(layout.hires, np.zeros((48, 54, 3), dtype=np.uint8))
+        _write_png(layout.lowres, np.zeros((5, 6, 3), dtype=np.uint8))
+        scales = replace(scales, hires=1.0, lowres=0.1)
+        for selected in (layout, replace(layout, fullres=None)):
+            images = read_images(selected, frame, scales, source, _options(), version=VERSION)
+            assert images["lowres_image"].shape == (3, 5, 6)
+            actual = images["lowres_image"]
+            assert isinstance(actual, DataArray)
+            transform = get_transformation(actual, "global")
+            assert isinstance(transform, Affine)
+            np.testing.assert_allclose(
+                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+                frame.image_pixels_to_global @ np.diag([10, 10, 1]),
+            )
+
+        _write_png(layout.lowres, np.zeros((5, 8, 3), dtype=np.uint8))
+        with pytest.raises(ReaderFormatError, match="hires image"):
+            read_images(replace(layout, fullres=None), frame, scales, source, _options(), version=VERSION)
 
     @pytest.mark.parametrize("missing_metadata", [False, True])
     def test_absent_cytassist_transform(self, tmp_path: Path, *, missing_metadata: bool) -> None:

@@ -277,7 +277,11 @@ def _assert_layout_equivalent(actual: SpatialData, expected: SpatialData) -> Non
             transformations = get_transformation(raster, get_all=True)
             assert isinstance(transformations, dict)
             assert set(transformations) == {"global"}
-            assert get_transformation(raster, to_coordinate_system="global") == Scale([0.5, 0.5], axes=("x", "y"))
+            transform = transformations["global"]
+            np.testing.assert_array_equal(
+                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+                [[0.5, 0, -0.25], [0, 0.5, -0.25], [0, 0, 1]],
+            )
 
 
 class TestStereoseqData:

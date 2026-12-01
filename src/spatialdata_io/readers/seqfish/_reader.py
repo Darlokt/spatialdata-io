@@ -176,9 +176,11 @@ def seqfish(  # noqa: PLR0913, RUF100 - Supported public products remain explici
     micrometres; with several, each ROI keeps its own micrometre frame named
     after it, because ROIs are not registered to each other. Centroids,
     areas and transcript ``x``/``y`` are micrometres and use the identity.
-    DAPI, segmentation and polygons are in DAPI pixels and use
-    ``Scale([PhysicalSizeY, PhysicalSizeX])`` from the DAPI OME metadata
-    (µm, nm or mm, converted to µm). Transcript ``z`` has no physical
+    GeoJSON polygon vertices use DAPI pixel indices and scale by the DAPI
+    OME physical pixel sizes (µm, nm or mm, converted to µm). DAPI and
+    segmentation translate SpatialData's pixel centres by -0.5 pixels along
+    X and Y before applying the same scale, so pixel centres map to the
+    vendor's integer indices. Transcript ``z`` has no physical
     calibration. ``uns["spatialdata_io_positions"]`` describes the
     ``obsm["spatial"]`` frame.
 

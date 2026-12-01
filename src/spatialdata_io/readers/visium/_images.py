@@ -98,15 +98,6 @@ class ImageOptions:
     tiff_series: int | None
 
 
-@dataclass(frozen=True, slots=True)
-class _CalibratedGrid:
-    """Level-zero XY grid of the selected original image."""
-
-    height: int
-    width: int
-    microns_per_pixel: float
-
-
 def image_kind(path: str | Path) -> ImageKind:
     """Return the decoder of a full-resolution image from its suffix."""
     suffix = Path(path).suffix.lower()
@@ -172,7 +163,7 @@ def _read_fullres(
     options: ImageOptions,
     frame: str,
     version: str | None,
-) -> tuple[DataArray | DataTree, _CalibratedGrid | None]:
+) -> tuple[DataArray | DataTree, tuple[int, int], float | None]:
     """Read bounded metadata of the full-resolution image and build it without pixel tasks."""
     context = ReaderErrorContext("visium", "full-resolution image", version)
     tiff = None
@@ -189,7 +180,8 @@ def _read_fullres(
 
     image, channels = normalize_cyx_image(raster, options.data_axes, tiff=tiff, context=context, path=path)
     options.raster.validate_image_pyramid(image, element="the full-resolution image")
-    calibration = None
+    height, width = (int(size) for size in image.shape[1:])
+    microns_per_pixel = None
     transformations: dict[str, BaseTransformation] = {frame: Identity()}
     # Reinterpreting the spatial axes invalidates their association with the OME sizes.
     declared = tuple(axis.lower() for axis in raster.axes)
@@ -198,7 +190,6 @@ def _read_fullres(
         metadata, series = tiff
         x, y = ome_pixel_sizes_um(metadata, series=series, axes=("x", "y"), context=context)
         if x is not None and y is not None and isclose(x, y, rel_tol=PIXEL_SIZE_RTOL):
-            height, width = (int(size) for size in image.shape[1:])
             if not isfinite(x * max(height, width)):
                 raise ReaderFormatError(
                     context=context,
@@ -206,7 +197,7 @@ def _read_fullres(
                     found=f"{x} µm/pixel for a {width} by {height} pixel grid",
                     expected="a finite full-resolution extent in micrometres",
                 )
-            calibration = _CalibratedGrid(height=height, width=width, microns_per_pixel=x)
+            microns_per_pixel = x
             transformations["global"] = isotropic_scale(x)
 
     parsed = _parse(
@@ -216,7 +207,36 @@ def _read_fullres(
         raster=options.raster,
         scale_factors=options.raster.model_scale_factors,
     )
-    return parsed, calibration
+    return parsed, (width, height), microns_per_pixel
+
+
+def validate_preview_grid(  # noqa: PLR0913, RUF100 - Explicit Space Ranger dimensions, scale, and artifact context.
+    shape: tuple[int, int],
+    scale: float,
+    reference: tuple[int, int],
+    *,
+    reference_hires_scale: float | None,
+    context: ReaderErrorContext,
+    path: ArtifactFile,
+) -> None:
+    """Compare XY dimensions of a Space Ranger PNG against its original or hires image."""
+    relative_scale = scale if reference_hires_scale is None else scale / reference_hires_scale
+    expected_width, expected_height = (size * relative_scale for size in reference)
+    # Each preview axis can be rounded or padded by one pixel. In the
+    # absence of the original, include hires rounding in lowres pixels.
+    tolerance = 1 if reference_hires_scale is None else 1 + relative_scale
+    width, height = shape
+    if not isfinite(tolerance) or abs(width - expected_width) > tolerance or abs(height - expected_height) > tolerance:
+        reference_name = "full-resolution image" if reference_hires_scale is None else "hires image"
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"{width} by {height} pixels",
+            expected=(
+                f"the {reference_name} grid scaled by {relative_scale:g} "
+                f"({expected_width:g} by {expected_height:g} before rounding or padding)"
+            ),
+        )
 
 
 def read_images(
@@ -229,9 +249,10 @@ def read_images(
     """Return the lazy image elements and the full-resolution pixel size, if calibrated."""
     images: dict[str, DataArray | DataTree] = {}
     version = layout.format_version
-    calibration = None
+    fullres_shape = None
+    microns_per_pixel = None
     if layout.fullres_image is not None:
-        images[f"{dataset_id}_full_image"], calibration = _read_fullres(
+        images[f"{dataset_id}_full_image"], fullres_shape, microns_per_pixel = _read_fullres(
             layout.fullres_image,
             options=options,
             frame=frames.fullres,
@@ -239,6 +260,7 @@ def read_images(
         )
 
     # Downsampled-image coordinates map back to full resolution by inverse scale.
+    hires_shape = None
     for name, path, frame, scale in (
         ("hires", layout.hires_image, frames.hires, frames.hires_scale),
         ("lowres", layout.lowres_image, frames.lowres, frames.lowres_scale),
@@ -248,24 +270,26 @@ def read_images(
         context = ReaderErrorContext("visium", f"{name} image", version)
         source = read_png(path, context=context)
         image, channels = normalize_cyx_image(source, None, tiff=None, context=context, path=path)
+        height, width = (int(size) for size in image.shape[1:])
+        reference = fullres_shape if fullres_shape is not None else hires_shape
+        if reference is not None:
+            validate_preview_grid(
+                (width, height),
+                scale,
+                reference,
+                reference_hires_scale=frames.hires_scale if fullres_shape is None else None,
+                context=context,
+                path=path,
+            )
+        if name == "hires":
+            hires_shape = (width, height)
+
         transformations: dict[str, BaseTransformation] = {
             frame: Identity(),
             frames.fullres: isotropic_scale(1 / scale),
         }
-        if calibration is not None:
-            height, width = (int(size) for size in image.shape[1:])
-            expected_width, expected_height = calibration.width * scale, calibration.height * scale
-            # The PNG has integer dimensions and Space Ranger serializes the scale with finite precision.
-            if abs(width - expected_width) > 1 or abs(height - expected_height) > 1:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
-                    found=f"{width} by {height} pixels",
-                    expected=(
-                        f"the full-resolution image grid scaled by {scale} ({expected_width:g} by {expected_height:g})"
-                    ),
-                )
-            spacing = calibration.microns_per_pixel / scale
+        if microns_per_pixel is not None:
+            spacing = microns_per_pixel / scale
             if not isfinite(spacing * max(height, width)) or spacing <= 0:
                 raise ReaderFormatError(
                     context=context,
@@ -278,4 +302,4 @@ def read_images(
             image, channels=channels, transformations=transformations, raster=options.raster
         )
 
-    return images, None if calibration is None else calibration.microns_per_pixel
+    return images, microns_per_pixel

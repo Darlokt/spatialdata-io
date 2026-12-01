@@ -259,8 +259,10 @@ class TestCosmx:
             np.testing.assert_array_equal(local, selected[["x_local", "y_local"]].to_numpy())
 
     def test_atomx_profile_reversed_axis_vendor_ids_and_unlinked_table(self, tmp_path: Path) -> None:
-        fixture = write_cosmx_dataset(tmp_path, profile="atomx", compressed=True, rasters=False)
-        result = cosmx(fixture.root)
+        fixture = write_cosmx_dataset(tmp_path, profile="atomx", compressed=True)
+        result = cosmx(fixture.root, include_images=False, include_labels=False)
+        assert not result.images
+        assert not result.labels
         table = result.tables["table"]
         assert table.obs_names.tolist() == ["c_1_2_1", "c_1_2_2", "c_1_10_1", "c_1_10_2"]
         assert "cell_id" not in table.obs
@@ -741,12 +743,31 @@ class TestCosmxNames:
         write_cosmx_dataset(tmp_path, file_prefix="Run_2", rasters=False)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            explicit = cosmx(tmp_path, file_prefix="Lung 5", dataset_id="lung5")
-            default = cosmx(tmp_path, file_prefix="Run_2")
+            explicit = cosmx(
+                tmp_path, file_prefix="Lung 5", dataset_id="lung5", include_images=False, include_labels=False
+            )
+            default = cosmx(tmp_path, file_prefix="Run_2", include_images=False, include_labels=False)
         assert list(explicit.points) == ["lung5_transcripts"]
         assert list(default.points) == ["Run_2_transcripts"]
         with pytest.raises(ReaderFormatError, match="2 count matrices"):
             cosmx(tmp_path)
+
+    @pytest.mark.parametrize(("images", "labels"), [(True, False), (False, True), (True, True)])
+    def test_multiple_exports_cannot_share_fov_rasters_implicitly(
+        self, tmp_path: Path, *, images: bool, labels: bool
+    ) -> None:
+        write_cosmx_dataset(tmp_path, file_prefix="A")
+        write_cosmx_dataset(tmp_path, file_prefix="B", rasters=False)
+        with pytest.raises(ReaderFormatError, match="raster ownership"):
+            cosmx(tmp_path, file_prefix="B", include_images=images, include_labels=labels)
+
+    @pytest.mark.parametrize("labels", [True, False])
+    def test_independent_raster_selections(self, tmp_path: Path, *, labels: bool) -> None:
+        write_cosmx_dataset(tmp_path)
+        result = cosmx(tmp_path, include_images=not labels, include_labels=labels)
+        assert bool(result.labels) == labels
+        assert bool(result.images) != labels
+        assert ("spatialdata_attrs" in result.tables["table"].uns) == labels
 
     def test_no_name_is_derived_without_transcripts(self, tmp_path: Path) -> None:
         fixture = write_cosmx_dataset(tmp_path, file_prefix="Lung 5")
@@ -779,6 +800,8 @@ class TestCosmxNames:
         invalid: list[tuple[str, object, type[Exception]]] = [
             ("file_prefix", "a/b", ValueError),
             ("dataset_id", "a b", ValueError),
+            ("include_images", "yes", TypeError),
+            ("include_labels", "yes", TypeError),
             ("include_transcripts", "yes", TypeError),
             ("pixel_size_um", -1.0, ValueError),
             ("scale_factors", (1,), ValueError),

@@ -13,7 +13,7 @@ import pytest
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import ArtifactFile
 from spatialdata_io.readers.visium_hd import _metadata as metadata
-from tests.integration.readers.visium_hd._fixtures import VERSION, write_bundle
+from tests.integration.readers.visium_hd._fixtures import HOMOGRAPHY, VERSION, write_bundle
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -47,6 +47,7 @@ class TestReadSourceMetadata:
         _replace_metadata(path, json.dumps(values))
         actual = metadata.read_source_metadata(path, version=VERSION)
         assert (actual.nrows, actual.ncols) == (expected.nrows, expected.ncols)
+        np.testing.assert_array_equal(actual.microscope, expected.microscope)
         np.testing.assert_array_equal(actual.cytassist, expected.cytassist)
 
     @pytest.mark.parametrize("null", [None, "microscope", "cytassist"])
@@ -60,6 +61,10 @@ class TestReadSourceMetadata:
                 handle.attrs["metadata_json"] = json.dumps(values)
         result = metadata.read_source_metadata(_source(tmp_path), version=VERSION)
         assert (result.nrows, result.ncols) == (17, 17)
+        assert (result.microscope is None) == (null == "microscope")
+        if result.microscope is not None:
+            assert not result.microscope.flags.writeable
+            np.testing.assert_array_equal(result.microscope, HOMOGRAPHY)
         assert (result.cytassist is None) == (null == "cytassist")
         if result.cytassist is not None:
             assert not result.cytassist.flags.writeable

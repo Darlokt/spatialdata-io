@@ -22,7 +22,8 @@ from shapely.geometry import Polygon
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
-from spatialdata.transformations import Scale, get_transformation
+from spatialdata.transformations import Identity, Scale, get_transformation
+from xarray import DataArray
 
 import spatialdata_io.readers.seqfish._rasters as raster_module
 import spatialdata_io.readers.seqfish._reader as reader_module
@@ -403,10 +404,41 @@ class TestSeqfish:
         assert_array_equal(boundaries.bounds, [[2, 1, 5, 3], [8, 4, 11, 7]])
         assert result.shapes["Roi1_CellCoordinates"].index.tolist() == [70000, 2]
         assert get_table_keys(table) == ("Roi1_Segmentation", "region", "instance_id")
-        assert get_transformation(result.images["Roi1_DAPI"], to_coordinate_system="global") == Scale(
-            [0.25, 0.5], axes=("y", "x")
-        )
         assert get_transformation(boundaries, to_coordinate_system="global") == Scale([0.25, 0.5], axes=("y", "x"))
+
+    def test_raster_centres_and_transcript_positions_align_off_origin(self, tmp_path: Path) -> None:
+        root = write_seqfish_dataset(tmp_path, rois=("Roi1",), with_z=False, with_cell=False)
+        # This molecule is just outside the cell's first pixel index on both axes
+        # and inside the pixel's footprint. Rounding down in the vendor frame fails.
+        (root / "Roi1_TranscriptList.csv").write_text("name,x,y\nGeneB,0.875,0.1875\n", encoding="utf-8")
+        result = seqfish(root, shape_geometry="both", scale_factors=())
+        image = result.images["Roi1_DAPI"]
+        labels = result.labels["Roi1_Segmentation"]
+        assert isinstance(image, DataArray)
+        assert isinstance(labels, DataArray)
+        points = result.points["Roi1_TranscriptList"]
+        assert get_transformation(points, to_coordinate_system="global") == Identity()
+        x_um, y_um = points.compute()[["x", "y"]].iloc[0].to_numpy()
+        assert_array_equal([x_um, y_um], [0.875, 0.1875])
+
+        for raster in (image, labels):
+            transform = get_transformation(raster, to_coordinate_system="global")
+            assert not isinstance(transform, dict)
+            matrix = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
+            assert_array_equal(matrix @ [2.5, 1.5, 1], [1.0, 0.25, 1])
+            assert_array_equal(np.linalg.solve(matrix, [x_um, y_um, 1]), [2.25, 1.25, 1])
+        assert labels.data[1, 2].compute() == 9
+        assert image.data[0, 1, 2].compute() == 14
+        assert labels.data[0, 1].compute() == 0
+
+        boundaries = result.shapes["Roi1_Boundaries"]
+        transform = get_transformation(boundaries, to_coordinate_system="global")
+        assert not isinstance(transform, dict)
+        assert_array_equal(
+            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")) @ [2, 1, 1],
+            [1.0, 0.25, 1],
+        )
+        assert_array_equal(result.tables["table_Roi1"].obsm["spatial"], [[1.5, 0.5], [4.5, 1.25]])
 
     @pytest.mark.parametrize("geometry", ["polygons", "circles", "both"])
     def test_geometry_selection(self, tmp_path: Path, geometry: Literal["polygons", "circles", "both"]) -> None:
@@ -721,6 +753,39 @@ class TestSeqfish:
         assert np.unique(restored.labels["Roi1_Segmentation"].data.compute()).tolist() == sorted((0, *identifiers))
         assert restored.points["Roi1_TranscriptList"].compute()["cell"].tolist() == [identifiers[1], identifiers[0], 0]
         assert_array_equal(restored.points["Roi1_TranscriptList"].compute()["z_raw"], [1, 2, 1])
+
+    @pytest.mark.data
+    def test_managed_segmentation_reproduces_cell_by_gene_counts(
+        self, require_test_dataset: Callable[[str], Path]
+    ) -> None:
+        result = seqfish(require_test_dataset("seqfish"), include_images=False, include_shapes=False, scale_factors=())
+        labels = result.labels["Roi1_Segmentation"]
+        assert isinstance(labels, DataArray)
+        transform = get_transformation(labels, to_coordinate_system="global")
+        assert not isinstance(transform, dict)
+        matrix = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
+        points = result.points["Roi1_TranscriptList"].compute()
+        assert "cell" not in points
+        assert len(points) == 9051
+        # Map every source molecule to its intrinsic raster location and sample
+        # the containing pixel of the bounded, 1000-by-1000 vendor crop.
+        xy_um = np.column_stack((points["x"], points["y"], np.ones(len(points))))
+        x, y = np.floor(np.linalg.solve(matrix, xy_um.T)[:2]).astype(np.intp)
+        assert labels.shape == (1000, 1000)
+        assert ((x >= 0) & (x < 1000) & (y >= 0) & (y < 1000)).all()
+        cell_ids = labels.data.compute()[y, x]
+
+        table = result.tables["table_Roi1"]
+        assert isinstance(table.X, sparse.csr_array)
+        assert table.shape == (62, 12)
+        assigned = cell_ids != 0
+        rows = pd.Index(table.obs["instance_id"]).get_indexer(cell_ids[assigned])
+        columns = table.var_names.get_indexer(points.loc[assigned, "name"])
+        assert (rows >= 0).all()
+        assert (columns >= 0).all()
+        assert assigned.sum() == 3588
+        recounted = sparse.csr_array((np.ones(len(rows), dtype=np.int64), (rows, columns)), shape=table.shape)
+        assert (recounted - table.X).nnz == 0
 
     @pytest.mark.data
     def test_managed_output_roundtrip(self, tmp_path: Path, require_test_dataset: Callable[[str], Path]) -> None:

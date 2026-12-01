@@ -1,7 +1,7 @@
 """Assemble Visium HD products in a calibrated physical slide frame.
 
 One read validates every public option, discovers the selected artifacts and
-their shared Space Ranger identity, fits the slide registration from the 2 µm
+their shared Space Ranger identity, checks the slide registration against the 2 µm
 positions, builds segmentation shapes and tables (cells before nuclei, so that
 dropped cells also drop their nuclei), then bins and images, links each table
 once and records provenance.
@@ -40,6 +40,7 @@ from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 if TYPE_CHECKING:
     import geopandas as gpd
     from anndata import AnnData
+    from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
@@ -64,18 +65,19 @@ def _calibrate_bins(
     layout: VisiumHDLayout,
     shape: tuple[int, int],
     *,
+    microscope: NDArray[np.float64] | None,
     probe_counts: bool,
     make_var_names_unique: bool,
-    version: str | None,
 ) -> tuple[SlideFrame, AnnData | None]:
     """Align any selected 2 µm observations as part of the native calibration scan."""
+    version = layout.version
     base = next((source for source in layout.bins if source.size_um == SPOT_PITCH_UM), None)
     if base is None:
-        return fit_slide_frame(layout.base_positions, shape, version=version), None
+        return fit_slide_frame(layout.base_positions, shape, version=version, microscope=microscope), None
 
     counts, obs, var = read_counts(base.counts, probe_counts=probe_counts, version=version)
     selection = PositionSelection(base.positions, shape, obs.index, base.size_um, version=version)
-    frame = fit_slide_frame(layout.base_positions, shape, version=version, selected=selection)
+    frame = fit_slide_frame(layout.base_positions, shape, version=version, microscope=microscope, selected=selection)
     positions = selection.to_frame()
     if probe_counts:
         positions["filtered_barcodes"] = obs["filtered_barcodes"]
@@ -464,7 +466,8 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
             One element and table per selected bin size (``square_008um``).
             Squares have the nominal side length, also at the partial last
             row and column; labels hold the table-order ``instance_id``
-            (1..n) of each bin and 0 where the matrix has no bin. Table rows
+            (1..n) of each bin and 0 where the matrix has no bin. Label pixels
+            are generated lazily in chunks. Table rows
             follow the matrix order; ``obs`` has ``in_tissue``, ``array_row``,
             ``array_col`` and the source pixel positions ``pxl_row_in_fullres``
             and ``pxl_col_in_fullres``; ``obsm["spatial"]`` holds the nominal
@@ -511,6 +514,9 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         the fitted position of full-resolution pixel ``(0, 0)``. Shapes and
         ``obsm["spatial"]`` are stored in it with identity transforms;
         segmentation vertices are reprojected exactly from image pixels.
+        The feature slice's microscope homography is checked against every
+        native bin position. A missing feature slice or a null matrix pair
+        uses the homography fitted from those positions.
         Labels carry an exact scale and rigid transform. Microscope images
         carry a least-squares affine whose maximum and RMS residual in µm
         are stored in ``attrs["visium_hd"]`` and in each image's ``attrs``.
@@ -589,9 +595,9 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
     frame, base_table = _calibrate_bins(
         layout,
         shape,
+        microscope=None if metadata is None else metadata.microscope,
         probe_counts=options.selection.bin_counts_kind == "raw_probe",
         make_var_names_unique=options.make_var_names_unique,
-        version=version,
     )
 
     shapes, tables = _segmentations(

@@ -103,9 +103,25 @@ class TestDiscoverLayout:
         region = tmp_path / "stitched" / "reg001"
         region.mkdir(parents=True)
         (region / "reg002_cyc001_ch001_A.tif").touch()
+        (tmp_path / "reg002_cyc001_ch001_B.tif").touch()
 
         with pytest.raises(ReaderFormatError, match="belonging to the parent region 'reg001'"):
             discover_layout(tmp_path, cell_table_file=None, image_file=None)
+        selected = discover_layout(tmp_path, cell_table_file=None, image_file=None, regions=("reg002",))
+        (source,) = selected.regions
+        assert isinstance(source.image, MarkerSet)
+        assert [plane.marker for plane in source.image.planes] == ["B"]
+
+    def test_only_selected_stitched_region_directories_are_traversed(self, tmp_path: Path) -> None:
+        selected = tmp_path / "stitched" / "reg001"
+        selected.mkdir(parents=True)
+        (selected / "reg001_cyc001_ch001_A.tif").touch()
+        (selected.parent / "reg002").symlink_to(tmp_path / "missing", target_is_directory=True)
+
+        layout = discover_layout(tmp_path, cell_table_file=None, image_file=None, regions=("reg001",))
+        assert [source.name for source in layout.regions] == ["reg001"]
+        with pytest.raises(FileNotFoundError, match="reg002"):
+            discover_layout(tmp_path, cell_table_file=None, image_file=None, regions=("reg002",))
 
     def test_marker_sets_from_several_directories_are_ambiguous(self, tmp_path: Path) -> None:
         region = tmp_path / "stitched" / "reg001"

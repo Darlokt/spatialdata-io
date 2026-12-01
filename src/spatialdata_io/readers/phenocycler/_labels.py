@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from os.path import realpath
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -36,7 +37,8 @@ from spatialdata_io.readers._utils.paths import require_caller_file
 from spatialdata_io.readers.phenocycler._transforms import validate_xy_affine
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Set as AbstractSet
 
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray
@@ -71,6 +73,21 @@ def resolve_mask_files(
         message = "labels requires at least one nonempty region name."
         raise ValueError(message)
     return {region: require_caller_file(root, path, context=context) for region, path in labels.items()}
+
+
+def exclude_mask_files(candidates: Iterable[Path], mask_targets: AbstractSet[Path]) -> Iterator[Path]:
+    """Keep mask files and symlink aliases out of image discovery."""
+    directories: dict[Path, Path] = {}
+    for path in candidates:
+        parent = path.parent
+        if parent not in directories:
+            directories[parent] = Path(realpath(parent))
+        target = directories[parent] / path.name
+        if target.is_symlink():
+            # A broken or circular link can remain a candidate until it is selected.
+            target = Path(realpath(target))
+        if target not in mask_targets:
+            yield path
 
 
 def bind_masks(

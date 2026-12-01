@@ -75,6 +75,13 @@ independently enumerate the same cells. A cell can have many slice polygons
 and disappear entirely when sampled on a coarse voxel grid. The counts
 therefore stay linked to centroids across optional selections.
 
+Establish acquisition identity before linking by a field-of-view number and
+cell ID. In CosMx, both can repeat in another acquisition. Also check which
+coordinate system users can query through the target. For example, a CODEX
+mask can use the table's cell IDs while its registration to the measured
+centroids is unknown. The centroids still support queries in the table frame.
+[CosMx file selection](../readers/cosmx.md#file-prefix-and-element-names) · [CODEX mask linkage](../readers/codex.md#link-segmented-cells-to-a-mask)
+
 A positive integer assigned to a source cell lets users look up a raster
 value in the table. The mapping alone cannot establish that the chosen grid
 contains a voxel with that value. Preserve source molecule assignments even

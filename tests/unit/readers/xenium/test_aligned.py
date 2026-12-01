@@ -41,6 +41,16 @@ class TestReadAlignment:
     def test_real_matrix(self, tmp_path: Path) -> None:
         np.testing.assert_array_equal(read_alignment(_csv(tmp_path / "a.csv", MATRIX), context=CONTEXT), MATRIX)
 
+    def test_invertible_scale_with_underflowing_determinant(self, tmp_path: Path) -> None:
+        path = _csv(tmp_path / "a.csv", "1e-200,0,0\n0,1e-200,0\n0,0,1\n")
+        np.testing.assert_array_equal(read_alignment(path, context=CONTEXT), np.diag([1e-200, 1e-200, 1.0]))
+
+    @pytest.mark.parametrize("scale", ["5e-324", "1e308"])
+    def test_singular_linear_part_at_extreme_scales(self, tmp_path: Path, scale: str) -> None:
+        path = _csv(tmp_path / "a.csv", f"{scale},{scale},0\n-{scale},-{scale},0\n0,0,1\n")
+        with pytest.raises(ReaderFormatError, match="invertible matrix"):
+            read_alignment(path, context=CONTEXT)
+
     @pytest.mark.parametrize(
         ("text", "match"),
         [
@@ -101,6 +111,18 @@ class TestReadKeypointAlignment:
 
 class TestXeniumAlignedImage:
     """Aligned images keep declared axes and channel names and map pixels to micrometres."""
+
+    @pytest.mark.parametrize(
+        ("rows", "pixel_size"),
+        [("1,0,1e308\n0,1,0\n0,0,1\n", 4.0), ("1e-12,0,0\n0,1,0\n0,0,1\n", 1e-320)],
+    )
+    def test_composed_transform_must_be_representable(self, tmp_path: Path, rows: str, pixel_size: float) -> None:
+        path = tmp_path / "image.ome.tif"
+        _rgb(path)
+        alignment = _csv(tmp_path / "imagealignment.csv", rows)
+        with pytest.raises(ReaderFormatError, match="finite, invertible image-to-micrometre") as caught:
+            xenium_aligned_image(path, alignment, pixel_size=pixel_size)
+        assert caught.value.path == alignment
 
     @pytest.mark.parametrize("planar", [False, True])
     def test_rgb_samples_with_alignment(self, tmp_path: Path, *, planar: bool) -> None:

@@ -72,7 +72,12 @@ class TestDiscoverLayout:
         assert layout.file_prefix == "Run_2"
         assert layout.counts.path.name == "Run_2_exprMat_file.csv.gz"
 
-    @pytest.mark.parametrize("prefix", ["Lung 5", "  ", "a:b", "_"])
+    def test_partial_second_acquisition_also_makes_raster_ownership_ambiguous(self, tmp_path: Path) -> None:
+        root = _touch(tmp_path, *_CORE, "Run_2_metadata_file.csv.gz", "CellLabels/CellLabels_F002.tif")
+        with pytest.raises(ReaderFormatError, match=r"ambiguous raster ownership.*Run_1.*Run_2"):
+            discover_layout(root, file_prefix=None, include_transcripts=False)
+
+    @pytest.mark.parametrize("prefix", ["Lung 5", "Lung\n5", "  ", "a:b", "_"])
     def test_any_file_name_prefix_is_discovered_and_selected(self, tmp_path: Path, prefix: str) -> None:
         root = _touch(tmp_path, f"{prefix}_exprMat_file.csv", f"{prefix}_metadata_file.csv")
         for file_prefix in (None, prefix):
@@ -97,6 +102,14 @@ class TestDiscoverLayout:
         (root / "CellComposite").mkdir()
         layout = discover_layout(root, file_prefix=None, include_transcripts=False)
         assert layout.images == ()
+
+    def test_excluded_raster_paths_are_not_opened(self, tmp_path: Path) -> None:
+        root = _touch(tmp_path, *_CORE, "CellComposite", "CellLabels")
+        layout = discover_layout(
+            root, file_prefix=None, include_images=False, include_labels=False, include_transcripts=False
+        )
+        assert layout.images == ()
+        assert layout.labels is None
 
     def test_partial_labels_are_discovered_without_metadata_parsing(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE, "CellLabels/CellLabels_F002.tif")

@@ -29,15 +29,18 @@ dataset/
 [HuBMAP PhenoCycler file organization](https://docs.hubmapconsortium.org/doi-pages/phenocycler)
 
 Directory reads prefer the extended-range `.er.qptiff` when both encodings
-of a scan are present. Pass the ordinary file directly to select it. Set
-`read_all_bit_depths=True` to also read the matching 8-bit companion. For
-`Tonsil_Scan1`, the two images are `Tonsil_image` and `Tonsil_8bit_image`.
+of a scan are present. Pass the ordinary file directly to read it on its own.
+With `read_all_bit_depths=True`, a directory or either file of a pair returns
+the extended-range image as `Tonsil_image` and the ordinary variant as
+`Tonsil_8bit_image`. The reader validates the 8-bit companion only when
+requested.
 The variants must agree on channel order and grid. Where both profiles
 declare a cycle, channel number, clone, reporter, reagent barcode, dye or
 marker class for the same measurement, their values must agree. Either
 export may omit these optional fields.
 Use `regions=["Tonsil"]` for a subset of a directory. The reader preserves
-distinct scan suffixes when stripping them would merge scans.
+distinct scan suffixes when stripping them would merge scans. It validates
+the selected scan artifacts and their associated sidecars.
 
 Scan-specific XPD and channel CSV filenames must use the complete scan
 basename. For example, `Tonsil_repeat.xpd` and `Tonsil_repeat.qptiff.channels.csv`

@@ -61,6 +61,13 @@ or pixel centre. A filename match, equal dimensions or an integer size ratio
 alone leaves the origin and crop undetermined.
 [CODEX calibration](../readers/codex.md#calibration-and-registration)
 
+For previews resized from the same image, check height and width against the
+declared scale and the producer's rounding or padding convention. This works
+in pixels even when physical spacing is unknown. If an export includes both a
+registration matrix and positions generated from it, compare their coordinates
+at source landmarks. An internally invertible matrix can belong to a different
+acquisition. [Visium HD](../readers/visium_hd.md)
+
 When a pyramid declares a transform per level, use each selected level's own
 registration. Establish whether the declared origin refers to a voxel centre
 or an outer edge.
@@ -107,6 +114,13 @@ A Dask graph may execute just one task while reading the entire plane for one
 pixel. Measure the source selection or bytes read, before and after output
 rechunking. Also check opposite file byte order and the last row or plane when
 a reader relies on direct byte reads.
+
+For labels built from sparse positions, also measure memory at construction.
+Wrapping an eagerly allocated NumPy grid in Dask executes zero pixel tasks.
+A fixture with two occupied bins far apart can distinguish an index of those
+bins from a materialized slide-sized raster. Also measure a dense filtered
+selection and a complete raw grid. Sorting or indexing every selected row
+can dominate construction memory on those inputs.
 
 For polygons, include a valid object and an invalid object with distinct
 source IDs. Exercise the three policy settings and check the surviving IDs in

@@ -207,8 +207,9 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
 
     Laziness: each TIFF is inspected once and construction executes no pixel
     tasks. Source chunks follow native tiles or whole-row bands of about
-    16 MiB of decoded pixels; a larger native strip stays one chunk, so a
-    plane stored as one strip is decoded whole. Rechunking to ``chunks`` can
+    16 MiB of decoded pixels. Contiguous uncompressed rows can be read in
+    bands within a strip. An encoded strip must be decoded in full, even
+    when it spans an entire plane. Rechunking to ``chunks`` can
     make a small crop read neighbouring tiles or bands. Keep the files
     available until the pixels are computed or written. Vendor-written
     pyramid levels are not used.

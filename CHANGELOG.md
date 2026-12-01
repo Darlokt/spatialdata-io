@@ -166,6 +166,19 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- seqFISH and Stereo-seq place calibrated raster pixel centres at their
+  corresponding vendor coordinates. Re-import older stores to use the corrected
+  registration in overlays and molecule-to-mask queries.
+  [seqFISH](docs/readers/seqfish.md), [Stereo-seq](docs/readers/stereoseq.md)
+- CosMx rejects ambiguous FOV raster ownership when acquisitions share a
+  directory. Use `file_prefix` with `include_images=False, include_labels=False`
+  to read one acquisition's flat files. CODEX retains queryable centroids when a
+  supplied mask lacks registration to the cell table.
+  [CosMx](docs/readers/cosmx.md), [CODEX](docs/readers/codex.md)
+- Visium and Visium HD check both preview dimensions against the declared
+  scales. Visium HD also checks the feature-slice microscope registration
+  against the native bin positions and constructs bin-label pixels on demand.
+  [Visium](docs/readers/visium.md), [Visium HD](docs/readers/visium_hd.md)
 - Xenium keeps H&E and IF images in separate pixel frames when their registration
   is unknown. To import an image already on the morphology grid with
   `xenium_aligned_image()`, pass `already_registered=True`.

@@ -21,7 +21,7 @@ from scipy.sparse import csr_array, csr_matrix, spmatrix
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
-from spatialdata.transformations import get_transformation
+from spatialdata.transformations import BaseTransformation, get_transformation
 from xarray import DataArray
 
 from spatialdata_io import visium_hd
@@ -29,6 +29,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers.visium_hd import _metadata, _reader
 from tests.integration.readers.visium_hd._fixtures import (
     CELL_IDS,
+    HOMOGRAPHY,
     PROBE_COUNTS,
     PROBE_IDS,
     PROBE_NAMES,
@@ -495,6 +496,26 @@ class TestVisiumHD:
         assert isinstance(table.X, csr_array)
         assert_array_equal(table.X.toarray(), bundle.raw[8][bundle.filtered_rows[8]])
 
+    @pytest.mark.parametrize("problem", ["shift", "horizon"])
+    def test_declared_microscope_registration_must_match_native_positions(self, tmp_path: Path, problem: str) -> None:
+        write_bundle(tmp_path, segmented=False, version="3.1.2")
+        with h5py.File(tmp_path / "feature_slice.h5", "r+") as source:
+            metadata = json.loads(source.attrs["metadata_json"])
+            matrix = HOMOGRAPHY.copy()
+            if problem == "shift":
+                matrix[0, 2] += 5.0
+            else:
+                matrix[2] = [1, 0, -1]
+            transforms = metadata["transform_matrices"]
+            transforms["spot_colrow_to_microscope_colrow"] = matrix.tolist()
+            transforms["microscope_colrow_to_spot_colrow"] = np.linalg.inv(matrix).tolist()
+            source.attrs["metadata_json"] = json.dumps(metadata)
+
+        with pytest.raises(ReaderFormatError, match="declared microscope") as error:
+            visium_hd(tmp_path, bin_sizes=(8,), include_images=False)
+        assert error.value.context == ReaderErrorContext("visium_hd", "2 micrometre positions", "3.1.2")
+        assert error.value.path == tmp_path / "binned_outputs/square_002um/spatial/tissue_positions.parquet"
+
     @pytest.mark.parametrize("version", ["4.2.0", "4.0.1"])
     def test_nonfirst_count_version_rejected_before_calibration(
         self, tmp_path: Path, mocker: MockerFixture, version: str
@@ -843,7 +864,7 @@ class TestVisiumHDImagesAndLabels:
     def test_labels_encode_table_order_bins(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, sizes=(2, 8), segmented=False)
         squares = visium_hd(bundle.root, bin_sizes=(8,), include_images=False)
-        result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="labels", include_images=False)
+        result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="labels", include_images=False, chunks=(1, 2, 3))
         labels = result.labels["square_008um"]
         assert isinstance(labels, DataArray)
         assert labels.dtype == np.uint32
@@ -858,6 +879,24 @@ class TestVisiumHDImagesAndLabels:
         assert np.count_nonzero(values) == table.n_obs
         assert_array_equal(table.obsm["spatial"], squares.tables["square_008um_table"].obsm["spatial"])
         assert not result.shapes
+        assert labels.data.chunks == ((2, 2, 1), (3, 2))
+        store = tmp_path / "bin_labels.zarr"
+        result.write(store)
+        restored = read_zarr(store)
+        restored_labels = restored.labels["square_008um"]
+        assert isinstance(restored_labels, DataArray)
+        assert_array_equal(restored_labels.data.compute(), values)
+        axes = ("x", "y")
+        original_transform = get_transformation(labels, "global")
+        restored_transform = get_transformation(restored_labels, "global")
+        assert isinstance(original_transform, BaseTransformation)
+        assert isinstance(restored_transform, BaseTransformation)
+        assert_allclose(
+            restored_transform.to_affine_matrix(axes, axes), original_transform.to_affine_matrix(axes, axes)
+        )
+        restored_table = restored.tables["square_008um_table"]
+        assert get_table_keys(restored_table) == get_table_keys(table)
+        assert_array_equal(restored_table.obs["instance_id"], table.obs["instance_id"])
 
     def test_registration_error_names_detected_version(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, sizes=(2, 8), segmented=False, version="3.1.2")
