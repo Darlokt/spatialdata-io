@@ -12,11 +12,11 @@ from spatialdata.transformations import Identity
 from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils._alignment import read_global_transformation, read_post_run_image
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.xenium._aligned import read_global_transformation, read_post_xenium_image
 from spatialdata_io.readers.xenium._analysis import read_analysis
 from spatialdata_io.readers.xenium._cells import read_cells_store, read_masks_store
 from spatialdata_io.readers.xenium._geometry import (
@@ -252,7 +252,7 @@ def _images(layout: XeniumLayout, raster: RasterOptions) -> dict[str, DataArray 
             if image.alignment is None
             else {"global": read_global_transformation(image.alignment, pixel_size=pixel_size, context=context)}
         )
-        images[image.name] = read_post_xenium_image(
+        images[image.name] = read_post_run_image(
             image.file, transformations=transformations, data_axes=None, raster=raster, context=context
         )
     return images

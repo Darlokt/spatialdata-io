@@ -5,6 +5,93 @@ bin sizes are selected by default. Cell and nucleus boundaries are included
 when present; nucleus counts are a separate opt-in. Expression remains sparse,
 and image pixels are decoded only when computed or written.
 
+```python
+from spatialdata_io import visium_hd
+
+sdata = visium_hd("outs", bin_sizes=(8,), bin_geometry="labels")
+table = sdata.tables["square_008um_table"]
+in_tissue = table[table.obs["in_tissue"] == 1]
+```
+
+## What you get
+
+| Selection | Element | AnnData |
+| --- | --- | --- |
+| `bin_sizes="all"` (default) or selected sizes | `shapes["square_XXXum"]` by default, or `labels["square_XXXum"]` with `bin_geometry="labels"` | `tables["square_XXXum_table"]` |
+| `include_cell_boundaries=None` (when present) or `True` (required) | `shapes["cell_boundaries"]` | `tables["cell_table"]` |
+| `include_nucleus_boundaries=None` (when present) or `True` (required) | `shapes["nucleus_boundaries"]` | `tables["nucleus_table"]` only with `include_nucleus_table=True` |
+| `include_images=True` (default) | Available `images["full_image"]`, `images["hires_image"]`, `images["lowres_image"]` | — |
+| `include_cytassist_image=True` | `images["cytassist_image"]` | — |
+
+Requesting a nucleus table also requires the nucleus boundaries.
+
+```{warning}
+All-bin squares can require several GiB. The default includes every available
+size, and a full 6.5 mm grid has 11.2 million 2 µm bins. Labels require about 45 MB
+for that uint32 grid, plus model, graph, table and serialization overhead. The
+11 mm grid has 30.5 million bins. The returned geometries are eager.
+```
+
+Set either boundary flag to `False` to skip that geometry. Missing explicitly
+requested products or selecting no available product raises. Empty selected
+populations cannot form a linked SpatialData table and raise a contextual error.
+
+### Table fields and linkage
+
+`X` contains sparse UMI counts. `bin_counts_kind` and `cell_counts_kind`
+default to `"filtered"` and can independently select `"raw"`. `obs_names`
+are the source barcodes in matrix order, including spatially unsorted filtered
+barcodes. `var_names` gives the feature names in source order. Duplicate names
+are made unique unless `make_var_names_unique=False`. `var` retains `gene_ids`,
+`feature_types` and other available fields such as `genome`.
+
+Cell and nucleus polygon indexes and their linked table `instance_id` columns
+use uint32 IDs from 1 through 999999999. These equal the positive nine-digit
+ID in the canonical `cellid_<id:09d>-1` barcodes; source order is preserved.
+Zero, alternate barcode spellings, duplicate polygon IDs and IDs outside that
+range raise before conversion.
+
+Use `obs["region"]` and `obs["instance_id"]` to find the target element and
+its shape index or label value. When available, `obsm["spatial"]` gives XY
+positions in `global` micrometres. It stores nominal bin centres or the
+vendor's cell or nucleus centroids. [Physical coordinates](#physical-coordinates)
+
+Bin table `obs` contains uint8 `in_tissue`, uint32 `array_row` and
+`array_col`, float64 `pxl_row_in_fullres` and `pxl_col_in_fullres`, uint32
+`instance_id` and categorical `region`. Cell and nucleus tables have uint32
+`instance_id` and categorical `region`. Concatenation with tables using int64
+instance identifiers retains an integer dtype.
+
+### Probe counts
+
+For a probe-based assay, `bin_counts_kind="raw_probe"` and `bin_sizes=(2,)`
+select `binned_outputs/square_002um/raw_probe_bc_matrix.h5`.
+`square_002um_table` contains one column per probe and one row per observed
+barcode in the matrix, including barcodes outside tissue. Its shapes or labels
+cover those same barcodes. Probe IDs are unique and index `var`. The table
+preserves `probe_ids`, `probe_name`, `gene_ids`, `gene_name`, `genome`,
+`probe_region` and the vendor's boolean `filtered_probes` annotations.
+`obs["filtered_barcodes"]` preserves the matrix's boolean barcode flags, while
+`in_tissue` comes from the positions file. Counts retain probes and barcodes
+with either flag value. Nucleus reconstruction still uses the raw 2 µm
+feature matrix. The nested target-set membership is available in the source file.
+[Space Ranger output guide](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/output-overview)
+
+### Derived nucleus counts
+
+10x supplies cell matrices but no nucleus matrix. The nucleus table sums **raw
+2 µm counts** over bins with `in_nucleus=True`, including bins outside the tissue
+mask, in the selected cell population's order. Returned counts follow the
+[completed-count dtype policy](../user/tables.md#raw-count-precision).
+The raw 2 µm matrix and its barcode annotations stay in memory until
+aggregation finishes.
+
+`invalid_geometries="keep"` preserves source topology. `"drop"` removes an invalid
+returned cell polygon with its cell table row and associated nucleus. An invalid
+nucleus removes only its nucleus polygon and nucleus table row. `"raise"` rejects
+invalid geometry. Missing or malformed geometries, holes, MultiPolygons, duplicate
+IDs and nonfinite coordinates raise in every mode. Returned geometries are eager.
+
 ## Supported layouts
 
 Space Ranger 3.x produces binned outputs:
@@ -67,7 +154,7 @@ records the known producer label as `spaceranger_version`, with a leading
 `spaceranger-` prefix removed when present, and retains the sorted distinct
 literal labels as `source_software_versions`. All declared labels must agree
 after prefix removal, including labels with a prerelease or vendor suffix.
-Missing producer labels do not take part. Known `library_ids` must also agree,
+Probe matrices can omit producer labels and library IDs. Missing producer labels do not take part. Known `library_ids` must also agree,
 and the sole known library ID is retained regardless of selection order.
 HDF5 text attributes must be nonempty UTF-8, whether stored as fixed- or
 variable-length strings.
@@ -96,79 +183,8 @@ requires the feature slice and its non-null CytAssist matrix pair. Analysis,
 molecule information and 4.1 cell-type annotations are outside this reader's
 contract.
 
-## Products and counts
+### Nucleus matrix validation
 
-```python
-from spatialdata_io import visium_hd
-
-# Compact exact grid representation; default otherwise builds every bin polygon.
-sdata = visium_hd("outs", bin_geometry="labels")
-
-# Probe UMI counts and linked 2 µm labels for a probe-based assay.
-probes = visium_hd("outs", bin_sizes=(2,), bin_counts_kind="raw_probe", bin_geometry="labels")
-
-# Cells and derived nucleus counts, without bin elements or images.
-sdata = visium_hd(
-    "outs",
-    bin_sizes=(),
-    include_cell_boundaries=True,
-    include_nucleus_boundaries=True,
-    include_nucleus_table=True,
-    cell_counts_kind="raw",
-    include_images=False,
-)
-```
-
-| Selection | Element | Table |
-| --- | --- | --- |
-| Each stored selected size | `square_XXXum` shapes or labels | `square_XXXum_table` |
-| Cell boundaries | `cell_boundaries` | `cell_table` |
-| Nucleus boundaries | `nucleus_boundaries` | `nucleus_table` only when requested |
-| Available microscope images | `full_image`, `hires_image`, `lowres_image` | — |
-| Explicit CytAssist image | `cytassist_image` | — |
-
-`include_cell_boundaries` and `include_nucleus_boundaries` accept `None` (read
-when present), `True` (require), or `False` (skip). Missing explicitly requested
-sizes or products raise. Selecting no available product raises. Empty selected
-populations cannot form a linked SpatialData table and raise a contextual error.
-
-`bin_counts_kind` and `cell_counts_kind` independently select `"filtered"` or
-`"raw"`. The original observation and feature order is preserved, including
-spatially unsorted filtered barcodes. Feature annotations retain `gene_ids`,
-`feature_types` and other available fields such as `genome`. Duplicate symbols are made unique consistently
-unless `make_var_names_unique=False`.
-
-For a probe-based assay, `bin_counts_kind="raw_probe"` and `bin_sizes=(2,)`
-select `binned_outputs/square_002um/raw_probe_bc_matrix.h5`.
-`square_002um_table` contains one column per probe and one row per observed
-barcode in the matrix, including barcodes outside tissue. Its shapes or labels
-cover those same barcodes. Probe IDs are unique and index `var`. The table
-preserves `probe_ids`, `probe_name`, `gene_ids`, `gene_name`, `genome`,
-`probe_region` and the vendor's boolean `filtered_probes` annotations.
-`obs["filtered_barcodes"]` preserves the matrix's boolean barcode flags, while
-`in_tissue` comes from the positions file. Counts retain probes and barcodes
-with either flag value. Nucleus reconstruction still uses the raw 2 µm
-feature matrix. Probe matrices may omit software version and library
-attributes, in which case any other consumed sources establish the dataset
-identity. The nested target-set membership is available in the source file.
-[Space Ranger output guide](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/output-overview)
-
-Cell and nucleus polygon indexes and their linked table `instance_id` columns
-use uint32 IDs from 1 through 999999999. These equal the positive nine-digit
-ID in the canonical `cellid_<id:09d>-1` barcodes; source order is preserved.
-Zero, alternate barcode spellings, duplicate polygon IDs and IDs outside that
-range raise before conversion.
-
-Bin table `obs` contains uint8 `in_tissue`, uint32 `array_row` and
-`array_col`, float64 `pxl_row_in_fullres` and `pxl_col_in_fullres`, uint32
-`instance_id` and categorical `region`. Cell and nucleus tables have uint32
-`instance_id` and categorical `region`. Concatenation with tables using int64
-instance identifiers retains an integer dtype.
-
-10x supplies cell matrices but no nucleus matrix. The nucleus table sums **raw
-2 µm counts** over bins with `in_nucleus=True`, including bins outside the tissue
-mask, in the selected cell population's order. Returned counts follow the
-[completed-count dtype policy](../user/tables.md#raw-count-precision).
 Both matrices must provide `gene_ids`, `genome`, and `feature_types` in their
 feature annotations. A missing column raises an error that identifies its
 matrix. The feature identity values must match in source order.
@@ -182,15 +198,10 @@ even if the completed sums would fit.
 Completed nucleus values use float32 through 2²⁴ and float64 above that threshold.
 Linkage uses the returned shape indexes or derived grid-label IDs after filtering.
 
-The raw 2 µm matrix and its barcode annotations stay in memory until aggregation
-finishes. Every raw barcode must occur once in the mapping. Reordered mapping rows are
-matched by barcode. Missing cell assignments are allowed. Unassigned bins and bins assigned to cells outside
-the selected population contribute to no returned nucleus.
-`invalid_geometries="keep"` preserves source topology. `"drop"` removes an invalid
-returned cell polygon with its cell table row and associated nucleus; an invalid
-nucleus removes only its nucleus polygon and nucleus table row. `"raise"` rejects
-invalid geometry. Missing or malformed geometries, holes, MultiPolygons, duplicate
-IDs and nonfinite coordinates raise in every mode. Returned geometries are eager.
+Every raw barcode must occur once in the mapping. Reordered mapping rows are
+matched by barcode. Missing cell assignments are allowed. Unassigned bins and
+bins assigned to cells outside the selected population contribute to no returned
+nucleus.
 
 ## Physical coordinates
 
@@ -330,11 +341,25 @@ can contribute to its projected footprint. Tiles outside the footprint are zero.
 The registered grid must have finite positive pixel dimensions and pitch. No
 image pixel tasks execute when the reader returns.
 
-All-bin squares can require several GiB: the default includes every available
-size, and a full 6.5 mm grid has 11.2 million 2 µm bins. Labels require about 45 MB
-for that uint32 grid, plus model, graph, table and serialization overhead. The
-11 mm grid has 30.5 million bins. Polygon construction batches limit temporary
-vertex buffers. The returned geometries are eager.
+Polygon construction batches limit temporary vertex buffers.
+
+## Read probe counts or nuclei
+
+```python
+# Probe UMI counts and linked 2 µm labels for a probe-based assay.
+probes = visium_hd("outs", bin_sizes=(2,), bin_counts_kind="raw_probe", bin_geometry="labels")
+
+# Cells and derived nucleus counts, without bin elements or images.
+cells_and_nuclei = visium_hd(
+    "outs",
+    bin_sizes=(),
+    include_cell_boundaries=True,
+    include_nucleus_boundaries=True,
+    include_nucleus_table=True,
+    cell_counts_kind="raw",
+    include_images=False,
+)
+```
 
 ## Command line
 

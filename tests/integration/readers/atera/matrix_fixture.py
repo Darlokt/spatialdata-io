@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
     from zarr.core.buffer import Buffer
+    from zarr.core.common import JSON
 
 CELL_IDS = (8_589_934_600, 4_294_967_301, 9_007_199_254_740_993)
 BARCODES = ("cell-03", "007", "cell-01")
@@ -28,6 +29,12 @@ FEATURE_TYPES = ("Gene Expression", "Negative Control Probe", "Gene Expression",
 TYPE_CATEGORIES = ("Unassigned Codeword", "Gene Expression", "Negative Control Probe")
 CENTROIDS = ((2.5, 5.5), (0.5, 7.5), (9.5, 3.5))
 COUNTS = ((11, 3, 0, 1), (0, 5, 13, 0), (17, 0, 19, 7))
+DESCRIPTORS: dict[str, JSON] = {
+    "clusterings": [
+        {"clustering_method": "Leiden", "cluster_prefixes": ["c0", "c1"], "diffexp": {"method": "Wilcoxon"}}
+    ],
+    "cell_annotations": [{"annotation_method": "Azimuth", "cell_annotation_levels": [{"level_name": "broad"}]}],
+}
 
 
 def _frame(root: zarr.Group, name: str, data: pd.DataFrame, index_name: str) -> zarr.Group:
@@ -88,6 +95,7 @@ def _write_archive(  # noqa: PLR0913 - explicit independent fixture attributes
         entry = group.create_array(key, data=values, chunks=(3,))
         entry.attrs.update({"encoding-type": "array", "encoding-version": "0.2.0"})
     if major_axis == "cell" and "azimuth_broad" in obs:
+        root.attrs.update(DESCRIPTORS)
         category = obs_group["azimuth_broad"]
         assert isinstance(category, zarr.Group)
         # Atera stores RGBA as a packed signed 32-bit value. Include opaque

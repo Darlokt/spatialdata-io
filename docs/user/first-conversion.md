@@ -25,7 +25,12 @@ python -m zipfile -e mouse-ileum.zip mouse-ileum
 
 You can also download the ZIP in a browser and extract it into `mouse-ileum/`.
 That directory should contain `experiment.xenium`, `cell_feature_matrix.h5`,
-`cells.zarr.zip`, and `morphology_focus/`. Leave the inner Zarr ZIPs in place.
+`cells.zarr.zip`, and `morphology_focus/`.
+
+```{important}
+Leave the inner Zarr ZIPs in place.
+```
+
 For a checkout with the test dataset already installed, use
 `data/Xenium_Prime_Mouse_Ileum_tiny_outs` as the reader path.
 [Developer dataset guide](../development/datasets.md)
@@ -65,10 +70,12 @@ print(cells.obs[["region", "label_id"]].head(3))
 print(cells.obsm["spatial"][:3])
 ```
 
+## Write and reopen the experiment
+
+```{important}
 The morphology image and segmentation masks are lazy. Keep the extracted
 dataset available while you write the store.
-
-## Write and reopen the experiment
+```
 
 ```python
 from spatialdata import read_zarr

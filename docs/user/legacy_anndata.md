@@ -75,9 +75,13 @@ centroids = to_legacy_anndata(
 Centroids are matched by region and instance ID. In a physical frame they
 become `spatial`, with previous physical positions saved as `spatial_original`.
 In a native pixel or grid frame the result goes in `spatial_centroids`. An
-occupied preservation key raises an error. Computing label centroids can
-require reading the complete label image, and points can require a full scan.
+occupied preservation key raises an error.
 Vendor cell centres and geometry centroids can describe different positions.
+
+```{note}
+Computing label centroids can require reading the complete label image, and
+points can require a full scan.
+```
 
 After registering multiple regions into a new frame, pass its name and units
 to export all rows in one AnnData. Every linked target referenced by the

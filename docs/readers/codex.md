@@ -5,6 +5,46 @@ tables. For a flat export with a table and an optional stitched image, use
 `cell_table_file` to choose an explicit table or `image_file` to choose among
 images.
 
+```python
+from spatialdata_io import codex
+
+sdata = codex("region", cell_table_file="cells.csv")
+table = sdata.tables["table"]
+cell_positions_px = table.obs[["x", "y"]]
+```
+
+## What you get
+
+| Product | Flat export | Named regions | When returned |
+| --- | --- | --- | --- |
+| Cell table | `tables["table"]` | `tables["<region>_table"]` | One per available cell population with `read_tables=True` (default). |
+| Image | `images["images"]` | `images["<region>_image"]` | When an image is available. Lazy `c, y, x` pixels with source dtype and channel order. |
+| Segmentation | `labels["labels"]` | `labels["<region>_labels"]` | When you supply `labels`. |
+| Centroid circles | `shapes[region]` | `shapes[region]` | With a table when a mask has not been registered to it. Circles have radius one in native table pixels and are indexed by cell ID. |
+
+`X` holds eager CSR intensities in source row and feature order. CSV uses
+float64, and FCS preserves native numeric widths where possible. `obs_names`
+are zero-based row positions. The cycle/channel fields index `var`, and
+`var["marker"]` holds Akoya long labels or FCS `$PnS` marker labels when
+available. Image channel names are independent of these expression markers.
+
+Use `obs["x"]` and `obs["y"]` for native table positions in pixels, and
+`obsm["spatial"]` for XY micrometres when calibrated. `obs["cell_id"]` and
+categorical `obs["region"]` identify each row's instance and target element.
+Use [mask linkage](#link-segmented-cells-to-a-mask) to determine which target
+applies. A uint64 ID column cannot be combined directly with an int64 instance
+column in SpatialData. The Processor's `obs["size"]` counts voxels in the
+segmented cell. [Akoya FCS specification](https://help.codex.bio/codex/processor/technical-notes/fcs-format)
+
+For a TIFF with several series, set `tiff_series`. Use `data_axes`, for example
+`"CYX"`, to describe otherwise ambiguous axes. Declared RGB(A) samples get
+colour names. Other channels use unique OME names, OME IDs or positional
+indexes. Non-RGB OME samples within one channel get a `:sample:<index>` suffix.
+Reinterpreting another axis as channels gives positional indexes. Retain the
+source while computing or writing the image. [Raster options](../user/rasters.md)
+
+## Flat export layout
+
 ```text
 region/
 ├── cells.csv                 # or an FCS 3.1 table
@@ -93,6 +133,7 @@ be unique. Expression fields retain their short names as feature IDs and use
 the long labels as markers. FCS uses `$PnN` field names and available `$PnS`
 marker labels. Marker labels can repeat.
 
+```{important}
 Raw Nolan segmentation tables require conversion before use. Their cell IDs
 restart in each tile. When preparing a regional table, preserve the source tile
 and cell identifiers as annotations, assign a unique regional `cell_id`, and
@@ -100,6 +141,7 @@ use stitched-region XY after tile offsets have been applied. Renaming
 `Cyc_1_ch_1` to a supported expression field is only one part of that conversion.
 [Nolan cell table writer](https://github.com/nolanlab/CODEX/blob/529ea4a2ebc796c7a51698f8f695ad2365021f4b/src/main/java/org/nolanlab/codex/segm/Main.java#L445-L509)
 and [regional coordinate calculation](https://github.com/nolanlab/CODEX/blob/529ea4a2ebc796c7a51698f8f695ad2365021f4b/src/main/java/org/nolanlab/codex/segm/ConcatenateResults.java#L96-L123).
+```
 
 **CSV requirements.** The header occupies one physical line. Each record has
 the full header width and must fit in a 1 MiB source block. Quoted commas and
@@ -109,32 +151,6 @@ Integer IDs accept hexadecimal and surrounding spaces or tabs, and reject
 fractions, exponents, a leading plus sign, negatives, digit separators and
 overflow. Intensities and XY round directly to float64 (so `1e-400` becomes
 zero) and must be finite.
-
-## Returned elements
-
-- A flat export uses `tables["table"]` and `images["images"]`. A named region
-  such as `reg001` uses `tables["reg001_table"]` and `images["reg001_image"]`.
-  A table's `region` column names its mask or centroid shapes element.
-  Each supplied mask also contributes a labels element.
-- Each table contains eager CSR expression in source row and feature
-  order. CSV intensities are float64, and FCS preserves native numeric widths
-  where possible. Observation names are zero-based row positions. `obs["cell_id"]`
-  and categorical `obs["region"]` specify linkage. A uint64 ID column cannot
-  be combined directly with an int64 instance column in SpatialData.
-- `shapes[region]` contains radius-one display circles at the cell positions,
-  indexed by cell ID. Radius is in native table pixels. The Processor's
-  `size` field counts voxels in the segmented cell. It stays in the
-  observation annotations. [Akoya FCS specification](https://help.codex.bio/codex/processor/technical-notes/fcs-format)
-- Each raster is a lazy `c, y, x` image at full resolution
-  with source dtype and channel order. Its channels have their own names
-  independent of the expression markers.
-
-For a TIFF with several series, set `tiff_series`. Use `data_axes`, for example
-`"CYX"`, to describe otherwise ambiguous axes. Declared RGB(A) samples get
-colour names. Other channels use unique OME names, OME IDs or positional
-indexes. Non-RGB OME samples within one channel get a `:sample:<index>` suffix.
-Reinterpreting another axis as channels gives positional indexes. Retain the
-source while computing or writing the image. [Raster options](../user/rasters.md)
 
 ## Link segmented cells to a mask
 

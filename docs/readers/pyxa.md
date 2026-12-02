@@ -14,6 +14,58 @@ cells = pyxa("region")
 table = cells.tables["table"]
 ```
 
+## What you get
+
+| Element | When returned |
+| --- | --- |
+| `tables["table"]` | By default. Sparse cell-by-gene counts linked to the centroid points. |
+| `points["cell_centroids"]` | By default. One XYZ point per cell, indexed by `cell_id`. |
+| `points["transcripts"]` | With `include_transcripts=True`. Lazy XYZ molecule records. |
+| `shapes["cell_boundaries_z"]` | With `boundaries="planes"` or `"both"`. One XY outline per cell and signed `ZIndex`. |
+| `shapes["cell_footprints"]` | With `boundaries="footprints"` or `"both"`. One XY union per represented cell, indexed by `cell_id`. |
+| `images["mosaic_image"]` | With `image_level=0` or another stored level. Lazy integer `(c, z, y, x)` mosaic with source channel names and order. |
+| `labels["cell_labels"]`, `labels["cell_label_ambiguity"]` | With `label_level=0` or another stored level. Lazy 3D labels and ambiguity mask. |
+
+### Cell expression and molecules
+
+`tables["table"].X` is a sparse CSR array with cells in count-file order and
+features in header order. It retains zero-count cells and blank probes.
+`points["cell_centroids"]` contains the XYZ centroids in `global` micrometres, in
+metadata-file order. The table keeps this target when you add other elements.
+
+| AnnData field | Contents |
+| --- | --- |
+| `obs_names`, `obs["cell_id"]` | Original cell IDs. Use them to align the table with the centroid index. |
+| `obs["region"]` | The table's linkage target, `cell_centroids`. |
+| `var_names` | Gene and probe names from the count-file header. |
+| `obsm["spatial"]`, `obs["Z_um"]` | XY centroids and depth in `global` micrometres. |
+| `obs["X_pixels"]`, `obs["Y_pixels"]`, `obs["Z_pixels"]`, `obs["Volume_um3"]`, `obs["ROI"]`, `obs["FOV"]` | Native pixel coordinates, vendor cell volume in µm³, ROI and field of view. |
+| `obs["Cluster"]`, `obsm["X_umap"]` | With `include_studio=True`, original cluster names and three UMAP coordinates. Cells filtered by Studio retain their expression and have a missing cluster and three NaNs in the embedding. |
+| `obs["label_id"]` | Positive voxel label for each cell when `label_level` is selected. |
+
+```python
+import spatialdata as sd
+
+by_centroid = sd.match_table_to_element(cells, "cell_centroids")
+abtb3 = by_centroid[:, ["Abtb3"]].X  # sparse column in centroid order
+```
+
+For a 3D selection, query the centroid-linked data. The following box selects
+44 cells in the manufacturer's `xsmall` crop. A cell is included
+when its **centre** falls inside the box. The returned table keeps its complete
+expression row.
+
+```python
+import numpy as np
+
+crop = cells.query.bounding_box(
+    axes=("x", "y", "z"),
+    min_coordinate=np.array([900.0, -5140.0, 20.0]),
+    max_coordinate=np.array([1000.0, -5040.0, 50.0]),
+    target_coordinate_system="global",
+)
+```
+
 ## Input layouts
 
 Pass the directory for one region. In a flat export the two required CSV files
@@ -60,67 +112,30 @@ observed genes, so it cannot identify panel genes with zero observations.
 The RNA revision and the mosaic's OME-NGFF version are independent.
 [Stellaromics workshop example](https://github.com/stellaromics/pyxa_scverse_demo/blob/9187dd9ba2af2a1b9766f2d892ce5cb9987d5d98/build_colon_a2.py) · [Dataset path options](../user/paths.md)
 
-## Cell expression and molecules
-
-`tables["table"].X` is a sparse CSR array with cells in count-file order and
-features in header order. It retains zero-count cells and blank probes.
-`points["cell_centroids"]` contains the XYZ centroids in global micrometres, in
-metadata-file order. Use the cell IDs to align the two. Adding molecules,
-shapes, voxel labels or an image to the import preserves the expression table's link to centroids.
-
-```python
-import spatialdata as sd
-
-by_centroid = sd.match_table_to_element(cells, "cell_centroids")
-abtb3 = by_centroid[:, ["Abtb3"]].X  # sparse column in centroid order
-```
-
-For a 3D selection, query the centroid-linked data. The following box selects
-44 cells in the manufacturer's `xsmall` crop. A cell is included
-when its **centre** falls inside the box. The returned table keeps its complete
-expression row.
-
-```python
-import numpy as np
-
-crop = cells.query.bounding_box(
-    axes=("x", "y", "z"),
-    min_coordinate=np.array([900.0, -5140.0, 20.0]),
-    max_coordinate=np.array([1000.0, -5040.0, 50.0]),
-    target_coordinate_system="global",
-)
-```
-
-The table also stores XY centroids in `obsm["spatial"]`, depth in
-`obs["Z_um"]`, and the vendor's pixel coordinates, cell volume, ROI and FOV in
-`obs`. With `include_studio=True`, `obs["Cluster"]` contains the original
-cluster names and `obsm["X_umap"]` the three embedding coordinates. Cells
-filtered out by Studio retain their expression, with a missing cluster and
-three NaNs in the embedding.
+## Transcript records
 
 Use `include_transcripts=True` to read `points["transcripts"]`. Each point
 preserves one exported transcript record, with XYZ in global micrometres,
 its `Gene`, the original `cell_id`, native pixel coordinates, ROI and FOV.
 The boolean `assigned` distinguishes vendor-assigned records from those
-with an ID ending in `_-1`. Use the exported assignments to reproduce the cell-by-gene counts.
+with an ID ending in `_-1`.
+
+```{warning}
 Two cells can overlap even on the same segmentation plane. The export can
 then contain the same gene at identical XYZ coordinates with two different
 cell IDs. Both records contribute to their respective cells. Deduplicating
-by gene and position would change the counts. Transcript records load on
-demand in file order. Keep the CSV available until computation or writing
-finishes. [Stellaromics example data](https://huggingface.co/datasets/Stellaromics/demo)
+by gene and position would change the counts. Use the exported assignments to
+reproduce the cell-by-gene counts.
+```
+
+Transcript records load on demand in file order. Keep the CSV available until
+computation or writing finishes. [Stellaromics example data](https://huggingface.co/datasets/Stellaromics/demo)
 
 ## Segmentation and the mosaic image
 
-Choose a representation according to the spatial question.
-
-| To work with | Select | Result |
-| --- | --- | --- |
-| The cell outline at one source depth | `boundaries="planes"` | `shapes["cell_boundaries_z"]` contains one XY polygon or multipolygon per cell and signed `ZIndex`, in source order. It preserves holes, disconnected parts, `Border`, `FOV` and `ROI`. |
-| The area a cell covers when projected through depth | `boundaries="footprints"` | `shapes["cell_footprints"]` contains the XY union of each represented cell's planes, indexed by `cell_id`. Footprints of distinct cells can overlap. |
-| Both polygon representations | `boundaries="both"` | Both shape elements alongside the same centroid-linked expression table. |
-| The registered mosaic volume | `image_level=0` for the finest level, or a coarser stored level | `images["mosaic_image"]` is a lazy unsigned integer array with axes `c, z, y, x`. It preserves the stored dtype, OMERO channel names and channel order. The published examples have one `DAPI` channel. |
-| A cell mask for voxel picking or intensity measurements | `label_level=0` for the finest grid, or a coarser stored level | `labels["cell_labels"]` and `labels["cell_label_ambiguity"]` are lazy 3D arrays. |
+Slice outlines retain holes, disconnected parts, `Border`, `FOV` and `ROI`
+in source order. Footprints of distinct cells can overlap. The published mosaic
+examples have one `DAPI` channel.
 
 For example, select all outlines on the first represented segmentation plane
 and transform their native XY vertices to micrometres for an overlay.
@@ -162,14 +177,17 @@ require an image or label level and must leave at least one voxel on every
 spatial axis. Generated scales are lazy. With the default empty factors each
 selected raster is a single-scale array.
 
+```{warning}
 Shapes are eager and a full region can have millions of slices. Request only
 footprints if that is the representation you need. For large footprint reads,
 allow space in the system temporary directory or set `TMPDIR` to a filesystem
-with sufficient free space. The default `invalid_geometries="keep"` preserves
-source polygons. Use `"raise"` to report invalid input or `"drop"` to exclude
-every plane and the footprint of an affected cell. The cell remains in the
-expression table. If a footprint cannot be formed, request `"planes"` to
-inspect the original geometry.
+with sufficient free space.
+```
+
+The default `invalid_geometries="keep"` preserves source polygons. Use
+`"raise"` to report invalid input or `"drop"` to exclude every plane and the
+footprint of an affected cell. The cell remains in the expression table. If a
+footprint cannot be formed, request `"planes"` to inspect the original geometry.
 
 ## Derived 3D labels
 
@@ -200,11 +218,15 @@ cell_ids = cells_by_label.loc[values[values > 0], "cell_id"]
 samples the source plane whose native Z interval is `[k, k+1)`. A single
 polygon interior owns the voxel, even if another polygon's edge touches the
 centre. If only polygon edges touch the centre, a single touching cell owns
-it. When multiple cells qualify at the same priority, the label is zero and
+it.
+
+```{important}
+When multiple cells qualify at the same priority, the label is zero and
 the boolean ambiguity mask is true. At background voxels both are zero. Such
 conflicts occur even on the finest grid. Use the ambiguity mask to identify
 contested voxels when measuring DAPI. Use the exported transcript assignments
 for per-cell RNA counts.
+```
 
 Positive label IDs are the one-based ranks of the original cell IDs in
 lexicographic order. The mapping is stable across levels. Cropping, coarse
@@ -213,19 +235,60 @@ Every source cell keeps its expression and its `obs["label_id"]` in the
 centroid-linked table. To rasterize an export containing invalid polygons,
 pass `invalid_geometries="drop"` to exclude all planes of the affected cells.
 
+```{warning}
 The first label request for a grid scans the source geometry and builds a
 spatial index in the user cache. On the published 492,155-cell colon region
 the finest-level index occupies 15.3 GB. To choose a cache volume, set
 `XDG_CACHE_HOME` to an absolute path. Subsequent reads reuse the index.
 
+Keep the cache available to every Dask worker at the same path while using
+these lazy labels.
+```
+
 Reading a viewport samples only the chunks it touches (up to 8 × 256 × 256
-voxels each). Keep the cache available to every Dask worker at the same path
-while using these lazy labels. Reading both arrays together with `dask.compute`
-shares the polygon work for each chunk. To make a self-contained store, call
+voxels each). Reading both arrays together with `dask.compute` shares the
+polygon work for each chunk. To make a self-contained store, call
 `region.write("region.zarr")`. SpatialData writes the elements separately and
 can sample their chunks more than once. Once the store is written and all
 lazy reads have finished, you can remove the `spatialdata-io/pyxa-labels`
 directory from your user cache. The stored labels open independently.
+
+## Open the Stellaromics workshop export
+
+Download the `colon/` files listed in the [workshop build script](https://github.com/stellaromics/pyxa_scverse_demo/blob/9187dd9ba2af2a1b9766f2d892ce5cb9987d5d98/build_colon_a2.py#L49-L76).
+Pass the `colon/` directory within the snapshot as `region_path`. Hugging Face
+cache snapshots can link to files outside the snapshot. `path_policy="relaxed"`
+allows those links. An export downloaded directly into a local directory can
+use the default path policy.
+
+```python
+import dask
+import numpy as np
+import spatialdata as sd
+
+from spatialdata_io.experimental import pyxa
+
+region_path = "path/to/snapshot/colon"
+region = pyxa(region_path, include_studio=True, image_level=0, label_level=0, path_policy="relaxed")
+region.write("colon.sdata.zarr")
+reopened = sd.read_zarr("colon.sdata.zarr")
+
+table = reopened.tables["table"]
+studio_cells = table.obs["Cluster"].notna().to_numpy()
+studio_expression = table[studio_cells].copy()
+
+window = {"z": 0, "y": slice(0, 128), "x": slice(0, 128)}
+labels, ambiguous = dask.compute(
+    reopened.labels["cell_labels"].isel(window).data,
+    reopened.labels["cell_label_ambiguity"].isel(window).data,
+)
+ids = np.unique(labels[(labels > 0) & ~ambiguous])
+cells_in_window = table.obs.set_index("label_id").loc[ids, ["cell_id", "Cluster"]]
+```
+
+Choose a window that intersects the tissue to see cells. The window lookup
+uses the original table so it can also identify cells that Studio filtered out.
+The saved expression table remains linked to the XYZ centroids.
 
 ## CSV input details
 

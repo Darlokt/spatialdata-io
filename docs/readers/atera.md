@@ -1,14 +1,74 @@
 # 10x Genomics Atera
 
-Pass the extracted directory of **one ROI** to `spatialdata_io.atera`. The default opens the 2D focus image and the cell mask. Both keep their native chunks and load pixels on demand. Set `include_table=True` to materialize cell-by-feature expression. Whole-transcriptome matrices can require several gigabytes even in sparse form.
+Pass the extracted directory of **one ROI** to {func}`spatialdata_io.atera`.
+The default opens the 2D focus image and cell mask. Both keep their native
+chunks and load pixels on demand.
 
 ```python
 from spatialdata_io import atera
 
-preview = atera(roi)
-expression = atera(roi, include_table=True)
-one_gene = atera(roi, include_table=True, feature_ids=["ENSG00000121410"])
+sdata = atera("ROI")
+focus = sdata.images["morphology"]
 ```
+
+## What you get
+
+| Element | When returned |
+| --- | --- |
+| `images["morphology"]` | On by default (`morphology_level=0`). Lazy CYX focus image. |
+| `labels["cell_labels"]` | On by default (`include_cell_labels=True`). Lazy YX cell mask. |
+| `images["morphology_3d"]` | With `morphology_3d_level=0` or another stored level. Lazy CZYX stain stack. |
+| `labels["nucleus_labels"]` | With `include_nucleus_labels=True`. Lazy YX mask with one ordinal per nucleus. |
+| `shapes["cell_boundaries"]`, `shapes["nucleus_boundaries"]` | With `include_cell_boundaries=True` or `include_nucleus_boundaries=True`, respectively. Eager polygons. |
+| `images["he_image"]`, `images["if_image"]` | With `include_aligned_images=True` when the corresponding TIFFs are present. |
+| `tables["table"]` | With `include_table=True`. Eager sparse cell-by-feature expression. |
+| `points["transcripts"]` | With `include_transcripts=True`. Lazy XYZ molecule records in ROI micrometres. |
+
+The focus image and masks use `global` in ROI micrometres. The stain stack
+uses its own `morphology_3d_um` frame.
+
+```{warning}
+Whole-transcriptome matrices can require several gigabytes even in sparse form.
+Use `feature_ids` to read a subset by stable feature ID.
+```
+
+```python
+one_gene = atera("ROI", include_table=True, feature_ids=["ENSG00000121410"])
+table = one_gene.tables["table"]
+counts = table.X
+```
+
+### Counts, annotations and linkage
+
+| AnnData field | Contents |
+| --- | --- |
+| `X` | Eager CSR-array counts, with cells in barcode order and features in source order. The default retains Gene Expression. |
+| `obs_names`, `obs["barcode"]` | Source cell barcodes. |
+| `obs["cell_id"]` | Exact signed 64-bit packed cell IDs. |
+| `var_names`, `var["feature_id"]` | Stable source feature IDs. Use these for `feature_ids`. |
+| `var["feature_name"]`, `var["feature_type"]` | Display name and source feature type. Display names can repeat. |
+| `obsm["spatial"]` | Float64 XY cell centroids in `global` micrometres when the source provides both centroid columns. |
+| `obs["region"]`, `obs["label_id"]` | For the default table target `cell_labels`, the region names the mask and `label_id` holds its positive uint32 ordinal. For `table_target="cell_boundaries"`, linkage uses `cell_id` instead of `label_id`. |
+
+Set `feature_types="all"` for every type, supply a sequence of exact type names,
+or supply `feature_ids`. Unknown, duplicate or empty feature selections raise
+an error. A feature-ID selection works with either the CSR archive alone or an
+optional CSC archive, which can read selected spans. The CSR supplies the row
+and feature annotations in either case. [10x matrix format](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix)
+
+When present, the table retains source categories, colours, feature statistics
+and embeddings. Read the producer's clustering and cell-annotation descriptors
+with `json.loads(table.uns["atera"]["clusterings"])` or the corresponding
+`cell_annotations` key. Set `include_cell_boundaries=True` when targeting
+`cell_boundaries`, or `table_target=None` for an unlinked table.
+
+`table_cell_ids` accepts exact packed cell IDs. `table_bbox=(xmin, ymin, xmax, ymax)`
+selects cells whose source bounding boxes overlap the window with positive area.
+The bounds use ROI micrometres. Choose one row selector and set `include_table=True`.
+The reader reads selected CSR rows, preserves the matrix row order, and keeps
+the original label ordinals. Masks, images, shapes and transcripts are independent
+of table row selection. An empty window produces an empty unlinked table with
+`table_target=None`. Linked tables require at least one represented cell.
 
 ## Input
 
@@ -34,28 +94,48 @@ The released native datasets checked here use manifest format 1.2, cells 6.3, tr
 
 ## Images, masks and coordinates
 
-| Selection | Returned element | What it contains |
-| --- | --- | --- |
-| `morphology_level=0` | `morphology` | CYX focus image. The documented protocols include DAPI and 18S, with two additional channels when segmentation stains are used. |
-| `morphology_3d_level=None` | `morphology_3d` when enabled | CZYX stack. The released examples have one DAPI channel. Every stored Z plane is kept at the selected native level. |
-| `include_cell_labels=True` | `cell_labels` | YX cell mask. A positive label identifies a cells-store row, starting at one. |
-| `include_nucleus_labels=True` | `nucleus_labels` | YX nucleus mask. Each nucleus has its own ordinal. One cell can own several nuclei. |
-
 The two level options select resolutions of **different images**. Each image takes its channel count, names and order from its own OME series. Use `None` to omit that image, `0` for its finest stored resolution, or a higher index for a coarser native level. For example, `atera(roi, morphology_3d_level=1)` returns the full-resolution 2D focus image and the second stored XY resolution of the volume. The number of available levels can differ between the images. Selecting an unavailable level raises an error. Images preserve uint16 intensities. Both masks preserve uint32 labels with zero background.
+
+The focus image has DAPI and 18S, with two additional channels when
+segmentation stains are used. The released stack examples have one DAPI
+channel. The cell mask's positive labels identify rows in the cells store,
+starting at one. One cell can own several nuclei.
 
 `scale_factors=(2, 2)` asks SpatialData to generate two levels for each selected image or mask. The selected native raster is `scale0` and keeps its native chunks. Each factor reduces the spatial dimensions of the preceding resolution, including Z for volumes. The default empty tuple returns single-scale rasters. Nonempty factors require at least one selected raster and must fit every selected raster's spatial dimensions. On the CLI, repeat `--scale-factors` for each generated level.
 
-The `global` frame uses ROI micrometres, with X to the right and Y down. The focus image uses the manifest and OME calibration. The reader accepts a coarser native level when the stored XY dimensions establish one common integer reduction at each step from full resolution, allowing floor-rounded odd edges. Length-one axes may stay length one. For masks, the reader inverts the physical-to-pixel gain from the cells store. The volume uses `morphology_3d_um` with calibrated XY and Z distances from its intrinsic leading edges. The export supplies Z spacing and orientation. Establishing an absolute offset between the first DAPI plane centre and transcript Z requires an axial landmark. [10x DAPI volume](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/algorithms-overview/algo1_3d-image)
+The `global` frame uses ROI micrometres, with X to the right and Y down. The focus image uses the manifest and OME calibration. The reader accepts a coarser native level when the stored XY dimensions establish one common integer reduction at each step from full resolution, allowing floor-rounded odd edges. Length-one axes may stay length one. For masks, the reader inverts the physical-to-pixel gain from the cells store. The volume uses `morphology_3d_um` with calibrated XY and Z distances from its intrinsic leading edges.
+
+```{important}
+The export supplies Z spacing and orientation. Establishing an absolute offset
+between the first DAPI plane centre and transcript Z requires an axial landmark.
+[10x DAPI volume](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/algorithms-overview/algo1_3d-image)
+```
 
 `include_cell_boundaries` and `include_nucleus_boundaries` return eager full-resolution polygons named `cell_boundaries` and `nucleus_boundaries`. They retain source XY vertices in micrometres. A SpatialData translation of half a mask pixel along X and Y registers those vertices to the mask. Centroids and transcripts already have physical positions. Each shape carries its segmentation method. Cell shapes use packed cell IDs as their index and carry `label_id`. Nucleus shapes use nucleus mask ordinals and carry the parent `cell_id`. A zero-vertex placeholder has no outline.
 
-`invalid_geometries="keep"` preserves representable invalid polygons. `"raise"` identifies invalid instances. `"drop"` removes them from their shape set. A table targeting cell boundaries loses rows for dropped cell polygons. A table targeting the mask keeps its rows, and dropping a nucleus never removes a cell. An absent source cell outline prevents boundary linkage. An entirely empty requested shape set raises an error. [10x segmentation arrays](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cell)
+`invalid_geometries="keep"` preserves representable invalid polygons. `"raise"` identifies invalid instances. `"drop"` removes them from their shape set. A table targeting cell boundaries keeps the rows whose outlines are returned. This excludes cells with zero-vertex placeholders and cells whose polygons were dropped. A table targeting the mask keeps those rows, and dropping a nucleus never removes a cell. An entirely empty requested shape set raises an error. [10x segmentation arrays](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cell)
 
-## Counts, annotations and linkage
+For a display overview, set `include_cell_boundaries=True` and
+`cell_boundary_level` to select a native gridded detail level. Level zero is
+the finest gridded representation. Its vertices are quantized by the source.
+`cell_boundary_bbox` selects owners by overlap with their source boxes, in
+the same XY units and order as `table_bbox`. Cell IDs and mask ordinals stay
+stable across levels. Gridded nucleus records identify their owner but carry
+no independent nucleus ordinal. `include_nucleus_boundaries=True` reads the
+full-resolution nucleus set, which provides those ordinals.
 
-`table` holds an owned AnnData with eager canonical SciPy CSR-array counts in native cells-by-features orientation. Rows keep barcode order and exact signed 64-bit packed cell IDs. Columns keep stable feature IDs and source order, including when display names repeat. The default retains Gene Expression. Set `feature_types="all"` for every type, supply a sequence of exact type names, or supply `feature_ids`. Explicit feature IDs can read selected spans from the optional CSC archive. A CSR-only ROI supports the same selection. The authoritative CSR supplies the row and feature annotations in either case. [10x matrix format](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix)
+### Post-run H&E and IF
 
-When present, the table retains source categories and colors, feature statistics and embeddings. `obsm["spatial"]` contains float64 XY cell centroids in global micrometres when the source provides the centroid columns. `table_target="cell_labels"` links each row to its positive `label_id` using the independent cell-ID sequence. Set `table_target="cell_boundaries"` and enable cell boundaries to link through packed `cell_id`. Set `table_target=None` for an unlinked table. Unknown, duplicate or empty feature selections raise an error.
+Set `include_aligned_images=True` to read `*he_image.ome.tif` and
+`*if_image.ome.tif` beside `experiment.spatial` as `he_image` and `if_image`.
+Keep the matching `*imagealignment.csv` beside its TIFF. If the matrix is
+absent, `<image name>_keypoints.csv` can supply the registration. H&E also
+accepts the vendor's shorter `<sample>_keypoints.csv` name.
+The transformation maps to full-resolution DAPI pixels first, then to ROI
+micrometres, independently of `morphology_level`. An image without a sidecar
+has its own `he_image_pixels` or `if_image_pixels` coordinate system. TIFF
+pixels stay lazy and channel names follow the TIFF's colour model or OME
+metadata. [10x Explorer alignment](https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment)
 
 ## Decoded transcripts
 
@@ -76,5 +156,7 @@ Keep selected source files accessible while computing lazy products. To material
 ```bash
 python -m spatialdata_io atera -i ROI -o preview.zarr
 python -m spatialdata_io atera -i ROI -o counts.zarr --include-table --feature-ids ENSG00000121410
+python -m spatialdata_io atera -i ROI -o window.zarr --include-table --table-bbox 0 0 100 100
+python -m spatialdata_io atera -i ROI -o histology.zarr --include-aligned-images
 python -m spatialdata_io atera -i ROI -o points.zarr --morphology-level none --no-include-cell-labels --include-transcripts
 ```

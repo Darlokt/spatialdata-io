@@ -20,6 +20,23 @@ if TYPE_CHECKING:
 
 
 class TestTinyAtera:
+    def test_gridded_cells_keep_native_identities_at_every_level(
+        self, require_test_dataset: Callable[[str], Path]
+    ) -> None:
+        source = require_test_dataset("atera_tiny")
+        full = atera(source, include_cell_boundaries=True, morphology_level=None).shapes["cell_boundaries"]
+        for level in range(5):
+            detail = atera(
+                source,
+                include_cell_boundaries=True,
+                cell_boundary_level=level,
+                morphology_level=None,
+            ).shapes["cell_boundaries"]
+            assert detail.index.equals(full.index)
+            assert detail["label_id"].tolist() == full["label_id"].tolist()
+            assert detail["segmentation_method"].tolist() == full["segmentation_method"].tolist()
+            assert (detail.geometry.area > 0).all()
+
     def test_every_assigned_q20_molecule_reproduces_native_counts(
         self, require_test_dataset: Callable[[str], Path]
     ) -> None:

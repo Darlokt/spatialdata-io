@@ -2,6 +2,37 @@
 
 {func}`spatialdata_io.xenium` reads a 10x Genomics Xenium Onboard Analysis (XOA) output bundle from XOA 1.0 to 4.x, or a Xenium Ranger output of the same layout. It returns the cell table, the segmentation masks, the cell and nucleus boundaries, lazy transcript points and the morphology images, all in one micrometre coordinate system. {func}`spatialdata_io.xenium_aligned_image` reads post-Xenium H&E or immunofluorescence images with a known registration to Xenium morphology, and {func}`spatialdata_io.xenium_explorer_selection` reads Xenium Explorer selection exports.
 
+```python
+from spatialdata_io import xenium
+
+sdata = xenium("outs")
+table = sdata.tables["table"]
+cell_and_mask_ids = table.obs[["cell_id", "label_id"]]
+```
+
+## What you get
+
+| Element | When returned and what it contains |
+| --- | --- |
+| `images["morphology_focus"]` | On by default (`include_morphology_focus`). Lazy `c, y, x` image with source dtype and OME channel names such as `DAPI`, `18S` and protein markers. |
+| `images["morphology_mip"]` | With `include_morphology_mip=True` on XOA 1.x. |
+| `images["he_image"]`, `images["if_image"]` | With `include_aligned_images=True` (default) when present. Uses `global` when registered, otherwise a native pixel frame. |
+| `labels["cell_labels"]`, `labels["nucleus_labels"]` | On by default (`include_cell_labels`, `include_nucleus_labels`). Exact uint32 masks from `cells.zarr.zip`. |
+| `shapes["cell_boundaries"]` | On by default (`include_cell_boundaries=True`, `cell_geometry="polygons"`). Indexed by `cell_id`. |
+| `shapes["cell_circles"]` | With `cell_geometry="circles"` or `"both"` and cell boundaries enabled. Indexed by `cell_id`, with a `radius` column. |
+| `shapes["nucleus_boundaries"]` | On by default (`include_nucleus_boundaries`). Indexed by nucleus mask label `label_id`, with parent `cell_id`. |
+| `points["transcripts"]` | On by default (`include_transcripts`). Every decoded transcript, loaded lazily. |
+| `tables["table"]` | On by default (`include_table`). Counts and cell annotations. |
+
+Labels are never derived from polygons. Circles have radius `sqrt(cell_area / pi)`, so each circle has the area 10x measured on the mask. In the integer and hexadecimal families every cell has one nucleus that carries the cell's label; polygon sets index nuclei separately, so a cell can have several nuclei or none.
+
+`tables["table"].X` contains sparse cell-by-feature measurements, with
+matrix barcodes as `obs_names`. Use `obs["cell_id"]` to find the corresponding
+boundary or circle, or `obs["label_id"]` for the default link to
+`labels["cell_labels"]`. `obsm["spatial"]` contains XY cell centroids in
+`global` micrometres. The [table reference](#table) lists cell annotations,
+feature metadata and alternate linkage targets.
+
 ## Bundle families
 
 The `experiment.xenium` format version (`major_version`, `minor_version`, `patch_version`) selects one of three families. XOA 1.0 and 1.1 omit the version; their software version (`Xenium-1.0.x`, `xenium-1.1.x`) identifies them. Other versions fail.
@@ -50,22 +81,6 @@ outs/
 
 Each tabular artifact uses Parquet when present. Cells and boundaries otherwise require exactly one CSV twin. Transcript partitions require `transcripts.parquet` or `transcripts.csv`. For a gzip-only deposit, run `python -m gzip -d transcripts.csv.gz` in the bundle directory. Python writes `transcripts.csv` and keeps the original archive. `experiment.xenium` names the morphology focus entry, and the set is every `.ome.tif` file beside it. The 3D `morphology.ome.tif` stack is not read.
 
-## Elements
-
-| Element | Type | Content |
-| --- | --- | --- |
-| `morphology_focus` | image | `c, y, x`, OME channel names (for example `DAPI`, `ATP1A1/CD45/E-Cadherin`, `18S`, `alphaSMA/Vimentin`, protein markers), source dtype |
-| `morphology_mip` | image | XOA 1.x maximum-intensity projection, `include_morphology_mip=True` |
-| `he_image`, `if_image` | image | post-Xenium images in `global` when registered, otherwise in their own pixel frames |
-| `cell_labels`, `nucleus_labels` | labels | uint32 masks of `cells.zarr.zip`, the exact 10x segmentation |
-| `cell_boundaries` | shapes | cell polygons indexed by `cell_id` |
-| `cell_circles` | shapes | centroid circles indexed by `cell_id`, column `radius` |
-| `nucleus_boundaries` | shapes | nucleus polygons indexed by nucleus mask label `label_id`, column `cell_id` |
-| `transcripts` | points | every decoded transcript |
-| `table` | table | counts and cell annotations |
-
-Labels are never derived from polygons. Circles have radius `sqrt(cell_area / pi)`, so each circle has the area 10x measured on the mask. In the integer and hexadecimal families every cell has one nucleus that carries the cell's label; polygon sets index nuclei separately, so a cell can have several nuclei or none.
-
 ## Coordinates
 
 Xenium measurements share the `global` coordinate system in micrometres, with its origin at the top-left corner of the morphology image. A post-Xenium H&E or IF image joins this frame when its registration is known.
@@ -81,14 +96,6 @@ Xenium measurements share the `global` coordinate system in micrometres, with it
 `pixel_size` is the `experiment.xenium` value (0.2125 µm in the public bundles). 10x writes polygon vertices through the centres of boundary pixels in pixel-index coordinates, half a pixel up and left of the corner frame shared by masks, centroids and transcripts. The half-pixel translation registers the unchanged vertices: in samples of ten public bundles from XOA 1.0.2 to 4.0, more than 99.5 % of registered vertices fall on their own cell's mask pixels, against at most 96 % without it. Transcript `z` is in micrometres too.
 
 ## Table
-
-The reader looks for gene counts in this order:
-
-1. `cell_feature_matrix.h5`
-2. A Matrix Market directory named `cell_feature_matrix/` containing `matrix.mtx.gz`, `barcodes.tsv.gz` and `features.tsv.gz`
-3. `cell_feature_matrix.tar.gz` containing those same three files under `cell_feature_matrix/`
-
-Each required archive member must occur exactly once. A transcript-only read can use the barcodes and feature names without extracting the matrix. For a deposit with only a Zarr count matrix, obtain one of the count sources above. The separate `cells.zarr.zip` supplies segmentation and cell-ID mappings.
 
 `X` is an eager canonical CSR sparse array in the feature order of `cell_feature_matrix`. `feature_types=None` selects Gene Expression and, when present, Protein Expression; `"all"` keeps every feature type (negative controls, unassigned and deprecated codewords, genomic controls); a sequence selects exactly the named types, each of which must exist. Observation names are the matrix barcodes. Source feature names must be unique; duplicates raise rather than being renamed. `var` retains all selected source feature annotations, including `gene_ids`, `feature_types`, and available HDF5 fields such as `genome`. Matrix Market sources supply only their own feature annotations. Feature annotation names that a SpatialData table does not accept are renamed with a warning, as described for `obs` below.
 
@@ -118,8 +125,6 @@ Additional `cells` columns whose names a SpatialData table does not accept are r
 
 Table `uns["spatialdata_io_positions"]` describes unchanged canonical float64 XY as vendor cell centroids in `global` micrometres using the vendor cells schema. Nullable nucleus summaries are separate annotations.
 
-Polygon-set cell and segmentation-method indexes must be nonnegative and below their respective population bounds, including unsigned source values. Native `cell_summary` storage must be float64, with one unique nonempty string name per column and the required nucleus centroid columns; unsupported storage types fail before conversion. NaN nucleus centroids mark cells without a nucleus; infinite centroids fail. Stored nucleus counts must be finite nonnegative integers below 2⁶⁴; they become uint64 after validating the float64 summary. Malformed values raise a contextual `ValueError` before conversion or indexing.
-
 The table annotates one returned element, chosen with `table_target`:
 
 | `table_target` | Instance column | Requires |
@@ -136,14 +141,6 @@ Protein Expression values (XOA 4.0) are the mean stain intensity per cell after 
 With `include_analysis=True`, 10x secondary analysis from `analysis/` or `analysis.tar.gz` is added: each clustering becomes a categorical `obs` column named by its method (`gene_expression_graphclust`, ...) with text categories in numeric order, and PCA and UMAP projections become float64 `obsm["pca_<method>"]` and `obsm["umap_<method>"]`. Cells that 10x filtered before clustering are missing values. Each `(kind, method)` must identify exactly one recognized CSV, including in archives with repeated filenames or alternate `analysis/` prefixes; methods that differ only in letter case count as the same method, because SpatialData compares names ignoring case. A clustering named exactly like a `cells` column raises; other unusable method names are renamed with a warning as above. Returned annotations and projection arrays are eager. Malformed or truncated archives raise a contextual format error.
 
 When labels are requested without a table or boundary polygons, the reader inspects the native mask metadata and calibration without loading cell IDs, summary vectors, segmentation methods or polygon membership arrays. It still checks the bundle family, named polygon-set structure, mask dtypes and matching grids, and the mask transform against `pixel_size`. Single-set transcript-assignment imports cannot return labels. Unused identity and summary arrays are neither loaded nor validated in this mode. Table and polygon reads retain their identity, label and polygon-membership cross-checks. Label pixels always remain lazy, and the native store closes before return.
-
-For cells, boundaries, and transcripts, the reader validates the names and
-types of documented Parquet fields from the footer. Text fields support UTF-8
-string and binary storage, including their large-width variants. Integer cell
-IDs use integer storage. Other numeric fields use native integer or floating
-storage and are converted with checked Arrow casts. Transcript `is_gene`
-uses boolean storage. Additional cell annotations retain their source order
-and are preserved for table construction.
 
 ## Transcripts
 
@@ -169,23 +166,6 @@ Integer domains are declared per artifact, so an unassigned transcript does not 
 | Protein panel / `codeword_index` | uint64, zero allowed | Nullable pandas UInt64 in `var` |
 
 The [10x output descriptions](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs) define transcript codewords as panel indexes and boundary labels as nonzero mask values. The [native Zarr specification](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr) specifies uint32 masks and zero-based uint32 codeword indexes, with the maximum uint32 value representing an unknown codeword. The reader keeps that value without translating it to a negative sentinel. Integer-family native store IDs and mask-linked boundaries must fit positive uint32 labels; cells and circle linkage retain the full uint64 range. Matrix barcodes are compared as exact canonical decimal text, and signed transcript assignments are matched against the unsigned cell population without floating-point conversion. Checked Arrow parsing and casts reject negatives and overflow in unsigned source columns, also when written in hexadecimal; positive fields additionally reject zero. Arrow wraps hexadecimal in a signed type instead (`0xffffffffffffffff` would read as -1, the unassigned sentinel), so the signed integer-family transcript `cell_id` of a CSV is read as text and must be decimal digits or `-1` before its checked int64 cast.
-
-## CSV twins
-
-Compressed cell and boundary CSVs are read sequentially. They may contain concatenated gzip members and zero padding. Corrupt gzip data raises `ReaderFormatError` with the artifact path.
-
-Arrow parses CSV twins, a plain `transcripts.csv`, the secondary-analysis CSVs, `metrics_summary.csv`, alignment matrices and Explorer selection CSVs directly into declared types. CSV twins and Parquet columns normalize to the same declared types; integer-family `cell_id` is positive uint64 in cells and boundaries, and signed int64 in transcripts to preserve `-1`; other families use text IDs. Arrow's CSV grammar is the contract:
-
-- spaces and tabs around a number are trimmed, and integers may be hexadecimal (`0x10` reads as 16);
-- an integer field rejects `2.0`, `2e0`, `+2` and values outside its type, except that the integer-family transcript `cell_id` accepts only decimal digits or `-1` (see above);
-- floats are correctly rounded directly to their type (float32 for vertices and transcript coordinates), so `1e-400` reads as 0;
-- every record has the header's width, also for columns that are not read; some malformed quoting is accepted, but every `transcripts.csv` record occupies one physical line, and a line with an odd number of double quotes fails when its partition is computed;
-- in `cells.csv(.gz)` an empty field of a typed column is a missing value (nullable optional counts, NaN `nucleus_area`) and `NaN` reads as NaN; boundary, transcript, analysis, alignment and selection CSVs have no numeric missing values, so an empty numeric field is malformed;
-- header names must be unique.
-
-`metrics_summary.csv` has no fixed numeric schema because its metrics vary between releases, so Arrow infers the type of each metric: an empty field becomes `None`, integers become `int` (also hexadecimal such as `0x10`; beyond int64 they become floats), other numbers `float` (including `+2`, `NaN` and `inf`), `true` and `false` booleans, and other values stay text (`1_0`, `NA`). Dates and times keep their text. Quoted metric values may contain newlines.
-
-Alignment matrices contain exactly three records and metrics exactly one data record; both small files are read whole.
 
 ## Invalid geometry
 
@@ -227,7 +207,14 @@ The alignment matrix `M` maps image pixels to morphology pixels. For a bundle's 
 
 The alignment and morphology pixel size together must give a finite, invertible image-to-micrometre transform. Without a matrix or matching H&E keypoints, `xenium()` keeps each image in its own full-resolution pixel frame, `he_image_pixels` or `if_image_pixels`, with an identity transform. OME pixel spacing describes the image's sampling. Registration establishes the mapping to the Xenium morphology grid.
 
-If you have verified that an image already shares the Xenium morphology grid's pixel origin, spacing and orientation, pass `already_registered=True` to `xenium_aligned_image()` in place of `alignment_file`. The reader then uses the Xenium pixel size to map the image to `global`. The standalone reader requires exactly one of these registration inputs.
+```{warning}
+If you have verified that an image already shares the Xenium morphology grid's
+pixel origin, spacing and orientation, pass `already_registered=True` to
+`xenium_aligned_image()` in place of `alignment_file`. The reader then uses the
+Xenium pixel size to map the image to `global`.
+```
+
+The standalone reader requires exactly one of these registration inputs.
 
 Axes come from the TIFF metadata, including `YXS` interleaved samples and `SYX` planar samples. `data_axes` overrides them with one string of distinct letters including `X` and `Y`, such as `"YXS"` (any letter case, with either `S` or `C` for channels). Declared axes that cannot become `c, y, x` raise a contextual `ReaderFormatError`. A `data_axes` value that does not fit the image raises `ValueError` naming it. Channel names follow the file metadata.
 
@@ -308,6 +295,47 @@ The result is a fractional pixel position. Check the image bounds before indexin
 Format errors are `ReaderFormatError`s that name the artifact (`cells table`, `transcripts`, `morphology focus image`, ...), the detected `experiment.xenium` format version and the path. Each label task opens the zip store, reads its chunk and closes it, so graphs hold paths, not open files. Constructing the result executes no pixel or transcript tasks; the table and shapes are eager.
 
 `path_policy="relaxed"` reads git-annex and DVC bundles whose files are symlinks to targets elsewhere, including a single-file XOA 1.x `morphology_focus.ome.tif`. A multi-file `morphology_focus/` set whose members link to separate targets is the exception: tifffile looks for the other channel files beside the real location of the opened file, so the read fails with `RasterFormatError` instead of returning zero-filled channels. See [Dataset paths and symlinks](../user/paths.md#keep-multi-file-ome-tiff-images-together).
+
+## Input reference
+
+### Count sources
+
+The reader looks for gene counts in this order:
+
+1. `cell_feature_matrix.h5`
+2. A Matrix Market directory named `cell_feature_matrix/` containing `matrix.mtx.gz`, `barcodes.tsv.gz` and `features.tsv.gz`
+3. `cell_feature_matrix.tar.gz` containing those same three files under `cell_feature_matrix/`
+
+Each required archive member must occur exactly once. A transcript-only read can use the barcodes and feature names without extracting the matrix. For a deposit with only a Zarr count matrix, obtain one of the count sources above. The separate `cells.zarr.zip` supplies segmentation and cell-ID mappings.
+
+### Native segmentation and Parquet fields
+
+Polygon-set cell and segmentation-method indexes must be nonnegative and below their respective population bounds, including unsigned source values. Native `cell_summary` storage must be float64, with one unique nonempty string name per column and the required nucleus centroid columns; unsupported storage types fail before conversion. NaN nucleus centroids mark cells without a nucleus; infinite centroids fail. Stored nucleus counts must be finite nonnegative integers below 2⁶⁴; they become uint64 after validating the float64 summary. Malformed values raise a contextual `ValueError` before conversion or indexing.
+
+For cells, boundaries, and transcripts, the reader validates the names and
+types of documented Parquet fields from the footer. Text fields support UTF-8
+string and binary storage, including their large-width variants. Integer cell
+IDs use integer storage. Other numeric fields use native integer or floating
+storage and are converted with checked Arrow casts. Transcript `is_gene`
+uses boolean storage. Additional cell annotations retain their source order
+and are preserved for table construction.
+
+### CSV twins
+
+Compressed cell and boundary CSVs are read sequentially. They may contain concatenated gzip members and zero padding. Corrupt gzip data raises `ReaderFormatError` with the artifact path.
+
+Arrow parses CSV twins, a plain `transcripts.csv`, the secondary-analysis CSVs, `metrics_summary.csv`, alignment matrices and Explorer selection CSVs directly into declared types. CSV twins and Parquet columns normalize to the same declared types; integer-family `cell_id` is positive uint64 in cells and boundaries, and signed int64 in transcripts to preserve `-1`; other families use text IDs. Arrow's CSV grammar is the contract:
+
+- spaces and tabs around a number are trimmed, and integers may be hexadecimal (`0x10` reads as 16);
+- an integer field rejects `2.0`, `2e0`, `+2` and values outside its type, except that the integer-family transcript `cell_id` accepts only decimal digits or `-1` (see above);
+- floats are correctly rounded directly to their type (float32 for vertices and transcript coordinates), so `1e-400` reads as 0;
+- every record has the header's width, also for columns that are not read; some malformed quoting is accepted, but every `transcripts.csv` record occupies one physical line, and a line with an odd number of double quotes fails when its partition is computed;
+- in `cells.csv(.gz)` an empty field of a typed column is a missing value (nullable optional counts, NaN `nucleus_area`) and `NaN` reads as NaN; boundary, transcript, analysis, alignment and selection CSVs have no numeric missing values, so an empty numeric field is malformed;
+- header names must be unique.
+
+`metrics_summary.csv` has no fixed numeric schema because its metrics vary between releases, so Arrow infers the type of each metric: an empty field becomes `None`, integers become `int` (also hexadecimal such as `0x10`; beyond int64 they become floats), other numbers `float` (including `+2`, `NaN` and `inf`), `true` and `false` booleans, and other values stay text (`1_0`, `NA`). Dates and times keep their text. Quoted metric values may contain newlines.
+
+Alignment matrices contain exactly three records and metrics exactly one data record; both small files are read whole.
 
 ## Python and command line
 

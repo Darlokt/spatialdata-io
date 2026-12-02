@@ -5,17 +5,21 @@ In ``cell_feature_matrix.zarr.zip``, ``obs/barcode`` indexes observations,
 features. ``var/feature_name`` is a display annotation and may repeat.
 Embeddings and category colours come from the primary archive. The optional
 CSC supplies projected counts only after its barcode and feature-ID axes
-match the primary axes in order.
+match the primary axes in order. A cell selection resolves packed IDs to
+primary row positions and reads the corresponding CSR spans. The selected
+embeddings use these same positions. Producer clustering and annotation
+descriptors are stored as JSON strings in ``uns["atera"]``.
 
 When present, ``obs/centroid_column`` and ``obs/centroid_row`` give X and Y
 in global micrometres for ``obsm["spatial"]``. Linkage aligns ``obs/cell_id``
-to the independent segmentation population. The mask target uses the
-one-based cell ordinal. The shape target uses the packed ID and drops rows
-whose outlines were removed by the geometry policy.
+to the independent segmentation population. A projected mask table uses the
+original one-based cell ordinals. The shape target uses packed IDs and models
+only cells with retained outlines, including after zero-vertex omissions.
 """
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
@@ -375,12 +379,41 @@ def _read_csc(
         return read_expression(source, selected)
 
 
+def _analysis_descriptors(root: zarr.Group, artifact: ArtifactFile) -> dict[str, str]:
+    descriptors: dict[str, str] = {}
+    for key in ("clusterings", "cell_annotations"):
+        value = root.attrs.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise matrix_error(artifact, found=f"invalid {key} metadata", expected="a list of descriptor objects")
+        try:
+            descriptors[key] = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        except ValueError as error:
+            raise matrix_error(
+                artifact, found=f"nonfinite {key} metadata", expected="finite JSON descriptors"
+            ) from error
+    return descriptors
+
+
+def _select_rows(obs: pd.DataFrame, selected_cells: pd.Index | None) -> NDArray[np.intp] | None:
+    if selected_cells is None:
+        return None
+    positions = pd.Index(obs["cell_id"]).get_indexer(selected_cells)
+    if (positions < 0).any():
+        missing = selected_cells[positions < 0][:5].tolist()
+        message = f"Atera cell IDs absent from the count matrix: {missing!r}."
+        raise ValueError(message)
+    return np.sort(positions)
+
+
 def read_table(
     csr: ArtifactFile,
     csc: ArtifactFile | None,
     *,
     feature_types: tuple[str, ...] | Literal["all"] | None,
     feature_ids: tuple[str, ...] | None,
+    selected_cells: pd.Index | None = None,
 ) -> AnnData:
     """Return an owned Atera table with count projection and authoritative annotations."""
     with _open_matrix(csr) as root:
@@ -392,16 +425,22 @@ def read_table(
         if colliding_element_names((*obs_colors, *var_colors)):
             raise matrix_error(csr, found="conflicting obs and var color keys", expected="unique table color keys")
         selected = _select_features(var, feature_types=feature_types, feature_ids=feature_ids)
-        coords = _centroids(obs, csr)
+        rows = _select_rows(obs, selected_cells)
         source = read_matrix_source(root, csr, (len(obs), len(var)), axis="cell")
-        obsm = _embeddings(root, csr, "obsm", len(obs))
+        obsm = _embeddings(root, csr, "obsm", len(obs), rows)
         varm = _embeddings(root, csr, "varm", len(var), selected)
+        descriptors = _analysis_descriptors(root, csr)
         x = (
             _read_csc(csc, obs, var, selected, dtype=source.dtype)
-            if csc is not None and len(selected) < len(var)
-            else read_expression(source, selected)
+            if csc is not None and rows is None and len(selected) < len(var)
+            else read_expression(source, selected, rows=rows)
         )
+    if rows is not None:
+        obs = obs.iloc[rows]
+    coords = _centroids(obs, csr)
     result = AnnData(X=x, obs=obs, var=var.iloc[selected], uns={**obs_colors, **var_colors})
+    if descriptors:
+        result.uns["atera"] = descriptors
     result.obsm.update(obsm)
     result.varm.update(varm)
     if coords is not None:
@@ -415,6 +454,7 @@ def finalize_table(
     target: Literal["cell_labels", "cell_boundaries"] | None,
     cell_ids: pd.Index | None,
     boundary_ids: pd.Index | None,
+    selected_cells: pd.Index | None = None,
 ) -> AnnData:
     """Filter an owned table against its final target and validate linkage once."""
     if target is None:
@@ -425,7 +465,7 @@ def finalize_table(
     expected_cells = "the same unique cells-store and matrix cell IDs"
     # read_cells owns validation of individual IDs. This boundary joins the
     # independently validated populations without changing matrix row order.
-    if cell_ids is None or len(cell_ids) != len(table_ids):
+    if cell_ids is None or (selected_cells is None and len(cell_ids) != len(table_ids)):
         raise ReaderFormatError(context=_CONTEXT, found="different cell_id populations", expected=expected_cells)
     positions = cell_ids.get_indexer(table_ids)
     if (positions < 0).any():
@@ -438,7 +478,11 @@ def finalize_table(
                 context=_CONTEXT, found="too many cell labels", expected="one positive uint32 ordinal per cell"
             )
         table.obs["label_id"] = (positions + 1).astype(np.uint32)
-        expected = pd.RangeIndex(1, len(cell_ids) + 1)
+        expected = (
+            pd.RangeIndex(1, len(cell_ids) + 1)
+            if selected_cells is None
+            else pd.Index(cell_ids.get_indexer(selected_cells) + 1)
+        )
         instance = "label_id"
     else:
         if boundary_ids is None or boundary_ids.empty:
@@ -447,9 +491,14 @@ def finalize_table(
                 found="empty cell_boundaries target",
                 expected="a nonempty set of retained cell IDs",
             )
-        expected = boundary_ids
-        if len(boundary_ids) != len(cell_ids):
-            table = table[table_ids.isin(boundary_ids)].copy()
+        expected = boundary_ids if selected_cells is None else boundary_ids[boundary_ids.isin(selected_cells)]
+        retained = table_ids.isin(expected)
+        if not retained.all():
+            table = table[retained].copy()
+        if not table.n_obs:
+            raise ReaderFormatError(
+                context=_CONTEXT, found="empty selected cell_boundaries target", expected="at least one linked cell"
+            )
         instance = "cell_id"
     table.obs["region"] = pd.Categorical.from_codes(
         np.zeros(table.n_obs, dtype=np.int8), categories=pd.Index([str(target)])

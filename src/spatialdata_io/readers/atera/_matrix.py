@@ -7,11 +7,12 @@ its CSC pointers index feature columns. Both store the same ``X`` shape,
 ``(num_cells, num_features)``, which must agree with their axis annotations.
 
 A full CSR read fills the final count and index buffers in bounded batches.
-For a feature projection, the CSC supplies the requested column spans. A
-CSR-only projection counts the retained entries per row before allocating
-the destination. Each path keeps the source feature order and integer count
-dtype and rejects negative counts and duplicate coordinates in decoded
-spans. The result is a canonical SciPy CSR array.
+For a feature-only projection, the CSC supplies the requested column spans
+when present. A CSR projection coalesces consecutive selected rows and reads
+only their native spans. It counts retained entries before allocating the
+destination. Each path keeps source axis order and integer count dtype and
+validates decoded coordinates and values. The result is an owned canonical
+SciPy CSR array, detached from the matrix store.
 
 See the `10x cell-feature matrix specification
 <https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix>`_.
@@ -211,13 +212,34 @@ def _read_csr(source: MatrixSource) -> csr_array:
     return result
 
 
-def _project_csr(source: MatrixSource, selected: NDArray[np.intp]) -> csr_array:
+def _selection_batches(
+    pointers: NDArray[np.int64],
+    rows: NDArray[np.intp] | None,
+) -> Iterator[tuple[int, int, int, int]]:
+    """Yield source and output intervals for runs of selected CSR rows."""
+    if rows is None:
+        for start, stop in _row_batches(pointers):
+            yield start, stop, start, stop
+        return
+    if not len(rows):
+        return
+    offset = 0
+    for run in np.split(rows, np.flatnonzero(np.diff(rows) != 1) + 1):
+        first = int(run[0])
+        for start, stop in _row_batches(pointers[first : int(run[-1]) + 2]):
+            yield first + start, first + stop, offset + start, offset + stop
+        offset += len(run)
+
+
+def _project_csr(source: MatrixSource, selected: NDArray[np.intp], rows: NDArray[np.intp] | None) -> csr_array:
     pointers = source.pointers
     column_map = np.full(source.shape[1], -1, dtype=np.intp)
     column_map[selected] = np.arange(len(selected), dtype=np.intp)
-    output_pointers = np.empty(len(pointers), dtype=np.int64)
+    shape = (source.shape[0] if rows is None else len(rows), len(selected))
+    batches = list(_selection_batches(pointers, rows))
+    output_pointers = np.empty(shape[0] + 1, dtype=np.int64)
     output_pointers[0] = 0
-    for start, stop in _row_batches(pointers):
+    for start, stop, output_start, output_stop in batches:
         first, last = int(pointers[start]), int(pointers[stop])
         indices = _indices(source, first, last)
         local_pointers = pointers[start : stop + 1] - first
@@ -225,16 +247,15 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp]) -> csr_array:
         kept = np.empty(len(indices) + 1, dtype=np.int64)
         kept[0] = 0
         np.cumsum(column_map[indices] >= 0, out=kept[1:])
-        output_pointers[start + 1 : stop + 1] = output_pointers[start] + kept[local_pointers[1:]]
+        output_pointers[output_start + 1 : output_stop + 1] = output_pointers[output_start] + kept[local_pointers[1:]]
 
-    shape = (source.shape[0], len(selected))
     nnz = int(output_pointers[-1])
     dtype = _index_dtype(shape, nnz)
     values = np.empty(nnz, dtype=source.dtype)
     indices = np.empty(nnz, dtype=dtype)
-    for start, stop in _row_batches(pointers):
+    for start, stop, output_start, output_stop in batches:
         first, last = int(pointers[start]), int(pointers[stop])
-        destination = slice(int(output_pointers[start]), int(output_pointers[stop]))
+        destination = slice(int(output_pointers[output_start]), int(output_pointers[output_stop]))
         columns = column_map[np.asarray(source.indices[first:last])]
         keep = columns >= 0
         indices[destination] = columns[keep]
@@ -269,12 +290,14 @@ def _project_csc(source: MatrixSource, selected: NDArray[np.intp]) -> csr_array:
     return result.tocsr()
 
 
-def read_expression(source: MatrixSource, selected: NDArray[np.intp]) -> csr_array:
+def read_expression(
+    source: MatrixSource, selected: NDArray[np.intp], *, rows: NDArray[np.intp] | None = None
+) -> csr_array:
     """Read counts in source feature order as finite, owned canonical CSR."""
     if source.axis == "feature":
         result = _project_csc(source, selected)
-    elif len(selected) == source.shape[1]:
+    elif rows is None and len(selected) == source.shape[1]:
         result = _read_csr(source)
     else:
-        result = _project_csr(source, selected)
+        result = _project_csr(source, selected, rows)
     return as_csr_array(result)

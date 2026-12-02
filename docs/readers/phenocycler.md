@@ -7,6 +7,29 @@ processed QPTIFFs. For a component image with a `.tif` extension, pass the
 file itself. For CODEX Processor cell tables and stitched marker planes, see
 [CODEX](codex.md).
 
+```python
+from spatialdata_io import phenocycler
+
+sdata = phenocycler("scans/Tonsil_Scan1.qptiff")
+image = sdata.images["Tonsil_image"]
+spot = image.isel(y=slice(1000, 1020), x=slice(400, 420)).compute()
+```
+
+## What you get
+
+| Element | When returned |
+| --- | --- |
+| `images["<region>_image"]` | One lazy `(c, y, x)` image per selected scan. Use `regions` to select from a directory. |
+| `images["<region>_8bit_image"]` | With `read_all_bit_depths=True` when an extended-range scan has an ordinary 8-bit companion. |
+| `labels["<region>_labels"]` | With `labels` set to a segmentation TIFF or a mapping by region. |
+
+Channel annotations are in `sdata.attrs["akoya"]["regions"][region]["channels"]`,
+in image channel order. The reader returns images and optional masks without
+an AnnData table. See [Physical coordinates](#physical-coordinates) for the
+frame of each scan.
+
+## Scan layouts
+
 ```text
 scans/
 ├── Tonsil_Scan1.qptiff
@@ -65,10 +88,13 @@ pyramid levels. [Raster options](../user/rasters.md)
 
 A fluorescence page can identify both a target (`Biomarker`, e.g. NPM1C) and
 an acquisition band (`Name`, e.g. ATTO 550). Quantitative attributes such as
-`SignalUnits` and `ScaleFactor` describe the stored samples. The reader
-preserves the pixel values. An 8-bit display image and its extended-range
-counterpart can therefore have different numerical values.
+`SignalUnits` and `ScaleFactor` describe the stored samples.
+
+```{note}
+The reader preserves the pixel values. An 8-bit display image and its
+extended-range counterpart can therefore have different numerical values.
 [Akoya QPTIFF specification, Appendix B](https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf)
+```
 
 For channel metadata in array order, inspect
 `sdata.attrs["akoya"]["regions"][region]["channels"]`. Each entry identifies
@@ -138,15 +164,7 @@ python -m spatialdata_io phenocycler -i Tonsil.qptiff -o tonsil.zarr \
   --labels cells.tif --labels-to-image '[[2,0,100],[0,2,40],[0,0,1]]'
 ```
 
-## Read a region
-
-```python
-from spatialdata_io import phenocycler
-
-sdata = phenocycler("scans/Tonsil_Scan1.qptiff", chunks=(1, 512, 512))
-image = sdata.images["Tonsil_image"]
-spot = image.isel(y=slice(1000, 1020), x=slice(400, 420)).compute()
-```
+## Command line
 
 The equivalent CLI command writes the result to a SpatialData Zarr store:
 

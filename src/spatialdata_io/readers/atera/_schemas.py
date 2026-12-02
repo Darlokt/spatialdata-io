@@ -101,6 +101,22 @@ def group_at(group: zarr.Group, name: str) -> zarr.Group:
     return node
 
 
+def cell_boxes(
+    group: zarr.Group, count: int, *, artifact: ArtifactFile, context: ReaderErrorContext
+) -> zarr.Array[ArrayMetadata]:
+    """Resolve the packed float32 cell bounding boxes in physical XY order."""
+    boxes = array(group, "bboxes")
+    units = group.attrs.get("spatial_units")
+    if units != "microns" or boxes.dtype != np.float32 or boxes.shape != (4 * count,):
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected="one flat float32 XY box in micrometres per cell",
+            found=f"bboxes shape {boxes.shape}, dtype {boxes.dtype}, units {units!r}",
+        )
+    return boxes
+
+
 def pack_ids(pairs: NDArray[np.uint32]) -> NDArray[np.int64]:
     """Interpret validated (prefix, suffix) uint32 columns as native signed cell IDs."""
     words = pairs[:, 1].astype(np.uint64)

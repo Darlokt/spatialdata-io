@@ -3,20 +3,23 @@
 The cells archive supplies the identities shared by segmentation and expression.
 A mask-linked table addresses one-based label ordinals. A boundary-linked table
 addresses the packed cell IDs retained by the geometry policy. Link the finished
-table after both populations are known. Raster pixels and transcript rows stay
-path-backed when the assembled object is returned.
+table after both populations are known. Optional cell and box queries select
+native CSR rows while retaining full-store mask ordinals. Post-run stains
+use the full-resolution DAPI registration independently of the chosen
+morphology level. Raster pixels and transcript rows stay path-backed.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+import pandas as pd
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.atera._cells import read_cells
-from spatialdata_io.readers.atera._images import read_morphology
+from spatialdata_io.readers.atera._images import read_aligned_images, read_morphology
 from spatialdata_io.readers.atera._layout import discover_layout
 from spatialdata_io.readers.atera._options import select_products
 from spatialdata_io.readers.atera._tables import finalize_table, read_table
@@ -45,12 +48,16 @@ def _assemble(layout: AteraLayout, products: Products) -> SpatialData:
             invalid_geometries=products.invalid,
             pixel_size=layout.cells.pixel_size,
             raster=products.raster,
+            table_bbox=products.table_bbox,
+            cell_boundary_grid=products.cell_boundary_grid,
         )
     images: dict[str, DataArray | DataTree] = {
         name: read_morphology(source, version=layout.version, raster=products.raster)
         for name, source in (("morphology", layout.morphology), ("morphology_3d", layout.volume))
         if source is not None
     }
+    if layout.aligned is not None:
+        images.update(read_aligned_images(layout.aligned, version=layout.version, raster=products.raster))
     points = (
         {"transcripts": read_transcripts(layout.transcripts, features=products.transcript_features)}
         if layout.transcripts is not None
@@ -59,13 +66,24 @@ def _assemble(layout: AteraLayout, products: Products) -> SpatialData:
     tables = {}
     if layout.counts is not None:
         cell_ids = cells.cell_ids if cells is not None else None
+        selected_cells = cells.selected_ids if cells is not None else None
+        if products.table_cell_ids is not None:
+            selected_cells = pd.Index(products.table_cell_ids, dtype="int64")
         boundary_ids = (
             cells.shapes["cell_boundaries"].index
             if cells is not None and products.target == "cell_boundaries"
             else None
         )
-        table = read_table(layout.counts.csr, layout.counts.csc, feature_types=products.types, feature_ids=products.ids)
-        tables["table"] = finalize_table(table, target=products.target, cell_ids=cell_ids, boundary_ids=boundary_ids)
+        table = read_table(
+            layout.counts.csr,
+            layout.counts.csc,
+            feature_types=products.types,
+            feature_ids=products.ids,
+            selected_cells=selected_cells,
+        )
+        tables["table"] = finalize_table(
+            table, target=products.target, cell_ids=cell_ids, boundary_ids=boundary_ids, selected_cells=selected_cells
+        )
     result = SpatialData(
         images=images,
         labels=dict(cells.labels) if cells is not None else None,
@@ -86,15 +104,20 @@ def atera(  # noqa: PLR0913
     table_target: Literal["cell_labels", "cell_boundaries"] | None = "cell_labels",
     feature_types: Sequence[str] | Literal["all"] | None = None,
     feature_ids: Sequence[str] | None = None,
+    table_cell_ids: Sequence[int] | None = None,
+    table_bbox: tuple[float, float, float, float] | None = None,
     include_cell_labels: bool = True,
     include_nucleus_labels: bool = False,
     include_cell_boundaries: bool = False,
+    cell_boundary_level: int | None = None,
+    cell_boundary_bbox: tuple[float, float, float, float] | None = None,
     include_nucleus_boundaries: bool = False,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
     include_transcripts: bool = False,
     transcript_features: Sequence[str] | None = None,
     morphology_level: int | None = 0,
     morphology_3d_level: int | None = None,
+    include_aligned_images: bool = False,
     scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -112,10 +135,22 @@ def atera(  # noqa: PLR0913
         Select source feature types. The default selects Gene Expression. The string "all" retains controls.
     feature_ids
         Select distinct stable feature IDs in source order. Mutually exclusive with feature_types.
+    table_cell_ids
+        Select distinct packed cell IDs from the matrix. Rows keep matrix order.
+        Mutually exclusive with ``table_bbox``.
+    table_bbox
+        Select cells whose native bounding boxes overlap this XY window with positive area.
+        Specify ``(xmin, ymin, xmax, ymax)`` in global micrometres. This selects only table rows.
     include_cell_labels, include_nucleus_labels
         Include lazy uint32 YX masks with native chunks and zero background.
     include_cell_boundaries, include_nucleus_boundaries
         Include eager full-resolution polygons, their mask ordinals, and segmentation methods.
+    cell_boundary_level
+        Use a stored gridded cell outline detail level instead of full-resolution cell polygons.
+        Requires ``include_cell_boundaries=True``. Zero selects the finest gridded detail.
+    cell_boundary_bbox
+        Select gridded cell outline owners by positive-area overlap with their source boxes.
+        Specify ``(xmin, ymin, xmax, ymax)`` in global micrometres. Requires a gridded level.
     invalid_geometries
         Preserve, remove or reject invalid polygons. Removing a cell polygon also removes its
         boundary-linked table row. Nucleus polygons have independent identities.
@@ -129,6 +164,10 @@ def atera(  # noqa: PLR0913
     morphology_3d_level
         Stored XY resolution of the separate 3D stack (CZYX), finest first. All stored Z planes
         are retained. ``None`` omits the volume. Both images keep native chunks and uint16 intensities.
+    include_aligned_images
+        Include post-run H&E and IF TIFFs found beside the native manifest.
+        A paired alignment matrix or keypoints registers the image in global micrometres.
+        Images without sidecars have their own pixel frames.
     scale_factors
         Integer factors of at least two, one per generated pyramid level for each selected raster.
         The base is the selected native image resolution or mask. Factors reduce all spatial axes,
@@ -173,15 +212,20 @@ def atera(  # noqa: PLR0913
         table_target=table_target,
         feature_types=feature_types,
         feature_ids=feature_ids,
+        table_cell_ids=table_cell_ids,
+        table_bbox=table_bbox,
         include_cell_labels=include_cell_labels,
         include_nucleus_labels=include_nucleus_labels,
         include_cell_boundaries=include_cell_boundaries,
+        cell_boundary_level=cell_boundary_level,
+        cell_boundary_bbox=cell_boundary_bbox,
         include_nucleus_boundaries=include_nucleus_boundaries,
         invalid_geometries=invalid_geometries,
         include_transcripts=include_transcripts,
         transcript_features=transcript_features,
         morphology_level=morphology_level,
         morphology_3d_level=morphology_3d_level,
+        include_aligned_images=include_aligned_images,
         scale_factors=scale_factors,
     )
     return _assemble(discover_layout(path, products, path_policy=path_policy), products)

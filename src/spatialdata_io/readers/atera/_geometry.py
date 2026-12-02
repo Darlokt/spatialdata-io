@@ -10,7 +10,7 @@ indicate an absent outline and leave other row ordinals intact.
 A cell shape is indexed by the packed ID at ``cell_index`` and its mask
 label is ``cell_index + 1``. A nucleus shape uses its own row ordinal plus
 one and carries its parent cell ID. Cell boundary linkage requires one
-source outline per cell before applying the invalid-geometry policy.
+source record per cell, including zero-vertex placeholders.
 
 The vertices trace mask pixel centres in the producer's pixel-index frame.
 A positive half-mask-pixel translation along X and Y registers the stored
@@ -180,6 +180,7 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
     rows, width = arrays.vertices.shape
     geometry = np.empty(rows, dtype=np.object_)
     owner_rows = np.empty(rows, dtype=np.uint32)
+    source_owners = np.empty(rows, dtype=np.uint32) if require_complete else None
     codes = np.empty(rows, dtype=np.uint32)
     labels = np.empty(rows, dtype=np.uint32) if kind == "nucleus" else None
     # Align to native vertex row chunks where the coordinate batch budget permits.
@@ -198,6 +199,8 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
                 expected=f"cell_index to refer to one of {len(cell_ids)} cells",
                 found=f"an out-of-range owner in the batch starting at row {start}",
             )
+        if source_owners is not None:
+            source_owners[start:stop] = batch_owners
         present = batch_counts != 0
         if not present.any():
             continue
@@ -230,7 +233,11 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
     cell_index = cell_ids.take(owner_rows[:size])
     if kind == "cell":
         _check_cell_outlines(
-            cell_index, len(cell_ids), require_complete=require_complete, path=source.path, context=context
+            cell_index if source_owners is None else pd.Index(source_owners),
+            len(cell_ids),
+            require_complete=require_complete,
+            path=source.path,
+            context=context,
         )
     ids = cell_index if labels is None else pd.Index(labels[:size], name="label_id")
     annotations = {"label_id": owner_rows[:size] + np.uint32(1)} if kind == "cell" else {"cell_id": cell_index}
@@ -243,7 +250,7 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
         index=ids,
         geometry=active_geometry,
     )
-    return _apply_policy(frame, active_geometry, source=source, context=context, policy=policy)
+    return register_boundaries(frame, source=source, context=context, policy=policy)
 
 
 def _check_cell_outlines(
@@ -262,21 +269,30 @@ def _check_cell_outlines(
         raise ReaderFormatError(
             context=context,
             path=path,
-            expected="a source cell outline for every cell of a boundary-linked table",
-            found=f"{cell_count - len(index)} missing source outlines",
+            expected="a source polygon record for every cell of a boundary-linked table",
+            found=f"{cell_count - len(index)} missing source records",
         )
 
 
-def _apply_policy(
+def box_overlap(boxes: NDArray[np.float64], bbox: tuple[float, float, float, float]) -> NDArray[np.bool_]:
+    """Test positive-area intersection between source boxes and one XY window."""
+    xmin, ymin, xmax, ymax = bbox
+    lower_x, lower_y, upper_x, upper_y = boxes.T
+    return (np.maximum(lower_x, xmin) < np.minimum(upper_x, xmax)) & (
+        np.maximum(lower_y, ymin) < np.minimum(upper_y, ymax)
+    )
+
+
+def register_boundaries(
     frame: GeoDataFrame,
-    geometry: NDArray[np.object_],
     *,
     source: BoundarySource,
     context: ReaderErrorContext,
     policy: Literal["keep", "drop", "raise"],
 ) -> GeoDataFrame:
+    """Apply geometry policy and move native vertices into the mask frame."""
     if policy != "keep":
-        invalid = invalid_geometry_mask(geometry)
+        invalid = invalid_geometry_mask(frame.geometry.to_numpy())
         if policy == "raise":
             raise_invalid_geometries(invalid, frame.index, context=context, path=source.path)
         elif invalid.any():

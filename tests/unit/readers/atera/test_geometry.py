@@ -143,8 +143,8 @@ class TestReadBoundaries:
         result = _read(path, policy="raise")
         assert tuple(result.index) == (fx.CELL_IDS[0], fx.CELL_IDS[2])
         assert result["label_id"].tolist() == [1, 3]
-        with pytest.raises(ReaderFormatError, match="a source cell outline for every cell"):
-            _read(path, policy="drop", require_complete=True)
+        linked = _read(path, policy="drop", require_complete=True)
+        assert linked.index.equals(result.index)
 
     def test_no_outlines_reports_the_empty_shape_product(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"

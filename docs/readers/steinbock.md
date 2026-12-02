@@ -4,25 +4,17 @@
 and an AnnData table from a Steinbock project. The layout carries no format
 version marker.
 
-## Dataset layout
+```python
+from spatialdata_io import steinbock
 
-```text
-project/
-├── cells.h5ad               # steinbock export anndata
-├── images.csv               # optional dimensions and acquisition extents
-├── ome/<sample>.ome.tiff    # steinbock export ome
-└── masks/<sample>.tiff      # steinbock segment
+sdata = steinbock("project")
+table = sdata.tables["table"]
+cells_per_mask = table.obs["region"].value_counts()
 ```
 
-Images and masks pair by exact sample filename stem. Every file requires a
-matching counterpart and at least one pair is required. Set `masks_dir` to
-select a segmentation directory within the project. Use `table_file` to
-choose another H5AD, with relative paths resolved from the project root.
-See [dataset paths](../user/paths.md). Steinbock's other outputs, including raw
-images, intensities, region properties, neighbours and `panel.csv`, are
-outside this layout.
+## What you get
 
-## Elements
+### Elements
 
 - `images["<sample>_image"]` is a lazy `c, y, x` array in source dtype
   and channel order. One full-resolution TIFF series with OME metadata is
@@ -44,7 +36,7 @@ optional pyramids use the [raster options](../user/rasters.md). Mask pyramids
 require labels of at most 32 bits. Keep the TIFF files for later computation
 or writing.
 
-## Calibration and centroids
+### Calibration and centroids
 
 A calibrated sample maps its rasters to micrometres using the acquisition
 extent divided by the pixel dimensions from `images.csv`, or complete
@@ -52,16 +44,6 @@ image OME X and Y physical sizes. Present OME sizes must agree. The physical
 frame is `global` for a single sample and `<sample>` when reading several
 samples. An uncalibrated sample uses `<sample>_pixels`. Samples are independent
 and retain their own origins.
-
-The optional `images.csv` requires named fields `image`, `width_px` and
-`height_px`. It also accepts the pair `acquisition_width_um` and
-`acquisition_height_um`. Headers are unique and every record has their full
-width. Quoted multiline fields are accepted. Image identities must be
-unique, nonempty and NUL-free. Dimensions parse as uint64, accepting
-hexadecimal and surrounding spaces or tabs. Decimal fractions, exponent
-spellings, a leading plus sign and digit separators fail. Extents parse as
-float64. In selected rows dimensions are positive, and both extents must
-be empty or give finite, positive micrometres per pixel.
 
 The source table's `centroid-1` and `centroid-0` supply XY regionprops
 centroids in `obsm["spatial_pixels"]` in source dtype. Their native frame
@@ -73,7 +55,7 @@ is `<sample>_regionprops_indices`. When every sample is calibrated,
 described in `uns["spatialdata_io_positions"]`. Any imported
 `obsm["spatial"]` moves unchanged to `obsm["spatial_source"]`.
 
-## Expression and annotations
+### Expression and annotations
 
 `X` and an optional `layers["counts"]` become finite canonical CSR arrays.
 Duplicate entries are summed with a warning. Integer overflow promotes to a
@@ -82,6 +64,36 @@ metadata and `raw` are retained. If present, `obs["Image"]` must equal
 `obs["image"]` and is dropped. The feature column
 `Final Concentration / Dilution` becomes `Final_Concentration`; invalid
 annotation names are sanitized with a warning.
+
+## Dataset layout
+
+```text
+project/
+├── cells.h5ad               # steinbock export anndata
+├── images.csv               # optional dimensions and acquisition extents
+├── ome/<sample>.ome.tiff    # steinbock export ome
+└── masks/<sample>.tiff      # steinbock segment
+```
+
+Images and masks pair by exact sample filename stem. Every file requires a
+matching counterpart and at least one pair is required. Set `masks_dir` to
+select a segmentation directory within the project. Use `table_file` to
+choose another H5AD, with relative paths resolved from the project root.
+See [dataset paths](../user/paths.md). Steinbock's other outputs, including raw
+images, intensities, region properties, neighbours and `panel.csv`, are
+outside this layout.
+
+### Acquisition metadata reference
+
+The optional `images.csv` requires named fields `image`, `width_px` and
+`height_px`. It also accepts the pair `acquisition_width_um` and
+`acquisition_height_um`. Headers are unique and every record has their full
+width. Quoted multiline fields are accepted. Image identities must be
+unique, nonempty and NUL-free. Dimensions parse as uint64, accepting
+hexadecimal and surrounding spaces or tabs. Decimal fractions, exponent
+spellings, a leading plus sign and digit separators fail. Extents parse as
+float64. In selected rows dimensions are positive, and both extents must
+be empty or give finite, positive micrometres per pixel.
 
 ## Python and command line
 

@@ -60,12 +60,16 @@ datasets, and opt-in datasets still require an explicit selection.
 
 1. **Choose the evidence.** Identify the producer, format or software version,
    and behavior the example exercises. Prefer the smallest representative public
-   release with a stable URL or version-specific DOI. Include the original
-   dataset or licence page in a manifest comment and record the actual licence
-   or permission in `source`. CC BY 4.0 permits redistribution and adaptation
-   with attribution. Public download access alone does not establish those
-   permissions. The contribution guide explains the project's data-sharing
-   requirements and how to submit examples. [Example data and licensing](../contributing_io.md#the-importance-of-public-data-and-permissive-licenses)
+   release with a stable URL or version-specific DOI.
+
+   ```{important}
+   Include the original dataset or licence page in a manifest comment and
+   record the actual licence or permission in `source`. CC BY 4.0 permits
+   redistribution and adaptation with attribution. Public download access
+   alone does not establish those permissions.
+   [Example data and licensing](../contributing_io.md#the-importance-of-public-data-and-permissive-licenses)
+   ```
+
 2. **Register the layout.** Add a `[[datasets]]` entry to
    `scripts/test_data_downloader/datasets.toml` alongside the other entries
    for the reader. A test refers to the stable `key`. The CLI also accepts

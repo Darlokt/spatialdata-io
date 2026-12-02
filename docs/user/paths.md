@@ -30,6 +30,7 @@ AppleDouble companion files (`._*`).
 
 ## Keep multi-file OME-TIFF images together
 
+```{important}
 Some images, including certain Xenium morphology exports, store their channels
 in separate OME-TIFF files that refer to each other by name. The TIFF reader
 looks for the other files beside the **real target** of the first file. Separate
@@ -39,3 +40,4 @@ symlinks into a content-addressed cache can scatter those targets and cause a
 Materialize the members as regular files together (for example, use
 `git annex unlock` or a DVC copy link type). Alternatively, link the entire
 directory with the original filenames intact and use `path_policy="relaxed"`.
+```

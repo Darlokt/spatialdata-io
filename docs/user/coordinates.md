@@ -21,11 +21,13 @@ transforms = get_transformation(image, get_all=True)
 print(transforms)
 ```
 
+```{warning}
 A calibrated sample commonly uses a frame called `global` in micrometres.
 The frame name alone establishes neither its units nor a common origin with
 another dataset. Several samples can each start at (0, 0). Separate samples,
 cores, ROIs or image stacks retain independent frames unless there is evidence
 for their registration.
+```
 
 A SpatialData 0.8 Zarr store preserves the numeric image transformation.
 Its multiscale axis metadata alone does not identify which frames use
@@ -71,8 +73,10 @@ frame of each row. A linkage region names a target element. Several regions
 can share a frame. An aggregate table containing calibrated and uncalibrated
 samples retains native positions for all rows and omits canonical `spatial`.
 
+```{note}
 Stored positions are snapshots. Changing a transformation on an image or shape
 does not recalculate table arrays. Cell centres reported by a vendor can also
 differ from centroids calculated from its polygons. Choose a definition that
 fits the analysis. The [AnnData guide](legacy_anndata.md) shows how to select
 one frame and export centroids after registration.
+```

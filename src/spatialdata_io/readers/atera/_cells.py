@@ -6,11 +6,13 @@ Selected nodes in a store with ``N`` cells and a shared ``(Y, X)`` mask grid.
 
     cells.zarr.zip/
     ├── cell_id                     # (N, 2) uint32 prefix and suffix
+    ├── bboxes                      # (4 * N,) float32 XY bounds in micrometres
     ├── masks/
     │   ├── 0                       # nucleus ordinals, (Y, X) uint32
     │   ├── 1                       # cell ordinals, (Y, X) uint32
     │   └── homogeneous_transform   # (4, 4) float32, micrometres to pixels
-    └── polygon_sets/               # named through the root polygon_set_names
+    ├── polygon_sets/               # named through the root polygon_set_names
+    └── gridded_polygon_sets/       # optional cell outline detail selection
 
 Zero is mask background. A cell label is its ``cell_id`` row index plus one.
 A nucleus label is its own polygon-set row index plus one. Several nuclei
@@ -18,7 +20,9 @@ can have the same owning cell. Verify the transform against the manifest and
 invert the XY gains to register the masks in global micrometres.
 
 Mask-only reads inspect headers and the transform. Geometry and linked
-tables also read and pack ``cell_id``. Mask tasks reopen the ZIP on demand.
+tables also read and pack ``cell_id``. A table box query scans the physical
+boxes in batches and resolves selected rows to independent cell IDs.
+Mask tasks reopen the ZIP on demand.
 """
 
 from __future__ import annotations
@@ -33,8 +37,9 @@ from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image import ZarrArraySource, read_zarr
-from spatialdata_io.readers.atera._geometry import BoundarySource, read_boundaries
-from spatialdata_io.readers.atera._schemas import array, open_group, pack_ids
+from spatialdata_io.readers.atera._geometry import BoundarySource, box_overlap, read_boundaries
+from spatialdata_io.readers.atera._gridded import read_gridded_cells
+from spatialdata_io.readers.atera._schemas import array, cell_boxes, open_group, pack_ids
 from spatialdata_io.readers.atera._version import store_version
 
 if TYPE_CHECKING:
@@ -44,10 +49,13 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image import RasterOptions
     from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers.atera._options import GriddedCellSelection
 
 _TRANSFORM_SHAPE = (4, 4)
 _MASK_RANK = 2
 _MAX_ORDINAL = np.iinfo(np.uint32).max
+_BOX_FIELDS = 4
+_BOX_BATCH = 65_536
 # The source gain is float32 and can round to a neighbouring representation.
 _TRANSFORM_RTOL = 4 * float(np.finfo(np.float32).eps)
 
@@ -56,12 +64,14 @@ _TRANSFORM_RTOL = 4 * float(np.finfo(np.float32).eps)
 class Cells:
     """Selected label and boundary elements with independent identity indexes.
 
-    ``cell_ids`` retains the cells archive order for table linkage.
+    ``cell_ids`` retains archive order for linkage. ``selected_ids`` is the
+    subset whose source cell boxes overlap an optional expression query.
     """
 
     labels: dict[str, DataArray | DataTree]
     shapes: dict[str, GeoDataFrame]
     cell_ids: pd.Index | None
+    selected_ids: pd.Index | None = None
 
 
 def _number_cells(group: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> int:
@@ -103,6 +113,32 @@ def _read_ids(group: Group, artifact: ArtifactFile, context: ReaderErrorContext,
             found="duplicate or unassigned cell IDs",
         )
     return decoded
+
+
+def _read_bbox_ids(
+    group: Group,
+    source_ids: pd.Index,
+    bbox: tuple[float, float, float, float],
+    *,
+    artifact: ArtifactFile,
+    context: ReaderErrorContext,
+) -> pd.Index:
+    """Find positive-area overlaps in batches of native XY boxes in micrometres."""
+    boxes = cell_boxes(group, len(source_ids), artifact=artifact, context=context)
+    selected = np.zeros(len(source_ids), dtype=bool)
+    for start in range(0, len(source_ids), _BOX_BATCH):
+        stop = min(start + _BOX_BATCH, len(source_ids))
+        batch = np.asarray(boxes[start * _BOX_FIELDS : stop * _BOX_FIELDS], dtype=np.float64).reshape(-1, _BOX_FIELDS)
+        lower_x, lower_y, upper_x, upper_y = batch.T
+        if not np.isfinite(batch).all() or np.any(lower_x > upper_x) or np.any(lower_y > upper_y):
+            raise ReaderFormatError(
+                context=context,
+                path=artifact,
+                expected="finite, ordered cell bboxes",
+                found=f"invalid bboxes in cell rows {start}:{stop}",
+            )
+        selected[start:stop] = box_overlap(batch, bbox)
+    return source_ids[selected]
 
 
 def _mask_spacing(
@@ -180,6 +216,8 @@ def read_cells(  # noqa: PLR0913 - Product switches determine which native artif
     table_target: Literal["cell_labels", "cell_boundaries"] | None,
     invalid_geometries: Literal["keep", "drop", "raise"],
     raster: RasterOptions,
+    table_bbox: tuple[float, float, float, float] | None = None,
+    cell_boundary_grid: GriddedCellSelection | None = None,
 ) -> Cells:
     """Return selected native masks, boundaries and packed cell identities."""
     mask_sources: dict[str, ZarrArraySource] = {}
@@ -190,7 +228,14 @@ def read_cells(  # noqa: PLR0913 - Product switches determine which native artif
         context = ReaderErrorContext("atera", "cells archive", version)
         count = _number_cells(group, artifact, context)
         cell_ids = (
-            _read_ids(group, artifact, context, count) if table_target is not None or boundaries_selected else None
+            _read_ids(group, artifact, context, count)
+            if table_target is not None or boundaries_selected or table_bbox is not None
+            else None
+        )
+        selected_ids = (
+            _read_bbox_ids(group, cell_ids, table_bbox, artifact=artifact, context=context)
+            if cell_ids is not None and table_bbox is not None
+            else None
         )
         pixel_sizes = (
             _mask_spacing(group, artifact, context, pixel_size)
@@ -211,16 +256,24 @@ def read_cells(  # noqa: PLR0913 - Product switches determine which native artif
         if cell_ids is not None and boundaries_selected:
             source = BoundarySource.from_group(group, artifact=artifact, version=version, pixel_sizes=pixel_sizes)
             if cell_boundaries:
-                shapes["cell_boundaries"] = read_boundaries(
-                    group,
-                    source,
-                    kind="cell",
-                    cell_ids=cell_ids,
-                    policy=invalid_geometries,
-                    require_complete=table_target == "cell_boundaries",
+                shapes["cell_boundaries"] = (
+                    read_boundaries(
+                        group,
+                        source,
+                        kind="cell",
+                        cell_ids=cell_ids,
+                        policy=invalid_geometries,
+                        require_complete=table_target == "cell_boundaries",
+                    )
+                    if cell_boundary_grid is None
+                    else read_gridded_cells(
+                        group, source, cell_ids=cell_ids, selection=cell_boundary_grid, policy=invalid_geometries
+                    )
                 )
             if nucleus_boundaries:
                 shapes["nucleus_boundaries"] = read_boundaries(
                     group, source, kind="nucleus", cell_ids=cell_ids, policy=invalid_geometries
                 )
-    return Cells(_labels(mask_sources, pixel_sizes=pixel_sizes, version=version, raster=raster), shapes, cell_ids)
+    return Cells(
+        _labels(mask_sources, pixel_sizes=pixel_sizes, version=version, raster=raster), shapes, cell_ids, selected_ids
+    )

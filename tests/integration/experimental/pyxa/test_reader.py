@@ -40,6 +40,35 @@ class TestPyxa:
         np.testing.assert_array_equal(table.X.indices, [0, 2, 1])
         np.testing.assert_array_equal(table.X.data, [2, 1, 1])
 
+    def test_workshop_snapshot_round_trip(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        source = write_export(tmp_path / "blobs")
+        snapshot = tmp_path / "snapshot"
+        snapshot.mkdir()
+        try:
+            for path in source.iterdir():
+                (snapshot / path.name).symlink_to(path)
+        except OSError:
+            pytest.skip("symlinks are unavailable")
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+        data = pyxa(snapshot, include_studio=True, image_level=0, label_level=0, path_policy="relaxed")
+        store = tmp_path / "workshop.zarr"
+        data.write(store)
+        reopened = sd.read_zarr(store)
+        table = reopened.tables["table"]
+        assert isinstance(table.obs, pd.DataFrame)
+        assert table[table.obs["Cluster"].notna().to_numpy()].obs_names.tolist() == ["cell_007", "cell_10"]
+        assert get_table_keys(table) == ("cell_centroids", "region", "cell_id")
+        labels = reopened.labels["cell_labels"]
+        ambiguous = reopened.labels["cell_label_ambiguity"]
+        assert isinstance(labels, DataArray)
+        assert isinstance(ambiguous, DataArray)
+        window = {"z": 2, "y": 2, "x": slice(0, 5, 2)}
+        ids = labels.isel(window).to_numpy()
+        contested = ambiguous.isel(window).to_numpy()
+        np.testing.assert_array_equal(contested, [False, True, False])
+        matched = table.obs.set_index("label_id").loc[np.unique(ids[(ids > 0) & ~contested]), "cell_id"]
+        assert matched.tolist() == ["cell_2"]
+
     @pytest.mark.parametrize(("split", "suffix"), [(False, "v1"), (True, "v1"), (False, "v12")])
     def test_registered_query_and_round_trip(self, tmp_path: Path, *, split: bool, suffix: str) -> None:
         root = write_export(tmp_path / "source", split=split)

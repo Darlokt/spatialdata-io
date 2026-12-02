@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         include_cell_boundaries: bool
         include_nucleus_boundaries: bool
         include_transcripts: bool
+        include_aligned_images: bool
         invalid_geometries: Literal["keep", "drop", "raise"]
         path_policy: Literal["strict", "relaxed"]
 
@@ -53,6 +54,16 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     "--feature-ids", multiple=True, default=(), help="Stable matrix feature ID to include. Repeat for more IDs."
 )
 @click.option(
+    "--table-cell-ids", multiple=True, type=int, default=(), help="Packed cell ID to include. Repeat for more IDs."
+)
+@click.option(
+    "--table-bbox",
+    type=(float, float, float, float),
+    default=None,
+    metavar="XMIN YMIN XMAX YMAX",
+    help="XY window in µm for selecting table rows.",
+)
+@click.option(
     "--include-cell-labels/--no-include-cell-labels", default=True, show_default=True, help="Include the cell mask."
 )
 @click.option(
@@ -66,6 +77,16 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     default=False,
     show_default=True,
     help="Include cell polygons.",
+)
+@click.option(
+    "--cell-boundary-level", type=click.IntRange(min=0), default=None, help="Stored gridded cell outline detail level."
+)
+@click.option(
+    "--cell-boundary-bbox",
+    type=(float, float, float, float),
+    default=None,
+    metavar="XMIN YMIN XMAX YMAX",
+    help="XY window in µm for selecting gridded cell outlines.",
 )
 @click.option(
     "--include-nucleus-boundaries/--no-include-nucleus-boundaries",
@@ -105,6 +126,12 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     show_default=True,
     help="XY resolution of the 3D stack, finest first. Keeps all Z planes. Use none to omit it.",
 )
+@click.option(
+    "--include-aligned-images/--no-include-aligned-images",
+    default=False,
+    show_default=True,
+    help="Include post-run H&E and IF images.",
+)
 @scale_factors_option
 @path_policy_option
 def atera_command(  # noqa: PLR0913
@@ -114,6 +141,10 @@ def atera_command(  # noqa: PLR0913
     table_target: Literal["cell_labels", "cell_boundaries", "none"],
     feature_types: tuple[str, ...],
     feature_ids: tuple[str, ...],
+    table_cell_ids: tuple[int, ...],
+    table_bbox: tuple[float, float, float, float] | None,
+    cell_boundary_level: int | None,
+    cell_boundary_bbox: tuple[float, float, float, float] | None,
     transcript_features: tuple[str, ...],
     morphology_level: int | None,
     morphology_3d_level: int | None,
@@ -128,6 +159,10 @@ def atera_command(  # noqa: PLR0913
         table_target=None if table_target == "none" else table_target,
         feature_types="all" if feature_types == ("all",) else feature_types or None,
         feature_ids=feature_ids or None,
+        table_cell_ids=table_cell_ids or None,
+        table_bbox=table_bbox,
+        cell_boundary_level=cell_boundary_level,
+        cell_boundary_bbox=cell_boundary_bbox,
         transcript_features=transcript_features or None,
         morphology_level=morphology_level,
         morphology_3d_level=morphology_3d_level,
@@ -138,6 +173,7 @@ def atera_command(  # noqa: PLR0913
         include_cell_boundaries=switches["include_cell_boundaries"],
         include_nucleus_boundaries=switches["include_nucleus_boundaries"],
         include_transcripts=switches["include_transcripts"],
+        include_aligned_images=switches["include_aligned_images"],
         invalid_geometries=switches["invalid_geometries"],
         path_policy=switches["path_policy"],
     ).write(output_path)

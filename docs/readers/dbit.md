@@ -2,6 +2,64 @@
 
 {func}`spatialdata_io.dbit` reads an unversioned DBiT-seq H5AD export and its barcode map, with an optional registered tissue image. It returns a linked expression table and one polygon for every observed barcode-grid location.
 
+```python
+from spatialdata_io import dbit
+
+sdata = dbit("dataset", dataset_id="sample")
+table = sdata.tables["table"]
+first_grid_cell = sdata.shapes["sample"].loc[table.obs["pixel_id"].iloc[0]]
+```
+
+## What you get
+
+| Element | Contract |
+| --- | --- |
+| `shapes[dataset_id]` | Eager polygons indexed by consecutive `uint16` `pixel_id` values, starting at zero. |
+| `tables["table"]` | Eager owned AnnData, sorted by A position and then B position, with source feature order retained. |
+| `images[dataset_id + "_image"]` | Optional lazy image in `(c, y, x)` order, with source pixel dtype and channel order retained. |
+
+### AnnData fields and linkage
+
+| AnnData field | Contents |
+| --- | --- |
+| `X`, `layers["counts"]` when present | Finite CSR sparse expression and counts. |
+| `obs_names`, `var_names` | Source barcode and feature IDs. Rows are sorted by A, then B, and feature order is preserved. |
+| `obs["array_A"]`, `obs["array_B"]` | One-based uint16 barcode-grid coordinates. |
+| `obs["sample"]`, `obs["region"]` | Sample name and categorical shape element name. |
+| `obs["pixel_id"]` | Consecutive uint16 ID matching the shape index. |
+| `obsm["spatial_grid"]` | XY barcode-grid ordinals in `grid_pixels`. |
+| `obsm["spatial_source"]` | An imported `obsm["spatial"]`, when present, preserved in its source dtype and shape. |
+
+The five generated `obs` columns replace any input columns of the same name.
+The reader records fresh linkage to the shapes in `uns["spatialdata_attrs"]`.
+Other source annotations, aligned arrays and layers are retained.
+
+### Coordinates
+
+A is the x axis and B is the y axis. The polygons are always stored in grid units, with or without an image: grid cell `(A, B)` occupies `[A - 1, A] × [B - 1, B]` before the border inset. `include_border=True` shrinks each edge inward by `0.125 * border_scale` grid units. `border_scale` must be finite and satisfy `0 <= border_scale < 4`, including when `include_border=False`.
+
+With an image, a uniform scale `s = max(image_height, image_width) / N` maps the grid onto the full-resolution image of the selected level. This preserves the historical square-grid convention for rectangular images too: the grid spans the longer image dimension on both axes.
+
+```{warning}
+The image must already be cropped, oriented, and registered appropriately.
+The reader does not infer a registration or physical units.
+```
+
+DBiT files carry no physical calibration, so no element is placed in `global`, which always means micrometres. The coordinate systems are:
+
+| Coordinate system | Unit | `shapes[dataset_id]` | `images[dataset_id + "_image"]` |
+| --- | --- | --- | --- |
+| `grid_pixels` | one barcode-grid step (one DBiT pixel) | `Identity()` | not present |
+| `image_pixels` (only with an image) | one full-resolution image pixel | `Scale([s, s], axes=("x", "y"))` | `Identity()` |
+
+OME spacing or nominal channel width alone cannot establish the barcode pitch, origin, orientation and capture footprint, so neither triggers automatic conversion to micrometres.
+
+`invalid_geometries="keep"`, `"drop"` and `"raise"` produce identical supported squares and linkage because this geometry is valid by construction. No topology scan is performed. The option is validated before I/O, and floating-point collapse of a positive square width fails in every mode.
+
+`table.obsm["spatial_grid"]` retains the one-based uint16 `(array_A, array_B)` coordinates. The same uint16 domain covers the shape index and `pixel_id` values through 2499 on a full 50 × 50 grid. IDs are the consecutive positions of observed rows after sorting by A and then B; a partial grid does not reserve IDs for unobserved locations. These values are barcode positions, not polygon centers or image-pixel coordinates.
+
+`uns["spatialdata_io_positions"]` describes `spatial_grid` as one-based grid ordinals in the `grid_pixels` frame. Existing `spatial_grid` or `spatialdata_io_positions` destinations raise. Imported `obsm["spatial"]` moves exactly to `spatial_source` before sorting, preserving dtype and shape; an occupied destination raises when this move is required. No physical `spatial` is produced. Channel widths and fitting display polygons to an image do not establish physical table calibration.
+
 ## Dataset layout
 
 The supported layout is:
@@ -34,36 +92,26 @@ The barcode file holds at most 100 records and may start with a UTF-8 byte-order
 
 H5AD observation names encode the B sequence in their first eight characters and the A sequence in the next eight. Any trailing suffix is preserved. For example, `GGGGTTTTAACCGGTT-1` maps to `(A1, B1)`. Observation names and mapped grid locations must be unique, and both component barcodes must occur in the map. The table must have observations, nonempty unique feature names, and expression values. It may contain a subset of the full square grid.
 
-## Output and coordinates
+### Names and annotation reference
 
-`dataset_id` defaults to the H5AD filename stem (`sample` in the layout above). It must be a valid SpatialData element name: nonempty, only letters, digits, underscores, dots or hyphens, not `.` or `..`, and not beginning with two underscores. Because SpatialData compares element names case-insensitively, `table` is reserved in any letter case. A `dataset_id` argument is checked before any file is read: a non-string raises `TypeError` and an invalid name `ValueError`. A filename stem that breaks these rules is repaired instead, with one `UserWarning` naming the original and the repaired name: every other character becomes `_`, a leading run of underscores becomes one, an empty name, `.` or `..` becomes `unnamed`, and a reserved name gains a trailing `_`. For example `my run.h5ad` gives `my_run` and `Table.h5ad` gives `Table_`. Pass `dataset_id` to choose the name yourself. The returned elements are:
+`dataset_id` defaults to the H5AD filename stem (`sample` for `sample.h5ad`). It must be a valid SpatialData element name: nonempty, only letters, digits, underscores, dots or hyphens, not `.` or `..`, and not beginning with two underscores. Because SpatialData compares element names case-insensitively, `table` is reserved in any letter case. A `dataset_id` argument is checked before any file is read: a non-string raises `TypeError` and an invalid name `ValueError`. A filename stem that breaks these rules is repaired instead, with one `UserWarning` naming the original and the repaired name: every other character becomes `_`, a leading run of underscores becomes one, an empty name, `.` or `..` becomes `unnamed`, and a reserved name gains a trailing `_`. For example `my run.h5ad` gives `my_run` and `Table.h5ad` gives `Table_`. Pass `dataset_id` to choose the name yourself.
 
-| Element | Contract |
-| --- | --- |
-| `shapes[dataset_id]` | Eager polygons indexed by consecutive `uint16` `pixel_id` values, starting at zero. |
-| `tables["table"]` | Eager owned AnnData, sorted by A position and then B position, with source feature order retained. |
-| `images[dataset_id + "_image"]` | Optional lazy image in `(c, y, x)` order, with source pixel dtype and channel order retained. |
+Imported `obs` and `var` column names that a SpatialData table does not accept
+are sanitized with one warning per frame. Characters other than letters, digits,
+`_`, `-` and `.` become `_` (`my note` becomes `my_note`). Case-insensitive
+collisions receive the first free `_1`, `_2`, … suffix. The five reader columns
+keep their spelling. Named annotation columns accept arbitrary order and
+additional fields. Duplicate column names fail.
 
-The reader owns the generated `obs` columns `array_A`, `array_B`, `sample`, `region`, and `pixel_id`. It deliberately overwrites these columns whether imported values are equal, conflicting, or null. Any inherited `uns["spatialdata_attrs"]` is discarded without interpretation, and fresh table linkage targets the final shape index. Other observation/feature metadata and aligned arrays are retained, including their source dtypes, missingness, and categorical order. Imported `obs` and `var` column names that a SpatialData table does not accept are sanitized with one `UserWarning` per frame listing every original and sanitized name: characters other than letters, digits, `_`, `-` and `.` become `_` (`my note` gives `my_note`), and a name that then equals another column ignoring letter case gets the first free `_1`, `_2`, … suffix; the five reader columns keep their spelling. Top-level `uns` keys follow the same rule with one warning for the mapping (`uns["my key"]` becomes `uns["my_key"]`); the reader's own keys `spatialdata_io_positions` and `spatialdata_attrs` keep their spelling, so an imported `SpatialData_Attrs` becomes `SpatialData_Attrs_1`. Only the keys change: values, their order and nested keys stay as stored, because SpatialData checks only top-level `uns` keys. Named annotation columns accept arbitrary order and additional fields; duplicate column names fail. Generated `array_A`, `array_B` and `pixel_id` columns reach the output as NumPy uint16, `sample` as pandas strings, and `region` as categorical strings. `X` and an existing `counts` layer become finite, canonical SciPy CSR sparse arrays; other layers retain their representation. Duplicate sparse entries are summed, promoting overflowing integer storage directly to exact float32/f64 only when necessary. A successful read emits one warning identifying combined entries and dtype changes. No supported exact result raises an error; source files remain unchanged. The reader owns its newly read table and does not modify the source H5AD.
+Top-level `uns` keys follow the same rule with one warning for the mapping.
+The reader reserves `spatialdata_io_positions` and `spatialdata_attrs`, so an
+imported `SpatialData_Attrs` becomes `SpatialData_Attrs_1`. Values, their order
+and nested keys are preserved.
 
-A is the x axis and B is the y axis. The polygons are always stored in grid units, with or without an image: grid cell `(A, B)` occupies `[A - 1, A] × [B - 1, B]` before the border inset. `include_border=True` shrinks each edge inward by `0.125 * border_scale` grid units. `border_scale` must be finite and satisfy `0 <= border_scale < 4`, including when `include_border=False`.
-
-With an image, a uniform scale `s = max(image_height, image_width) / N` maps the grid onto the full-resolution image of the selected level. This preserves the historical square-grid convention for rectangular images too: the grid spans the longer image dimension on both axes. The image must already be cropped, oriented, and registered appropriately; the reader does not infer a registration or physical units.
-
-DBiT files carry no physical calibration, so no element is placed in `global`, which always means micrometres. The coordinate systems are:
-
-| Coordinate system | Unit | `shapes[dataset_id]` | `images[dataset_id + "_image"]` |
-| --- | --- | --- | --- |
-| `grid_pixels` | one barcode-grid step (one DBiT pixel) | `Identity()` | not present |
-| `image_pixels` (only with an image) | one full-resolution image pixel | `Scale([s, s], axes=("x", "y"))` | `Identity()` |
-
-OME spacing or nominal channel width alone cannot establish the barcode pitch, origin, orientation and capture footprint, so neither triggers automatic conversion to micrometres.
-
-`invalid_geometries="keep"`, `"drop"` and `"raise"` produce identical supported squares and linkage because this geometry is valid by construction. No topology scan is performed. The option is validated before I/O, and floating-point collapse of a positive square width fails in every mode.
-
-`table.obsm["spatial_grid"]` retains the one-based uint16 `(array_A, array_B)` coordinates. The same uint16 domain covers the shape index and `pixel_id` values through 2499 on a full 50 × 50 grid. IDs are the consecutive positions of observed rows after sorting by A and then B; a partial grid does not reserve IDs for unobserved locations. These values are barcode positions, not polygon centers or image-pixel coordinates.
-
-`uns["spatialdata_io_positions"]` describes `spatial_grid` as one-based grid ordinals in the `grid_pixels` frame. Existing `spatial_grid` or `spatialdata_io_positions` destinations raise. Imported `obsm["spatial"]` moves exactly to `spatial_source` before sorting, preserving dtype and shape; an occupied destination raises when this move is required. No physical `spatial` is produced. Channel widths and fitting display polygons to an image do not establish physical table calibration.
+Duplicate sparse expression entries are summed. Integer overflow promotes the
+dtype to float32 or float64 if the result can be represented exactly, and
+raises otherwise. A warning identifies combined entries and dtype changes.
+Source files are unchanged.
 
 ## Image options and lazy execution
 

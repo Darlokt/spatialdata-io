@@ -7,11 +7,27 @@ appends one element, and the `generic` CLI exposes the same options. There is
 no dataset root: no filename convention, layout or software version is
 inferred, and `~` in a path is expanded.
 
-| Suffix | Element | Reader |
+```python
+from spatialdata_io import generic
+
+image = generic("slide.ome.tif", data_axes="cyx")
+window = image.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()
+```
+
+## What you get
+
+| Suffix | Returned element | Reader |
 | --- | --- | --- |
 | `.tif`, `.tiff`, `.btf` | lazy image (TIFF, OME-TIFF, BigTIFF) | `image()` |
 | `.png`, `.jpg`, `.jpeg` | lazy image | `image()` |
 | `.geojson` | eager polygon shapes | `geojson()` |
+
+Images return a `DataArray`, or a `DataTree` with `scale_factors`. GeoJSON
+returns a `GeoDataFrame` with the polygon geometry and source properties.
+`generic_to_zarr()` writes that element under `images` or `shapes`, using the
+filename stem as the key unless you set `name`. These readers return no AnnData.
+
+## Input options
 
 Options of the other kind must keep their defaults; for example `data_axes`
 with a GeoJSON file or `invalid_geometries="drop"` with an image fails.
@@ -100,16 +116,19 @@ so integers beyond `2**53` may round.
 ## Coordinate systems and stores
 
 `generic()` defaults to the frame `global` when `coordinate_system` is omitted
-or `None`; `image()` and `geojson()` require an explicit name. Explicit names
-must be strings containing at least one non-whitespace character; accepted
-names are preserved literally. A name does not prove registration: calibrated
-images use micrometres while GeoJSON may use pixels or other units. Appending
-with `generic_to_zarr()` therefore requires an explicit `coordinate_system`,
-including when called through the CLI. Choose a distinct frame for unrelated
-coordinates; choosing a shared name asserts that the coordinates already map
-to that frame. It does not convert or register GeoJSON coordinates. Element
-names must satisfy SpatialData's naming rule. Names that already exist,
-including case variants, fail before the source is read.
+or `None`. `image()` and `geojson()` require an explicit name, as does
+appending with `generic_to_zarr()` in Python or through the CLI. Explicit
+names must be strings containing at least one non-whitespace character.
+Accepted names are preserved literally.
+
+```{warning}
+Choose a distinct frame for unrelated coordinates. Choosing a shared name
+asserts that the coordinates already map to that frame. Calibrated images use
+micrometres, and GeoJSON coordinates keep their source values and units.
+```
+
+Element names must satisfy SpatialData's naming rule. Names that already
+exist, including case variants, fail before the source is read.
 
 ```python
 from spatialdata_io import generic_to_zarr

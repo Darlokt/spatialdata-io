@@ -147,13 +147,12 @@ class TestReadCells:
         assert not result.labels
         assert set(result.shapes) == expected
 
-    def test_only_a_boundary_linked_table_requires_every_source_outline(self, tmp_path: Path) -> None:
+    def test_linked_boundaries_omit_a_zero_vertex_record(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"
         fx.write_cells(path, overrides={"polygon_sets/1/num_vertices": np.array([5, 0, 5], dtype=np.int32)})
-        result = _read(path, boundaries=(True, False), table_target="cell_labels")
-        assert result.shapes["cell_boundaries"].index.tolist() == [fx.CELL_IDS[0], fx.CELL_IDS[2]]
-        with pytest.raises(ReaderFormatError, match="a source cell outline for every cell"):
-            _read(path, boundaries=(True, False), table_target="cell_boundaries")
+        for target in ("cell_labels", "cell_boundaries"):
+            result = _read(path, boundaries=(True, False), table_target=target)
+            assert result.shapes["cell_boundaries"].index.tolist() == [fx.CELL_IDS[0], fx.CELL_IDS[2]]
 
     def test_mask_spacing_uses_inverse_of_rounded_float32_source_gain(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"

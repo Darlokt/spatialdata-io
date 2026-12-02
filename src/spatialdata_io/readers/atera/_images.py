@@ -14,6 +14,11 @@ micrometres. The volume uses ``morphology_3d_um`` because its Z spacing is
 known and its first-plane offset relative to transcript Z is undetermined.
 Generated pyramid levels start from the selected native grid.
 
+Post-run H&E and IF are independent TIFFs. The 10x Explorer sidecar maps
+their pixels to the full-resolution focus grid. Its pixel size converts the
+result to ROI micrometres regardless of the requested morphology level.
+Images without registrations use independent pixel coordinate systems.
+
 See the `10x morphology output description
 <https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-understanding-outputs>`_.
 """
@@ -25,8 +30,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from spatialdata.models import Image2DModel, Image3DModel
-from spatialdata.transformations import Scale
+from spatialdata.transformations import Identity, Scale
 
+from spatialdata_io.readers._utils._alignment import read_global_transformation, read_post_run_image
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image import (
     inspect_tiff,
@@ -39,11 +45,12 @@ from spatialdata_io.readers._utils.image import (
 )
 
 if TYPE_CHECKING:
+    from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image import RasterOptions
     from spatialdata_io.readers._utils.paths import ArtifactFile
-    from spatialdata_io.readers.atera._layout import Morphology
+    from spatialdata_io.readers.atera._layout import Morphology, PostRunImages
 
 
 def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErrorContext, path: ArtifactFile) -> int:
@@ -68,6 +75,24 @@ def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErro
             )
         reduction *= smallest
     return reduction
+
+
+def read_aligned_images(
+    source: PostRunImages, *, version: str, raster: RasterOptions
+) -> dict[str, DataArray | DataTree]:
+    """Return lazy post-run TIFFs with the available registrations."""
+    images: dict[str, DataArray | DataTree] = {}
+    for image in source.images:
+        context = ReaderErrorContext("atera", f"post-Atera {image.kind.upper()} image", version)
+        transformations: dict[str, BaseTransformation] = (
+            {f"{image.name}_pixels": Identity()}
+            if image.alignment is None
+            else {"global": read_global_transformation(image.alignment, pixel_size=source.pixel_size, context=context)}
+        )
+        images[image.name] = read_post_run_image(
+            image.file, transformations=transformations, data_axes=None, raster=raster, context=context
+        )
+    return images
 
 
 def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) -> DataArray | DataTree:

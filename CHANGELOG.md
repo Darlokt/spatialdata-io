@@ -6,8 +6,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
-- Read a native 10x Atera ROI with lazy morphology, masks and transcripts, full-resolution
-  polygons and optional feature-projected sparse counts. Atera and experimental Pyxa
+- Read a native 10x Atera ROI with lazy morphology, post-run H&E and IF, masks and transcripts,
+  full-resolution and gridded cell outlines, and sparse counts selected by feature, cell ID or
+  bounding box. Atera and experimental Pyxa
   accept `scale_factors` to generate image and label pyramids from the selected
   native grids. [Atera reader guide](docs/readers/atera.md) · [Raster options](docs/user/rasters.md)
 

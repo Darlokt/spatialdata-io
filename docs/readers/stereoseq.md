@@ -2,12 +2,6 @@
 
 {func}`spatialdata_io.stereoseq` reads independently selected transcriptomic products from the documented SAW 7.0/7.1 numbered layouts, SAW 8.0/8.1/8.2 `outs` layouts, the compact numbered workflow, and explicit flat exports. It returns raw GEF counts, derived H5AD analysis and registered images as separate products.
 
-The reader records its name and package version in SpatialData provenance. It does not record the producing SAW release: directory numbering does not identify it, and the GEF, H5AD and TIFF files the reader reads do not store it. As format version it records the GEF schema version `gef-<n>`, taken from the root `version` attribute of every square or cell GEF read in one call (for example `gef-2` or `gef-4`). This is the GEF file-format version, not a SAW release. No format version is recorded when a read GEF has no `version` attribute, when no count GEF is read (analysis or image products alone, even when a GEF supplies the image pitch), or when the read GEFs report different versions; the last case also warns. A `version` that is not one positive integer fails. Protein, H5MU/OMNI and microorganism products are outside this reader's supported contract.
-
-When a GEF declares its `omics` attribute, it must be the UTF-8 text `Transcriptomics`. Historical GEFs without that attribute remain supported through their validated transcriptomic field contract.
-
-## Select products explicitly
-
 No products are selected by default. A call without a selection raises before dataset I/O.
 
 ```python
@@ -15,18 +9,51 @@ from spatialdata_io import stereoseq
 
 # Read only a stored square bin. No cells, analysis or images are required.
 squares = stereoseq("run", bin_sizes=(50,))
-
-# Read raw cell counts and centroids, independently of square counts.
-cells = stereoseq("run", cell_bins="unadjusted")
-
-# Select both raw cell populations and matching registered microscopy.
-combined = stereoseq(
-    "run",
-    cell_bins="both",
-    image_roles=("registered",),
-    scale_factors=(2, 2),
-)
+table = squares.tables["bin50_table"]
+first_bin_xy_um = table.obsm["spatial"][0]
 ```
+
+## What you get
+
+| Selected product | Target | Table |
+| --- | --- | --- |
+| Stored square bin N | `points["bin<N>_genes"]` | `tables["bin<N>_table"]` |
+| Unadjusted cell centers | `points["cells_centroids"]` | `tables["cells_table"]` |
+| Adjusted cell centers | `points["adjusted_cells_centroids"]` | `tables["adjusted_cells_table"]` |
+| Unadjusted cell contours | `shapes["cells_polygons"]` | `tables["cells_table"]` |
+| Adjusted cell contours | `shapes["adjusted_cells_polygons"]` | `tables["adjusted_cells_table"]` |
+| Derived analysis | `points["<analysis>_points"]` | `tables["<analysis>_table"]` |
+
+Raw feature order follows the GEF, including zero-occurrence features. Square observations follow the first occurrence of each XY pair in the expression records, including positions with zero totals. Their table `instance_id` columns contain consecutive int64 integers starting at zero, matching the points' `RangeIndex`. Cells follow source cell order and retain the source integer cell IDs, including gaps. Raw AnnData observation names are decimal strings of the instance IDs. Derived analysis keeps its source observation names as its point instance IDs. Physical coordinates are available as float64 XY micrometres in `obsm["spatial"]`; `obsm["spatial_grid"]` retains exact source grid values. Returned points contain native int64 `x` and `y` columns. Cell-type and cluster IDs remain categorical annotations.
+
+Square-bin `var` preserves the source gene identity fields, `offset` and
+`count`. Cell and adjusted-cell tables preserve `id`, `offset`, `geneCount`,
+`expCount`, `dnbCount`, `area`, categorical `cellTypeID` and `clusterID`, and
+optional `cellExon` in `obs`. Their `var` includes gene identity and display
+name, `offset`, `cellCount` or `cellcount`, `expCount`, `maxMIDcount` and
+optional `geneExon`. Retained integer summaries keep their source widths.
+Where supplied, `uns["stereoseq"]["cell_type_names"]` lists the original cell
+type names.
+
+To combine the uint64 cell instance IDs with int64 IDs from square bins or
+other tables, choose a common integer dtype that represents both populations
+exactly. NumPy promotes an implicit mix of uint64 and int64 to float64.
+
+Every linked table has categorical `obs["region"]` and an `obs["instance_id"]` that exactly identifies its independent target. A selected table with no observations fails because each declared region must occur in the linked table; no empty region or partial dataset is invented.
+
+### Image and mask names
+
+Select rasters with `image_roles`.
+
+| Role | Element | Names |
+| --- | --- | --- |
+| `registered` | image | `<stain>_registered`, or `registered` without a stain. |
+| `mask` | labels | `<stain>_mask`, or `mask` without a stain. |
+| `tissue_cut` | labels | `<stain>_tissue_cut`, historical `tissue_cut`, and `expression_tissue_cut` for `bin1_img_tissue_cut.tif`. |
+| `distance_mask` | labels | `<stain>_distance_mask_<distance>`. |
+| `expression` | image | `expression` for `bin1_img.tif`. |
+
+## Select products explicitly
 
 | Option | Selection |
 | --- | --- |
@@ -39,6 +66,19 @@ combined = stereoseq(
 | `scale_factors=()`, `chunks=(1, 1024, 1024)` | A single scale in one-channel 1024-pixel tiles. Both apply to every selected image and mask; see [raster options](../user/rasters.md). |
 
 Only stored square bins are read. A tissue GEF containing bin1 cannot satisfy `bin_sizes=(50,)`; the reader reports the available bins instead of deriving a coarser bin or choosing another count population. Explicit `"all"` can require substantial memory.
+
+```python
+# Read raw cell counts and centroids, independently of square counts.
+cells = stereoseq("run", cell_bins="unadjusted")
+
+# Select both raw cell populations and matching registered microscopy.
+combined = stereoseq(
+    "run",
+    cell_bins="both",
+    image_roles=("registered",),
+    scale_factors=(2, 2),
+)
+```
 
 ## Supported layouts
 
@@ -151,38 +191,16 @@ Raw `X` is an eager canonical `scipy.sparse.csr_array`, using float32 when the m
 
 Aligned square `exon` and cell `cellExpExon` payloads become a separate canonical `layers["exon"]` with the same selected float32/float64 dtype as X, with the same feature/observation order and permitted square aggregation. Per-cell `cellExon`, per-feature `geneExon`, source summary columns and cell-type names are retained when present. The alternate `geneExp` traversal and NNZ-sized internal exon payloads are not duplicated into `uns`.
 
-## Output names, order and linkage
-
-| Selected product | Target | Table |
-| --- | --- | --- |
-| Stored square bin N | `points["bin<N>_genes"]` | `tables["bin<N>_table"]` |
-| Unadjusted cell centers | `points["cells_centroids"]` | `tables["cells_table"]` |
-| Adjusted cell centers | `points["adjusted_cells_centroids"]` | `tables["adjusted_cells_table"]` |
-| Unadjusted cell contours | `shapes["cells_polygons"]` | `tables["cells_table"]` |
-| Adjusted cell contours | `shapes["adjusted_cells_polygons"]` | `tables["adjusted_cells_table"]` |
-| Derived analysis | `points["<analysis>_points"]` | `tables["<analysis>_table"]` |
-
-Raw feature order follows the GEF, including zero-occurrence features. Square observations follow the first occurrence of each XY pair in the expression records, including positions with zero totals. Their table `instance_id` columns contain consecutive int64 integers starting at zero, matching the points' `RangeIndex`. Cells follow source cell order and retain the source integer cell IDs, including gaps. Raw AnnData observation names are decimal strings of the instance IDs. Derived analysis keeps its source observation names as its point instance IDs. Physical coordinates are available as float64 XY micrometres in `obsm["spatial"]`; `obsm["spatial_grid"]` retains exact source grid values. Returned points contain native int64 `x` and `y` columns. Cell-type and cluster IDs remain categorical annotations.
+### GEF storage and provenance
 
 Each GEF stores its groups and datasets in the selected file. HDF5 soft and external links, virtual datasets, and external dataset storage are rejected.
 Square-bin names identify a unique positive numeric size. Two names for the
 same size, such as `bin1` and `bin01`, are ambiguous in both count reading and
 image-only calibration.
 
-Square-bin `var` preserves the source gene identity fields, `offset` and
-`count`. Cell and adjusted-cell tables preserve `id`, `offset`, `geneCount`,
-`expCount`, `dnbCount`, `area`, categorical `cellTypeID` and `clusterID`, and
-optional `cellExon` in `obs`. Their `var` includes gene identity and display
-name, `offset`, `cellCount` or `cellcount`, `expCount`, `maxMIDcount` and
-optional `geneExon`. Retained integer summaries keep their source widths.
-Where supplied, `uns["stereoseq"]["cell_type_names"]` lists the original cell
-type names.
+The reader records its name and package version in SpatialData provenance. It does not record the producing SAW release: directory numbering does not identify it, and the GEF, H5AD and TIFF files the reader reads do not store it. As format version it records the GEF schema version `gef-<n>`, taken from the root `version` attribute of every square or cell GEF read in one call (for example `gef-2` or `gef-4`). This is the GEF file-format version, not a SAW release. No format version is recorded when a read GEF has no `version` attribute, when no count GEF is read (analysis or image products alone, even when a GEF supplies the image pitch), or when the read GEFs report different versions; the last case also warns. A `version` that is not one positive integer fails. Protein, H5MU/OMNI and microorganism products are outside this reader's supported contract.
 
-To combine the uint64 cell instance IDs with int64 IDs from square bins or
-other tables, choose a common integer dtype that represents both populations
-exactly. NumPy promotes an implicit mix of uint64 and int64 to float64.
-
-Every linked table has categorical `obs["region"]` and an `obs["instance_id"]` that exactly identifies its independent target. A selected table with no observations fails because each declared region must occur in the linked table; no empty region or partial dataset is invented.
+When a GEF declares its `omics` attribute, it must be the UTF-8 text `Transcriptomics`. Historical GEFs without that attribute remain supported through their validated transcriptomic field contract.
 
 ## Derived analysis identity
 
@@ -226,14 +244,6 @@ Raw tables retain `uns["stereoseq"]["origin"]` and `["resolution"]`. A common ch
 Centroid mode is the default and never reads unselected borders under any polygon policy. Polygon mode widens signed centroid-relative offsets before addition and removes only paired terminal padding. `invalid_geometries="keep"` preserves buildable invalid topology by default; `"raise"` reports invalid cell IDs, while `"drop"` removes each affected contour and its matching count-table row, layers and annotations. Adjusted and unadjusted populations are filtered independently. Analysis products are validated against the original raw population and retain their independent rows and point targets; masks remain unchanged. Missing/mismatched/interior padding and short contours fail in every policy. A requested all-dropped polygon element fails. No topology repair or extra area threshold is applied. Source area remains an independent source measurement.
 
 ## Images and labels
-
-| Role | Element | Names |
-| --- | --- | --- |
-| `registered` | image | `<stain>_registered`, or `registered` without a stain. |
-| `mask` | labels | `<stain>_mask`, or `mask` without a stain. |
-| `tissue_cut` | labels | `<stain>_tissue_cut`, historical `tissue_cut`, and `expression_tissue_cut` for `bin1_img_tissue_cut.tif`. |
-| `distance_mask` | labels | `<stain>_distance_mask_<distance>`. |
-| `expression` | image | `expression` for `bin1_img.tif`. |
 
 Stains come from file names. A stain that makes the element name invalid in SpatialData is sanitized with a warning (`sample_H&E_regist.tif` gives `H_E_registered`); names that then coincide, also ignoring letter case, fail. The expression-distribution TIFF and its derived tissue mask remain distinct products. Each TIFF must contain one supported image series; the reader uses its first full-resolution level and constructs no pyramid unless `scale_factors` requests one. Images have axes `(c, y, x)`, source dtype and source channel order. Grayscale gains one channel. Channels are named `r`, `g`, `b` (and `a`) only when the TIFF declares an RGB colour model for its samples (photometric RGB, with `ExtraSamples` alpha for a fourth sample, or JPEG-compressed YCbCr); other multi-sample or multi-channel images keep positional channel names `0, 1, ...`. Scale factors whose product exceeds the image extent raise `ValueError`. Masks are labels with axes `(y, x)` and their source boolean or integer dtype and values; multichannel or floating-point masks fail. Unsupported non-singleton dimensions fail with a contextual `ReaderFormatError` naming the TIFF.
 

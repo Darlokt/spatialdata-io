@@ -1,20 +1,33 @@
 """Resolve the native Atera artifacts needed for one extracted ROI.
 
-Discovery resolves references from the parsed ``experiment.spatial`` against
-the ROI directory. It returns paths and calibration values for the requested
-products. A selected morphology or segmentation grid needs XY spacing and
-the volume also needs its Z step. Standalone expression and transcript reads
-use their respective archives. A count request by feature ID can use the
-optional CSC archive for contiguous column reads.
+``experiment.spatial`` names the cell and transcript ZIPs, the primary
+matrix, its optional CSC index, and the 2D and 3D OME entry files. Resolve
+only selected manifest references, with paths contained in the ROI under
+the strict policy. A selected native morphology grid uses the declared
+XY spacing and the volume also uses its Z step. A feature-only projection
+can select the CSC; cell queries use the primary CSR spans.
+
+Optional post-run stains live beside the manifest. An alignment matrix
+shares its TIFF's stem through ``he_image`` or ``if_image``. An H&E
+keypoints fallback can use the same sample stem. The manifest's full-resolution
+XY spacing applies regardless of which morphology levels are requested.
+The immutable layout holds paths and calibration only. Archive metadata
+and pixel payloads are owned by their element readers.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import normalize_dataset_root, optional_metadata_file, require_metadata_file
+from spatialdata_io.readers._utils.paths import (
+    list_directory,
+    normalize_dataset_root,
+    optional_metadata_file,
+    require_metadata_file,
+)
 from spatialdata_io.readers.atera._metadata import read_manifest
 
 if TYPE_CHECKING:
@@ -23,6 +36,11 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths import ArtifactFile, DatasetRoot, PathPolicy
     from spatialdata_io.readers.atera._metadata import Manifest, ManifestSection
     from spatialdata_io.readers.atera._options import Products
+
+_ALIGNED_SUFFIXES: tuple[tuple[str, Literal["he", "if"]], ...] = (
+    ("he_image.ome.tif", "he"),
+    ("if_image.ome.tif", "if"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +70,14 @@ class CountSource:
 
 
 @dataclass(frozen=True, slots=True)
+class PostRunImages:
+    """Discovered H&E/IF files and the full-resolution fixed DAPI pixel size."""
+
+    images: tuple[AlignedImage, ...]
+    pixel_size: float
+
+
+@dataclass(frozen=True, slots=True)
 class AteraLayout:
     """Closed manifest and selected native sources for one ROI."""
 
@@ -63,11 +89,48 @@ class AteraLayout:
     transcripts: ArtifactFile | None
     morphology: Morphology | None
     volume: Morphology | None
+    aligned: PostRunImages | None = None
 
 
 def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSection, key: str) -> ArtifactFile:
     reference, context = manifest.required_reference(section, key)
     return require_metadata_file(root, reference, context=context)
+
+
+def _registration(
+    root: DatasetRoot, image_name: str, suffix: str, *, context: ReaderErrorContext
+) -> ArtifactFile | AlignmentKeypoints | None:
+    stem = image_name.removesuffix(".ome.tif")
+    matrix = optional_metadata_file(root, stem + "alignment.csv", context=context)
+    if matrix is not None:
+        return matrix
+    keypoint_context = replace(context, artifact="image alignment keypoints")
+    points = optional_metadata_file(root, stem + "_keypoints.csv", context=keypoint_context)
+    if points is None and suffix == "he_image.ome.tif":
+        name = image_name.removesuffix(suffix) + "keypoints.csv"
+        points = optional_metadata_file(root, name, context=keypoint_context)
+    return AlignmentKeypoints(points) if points is not None else None
+
+
+def _post_run_images(root: DatasetRoot, manifest: Manifest) -> PostRunImages | None:
+    context = ReaderErrorContext("atera", "post-Atera images", manifest.version)
+    entries = list_directory(root.path, context=context)
+    images: list[AlignedImage] = []
+    for suffix, kind in _ALIGNED_SUFFIXES:
+        matches = [path for path in entries if path.name.endswith(suffix)]
+        if len(matches) > 1:
+            raise ReaderFormatError(
+                context=context,
+                path=root.path,
+                found=repr([p.name for p in matches]),
+                expected=f"at most one *{suffix}",
+            )
+        if matches:
+            match = matches[0]
+            image = require_metadata_file(root, match, context=context)
+            alignment = _registration(root, match.name, suffix, context=context)
+            images.append(AlignedImage(image, kind, alignment))
+    return PostRunImages(tuple(images), manifest.spacing("pixel_size")) if images else None
 
 
 def discover_layout(path: str | Path, products: Products, *, path_policy: PathPolicy) -> AteraLayout:
@@ -90,7 +153,12 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
     if products.table:
         csr = _require_file(root, manifest, "explorer_files", "cell_feature_zarr_filepath")
         csc = None
-        if products.ids is not None and (optional := manifest.csc_reference()) is not None:
+        if (
+            products.ids is not None
+            and products.table_cell_ids is None
+            and products.table_bbox is None
+            and (optional := manifest.csc_reference()) is not None
+        ):
             reference, reference_context = optional
             csc = optional_metadata_file(root, reference, context=reference_context)
         counts = CountSource(csr, csc)
@@ -119,4 +187,5 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
         _require_file(root, manifest, "explorer_files", "transcripts_zarr_filepath") if products.transcripts else None,
         image,
         volume,
+        _post_run_images(root, manifest) if products.aligned_images else None,
     )

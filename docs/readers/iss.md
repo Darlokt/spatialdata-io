@@ -5,22 +5,15 @@ image, its segmentation and an H5AD expression table from an in situ
 sequencing workflow. You specify the three files because ISS pipelines have
 no common layout or format version.
 
-## Required files
+```python
+from spatialdata_io.experimental import iss
 
-```text
-dataset/
-├── raw.tiff     # raw_image_file
-├── labels.tiff  # labels_file
-└── cells.h5ad   # table_file
+sdata = iss("dataset", raw_image_file="raw.tiff", labels_file="labels.tiff", table_file="cells.h5ad")
+table = sdata.tables["table"]
+first_cell_counts = table[:1].X
 ```
 
-Rasters are TIFF-family files (`.tif`, `.tiff` or `.btf`), each with one
-series read at full resolution. Images and masks must already share a pixel
-grid. The reader checks their YX dimensions and relies on the caller to
-establish their registration. Relative paths resolve from the dataset root
-and absolute file paths can be external. See [dataset paths](../user/paths.md).
-
-## Output and coordinates
+## What you get
 
 | Element | Contents |
 | --- | --- |
@@ -59,14 +52,25 @@ The default is one raster scale with `(1, 1024, 1024)` image chunks and
 32 bits. Keep TIFF files available until lazy computation or writing is
 complete. See [raster options](../user/rasters.md).
 
-## Python and command line
+## Required files
 
-```python
-from spatialdata_io.experimental import iss
-
-sdata = iss("dataset", raw_image_file="raw.tiff", labels_file="labels.tiff", table_file="cells.h5ad")
-sdata.write("sample.zarr")
+```text
+dataset/
+├── raw.tiff     # raw_image_file
+├── labels.tiff  # labels_file
+└── cells.h5ad   # table_file
 ```
+
+Rasters are TIFF-family files (`.tif`, `.tiff` or `.btf`), each with one
+series read at full resolution. Relative paths resolve from the dataset root
+and absolute file paths can be external. See [dataset paths](../user/paths.md).
+
+```{warning}
+Images and masks must already share a pixel grid. The reader checks their YX
+dimensions and relies on the caller to establish their registration.
+```
+
+## Command line
 
 ```bash
 python -m spatialdata_io iss --input dataset --output sample.zarr \

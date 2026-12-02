@@ -37,6 +37,21 @@ class TestSelectProducts:
         with pytest.raises(TypeError, match="booleans"):
             atera(absent, include_table=cast("bool", 1))
 
+    def test_inconsistent_cell_selectors_fail_before_discovery(self, tmp_path: Path) -> None:
+        absent = tmp_path / "absent"
+        with pytest.raises(ValueError, match="Cell selection requires"):
+            atera(absent, table_cell_ids=[1])
+        with pytest.raises(ValueError, match="Choose one"):
+            atera(absent, include_table=True, table_cell_ids=[1], table_bbox=(0, 0, 1, 1))
+        with pytest.raises(ValueError, match="distinct packed int64"):
+            atera(absent, include_table=True, table_cell_ids=[-1])
+        with pytest.raises(ValueError, match="finite coordinates and positive width"):
+            atera(absent, include_table=True, table_bbox=(0, 0, 1, float("nan")))
+        with pytest.raises(ValueError, match="cell_boundary_bbox requires"):
+            atera(absent, include_cell_boundaries=True, cell_boundary_bbox=(0, 0, 1, 1))
+        with pytest.raises(ValueError, match="cell_boundary_level requires"):
+            atera(absent, cell_boundary_level=0)
+
 
 class TestNames:
     def test_owns_selected_names(self) -> None:

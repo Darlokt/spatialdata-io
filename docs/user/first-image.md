@@ -46,8 +46,12 @@ before loading any pixels.
 
 ## Write and reopen the store
 
-Give the image a name inside a SpatialData container and write it. Writing reads
-the pixels from the TIFF, so keep the source file available until this finishes.
+Give the image a name inside a SpatialData container and write it.
+
+```{important}
+Writing reads the pixels from the TIFF, so keep the source file available
+until this finishes.
+```
 
 ```python
 from spatialdata import SpatialData, read_zarr

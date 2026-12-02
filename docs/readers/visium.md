@@ -2,6 +2,33 @@
 
 {func}`spatialdata_io.visium` reads one single-library classic Visium output of 10x Genomics Space Ranger (`spaceranger count`, 55 µm capture spots). It returns one sparse count table, one circle per spot and the tissue images in their pixel frames. An isotropically calibrated original OME-TIFF also registers them in micrometres. Visium HD output is read by {func}`spatialdata_io.visium_hd` ([Visium HD](visium_hd.md)).
 
+```python
+from spatialdata_io import visium
+
+sdata = visium("outs", dataset_id="slide")
+table = sdata.tables["table"]
+first_spot = sdata.shapes["slide"].loc[table.obs["spot_id"].iloc[0]]
+```
+
+## What you get
+
+| Element | Type | Content |
+| --- | --- | --- |
+| `shapes["<dataset_id>"]` | shapes | one circle per table row, indexed by barcode (`spot_id`), radius `spot_diameter_fullres / 2` |
+| `images["<dataset_id>_full_image"]` | image | with `fullres_image_file`, lazy `c, y, x`, source dtype; a pyramid only with `scale_factors` |
+| `images["<dataset_id>_hires_image"]`, `images["<dataset_id>_lowres_image"]` | image | the Space Ranger PNGs that are present, lazy, single-scale |
+| `tables["table"]` | table | counts linked to the circles |
+
+The circles retain the Space Ranger display size, which can differ from the nominal capture-spot size. [10x Genomics spatial outputs](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/spatial-outputs)
+
+The table has one row per count-matrix barcode in matrix order, including spots outside the tissue when raw counts are read, and every feature type (gene expression, antibody capture, ...) in matrix order:
+
+- `X` is a canonical finite CSR sparse array under the [completed-count dtype policy](../user/tables.md#raw-count-precision). Integer counts retain their source precision through conversion. Duplicate HDF5 entries for one barcode and feature fail. Repeated Matrix Market records add exactly.
+- `var` holds `gene_ids`; modern sources also provide `feature_types` and available feature annotations such as `genome`. Legacy HDF5 leaves unavailable annotations absent. Feature names are made unique with `-1`, `-2`, … unless `make_var_names_unique=False`.
+- `obs` contains, in order, uint8 `in_tissue`, uint64 `array_row` and `array_col`, string `spot_id` (the barcode), and categorical `region` (`dataset_id`). `spot_id` and `region` link the table to the circles.
+- `obsm["spatial_pixels"]` holds float64 spot centres `x, y` in full-resolution pixels. With calibration, `obsm["spatial"]` also holds the float64 centres in micrometres. Both use the count-matrix row order and are declared in `uns["spatialdata_io_positions"]`.
+- `uns["spatial"][dataset_id]` holds `scalefactors` and `metadata` (the HDF5 `chemistry_description` and `software_version` attributes when present).
+
 ## Supported layouts
 
 Space Ranger 2.0 and later:
@@ -73,25 +100,6 @@ The reader preserves spot centres outside the microscope image, including negati
 
 `scalefactors_json.json` must be strict JSON (no `NaN` or `Infinity`) and give positive numeric `tissue_hires_scalef`, `tissue_lowres_scalef` and `spot_diameter_fullres`. The whole object, including `fiducial_diameter_fullres` and any other key, is kept in `uns["spatial"]`.
 
-## Elements
-
-| Element | Type | Content |
-| --- | --- | --- |
-| `<dataset_id>` | shapes | one circle per table row, indexed by barcode (`spot_id`), radius `spot_diameter_fullres / 2` |
-| `<dataset_id>_full_image` | image | `fullres_image_file`, lazy `c, y, x`, source dtype; a pyramid only with `scale_factors` |
-| `<dataset_id>_hires_image`, `<dataset_id>_lowres_image` | image | the Space Ranger PNGs that are present, lazy, single-scale |
-| `table` | table | counts linked to the circles |
-
-The circles retain the Space Ranger display size, which can differ from the nominal capture-spot size. [10x Genomics spatial outputs](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/spatial-outputs)
-
-The table has one row per count-matrix barcode in matrix order, including spots outside the tissue when raw counts are read, and every feature type (gene expression, antibody capture, ...) in matrix order:
-
-- `X` is a canonical finite CSR sparse array under the [completed-count dtype policy](../user/tables.md#raw-count-precision). Integer counts retain their source precision through conversion. Duplicate HDF5 entries for one barcode and feature fail. Repeated Matrix Market records add exactly.
-- `var` holds `gene_ids`; modern sources also provide `feature_types` and available feature annotations such as `genome`. Legacy HDF5 leaves unavailable annotations absent. Feature names are made unique with `-1`, `-2`, … unless `make_var_names_unique=False`.
-- `obs` contains, in order, uint8 `in_tissue`, uint64 `array_row` and `array_col`, string `spot_id` (the barcode), and categorical `region` (`dataset_id`). `spot_id` and `region` link the table to the circles.
-- `obsm["spatial_pixels"]` holds float64 spot centres `x, y` in full-resolution pixels. With calibration, `obsm["spatial"]` also holds the float64 centres in micrometres. Both use the count-matrix row order and are declared in `uns["spatialdata_io_positions"]`.
-- `uns["spatial"][dataset_id]` holds `scalefactors` and `metadata` (the HDF5 `chemistry_description` and `software_version` attributes when present).
-
 ## Images and channels
 
 Every image is two-dimensional `c, y, x` with the source dtype and channel order. Image pixels are read only when computed: TIFF computations decode only the tiles or strips they overlap, PNG and JPEG decode the whole frame. `chunks` applies to every image, `scale_factors` only to the full-resolution image ([raster options](../user/rasters.md)).
@@ -122,7 +130,14 @@ A four-channel fluorescence image (for example DAPI, CD3, CD8, PanCK) therefore 
 | `<dataset_id>_lowres_pixels` | lowres pixel | lowres image | circles by `Scale(tissue_lowres_scalef)` |
 | `global` with calibration | micrometre | | Circles and full-resolution image by the OME pixel size, PNGs by that size divided by their Space Ranger scale factors |
 
-The PNGs are scaled copies of the full-resolution image with aligned corners, so a pure scale relates the frames. Pass the original Space Ranger image and select the TIFF series with the same level-zero grid and orientation. The reader checks the width and height of each preview against the original using the declared scale, regardless of image format or calibration. When only the previews are available, it compares their dimensions using the ratio of their scales. The check allows one pixel of rounding or padding per preview axis and preserves the declared factors in the transforms.
+The PNGs are scaled copies of the full-resolution image with aligned corners, so a pure scale relates the frames.
+
+```{important}
+If you supply a full-resolution image, use the original Space Ranger image and
+select the TIFF series with the same level-zero grid and orientation.
+```
+
+The reader checks the width and height of each preview against the original using the declared scale, regardless of image format or calibration. When only the previews are available, it compares their dimensions using the ratio of their scales. The check allows one pixel of rounding or padding per preview axis and preserves the declared factors in the transforms.
 
 When `PhysicalSizeX` and `PhysicalSizeY` describe the selected spatial axes and agree within a relative tolerance of `1e-12` after conversion from µm, nm or mm, the reader adds `global`. Calibrated spot centres must be finite. The transforms and the table's micrometre positions persist when written and reopened as SpatialData Zarr.
 

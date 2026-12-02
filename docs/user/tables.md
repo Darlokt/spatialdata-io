@@ -29,9 +29,13 @@ the table also stores those centres in micrometres in `obsm["spatial"]`.
 When a reader returns expression, `table.X` is an eager SciPy CSR sparse
 array with observations as rows and features as columns. The acquisition
 determines whether the values are molecule counts, marker intensities or
-imported analysis results. A vendor total in `obs` can cover a different
-population or feature set from `X`, for example after feature selection.
+imported analysis results.
+
+```{warning}
+A vendor total in `obs` can cover a different population or feature set from
+`X`, for example after feature selection.
 Check the reader guide before using a source summary as a library size.
+```
 
 ### Raw-count precision
 
@@ -80,9 +84,12 @@ the table does not enumerate IDs by scanning a label image.
 (persistence-ownership-and-numerical-limits)=
 ## Saving a table
 
+```{important}
 Use SpatialData Zarr to retain a table, its target elements and their
 transformations together. An H5AD file stores the table, annotations and
 embeddings. Any retained region names still refer to the source targets.
+```
+
 Deserialization can return a SciPy sparse matrix instead of the sparse array
 returned by the reader. Reading back categorical text can also change its
 missing-value sentinel while preserving category membership and order.

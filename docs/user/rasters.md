@@ -35,6 +35,12 @@ rounded down. This includes Z for generated volumes. A factor must leave at
 least one voxel on every spatial axis of every selected raster. For example,
 a five-plane native stack can generate levels of depth two and one.
 
+```{warning}
+With SpatialData 0.8.0, generated image levels can place averaged pixels
+incorrectly when downsampling trims an axis. Use a single native level for
+precise overlays on such grids.
+```
+
 ## Choose chunk sizes
 
 | Raster | Default chunk shape | Axis order |
@@ -58,7 +64,11 @@ tiles or full-width strips. PNG and JPEG require decoding the whole frame.
 
 The default `scale_factors=()` returns a single scale. Each generated level takes
 an integer factor of at least two. Images use averaging and labels use nearest
-neighbour, preserving label IDs. Use a single scale for 64-bit labels.
+neighbour, preserving label IDs.
+
+```{important}
+Use a single scale for 64-bit labels.
+```
 
 For classic Visium and Visium HD, the factors apply to the full-resolution
 tissue image. Space Ranger hires and lowres images are separate elements.

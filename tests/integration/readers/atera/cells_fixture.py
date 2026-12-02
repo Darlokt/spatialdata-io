@@ -65,6 +65,10 @@ def write_cells(
     cell_rings = (*_CELL_RINGS[:2], _INVALID_CELL_RING) if invalid_cell else _CELL_RINGS
     arrays: dict[str, NDArray[np.generic] | None] = {
         "cell_id": np.array(CELL_PAIRS, dtype=np.uint32),
+        "bboxes": np.array(
+            [0.1875, 0.1875, 0.8125, 0.8125, 1.1875, 0.9375, 1.8125, 1.5625, 1.4375, 0.1875, 2.0625, 0.8125],
+            dtype=np.float32,
+        ),
         "masks/0": nucleus_mask,
         "masks/1": cell_mask,
         "masks/homogeneous_transform": np.diag(np.array([4.0, 4.0, 1.0, 1.0], dtype=np.float32)),

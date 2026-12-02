@@ -1,8 +1,13 @@
 # Reader guides
 
-Choose the guide for the format that produced your data. Each guide describes
-the expected files, returned elements and coordinate systems. See the [Python
-API](../api.md) for signatures and the [command-line reference](../cli.md) for options.
+Choose the guide for the format that produced your data. Each guide starts
+with a Python example and a **What you get** section. Use it to find the
+element keys, the table annotations and the options that select each product.
+The guides also describe supported layouts and coordinate systems.
+
+For shared conventions, see [reader tables](../user/tables.md) and
+[coordinate systems](../user/coordinates.md). See the [Python API](../api.md)
+for signatures and the [command-line reference](../cli.md) for options.
 
 ## Main readers
 

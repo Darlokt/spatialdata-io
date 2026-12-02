@@ -1,0 +1,241 @@
+"""Read post-run H&E and IF images registered with 10x Explorer.
+
+A headerless, row-major 3 x 3 alignment matrix maps image pixels into the
+full-resolution DAPI morphology grid, with X right and Y down. Compose it
+with the morphology pixel size to express the result in ROI micrometres.
+When matching keypoints are the only registration, fit one least-squares
+similarity with rotation or reflection from ``alignmentX/Y`` to ``fixedX/Y``.
+Readers choose the coordinate system for images with no registration.
+
+See the `10x Explorer alignment specification and landmark algorithm
+<https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment#image-alignment-algorithm>`_
+and the `10x coordinate conversion guide
+<https://kb.10xgenomics.com/hc/en-us/articles/35386990499853-How-can-I-convert-coordinates-between-H-E-image-and-Xenium-data>`_.
+
+Read the first TIFF series at level 0, with native channel metadata and
+lazy tiles. YXS interleaved samples and SYX planar samples become CYX.
+RGB(A) names come from a declared colour model. Other channels use OME
+names or IDs when present. Layout discovery, sidecar matching and path
+containment belong to the calling reader.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from fractions import Fraction
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.csv as pacsv
+from spatialdata.models import Image2DModel
+from spatialdata.transformations import Affine
+
+from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.image._cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.tiff import inspect_tiff, read_tiff
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+    from spatialdata.transformations import BaseTransformation
+    from xarray import DataArray, DataTree
+
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.image._options import RasterOptions
+    from spatialdata_io.readers._utils.paths import ArtifactFile
+
+_AXES = ("c", "y", "x")
+_MATRIX_SHAPE = (3, 3)
+_MIN_KEYPOINTS = 3
+_ALIGNMENT_TYPES = pa.schema([(str(index), pa.float64()) for index in range(3)])
+_KEYPOINT_TYPES = pa.schema([(name, pa.float64()) for name in ("fixedX", "fixedY", "alignmentX", "alignmentY")])
+
+
+@dataclass(frozen=True, slots=True)
+class AlignmentKeypoints:
+    """10x Explorer keypoints paired with an H&E image by sample name."""
+
+    file: ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class AlignedImage:
+    """A post-run image and its optional matrix or H&E keypoints."""
+
+    file: ArtifactFile
+    kind: Literal["he", "if"]
+    alignment: ArtifactFile | AlignmentKeypoints | None
+
+    @property
+    def name(self) -> str:
+        """Return the element name."""
+        return f"{self.kind}_image"
+
+
+def _invertible_xy(matrix: NDArray[np.float64]) -> bool:
+    """Test the four finite XY coefficients exactly, including subnormal scales."""
+    # An extreme scale can overflow or underflow a floating-point determinant
+    # even when the two columns are identical.
+    a, b, c, d = (Fraction(float(value)) for value in matrix[:2, :2].flat)
+    return a * d != b * c
+
+
+def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
+    """Read a 3 x 3 alignment matrix without header, with last row ``[0, 0, 1]``.
+
+    Raises
+    ------
+    ReaderFormatError
+        If the file is not three records of three finite numbers, has another
+        last row, or is not invertible.
+    """
+    with csv_errors(context=context, path=path):
+        table = pacsv.read_csv(
+            path,
+            read_options=pacsv.ReadOptions(column_names=_ALIGNMENT_TYPES.names, use_threads=False),
+            convert_options=pacsv.ConvertOptions(
+                column_types=_ALIGNMENT_TYPES,
+                include_columns=_ALIGNMENT_TYPES.names,
+                null_values=[],
+                strings_can_be_null=False,
+            ),
+        )
+    matrix = np.column_stack([column.to_numpy() for column in table.columns])
+    if (
+        matrix.shape != _MATRIX_SHAPE
+        or not np.isfinite(matrix).all()
+        or not np.array_equal(matrix[2], [0.0, 0.0, 1.0])
+        or not _invertible_xy(matrix)
+    ):
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"matrix {matrix.tolist()}",
+            expected="a 3 x 3 comma-separated finite invertible matrix with last row 0,0,1",
+        )
+    return matrix
+
+
+def read_keypoint_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
+    """Fit the documented 10x Explorer similarity from image to morphology pixels.
+
+    At least three finite, noncollinear pairs must constrain the fit. The
+    orthogonal part may include a reflection. Invalid data raise ReaderFormatError.
+    """
+    names = csv_header(path, context=context)
+    missing = [name for name in _KEYPOINT_TYPES.names if name not in names]
+    if "" in names:
+        raise ReaderFormatError(
+            context=context, path=path, found=f"columns {names!r}", expected="nonempty keypoint column names"
+        )
+    if missing:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"missing columns {missing!r} in {list(names)!r}",
+            expected="the four keypoint fields and nonempty column names",
+        )
+    with csv_errors(context=context, path=path):
+        table = pacsv.read_csv(
+            path,
+            read_options=pacsv.ReadOptions(use_threads=False),
+            convert_options=pacsv.ConvertOptions(
+                column_types=_KEYPOINT_TYPES,
+                include_columns=_KEYPOINT_TYPES.names,
+                null_values=[],
+                strings_can_be_null=False,
+            ),
+        )
+    xy = np.column_stack([column.to_numpy() for column in table.columns])
+    expected = "at least three finite noncollinear keypoint pairs constraining an invertible similarity transform"
+    if len(xy) < _MIN_KEYPOINTS or not np.isfinite(xy).all():
+        raise ReaderFormatError(context=context, path=path, found="too few or nonfinite keypoints", expected=expected)
+
+    fixed, moving = xy[:, :2], xy[:, 2:]
+    with np.errstate(over="ignore", invalid="ignore"):
+        fixed_center, moving_center = fixed.mean(axis=0), moving.mean(axis=0)
+        source = moving - moving_center
+        cross = (fixed - fixed_center).T @ source
+        squared_radius = np.sum(source**2)
+    if not np.isfinite(cross).all() or not np.isfinite(squared_radius):
+        raise ReaderFormatError(context=context, path=path, found="keypoint fit overflow", expected=expected)
+
+    # Orthogonal Procrustes allows both rotations and reflections. The common
+    # scale minimizes squared distances after applying that orthogonal map.
+    left, singular, right = np.linalg.svd(cross)
+    if singular[1] <= np.finfo(np.float64).eps * 2 * singular[0]:
+        raise ReaderFormatError(context=context, path=path, found="degenerate keypoint fit", expected=expected)
+    with np.errstate(over="ignore", invalid="ignore", under="ignore", divide="ignore"):
+        scale = singular.sum() / squared_radius
+        linear = scale * (left @ right)
+        translation = fixed_center - linear @ moving_center
+    if scale <= 0 or not np.isfinite(linear).all() or not np.isfinite(translation).all():
+        raise ReaderFormatError(context=context, path=path, found="unrepresentable keypoint fit", expected=expected)
+
+    matrix = np.eye(3)
+    matrix[:2, :2] = linear
+    matrix[:2, 2] = translation
+    return matrix
+
+
+def read_global_transformation(
+    alignment: ArtifactFile | AlignmentKeypoints,
+    *,
+    pixel_size: float,
+    context: ReaderErrorContext,
+) -> Affine:
+    """Read the registration and map image pixels to morphology micrometres."""
+    if isinstance(alignment, AlignmentKeypoints):
+        path = alignment.file
+        context = replace(context, artifact="image alignment keypoints")
+        matrix = read_keypoint_alignment(path, context=context)
+    else:
+        path = alignment
+        context = replace(context, artifact="image alignment")
+        matrix = read_alignment(path, context=context)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        matrix[:2] *= pixel_size
+        if not np.isfinite(matrix).all() or not _invertible_xy(matrix):
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found=f"unrepresentable alignment at {pixel_size} µm/pixel",
+                expected="a finite, invertible image-to-micrometre transform",
+            )
+    return Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
+
+
+def read_post_run_image(
+    image: ArtifactFile,
+    *,
+    transformations: dict[str, BaseTransformation],
+    data_axes: str | None,
+    raster: RasterOptions,
+    context: ReaderErrorContext,
+) -> DataArray | DataTree:
+    """Return lazy CYX pixels with their supplied SpatialData transformation.
+
+    Raises
+    ------
+    ValueError
+        If lowercase ``data_axes`` cannot be mapped to CYX for the image (with
+        a note naming it), or ``raster`` requests more downsampling than the
+        image extent allows.
+    ReaderFormatError
+        If the image metadata or its declared axes are malformed.
+    """
+    metadata = inspect_tiff(image, context=context)
+    lazy = read_tiff(metadata, series=0, level=0, context=context)
+    data, channels = normalize_cyx_image(lazy, data_axes, tiff=(metadata, 0), context=context, path=image)
+    raster.validate_image_pyramid(data, element=f"the post-{context.reader.capitalize()} image")
+
+    return Image2DModel.parse(
+        data,
+        dims=_AXES,
+        c_coords=channels,
+        rgb=False,
+        scale_factors=raster.model_scale_factors,
+        chunks=raster.image_chunks(),
+        transformations=transformations,
+    )

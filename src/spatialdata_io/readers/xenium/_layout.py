@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints
 from spatialdata_io.readers._utils.counts import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import (
@@ -134,27 +135,6 @@ class MorphologyImage:
     entry: ArtifactFile
     name: str
     members: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
-class AlignmentKeypoints:
-    """Xenium Explorer keypoints paired with an H&E image by sample name."""
-
-    file: ArtifactFile
-
-
-@dataclass(frozen=True, slots=True)
-class AlignedImage:
-    """A post-Xenium image and its optional matrix or H&E keypoints."""
-
-    file: ArtifactFile
-    kind: Literal["he", "if"]
-    alignment: ArtifactFile | AlignmentKeypoints | None
-
-    @property
-    def name(self) -> str:
-        """Return the element name."""
-        return f"{self.kind}_image"
 
 
 @dataclass(frozen=True, slots=True)
