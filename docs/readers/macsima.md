@@ -2,6 +2,12 @@
 
 {func}`spatialdata_io.macsima` reads processed MACSima exports written by MACS iQ View (MACSiQView): one single-plane OME-TIFF per channel. It returns one lazy channel stack and one metadata-only channel table per processed folder, plus an optional separate stack of nuclear-stain channels. Raw instrument data is not supported.
 
+## Input
+
+Pass a processed MACS iQ View folder with one single-plane OME-TIFF per
+channel. Use `parsing_style="processed_multiple_folders"` when the parent
+directory contains one folder per stack. See [Folder layouts](#folder-layouts).
+
 ```python
 from spatialdata_io import macsima
 
@@ -10,7 +16,7 @@ channels = sdata.tables["run_table"].var
 first_channel = sdata.images["run_image"].isel(c=0)
 ```
 
-## What you get
+## Output
 
 | Element | Contract |
 | --- | --- |
@@ -27,7 +33,7 @@ The selected channels of a stack must share one dtype, one pixel size, one acqui
 
 Every stack is calibrated in micrometres through its square OME pixel size (declared in micrometres or nanometres). Converted sizes must stay finite and positive and agree within a relative tolerance of `1e-12` across axes and channels. The X size of the first selected channel in stack order supplies the scale. One selected stack uses `global`. Multiple stacks are not registered to each other, so each keeps its own micrometre coordinate system named `<stack>`. A split nuclei stack shares its parent frame. Excluding folders can leave one stack, which then uses `global`.
 
-### Channel annotations
+### AnnData tables
 
 Each table has no observations, `X=None` and one `var` row per image channel, with `var_names` equal to the channel names. It annotates no element.
 

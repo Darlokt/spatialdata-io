@@ -5,6 +5,13 @@ image, its segmentation and an H5AD expression table from an in situ
 sequencing workflow. You specify the three files because ISS pipelines have
 no common layout or format version.
 
+## Input
+
+Pass a dataset directory and specify all three files. Set `raw_image_file`
+and `labels_file` to TIFF-family rasters and `table_file` to an H5AD. Use
+`instance_key` if mask IDs are stored in a column rather than the observation
+index. See [Required files](#required-files).
+
 ```python
 from spatialdata_io.experimental import iss
 
@@ -13,7 +20,7 @@ table = sdata.tables["table"]
 first_cell_counts = table[:1].X
 ```
 
-## What you get
+## Output
 
 | Element | Contents |
 | --- | --- |
@@ -32,25 +39,26 @@ Complete OME X and Y physical sizes on the raw image map both rasters to
 declares must agree. With incomplete calibration, or if `data_axes` moves
 X or Y, both rasters use `image_pixels`.
 
-The table links through categorical `obs["region"]` and a positive integer
-instance field. The default derives uint64 `obs["instance_id"]` from
-observation names containing only ASCII digits, allowing leading zeros.
-Specify `instance_key` to use a unique, non-null integer column in `obs`.
-IDs must fit the label dtype. The reader leaves label pixels lazy, so it
-does not check whether every ID appears in the mask.
-
-`X` and optional `layers["counts"]` are eager, finite CSR sparse arrays.
-Duplicate sparse entries are summed and reported. Integer overflow promotes
-to a supported floating dtype only when the result is exact. Feature names
-are made unique in place in the imported table. Other annotations and layers
-are retained, with a warning if a name needs sanitizing. An original
-`obsm["spatial"]` is preserved as `obsm["spatial_source"]` with its units and
-axes unspecified.
-
 The default is one raster scale with `(1, 1024, 1024)` image chunks and
 `(1024, 1024)` label chunks. Generated label levels require a mask of at most
 32 bits. Keep TIFF files available until lazy computation or writing is
 complete. See [raster options](../user/rasters.md).
+
+### AnnData tables
+
+| AnnData field | Contents |
+| --- | --- |
+| `X`, optional `layers["counts"]` | Eager, finite CSR expression or counts. |
+| `obs_names`, `var_names` | Source observation and feature names in source order. Duplicate feature names are made unique. |
+| `obs["region"]` | Categorical target name `<dataset_id>_labels_image`. |
+| `obs["instance_id"]` or `obs[instance_key]` | Positive label value. By default, the reader derives uint64 IDs from observation names consisting of ASCII digits, allowing leading zeros. `instance_key` uses a unique, non-null integer column instead. |
+| `obsm["spatial_source"]` | Original `obsm["spatial"]`, when available, with unspecified units and axes. |
+
+Other source annotations and layers are retained, with a warning if a name
+needs sanitizing. Duplicate sparse entries are summed and reported. Integer
+overflow promotes to a supported floating dtype only if exact. IDs must fit
+the label dtype. Label pixels remain lazy, so the reader does not scan the mask
+for membership.
 
 ## Required files
 

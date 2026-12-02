@@ -4,6 +4,12 @@
 and an AnnData table from a Steinbock project. The layout carries no format
 version marker.
 
+## Input
+
+Pass a project directory with `cells.h5ad`, sample OME-TIFFs under
+`ome/`, and matching masks under `masks/`. An optional `images.csv`
+supplies additional calibration metadata. See [Dataset layout](#dataset-layout).
+
 ```python
 from spatialdata_io import steinbock
 
@@ -12,7 +18,7 @@ table = sdata.tables["table"]
 cells_per_mask = table.obs["region"].value_counts()
 ```
 
-## What you get
+## Output
 
 ### Elements
 
@@ -55,15 +61,21 @@ is `<sample>_regionprops_indices`. When every sample is calibrated,
 described in `uns["spatialdata_io_positions"]`. Any imported
 `obsm["spatial"]` moves unchanged to `obsm["spatial_source"]`.
 
-### Expression and annotations
+### AnnData tables
 
-`X` and an optional `layers["counts"]` become finite canonical CSR arrays.
-Duplicate entries are summed with a warning. Integer overflow promotes to a
-floating dtype only when all values remain exact. Other layers, mappings,
-metadata and `raw` are retained. If present, `obs["Image"]` must equal
-`obs["image"]` and is dropped. The feature column
-`Final Concentration / Dilution` becomes `Final_Concentration`; invalid
-annotation names are sanitized with a warning.
+| AnnData field | Contents |
+| --- | --- |
+| `X`, optional `layers["counts"]` | Finite CSR expression or counts. Rows and features keep H5AD order. |
+| `obs_names`, `obs["image"]` | Source names in the form `Object <id> in <sample>.tiff`, and the corresponding `<sample>.tiff` filename. A redundant `obs["Image"]` is dropped after checking it agrees. |
+| `obs["region"]`, `obs["cell_id"]` | Categorical label image key and positive uint64 mask value. |
+| `obs["centroid-0"]`, `obs["centroid-1"]` | Source regionprops row and column centroids. |
+| `obsm["spatial_pixels"]`, `obsm["spatial"]` | Native XY regionprops coordinates and, with complete calibration, float64 XY micrometres. |
+| `obs["spatial_frame"]`, `obs["spatial_pixel_frame"]` | Row-wise physical and native frames when several frames are represented. The physical field requires complete calibration. |
+| `var["Final_Concentration"]` | The source `Final Concentration / Dilution` column, when present. |
+
+Other source annotations, layers, mappings and `raw` are retained. Invalid
+annotation names are sanitized with a warning. Duplicate sparse entries are
+summed with a warning, with exact floating-point promotion when needed.
 
 ## Dataset layout
 

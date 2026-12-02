@@ -2,10 +2,15 @@
 
 {func}`spatialdata_io.phenocycler` opens a processed PhenoCycler-Fusion scan,
 a CODEX Instrument Manager QPTIFF, a Vectra or PhenoImager quantitative pathology
-scan, or an inForm component image. Pass a QPTIFF file or a directory of
-processed QPTIFFs. For a component image with a `.tif` extension, pass the
-file itself. For CODEX Processor cell tables and stitched marker planes, see
-[CODEX](codex.md).
+scan, or an inForm component image. For CODEX Processor cell tables and
+stitched marker planes, see [CODEX](codex.md).
+
+## Input
+
+Pass one processed `.qptiff`, a directory of processed QPTIFFs, or an
+inForm component TIFF by its file path. Set `labels` to add an integer
+segmentation TIFF. See [Scan layouts](#scan-layouts) for acquisition sidecars
+and paired bit-depth scans.
 
 ```python
 from spatialdata_io import phenocycler
@@ -15,7 +20,7 @@ image = sdata.images["Tonsil_image"]
 spot = image.isel(y=slice(1000, 1020), x=slice(400, 420)).compute()
 ```
 
-## What you get
+## Output
 
 | Element | When returned |
 | --- | --- |

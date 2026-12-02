@@ -2,6 +2,14 @@
 
 {func}`spatialdata_io.cosmx` reads a CosMx Spatial Molecular Imager flat-file export. It returns one count table, the FOV composite images and cell labels, and one lazy transcript points element. The 2021 flat-file release and AtoMx flat-file exports are recognized by their columns; no version label is inferred.
 
+## Input
+
+Pass the directory containing a matching `*_exprMat_file.csv` and
+`*_metadata_file.csv`. The default transcript read also needs
+`*_tx_file.csv`. Files may be gzip-compressed. Composite images and masks
+come from `CellComposite/` and `CellLabels/` when available.
+See [Export layout](#export-layout).
+
 ```python
 from spatialdata_io import cosmx
 
@@ -10,7 +18,7 @@ table = sdata.tables["table"]
 cells_in_fov_1 = table[table.obs["fov"] == 1]
 ```
 
-## What you get
+## Output
 
 | Element | When returned |
 | --- | --- |
@@ -19,7 +27,7 @@ cells_in_fov_1 = table[table.obs["fov"] == 1]
 | `labels["<fov>_labels"]` | With available cell masks and `include_labels=True` (default). |
 | `points["<dataset_id>_transcripts"]` | With `include_transcripts=True` (default). Lazy molecule records. |
 
-### Cell annotations
+### AnnData tables
 
 `X` holds eager CSR counts, with cells in metadata order. `var_names` gives
 the original count-file feature names in source order, including negative

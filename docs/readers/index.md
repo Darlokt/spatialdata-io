@@ -1,9 +1,9 @@
 # Reader guides
 
-Choose the guide for the format that produced your data. Each guide starts
-with a Python example and a **What you get** section. Use it to find the
-element keys, the table annotations and the options that select each product.
-The guides also describe supported layouts and coordinate systems.
+Choose the guide for the format that produced your data. Each guide opens
+with **Input** and **Output** sections. **Input** lists the files to pass and
+shows a Python example. **Output** lists element keys, the options that select
+them, and the fields and linkage of any returned AnnData tables.
 
 For shared conventions, see [reader tables](../user/tables.md) and
 [coordinate systems](../user/coordinates.md). See the [Python API](../api.md)

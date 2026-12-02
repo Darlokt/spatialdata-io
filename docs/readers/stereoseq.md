@@ -2,7 +2,12 @@
 
 {func}`spatialdata_io.stereoseq` reads independently selected transcriptomic products from the documented SAW 7.0/7.1 numbered layouts, SAW 8.0/8.1/8.2 `outs` layouts, the compact numbered workflow, and explicit flat exports. It returns raw GEF counts, derived H5AD analysis and registered images as separate products.
 
-No products are selected by default. A call without a selection raises before dataset I/O.
+## Input
+
+Pass a supported SAW output directory or flat export. Select at least
+one product using `bin_sizes` or `cell_bins` for raw GEF counts,
+`analysis_files` for H5AD results, or `image_roles` for images and masks.
+See [Supported layouts](#supported-layouts).
 
 ```python
 from spatialdata_io import stereoseq
@@ -13,7 +18,7 @@ table = squares.tables["bin50_table"]
 first_bin_xy_um = table.obsm["spatial"][0]
 ```
 
-## What you get
+## Output
 
 | Selected product | Target | Table |
 | --- | --- | --- |
@@ -24,22 +29,30 @@ first_bin_xy_um = table.obsm["spatial"][0]
 | Adjusted cell contours | `shapes["adjusted_cells_polygons"]` | `tables["adjusted_cells_table"]` |
 | Derived analysis | `points["<analysis>_points"]` | `tables["<analysis>_table"]` |
 
-Raw feature order follows the GEF, including zero-occurrence features. Square observations follow the first occurrence of each XY pair in the expression records, including positions with zero totals. Their table `instance_id` columns contain consecutive int64 integers starting at zero, matching the points' `RangeIndex`. Cells follow source cell order and retain the source integer cell IDs, including gaps. Raw AnnData observation names are decimal strings of the instance IDs. Derived analysis keeps its source observation names as its point instance IDs. Physical coordinates are available as float64 XY micrometres in `obsm["spatial"]`; `obsm["spatial_grid"]` retains exact source grid values. Returned points contain native int64 `x` and `y` columns. Cell-type and cluster IDs remain categorical annotations.
+### AnnData tables
 
-Square-bin `var` preserves the source gene identity fields, `offset` and
-`count`. Cell and adjusted-cell tables preserve `id`, `offset`, `geneCount`,
-`expCount`, `dnbCount`, `area`, categorical `cellTypeID` and `clusterID`, and
-optional `cellExon` in `obs`. Their `var` includes gene identity and display
-name, `offset`, `cellCount` or `cellcount`, `expCount`, `maxMIDcount` and
-optional `geneExon`. Retained integer summaries keep their source widths.
-Where supplied, `uns["stereoseq"]["cell_type_names"]` lists the original cell
-type names.
+| AnnData field | Contents |
+| --- | --- |
+| `X`, `layers["exon"]` | Raw GEF counts in CSR form. The exon layer is present when the GEF provides exon counts. Derived analysis keeps the expression values from its H5AD. |
+| `obs_names` | Raw tables use decimal strings of the instance IDs. Square rows follow the first occurrence of each XY pair, including zero totals. Cell rows follow source cell order. Derived analysis keeps source names. |
+| `obs["region"]`, `obs["instance_id"]` | Categorical target name and matching point or shape index. Square bins use consecutive int64 IDs from zero. Cells retain source uint64 IDs, including gaps. Derived analysis uses its source observation names. |
+| Cell table `obs` | `id`, `offset`, `geneCount`, `expCount`, `dnbCount`, `area`, categorical `cellTypeID` and `clusterID`, and `cellExon` when available. |
+| `var_names` | For raw counts, source gene identities in GEF order, including features with zero counts. |
+| Square-bin `var` | Source `gene`, or `geneID` and `geneName`, plus `offset` and `count`. |
+| Cell table `var` | Source `geneName` and, when available, `geneID`, plus `offset`, `cellCount` or `cellcount`, `expCount`, `maxMIDcount`, and `geneExon` when available. |
+| `obsm["spatial_grid"]`, `obsm["spatial"]` | Exact source grid positions and float64 XY micrometres. Points carry native int64 `x` and `y`. |
+| `uns["stereoseq"]["cell_type_names"]` | Original cell type names when supplied. |
+
+Retained integer summaries keep their source widths. Derived-analysis
+tables also keep the annotations from their H5AD. See
+[Derived analysis identity](#derived-analysis-identity).
 
 To combine the uint64 cell instance IDs with int64 IDs from square bins or
 other tables, choose a common integer dtype that represents both populations
 exactly. NumPy promotes an implicit mix of uint64 and int64 to float64.
 
-Every linked table has categorical `obs["region"]` and an `obs["instance_id"]` that exactly identifies its independent target. A selected table with no observations fails because each declared region must occur in the linked table; no empty region or partial dataset is invented.
+A selected table with no observations fails because each declared region
+must occur in the linked table.
 
 ### Image and mask names
 

@@ -1,9 +1,15 @@
 # CODEX
 
 {func}`spatialdata_io.codex` reads processed CODEX images and regional cell
-tables. For a flat export with a table and an optional stitched image, use
-`cell_table_file` to choose an explicit table or `image_file` to choose among
-images.
+tables.
+
+## Input
+
+Pass a processed CODEX export directory or a supported QPTIFF scan. Cell
+measurements come from a CSV or FCS table. Specify `cell_table_file` to
+choose a table, `image_file` to choose a stitched image, and `labels` to add a
+mask TIFF. For regional and image-only
+inputs, see [Akoya Processor images and tables](#akoya-processor-images-and-tables).
 
 ```python
 from spatialdata_io import codex
@@ -13,7 +19,7 @@ table = sdata.tables["table"]
 cell_positions_px = table.obs[["x", "y"]]
 ```
 
-## What you get
+## Output
 
 | Product | Flat export | Named regions | When returned |
 | --- | --- | --- | --- |
@@ -22,19 +28,22 @@ cell_positions_px = table.obs[["x", "y"]]
 | Segmentation | `labels["labels"]` | `labels["<region>_labels"]` | When you supply `labels`. |
 | Centroid circles | `shapes[region]` | `shapes[region]` | With a table when a mask has not been registered to it. Circles have radius one in native table pixels and are indexed by cell ID. |
 
-`X` holds eager CSR intensities in source row and feature order. CSV uses
-float64, and FCS preserves native numeric widths where possible. `obs_names`
-are zero-based row positions. The cycle/channel fields index `var`, and
-`var["marker"]` holds Akoya long labels or FCS `$PnS` marker labels when
-available. Image channel names are independent of these expression markers.
+### AnnData tables
 
-Use `obs["x"]` and `obs["y"]` for native table positions in pixels, and
-`obsm["spatial"]` for XY micrometres when calibrated. `obs["cell_id"]` and
-categorical `obs["region"]` identify each row's instance and target element.
-Use [mask linkage](#link-segmented-cells-to-a-mask) to determine which target
-applies. A uint64 ID column cannot be combined directly with an int64 instance
-column in SpatialData. The Processor's `obs["size"]` counts voxels in the
-segmented cell. [Akoya FCS specification](https://help.codex.bio/codex/processor/technical-notes/fcs-format)
+| AnnData field | Contents |
+| --- | --- |
+| `X` | Eager CSR intensities in source cell and feature order. CSV uses float64. FCS preserves native numeric widths where possible. |
+| `obs_names` | Zero-based row positions. |
+| `obs["cell_id"]`, `obs["region"]` | Cell ID and categorical name of the linked centroid or mask element. |
+| `obs["x"]`, `obs["y"]`, `obsm["spatial"]` | Native cell positions in table pixels, plus XY micrometres in `obsm["spatial"]` when calibrated. |
+| `obs["size"]` | If present, the Processor's voxel count per segmented cell. Other non-expression source fields remain in `obs`. |
+| `var_names`, `var["marker"]` | Cycle/channel field names, with Akoya long labels or FCS `$PnS` marker labels in `marker` when available. Image channel names are independent of these marker labels. |
+
+See [mask linkage](#link-segmented-cells-to-a-mask) for when the table targets
+the mask. A uint64 ID column cannot be combined directly with an int64
+instance column in SpatialData. [Akoya FCS specification](https://help.codex.bio/codex/processor/technical-notes/fcs-format)
+
+### Raster channels
 
 For a TIFF with several series, set `tiff_series`. Use `data_axes`, for example
 `"CYX"`, to describe otherwise ambiguous axes. Declared RGB(A) samples get

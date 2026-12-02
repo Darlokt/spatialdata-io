@@ -1,6 +1,15 @@
 # Xenium
 
-{func}`spatialdata_io.xenium` reads a 10x Genomics Xenium Onboard Analysis (XOA) output bundle from XOA 1.0 to 4.x, or a Xenium Ranger output of the same layout. It returns the cell table, the segmentation masks, the cell and nucleus boundaries, lazy transcript points and the morphology images, all in one micrometre coordinate system. {func}`spatialdata_io.xenium_aligned_image` reads post-Xenium H&E or immunofluorescence images with a known registration to Xenium morphology, and {func}`spatialdata_io.xenium_explorer_selection` reads Xenium Explorer selection exports.
+{func}`spatialdata_io.xenium` reads 10x Genomics Xenium Onboard Analysis (XOA)
+1.0 to 4.x bundles and Xenium Ranger outputs with the same layouts.
+
+## Input
+
+Pass the bundle directory containing `experiment.xenium`. The default
+read uses a count matrix, cell and boundary annotations, transcripts,
+`cells.zarr.zip` and the morphology focus TIFFs. See [Bundle families](#bundle-families)
+for version-specific filenames and [Count sources](#count-sources) for
+matrix alternatives.
 
 ```python
 from spatialdata_io import xenium
@@ -10,7 +19,7 @@ table = sdata.tables["table"]
 cell_and_mask_ids = table.obs[["cell_id", "label_id"]]
 ```
 
-## What you get
+## Output
 
 | Element | When returned and what it contains |
 | --- | --- |
@@ -26,12 +35,52 @@ cell_and_mask_ids = table.obs[["cell_id", "label_id"]]
 
 Labels are never derived from polygons. Circles have radius `sqrt(cell_area / pi)`, so each circle has the area 10x measured on the mask. In the integer and hexadecimal families every cell has one nucleus that carries the cell's label; polygon sets index nuclei separately, so a cell can have several nuclei or none.
 
-`tables["table"].X` contains sparse cell-by-feature measurements, with
-matrix barcodes as `obs_names`. Use `obs["cell_id"]` to find the corresponding
-boundary or circle, or `obs["label_id"]` for the default link to
-`labels["cell_labels"]`. `obsm["spatial"]` contains XY cell centroids in
-`global` micrometres. The [table reference](#table) lists cell annotations,
-feature metadata and alternate linkage targets.
+### AnnData tables
+
+`tables["table"].X` contains sparse cell-by-feature measurements in count
+matrix order. Gene Expression counts and Protein Expression intensities are
+selected by default when available. `obs_names` are matrix barcodes, and
+`var_names` are the source feature names.
+
+`obs` holds the `cells` columns in source order. Cell IDs must agree in exact
+order across the cells file, count matrix and native store when used.
+
+| `obs` column | Type and meaning |
+| --- | --- |
+| `cell_id` | Positive uint64 in early integer-ID bundles, text otherwise. |
+| `x_centroid`, `y_centroid` | Float64 XY micrometres. These values also appear in `obsm["spatial"]`. |
+| `cell_area`, `nucleus_area` | Float64 square micrometres. Cells without a nucleus have NaN nucleus area. |
+| `transcript_counts`, `control_probe_counts`, `control_codeword_counts`, `total_counts` | Required uint64 summaries. |
+| `unassigned_codeword_counts`, `deprecated_codeword_counts`, `genomic_control_counts`, `nucleus_count` | Optional nullable uint64 summaries. |
+| `label_id` | uint32 mask label, added when the cells store is used. |
+| `nucleus_centroid_x`, `nucleus_centroid_y` | Float64 XY micrometres when the cells store is used. |
+| `segmentation_method` | Source cell annotation when available, including in the XOA 2.0 cells store. |
+| `region` | The linked element name when a table target is selected. |
+
+CSV inputs keep additional undocumented source columns as text. XOA 2.0
+also supplies `nucleus_count` from the cells store.
+
+| Other AnnData fields | Contents |
+| --- | --- |
+| `var["gene_ids"]`, `var["feature_types"]`, `var["genome"]` | Source feature metadata, where available from the matrix. |
+| `var["long_name"]`, `var["clone"]`, `var["codeword_index"]` | Protein panel annotations when available for selected protein features. |
+| `var["gene_coverage_base"]`, `var["gene_coverage_current"]` | Optional gene coverage from the gene panel. |
+| `obsm["spatial"]` | XY vendor cell centroids in `global` micrometres. |
+| `obs["<method>"]`, `obsm["pca_<method>"]`, `obsm["umap_<method>"]` | Optional secondary analysis with `include_analysis=True`. Available clustering columns use their method names, for example `gene_expression_graphclust`. |
+
+Use `table_target` to choose which element the table annotates.
+
+| `table_target` | Instance column | Requires |
+| --- | --- | --- |
+| `"cell_labels"` (default) | `label_id` | `include_cell_labels=True` |
+| `"cell_boundaries"` | `cell_id` | `include_cell_boundaries=True`, `cell_geometry` `"polygons"` or `"both"` |
+| `"cell_circles"` | `cell_id` | `include_cell_boundaries=True`, `cell_geometry` `"circles"` or `"both"` |
+| `None` | none | an unlinked table |
+
+A target that is not returned fails before any file is read.
+
+See [Table details](#table-details) for feature selection, normalization and
+version-specific annotations.
 
 ## Bundle families
 
@@ -95,9 +144,9 @@ Xenium measurements share the `global` coordinate system in micrometres, with it
 
 `pixel_size` is the `experiment.xenium` value (0.2125 µm in the public bundles). 10x writes polygon vertices through the centres of boundary pixels in pixel-index coordinates, half a pixel up and left of the corner frame shared by masks, centroids and transcripts. The half-pixel translation registers the unchanged vertices: in samples of ten public bundles from XOA 1.0.2 to 4.0, more than 99.5 % of registered vertices fall on their own cell's mask pixels, against at most 96 % without it. Transcript `z` is in micrometres too.
 
-## Table
+## Table details
 
-`X` is an eager canonical CSR sparse array in the feature order of `cell_feature_matrix`. `feature_types=None` selects Gene Expression and, when present, Protein Expression; `"all"` keeps every feature type (negative controls, unassigned and deprecated codewords, genomic controls); a sequence selects exactly the named types, each of which must exist. Observation names are the matrix barcodes. Source feature names must be unique; duplicates raise rather than being renamed. `var` retains all selected source feature annotations, including `gene_ids`, `feature_types`, and available HDF5 fields such as `genome`. Matrix Market sources supply only their own feature annotations. Feature annotation names that a SpatialData table does not accept are renamed with a warning, as described for `obs` below.
+`X` is an eager canonical CSR sparse array in the feature order of `cell_feature_matrix`. `feature_types=None` selects Gene Expression and, when present, Protein Expression; `"all"` keeps every feature type (negative controls, unassigned and deprecated codewords, genomic controls); a sequence selects exactly the named types, each of which must exist. Observation names are the matrix barcodes. Source feature names must be unique; duplicates raise rather than being renamed. `var` retains all selected source feature annotations, including `gene_ids`, `feature_types`, and available HDF5 fields such as `genome`. Matrix Market sources supply only their own feature annotations. Feature annotation names that a SpatialData table does not accept are renamed with a warning, using the same rules as observation columns.
 
 Selected protein features add `long_name`, `clone` and `codeword_index` from `protein_panel.json`. The panel codeword annotation is nullable uint64, with missing values for nonprotein features; present values are nonnegative integers. If any of those columns already exists in the source, panel enrichment raises rather than overwriting it. Without panel enrichment, those source columns are retained unchanged.
 
@@ -105,36 +154,9 @@ With a spec 0.1.0 `gene_panel.json` that contains gene coverage records, `var` a
 
 Integer source counts use float32 through 2²⁴ and float64 through 2⁵³. Duplicate HDF5 entries for one barcode and feature fail. Matrix Market records are validated before repeated coordinates are summed. These checks precede feature selection. Protein division follows this conversion and retains fractional measurement values.
 
-`obs` holds the `cells` columns in source order. Cell IDs must agree in exact
-order across the cells file, count matrix and native store when used.
-
-| Field | Type and meaning |
-| --- | --- |
-| `cell_id` | Positive uint64 in early integer-ID bundles, text otherwise. |
-| `x_centroid`, `y_centroid` | Float64 XY micrometres. These values also appear in `obsm["spatial"]`. |
-| `cell_area`, `nucleus_area` | Float64 square micrometres. Cells without a nucleus have NaN nucleus area. |
-| `transcript_counts`, `control_probe_counts`, `control_codeword_counts`, `total_counts` | Required uint64 summaries. |
-| `unassigned_codeword_counts`, `deprecated_codeword_counts`, `genomic_control_counts`, `nucleus_count` | Optional nullable uint64 summaries. |
-
-CSV twins follow the declared [CSV types](#csv-twins), with undocumented
-columns kept as text. With `cells.zarr.zip`, uint32 `label_id` and float64 µm
-`nucleus_centroid_x` and `nucleus_centroid_y` are added. XOA 2.0 stores
-`nucleus_count` and `segmentation_method` in this archive as well.
-
 Additional `cells` columns whose names a SpatialData table does not accept are renamed once with a warning: invalid characters become `_` (`CD45 RO` becomes `CD45_RO`), `_index` becomes `index`, and a name equal to another column ignoring letter case gets a `_1`, `_2`, ... suffix. The documented columns and the reader's own `label_id`, nucleus centroids and `region` keep their names; a `cells` column named exactly like a reader column raises.
 
 Table `uns["spatialdata_io_positions"]` describes unchanged canonical float64 XY as vendor cell centroids in `global` micrometres using the vendor cells schema. Nullable nucleus summaries are separate annotations.
-
-The table annotates one returned element, chosen with `table_target`:
-
-| `table_target` | Instance column | Requires |
-| --- | --- | --- |
-| `"cell_labels"` (default) | `label_id` | `include_cell_labels=True` |
-| `"cell_boundaries"` | `cell_id` | `include_cell_boundaries=True`, `cell_geometry` `"polygons"` or `"both"` |
-| `"cell_circles"` | `cell_id` | `include_cell_boundaries=True`, `cell_geometry` `"circles"` or `"both"` |
-| `None` | none | an unlinked table |
-
-A target that is not returned fails before any file is read.
 
 Protein Expression values (XOA 4.0) are the mean stain intensity per cell after the 100-count offset was removed. The HDF5 matrix stores them multiplied by the root attribute `protein_scaling_factor` (10 in the public protein bundle); the reader divides once in the selected floating dtype, widening to float64 when needed to represent the divisor exactly, and records `{"scaling_factor", "metric"}` in `attrs["xenium"]["protein"]`. `protein_metric` must be `MEAN_PER_CELL_STAIN`. The factor must be a positive integer exactly representable in float64. The Matrix Market twins lack the factor, so protein features from them fail.
 
@@ -189,6 +211,10 @@ Public deposits often keep only the CSV twins and Matrix Market counts. Without 
 Some deposits keep only `transcripts.zarr.zip`, the tiled transcript store that Xenium Explorer displays, and neither `transcripts.parquet` nor `transcripts.csv`. The reader does not read transcripts from that store: it records no `cell_id` or `overlaps_nucleus`, so its transcripts cannot be assigned to cells as the transcripts element requires. Pass `include_transcripts=False` to read the remaining products, or obtain the transcript table from the depositors.
 
 ## Aligned images and selections
+
+{func}`spatialdata_io.xenium_aligned_image` imports registered H&E or
+immunofluorescence images. {func}`spatialdata_io.xenium_explorer_selection`
+imports Xenium Explorer selections.
 
 At the bundle root, `*he_image.ome.tif` and `*if_image.ome.tif` become `he_image` and `if_image`, each with its optional `*imagealignment.csv` (`include_aligned_images`). For other names and locations use {func}`~spatialdata_io.xenium_aligned_image` with the bundle's pixel size:
 

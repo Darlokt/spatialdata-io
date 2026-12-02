@@ -2,6 +2,14 @@
 
 {func}`spatialdata_io.seqfish` reads the repeated Spatial Genomics ROI export layout below. Each ROI produces an expression table and the requested images, segmentation, transcript points and cell geometry. The reader identifies the layout from the files in each ROI.
 
+## Input
+
+Pass a dataset directory with a `<roi>_CellxGene.csv` count file and a
+`<roi>_CellCoordinates.csv` file for each selected ROI. The default read
+also uses the ROI's DAPI and segmentation TIFFs, transcript CSV and
+boundary GeoJSON. Set `rois` to select named ROIs.
+See [Dataset layout](#dataset-layout) for the exact filenames.
+
 ```python
 from spatialdata_io import seqfish
 
@@ -10,7 +18,7 @@ table = sdata.tables["table_Roi1"]
 first_cell_xy_um = table.obsm["spatial"][0]
 ```
 
-## What you get
+## Output
 
 | Element | Contract |
 | --- | --- |
@@ -21,7 +29,7 @@ first_cell_xy_um = table.obsm["spatial"][0]
 | `shapes["<roi>_Boundaries"]` | On by default (`include_shapes=True`, `shape_geometry="polygons"`). Eager polygons indexed by explicit source IDs, retaining GeoJSON source annotations. |
 | `shapes["<roi>_CellCoordinates"]` | With `shape_geometry="circles"` or `"both"` and shapes enabled. Eager centroid circles indexed by cell IDs, with radius `sqrt(area / pi)`. |
 
-### Table fields and linkage
+### AnnData tables
 
 `X` holds sparse counts, with `var_names` from the count header in source
 order. Completed counts use float32 through 2²⁴ and float64 through 2⁵³.

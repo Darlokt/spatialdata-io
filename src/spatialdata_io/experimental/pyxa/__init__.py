@@ -1,4 +1,4 @@
-"""Read Stellaromics Pyxa RNA regions."""
+"""Read Stellaromics Pyxa regions."""
 
 from __future__ import annotations
 

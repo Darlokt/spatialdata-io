@@ -1,4 +1,4 @@
-"""Read one registered Stellaromics Pyxa RNA region.
+"""Read one registered Stellaromics Pyxa region.
 
 Each count row annotates one independently indexed XYZ centroid. Transcripts,
 Studio annotations, native plane polygons, XY footprints, registered images and
@@ -45,7 +45,7 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
-    """Read counts and 3D cell centroids from one versioned Pyxa RNA export.
+    """Read RNA counts and 3D cell centroids from one versioned Stellaromics Pyxa export.
 
     Parameters
     ----------

@@ -7,6 +7,12 @@ appends one element, and the `generic` CLI exposes the same options. There is
 no dataset root: no filename convention, layout or software version is
 inferred, and `~` in a path is expanded.
 
+## Input
+
+Pass a single TIFF, PNG, JPEG or polygonal GeoJSON file. Supply `data_axes`
+for an image using the source axis order, for example `"cyx"`. Use
+`coordinate_system` to name the frame.
+
 ```python
 from spatialdata_io import generic
 
@@ -14,7 +20,7 @@ image = generic("slide.ome.tif", data_axes="cyx")
 window = image.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()
 ```
 
-## What you get
+## Output
 
 | Suffix | Returned element | Reader |
 | --- | --- | --- |

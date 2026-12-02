@@ -5,6 +5,14 @@ bin sizes are selected by default. Cell and nucleus boundaries are included
 when present; nucleus counts are a separate opt-in. Expression remains sparse,
 and image pixels are decoded only when computed or written.
 
+## Input
+
+Pass a Space Ranger HD `outs/` directory. Selected bins use their count
+matrix, tissue positions and scale factors in `binned_outputs/`. Cell and
+nucleus products use `segmented_outputs/`; derived nucleus counts also need
+the raw 2 µm matrix and barcode mapping. See [Supported layouts](#supported-layouts)
+for the files each product needs.
+
 ```python
 from spatialdata_io import visium_hd
 
@@ -13,7 +21,7 @@ table = sdata.tables["square_008um_table"]
 in_tissue = table[table.obs["in_tissue"] == 1]
 ```
 
-## What you get
+## Output
 
 | Selection | Element | AnnData |
 | --- | --- | --- |
@@ -36,7 +44,7 @@ Set either boundary flag to `False` to skip that geometry. Missing explicitly
 requested products or selecting no available product raises. Empty selected
 populations cannot form a linked SpatialData table and raise a contextual error.
 
-### Table fields and linkage
+### AnnData tables
 
 `X` contains sparse UMI counts. `bin_counts_kind` and `cell_counts_kind`
 default to `"filtered"` and can independently select `"raw"`. `obs_names`
@@ -51,16 +59,17 @@ ID in the canonical `cellid_<id:09d>-1` barcodes; source order is preserved.
 Zero, alternate barcode spellings, duplicate polygon IDs and IDs outside that
 range raise before conversion.
 
-Use `obs["region"]` and `obs["instance_id"]` to find the target element and
-its shape index or label value. When available, `obsm["spatial"]` gives XY
-positions in `global` micrometres. It stores nominal bin centres or the
-vendor's cell or nucleus centroids. [Physical coordinates](#physical-coordinates)
+| AnnData field | Contents |
+| --- | --- |
+| `obs["region"]`, `obs["instance_id"]` | In every table, the categorical target name and uint32 shape index or label value. |
+| Bin table `obs["in_tissue"]` | uint8 tissue flag for each bin. |
+| Bin table `obs["array_row"]`, `obs["array_col"]` | uint32 barcode-grid row and column. |
+| Bin table `obs["pxl_row_in_fullres"]`, `obs["pxl_col_in_fullres"]` | Float64 position on the full-resolution image, in pixel row and column order. |
+| `obsm["spatial"]` | XY micrometres in `global`. Bin tables use nominal bin centres. Cell and nucleus tables use vendor centroids when available. |
 
-Bin table `obs` contains uint8 `in_tissue`, uint32 `array_row` and
-`array_col`, float64 `pxl_row_in_fullres` and `pxl_col_in_fullres`, uint32
-`instance_id` and categorical `region`. Cell and nucleus tables have uint32
-`instance_id` and categorical `region`. Concatenation with tables using int64
-instance identifiers retains an integer dtype.
+See [Physical coordinates](#physical-coordinates) for the positional
+conventions. Concatenation with tables using int64 instance identifiers
+retains an integer dtype.
 
 ### Probe counts
 

@@ -1,4 +1,4 @@
-"""Convert a Stellaromics Pyxa RNA region to a SpatialData store."""
+"""Convert a Stellaromics Pyxa region to a SpatialData store."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 )
 @path_policy_option
 def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOptions]) -> None:
-    """Read one Pyxa RNA export and write a centroid-linked SpatialData store."""
+    """Read one Stellaromics Pyxa export and write a centroid-linked SpatialData store."""
     from spatialdata_io.experimental.pyxa import pyxa  # noqa: PLC0415
 
     pyxa(

@@ -2,6 +2,14 @@
 
 {func}`spatialdata_io.merscope` reads Vizgen instrument output and the Cellpose, Cellpose2 or Watershed output layouts of the Vizgen Post-processing Tool (VPT). It returns selected mosaics, transcript points, cell footprints and a linked expression table. Use the directory layout below to identify the export.
 
+## Input
+
+Pass one Vizgen region directory. A full instrument read uses
+`cell_by_gene.csv`, `cell_metadata.csv`, `cell_boundaries.parquet`,
+`detected_transcripts.csv` and the mosaics in `images/`. For a replacement
+analysis, also set `vpt_directory`. See [Instrument layout](#instrument-layout)
+and [VPT layouts](#vpt-layouts-and-transcript-provenance).
+
 ```python
 from spatialdata_io import merscope
 
@@ -10,7 +18,7 @@ table = sdata.tables["table"]
 first_gene_counts = table[:, :1].X
 ```
 
-## What you get
+## Output
 
 Images, transcripts, boundaries and the table are enabled by default. Use
 `include_images`, `include_transcripts`, `include_cell_boundaries` and
@@ -27,7 +35,7 @@ characters in a derived name become underscores with a warning.
 | `shapes["<slide>_<region>_polygons"]` | Eager cell boundaries indexed by exact textual EntityID, with a categorical geometry representation. |
 | `tables["table"]` | Eager owned sparse expression, sparse control measurements and aligned cell annotations. |
 
-### Cell annotations
+### AnnData tables
 
 The table's rows keep the count-file order and original text cell IDs.
 `var_names` hold gene names in source order.

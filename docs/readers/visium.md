@@ -2,6 +2,13 @@
 
 {func}`spatialdata_io.visium` reads one single-library classic Visium output of 10x Genomics Space Ranger (`spaceranger count`, 55 µm capture spots). It returns one sparse count table, one circle per spot and the tissue images in their pixel frames. An isotropically calibrated original OME-TIFF also registers them in micrometres. Visium HD output is read by {func}`spatialdata_io.visium_hd` ([Visium HD](visium_hd.md)).
 
+## Input
+
+Pass a classic Space Ranger `outs/` directory. It needs a count matrix
+(HDF5 or Matrix Market), tissue positions and `scalefactors_json.json`.
+Space Ranger PNGs are optional. Supply the original tissue image with
+`fullres_image_file`. See [Supported layouts](#supported-layouts).
+
 ```python
 from spatialdata_io import visium
 
@@ -10,7 +17,7 @@ table = sdata.tables["table"]
 first_spot = sdata.shapes["slide"].loc[table.obs["spot_id"].iloc[0]]
 ```
 
-## What you get
+## Output
 
 | Element | Type | Content |
 | --- | --- | --- |
@@ -21,13 +28,21 @@ first_spot = sdata.shapes["slide"].loc[table.obs["spot_id"].iloc[0]]
 
 The circles retain the Space Ranger display size, which can differ from the nominal capture-spot size. [10x Genomics spatial outputs](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/spatial-outputs)
 
-The table has one row per count-matrix barcode in matrix order, including spots outside the tissue when raw counts are read, and every feature type (gene expression, antibody capture, ...) in matrix order:
+### AnnData tables
 
-- `X` is a canonical finite CSR sparse array under the [completed-count dtype policy](../user/tables.md#raw-count-precision). Integer counts retain their source precision through conversion. Duplicate HDF5 entries for one barcode and feature fail. Repeated Matrix Market records add exactly.
-- `var` holds `gene_ids`; modern sources also provide `feature_types` and available feature annotations such as `genome`. Legacy HDF5 leaves unavailable annotations absent. Feature names are made unique with `-1`, `-2`, … unless `make_var_names_unique=False`.
-- `obs` contains, in order, uint8 `in_tissue`, uint64 `array_row` and `array_col`, string `spot_id` (the barcode), and categorical `region` (`dataset_id`). `spot_id` and `region` link the table to the circles.
-- `obsm["spatial_pixels"]` holds float64 spot centres `x, y` in full-resolution pixels. With calibration, `obsm["spatial"]` also holds the float64 centres in micrometres. Both use the count-matrix row order and are declared in `uns["spatialdata_io_positions"]`.
-- `uns["spatial"][dataset_id]` holds `scalefactors` and `metadata` (the HDF5 `chemistry_description` and `software_version` attributes when present).
+| AnnData field | Contents |
+| --- | --- |
+| `X`, `obs_names` | Finite CSR counts, with one row per matrix barcode in source order. Raw counts can include spots outside tissue. |
+| `var_names`, `var["gene_ids"]`, `var["feature_types"]`, `var["genome"]` | Feature names, gene IDs, and available source annotations. All feature types are retained in matrix order. Legacy HDF5 omits unavailable annotations. Duplicate names are made unique unless `make_var_names_unique=False`. |
+| `obs["in_tissue"]` | uint8 tissue flag for each spot. |
+| `obs["array_row"]`, `obs["array_col"]` | uint64 coordinates on the capture array. |
+| `obs["spot_id"]`, `obs["region"]` | Barcode matching the circle index and categorical target name `dataset_id`. |
+| `obsm["spatial_pixels"]`, `obsm["spatial"]` | Float64 XY spot centres in full-resolution pixels and, when calibrated, micrometres. The position declaration is in `uns["spatialdata_io_positions"]`. |
+| `uns["spatial"][dataset_id]` | `scalefactors` and library `metadata`, including HDF5 chemistry and software version when present. |
+
+Integer counts retain their source precision through conversion. Duplicate
+HDF5 entries for one barcode and feature fail. Repeated Matrix Market records
+add exactly. [Completed-count dtype policy](../user/tables.md#raw-count-precision)
 
 ## Supported layouts
 

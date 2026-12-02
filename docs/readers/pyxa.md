@@ -1,11 +1,15 @@
-# Stellaromics Pyxa RNA
+# Stellaromics Pyxa
 
-{func}`spatialdata_io.experimental.pyxa` reads one 3D RNA region from a Stellaromics
-versioned Pyxa RNA export. By default it returns the cell-by-gene counts and one XYZ centroid
-per cell, linked by the original `cell_id`. Use these two elements to look up
-expression or select cells by location. You can also read individual molecules,
-Pyxa Studio annotations, segmentation polygons, volumetric cell labels and the registered mosaic image.
+{func}`spatialdata_io.experimental.pyxa` reads RNA counts and 3D spatial
+data from one versioned Stellaromics Pyxa region.
 [Stellaromics example regions](https://huggingface.co/datasets/Stellaromics/demo)
+
+## Input
+
+Pass one RNA region directory with matching `cell_by_gene_v<N>.csv` and
+`cell_metadata_v<N>.csv` files, such as the published `v1` exports. Transcript
+and Studio CSVs, segmentation Parquet and the mosaic are needed only for the
+products that use them. See [Input layouts](#input-layouts).
 
 ```python
 from spatialdata_io.experimental import pyxa
@@ -14,7 +18,7 @@ cells = pyxa("region")
 table = cells.tables["table"]
 ```
 
-## What you get
+## Output
 
 | Element | When returned |
 | --- | --- |
@@ -26,7 +30,7 @@ table = cells.tables["table"]
 | `images["mosaic_image"]` | With `image_level=0` or another stored level. Lazy integer `(c, z, y, x)` mosaic with source channel names and order. |
 | `labels["cell_labels"]`, `labels["cell_label_ambiguity"]` | With `label_level=0` or another stored level. Lazy 3D labels and ambiguity mask. |
 
-### Cell expression and molecules
+### AnnData tables
 
 `tables["table"].X` is a sparse CSR array with cells in count-file order and
 features in header order. It retains zero-count cells and blank probes.

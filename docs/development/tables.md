@@ -87,7 +87,7 @@ value in the table. The mapping alone cannot establish that the chosen grid
 contains a voxel with that value. Preserve source molecule assignments even
 when coordinates coincide, since records can carry distinct cell IDs. Where the
 producer supplies per-cell counts, comparing them by cell and feature gives
-an independent check on the interpretation. [Pyxa cell expression](../readers/pyxa.md#cell-expression-and-molecules)
+an independent check on the interpretation. [Pyxa cell expression](../readers/pyxa.md#anndata-tables)
 
 ## Write an AnnData position declaration
 

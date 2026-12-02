@@ -5,6 +5,14 @@ Primary Analysis Pipeline. The export has no pipeline version marker.
 Trekker, merged or reprocessed samples, and the uppercase `X_SPATIAL`
 coordinate profile are outside the supported layout.
 
+## Input
+
+Pass one Primary Analysis Pipeline sample directory with five files sharing a
+sample prefix. Look for `_anndata.h5ad`, `_cluster_assignment.txt`,
+`_Metrics.csv`, `_variable_features_clusters.txt` and
+`_variable_features_spatial_moransi.txt`. See [Dataset layout](#dataset-layout)
+for the contents of each file.
+
 ```python
 from spatialdata_io import curio
 
@@ -13,29 +21,31 @@ table = sdata.tables["table"]
 beads_by_cluster = table.obs["cluster"].value_counts()
 ```
 
-## What you get
+## Output
 
 - `shapes["cells"]` contains one circle per bead, indexed by the original
   bead ID. The circle is centred at the source XY position and has the
   nominal 5 µm radius (about 7.73 source pixels). The Seeker calibration
   of 0.647 µm per source pixel maps the circles to `global` in micrometres.
-- `tables["table"]` preserves H5AD bead and feature order. Categorical
-  `obs["region"]` and bead IDs in `obs["instance_id"]` link rows to the
-  circles. Categorical `obs["cluster"]` holds cluster labels aligned by bead
-  ID, with categories in first-appearance order.
-- `X` is a finite canonical CSR sparse array. Duplicate sparse entries
-  are summed with a warning. Integer sums that overflow their source dtype
-  promote to float32 or float64 when all the resulting values are exact,
-  and fail otherwise. Existing layers, `raw`, embeddings and annotations
-  are retained.
-- `obsm["spatial_pixels"]` preserves the original XY array, and
-  `obsm["spatial"]` holds float64 XY micrometres. Both arrays are declared in
-  `uns["spatialdata_io_positions"]`. No image is registered or returned.
-- Moran statistics are added to `var` by feature ID, with NaN for unlisted
-  features. `uns["Top_cluster_defining_features"]` holds the defining-features
-  DataFrame, and one `uns[category]` dictionary stores the metrics per
-  category. Conflicting enrichments raise. Invalid SpatialData annotation
-  names are sanitized with a warning, including case-insensitive collisions.
+- `tables["table"]` contains bead expression and annotations linked to the
+  circles.
+
+### AnnData tables
+
+| AnnData field | Contents |
+| --- | --- |
+| `X`, `obs_names`, `var_names` | Finite CSR expression, with the original H5AD bead and feature IDs in source order. |
+| `obs["region"]`, `obs["instance_id"]` | Categorical target name `cells` and source bead ID matching the circle index. |
+| `obs["cluster"]` | Categorical cluster assignment matched by bead ID, with categories in first-appearance order. |
+| `obsm["spatial_pixels"]`, `obsm["spatial"]` | Original XY pixels and float64 XY micrometres in `global`, described in `uns["spatialdata_io_positions"]`. |
+| `var` | Source feature annotations and the Moran statistics columns from the TSV, joined by feature ID. Unlisted features have NaN statistics. |
+| `uns["Top_cluster_defining_features"]`, `uns[category]` | The cluster-defining features DataFrame and one metrics dictionary per source category. |
+
+Existing layers, `raw`, embeddings and annotations are retained. Duplicate
+sparse entries are summed with a warning. Integer sums that overflow their
+source dtype promote to float32 or float64 if exact, and fail otherwise.
+Conflicting enrichments raise. Invalid SpatialData annotation names are
+sanitized with a warning, including case-insensitive collisions.
 
 The result is eager and source files are unchanged. Malformed artifacts and
 disagreements raise a contextual `ReaderFormatError`. Discovered paths use

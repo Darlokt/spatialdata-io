@@ -1,8 +1,13 @@
 # 10x Genomics Atera
 
-Pass the extracted directory of **one ROI** to {func}`spatialdata_io.atera`.
-The default opens the 2D focus image and cell mask. Both keep their native
-chunks and load pixels on demand.
+{func}`spatialdata_io.atera` reads one native 10x Atera ROI.
+
+## Input
+
+Pass the extracted ROI directory containing `experiment.spatial`. The
+default read needs the manifest's 2D focus TIFF and `cells.zarr.zip`. For
+expression, also keep the native count archive and set `include_table=True`.
+See [ROI layout](#roi-layout) for the other optional artifacts.
 
 ```python
 from spatialdata_io import atera
@@ -11,7 +16,7 @@ sdata = atera("ROI")
 focus = sdata.images["morphology"]
 ```
 
-## What you get
+## Output
 
 | Element | When returned |
 | --- | --- |
@@ -38,7 +43,7 @@ table = one_gene.tables["table"]
 counts = table.X
 ```
 
-### Counts, annotations and linkage
+### AnnData tables
 
 | AnnData field | Contents |
 | --- | --- |
@@ -47,7 +52,7 @@ counts = table.X
 | `obs["cell_id"]` | Exact signed 64-bit packed cell IDs. |
 | `var_names`, `var["feature_id"]` | Stable source feature IDs. Use these for `feature_ids`. |
 | `var["feature_name"]`, `var["feature_type"]` | Display name and source feature type. Display names can repeat. |
-| `obsm["spatial"]` | Float64 XY cell centroids in `global` micrometres when the source provides both centroid columns. |
+| `obs["centroid_column"]`, `obs["centroid_row"]`, `obsm["spatial"]` | When both numeric centroid columns are present, they supply float64 XY cell centroids in `global` micrometres. |
 | `obs["region"]`, `obs["label_id"]` | For the default table target `cell_labels`, the region names the mask and `label_id` holds its positive uint32 ordinal. For `table_target="cell_boundaries"`, linkage uses `cell_id` instead of `label_id`. |
 
 Set `feature_types="all"` for every type, supply a sequence of exact type names,
@@ -70,7 +75,7 @@ the original label ordinals. Masks, images, shapes and transcripts are independe
 of table row selection. An empty window produces an empty unlinked table with
 `table_target=None`. Linked tables require at least one represented cell.
 
-## Input
+## ROI layout
 
 The reader uses the paths and format version in `experiment.spatial`. Keep the inner Zarr ZIPs intact. Only selected products need to be present. With `path_policy="relaxed"`, manifest paths may be symlinks to external files. OME-linked peers must resolve within the entry TIFF’s directory. The example tree shows the four-channel stain profile. The two-channel profile has just DAPI and 18S in `morphology_2d/`. [10x output guide](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-understanding-outputs)
 

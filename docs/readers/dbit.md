@@ -2,6 +2,13 @@
 
 {func}`spatialdata_io.dbit` reads an unversioned DBiT-seq H5AD export and its barcode map, with an optional registered tissue image. It returns a linked expression table and one polygon for every observed barcode-grid location.
 
+## Input
+
+Pass the directory containing an H5AD expression table and a
+`barcode_list` text file. The registered tissue image is optional. Use
+`table_file`, `barcode_positions_file` or `image_file` to select files
+explicitly. See [Dataset layout](#dataset-layout).
+
 ```python
 from spatialdata_io import dbit
 
@@ -10,7 +17,7 @@ table = sdata.tables["table"]
 first_grid_cell = sdata.shapes["sample"].loc[table.obs["pixel_id"].iloc[0]]
 ```
 
-## What you get
+## Output
 
 | Element | Contract |
 | --- | --- |
@@ -18,7 +25,7 @@ first_grid_cell = sdata.shapes["sample"].loc[table.obs["pixel_id"].iloc[0]]
 | `tables["table"]` | Eager owned AnnData, sorted by A position and then B position, with source feature order retained. |
 | `images[dataset_id + "_image"]` | Optional lazy image in `(c, y, x)` order, with source pixel dtype and channel order retained. |
 
-### AnnData fields and linkage
+### AnnData tables
 
 | AnnData field | Contents |
 | --- | --- |

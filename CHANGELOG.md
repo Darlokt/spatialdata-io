@@ -12,7 +12,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   accept `scale_factors` to generate image and label pyramids from the selected
   native grids. [Atera reader guide](docs/readers/atera.md) · [Raster options](docs/user/rasters.md)
 
-- Experimental Stellaromics Pyxa v1 RNA import with centroid-linked counts, optional
+- Experimental Stellaromics Pyxa v1 reader with centroid-linked RNA counts, optional
   transcript points, native slice polygons, XY footprints and registered mosaic imagery.
   Select `label_level` to include lazy 3D labels and a voxel ambiguity mask. [Pyxa reader guide](docs/readers/pyxa.md)
 

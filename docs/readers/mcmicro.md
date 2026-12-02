@@ -2,6 +2,13 @@
 
 {func}`spatialdata_io.mcmicro` reads the outputs of one [MCMICRO](https://mcmicro.org/) whole-slide or tissue-microarray (TMA) run. It returns the registered image, Coreograph cores and tissue masks, segmentation labels and one linked MCQuant cell table. Pipeline inputs (`raw/`, `illumination/`), Coreograph QC files and segmentation puncta tables are not read.
 
+## Input
+
+Pass the run directory with `markers.csv`, `qc/params.yml` and the
+registered OME-TIFF. A TMA run also needs Coreograph images and tissue masks.
+The reader imports segmentation and MCQuant quantification when available.
+See [Run layouts](#run-layouts).
+
 ```python
 from spatialdata_io import mcmicro
 
@@ -10,7 +17,7 @@ table = sdata.tables["table"]
 cells_per_mask = table.obs["region"].value_counts()
 ```
 
-## What you get
+## Output
 
 | Element | Contract |
 | --- | --- |
@@ -40,13 +47,12 @@ The reader uses the declared OME sizes. Verify their origin before using them
 for physical measurements.
 ```
 
-### Cell annotations
-
-`markers.csv` needs a `marker_name` column. Every other column is optional module metadata and is kept as exact text in `var`, together with the original `marker_name`. `var_names` are the canonical marker IDs.
+### AnnData tables
 
 | AnnData field | Contents |
 | --- | --- |
 | `X`, `var_names` | Eager CSR float64 marker intensities and the canonical marker IDs, in panel order. |
+| `var["marker_name"]` | Original marker names from `markers.csv`. Additional panel columns remain text in `var`. |
 | `obs["region"]`, `obs["CellID"]` | Label image name and exact positive uint64 label value. Each pair identifies one cell. |
 | `obs` morphology columns | `Area`, `MajorAxisLength`, `MinorAxisLength`, `Eccentricity`, `Solidity`, `Extent`, `Orientation`, `column_centroid` and `row_centroid` are float64, with empty fields as missing values. Other source annotations, including suffixed intensity properties, stay exact text. |
 
@@ -94,6 +100,9 @@ Registration must contain exactly one TIFF-family image; its image ID drops the 
 A historical `segmentation/<image>/` directory, without the method prefix, is accepted when exactly one quantification table identifies the method of each of its masks. Segmentation and quantification are optional. Dataset-derived artifact paths, including present optional output directories and selected files, must resolve inside the dataset root unless `path_policy="relaxed"` ([Dataset paths and symlinks](../user/paths.md)). In-root symlinks are accepted; escaping symlinks under the default policy, dangling symlinks and wrong-kind artifacts fail. Image IDs, methods and mask names come from file names. One that is not a valid SpatialData element name (letters, digits, `_`, `-` and `.`) is sanitized with a `UserWarning`, for example `my slide.ome.tif` gives `my_slide_image`. All element names must be unique ignoring letter case, as SpatialData compares them; a layout whose names would collide, also after sanitizing, fails before any image is opened.
 
 ### Quantification input reference
+
+`markers.csv` needs a `marker_name` column. Other columns are optional module
+metadata.
 
 Each table needs `CellID`, one column per canonical marker and `X_centroid`
 and `Y_centroid`. The latter two become `obsm["spatial_pixels"]`. All tables
