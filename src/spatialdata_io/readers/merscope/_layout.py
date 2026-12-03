@@ -278,6 +278,7 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
                 expected="one file per stain/z pair",
             )
         files[key] = _file(root, f"images/{entry.name}", "mosaic channel")
+
     if not available_layers:
         raise ReaderFormatError(
             context=_MOSAIC_CONTEXT,
@@ -303,6 +304,7 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
             found=f"missing stain/z pairs {missing!r}",
             expected="every requested plane for every stain",
         )
+
     layers = tuple(MosaicLayer(z, tuple(MosaicChannel(stain, files[stain, z]) for stain in channels)) for z in selected)
     transform = optional_metadata_file(
         root, _TRANSFORM_FILE, context=ReaderErrorContext("merscope", "micron-to-mosaic transform")

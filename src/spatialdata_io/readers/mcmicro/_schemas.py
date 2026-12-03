@@ -163,7 +163,8 @@ def quantification_columns(
 ) -> QuantificationColumns:
     """Select expression by the marker panel, never by numeric appearance."""
     validate_columns(columns, path, context=QUANTIFICATION_CONTEXT)
-    conflicts = sorted(set(features).intersection((CELL_ID, *CENTROIDS)))
+    feature_set = set(features)
+    conflicts = sorted(feature_set.intersection((CELL_ID, *CENTROIDS)))
     if conflicts:
         raise ReaderFormatError(
             context=QUANTIFICATION_CONTEXT,
@@ -171,6 +172,7 @@ def quantification_columns(
             found=f"canonical marker IDs {conflicts!r} overlap required quantification fields",
             expected="marker IDs distinct from CellID and centroid fields",
         )
+
     missing = [name for name in (CELL_ID, *features, *CENTROIDS) if name not in columns]
     if missing:
         raise ReaderFormatError(
@@ -186,22 +188,14 @@ def quantification_columns(
             found=f"a source {REGION_KEY!r} column",
             expected="no reader-owned linkage column",
         )
-    feature_set = set(features)
+
+    # The panel defines the expression columns. Other numeric fields describe morphology.
+    numeric_types = dict.fromkeys(feature_set | MORPHOLOGY, pa.float64())
+    numeric_types[CELL_ID] = pa.uint64()
+    schema = pa.schema([(name, numeric_types.get(name, pa.string())) for name in columns])
     annotations = [name for name in columns if name != CELL_ID and name not in feature_set]
     return QuantificationColumns(
-        pa.schema(
-            [
-                (
-                    name,
-                    pa.uint64()
-                    if name == CELL_ID
-                    else pa.float64()
-                    if name in feature_set or name in MORPHOLOGY
-                    else pa.string(),
-                )
-                for name in columns
-            ]
-        ),
+        schema,
         features,
         tuple(name for name in annotations if name in MORPHOLOGY),
         tuple(name for name in annotations if name not in MORPHOLOGY),

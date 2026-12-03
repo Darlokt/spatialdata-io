@@ -211,9 +211,11 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
 
 
 def _counts(root: DatasetRoot, context: ReaderErrorContext) -> CountSource:
+    """Resolve counts in HDF5, extracted MEX directory or MEX archive preference order."""
     h5 = optional_metadata_file(root, "cell_feature_matrix.h5", context=context)
     if h5 is not None:
         return H5Counts(h5)
+
     directory = optional_metadata_directory(root, "cell_feature_matrix", context=context)
     if directory is not None:
         return MtxFiles(
@@ -227,6 +229,7 @@ def _counts(root: DatasetRoot, context: ReaderErrorContext) -> CountSource:
                 require_metadata_file(root, directory / "features.tsv.gz", context=context), compressed=True
             ),
         )
+
     archive = optional_metadata_file(root, "cell_feature_matrix.tar.gz", context=context)
     if archive is not None:
         return MtxArchive(archive)
@@ -285,6 +288,7 @@ def _aligned(root: DatasetRoot, experiment: Experiment) -> tuple[AlignedImage, .
 
 
 def _analysis(root: DatasetRoot, context: ReaderErrorContext) -> AnalysisSource:
+    """Resolve the expanded analysis directory or fall back to its gzip archive."""
     directory = optional_metadata_directory(root, "analysis", context=context)
     if directory is not None:
         return AnalysisDirectory(

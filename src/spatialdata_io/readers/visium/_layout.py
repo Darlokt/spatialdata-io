@@ -148,6 +148,7 @@ def _inspect_mtx_directory(
     context = _context("count matrix")
     names = frozenset(entry.name for entry in list_directory(path, context=context))
 
+    # Find candidate families independently of each member's compression.
     stems = {name.removesuffix(".gz") for name in names}
     prefixes = []
     for stem in stems:
@@ -180,6 +181,7 @@ def _inspect_mtx_directory(
         )
 
     def member(kind: str) -> MtxMember:
+        """Resolve the sole plain or compressed spelling of this triplet member."""
         plain = f"{prefix}{kind}"
         gzip_name = f"{plain}.gz"
         if plain in names and gzip_name in names:
@@ -189,6 +191,7 @@ def _inspect_mtx_directory(
                 expected="one plain or gzip-compressed file per MEX member",
                 path=path,
             )
+
         compressed = gzip_name in names
         candidate = path / (gzip_name if compressed else plain)
         file = (
@@ -314,6 +317,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
     counts = _discover_counts(root, counts_source)
     version = counts.metadata.spaceranger_version if isinstance(counts, H5Counts) else None
 
+    # Position and scale artifacts define the spot grid even without images.
     positions, position_format = _discover_positions(root, positions_file, version=version)
     scale_context = _context("scale factors", version)
     scale_factors = (
@@ -327,6 +331,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
         if fullres_image_file is None
         else require_caller_file(root, fullres_image_file, context=_context("full-resolution image", version))
     )
+
     spatial = optional_metadata_directory(root, "spatial", context=_context("spatial output", version))
     hires, lowres = (
         None if spatial is None else optional_metadata_file(root, spatial / name, context=_context(artifact, version))

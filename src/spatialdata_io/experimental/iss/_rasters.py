@@ -85,6 +85,7 @@ def read_rasters(layout: IssLayout, *, data_axes: str | None, raster: RasterOpti
     image, channels = normalize_cyx_image(
         raw, data_axes, tiff=(image_metadata, 0), context=_IMAGE_CONTEXT, path=layout.raw_image
     )
+
     mask, label_metadata = _read_raster(layout.labels, context=_LABELS_CONTEXT)
     try:
         labels = normalize_raster_axes(mask.data, mask.axes, target_axes=_LABEL_AXES)
@@ -115,6 +116,7 @@ def read_rasters(layout: IssLayout, *, data_axes: str | None, raster: RasterOpti
     source_axes = tuple(axis.lower() for axis in raw.axes)
     scale = _micrometre_scale(image_metadata, label_metadata, source_axes, data_axes)
     frame, transform = (_PIXEL_FRAME, Identity()) if scale is None else (_CALIBRATED_FRAME, scale)
+
     return IssRasters(
         Image2DModel.parse(
             image,

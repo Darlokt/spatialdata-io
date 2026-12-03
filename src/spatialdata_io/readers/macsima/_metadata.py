@@ -105,6 +105,7 @@ class _Origin:
     context: ReaderErrorContext
 
     def error(self, *, found: str, expected: str) -> ReaderFormatError:
+        """Describe a channel metadata error with its source TIFF and reader context."""
         return ReaderFormatError(context=self.context, path=self.path, found=found, expected=expected)
 
 
@@ -122,6 +123,7 @@ class _Annotations:
     origin: _Origin
 
     def get(self, key: str) -> str | None:
+        """Return an optional annotation value, raising if its declarations disagree."""
         if key in self.conflicting:
             raise self.origin.error(found=f"conflicting values for {key!r}", expected="one value per annotation key")
         return self.values.get(key)
@@ -142,6 +144,7 @@ class _SourceFields:
 
 
 def _annotations(ome: OME, origin: _Origin) -> _Annotations:
+    """Collect nonblank OME map values and track keys with conflicting declarations."""
     structured = ome.structured_annotations
     map_annotations = structured.map_annotations if structured is not None else []
 
@@ -154,6 +157,7 @@ def _annotations(ome: OME, origin: _Origin) -> _Annotations:
             # Keep the first value and record keys repeated with another value.
             if values.setdefault(entry.k, entry.value) != entry.value:
                 conflicting.add(entry.k)
+
     return _Annotations(values, frozenset(conflicting), origin)
 
 
@@ -184,6 +188,7 @@ def _non_negative_int(text: str, field: str, origin: _Origin) -> int:
 
 
 def _exposure_ms(text: str | None, unit: str | None, origin: _Origin) -> float | None:
+    """Parse an optional exposure in milliseconds and reject negative or nonfinite values."""
     if text is None:
         return None
     if unit is not None and unit != EXPOSURE_UNIT:
@@ -248,6 +253,7 @@ def _scan_fields(annotations: _Annotations, image_type: str) -> _SourceFields:
 
 
 def _acquisition(ome: OME, annotations: _Annotations) -> tuple[AcquisitionProfile, _SourceFields]:
+    """Select the acquisition profile from the OME cycle annotations and read its channel fields."""
     mics_type = annotations.get("MICS cycle type")
     scan_type = annotations.get("ScanType")
     match (mics_type, scan_type):
@@ -255,6 +261,7 @@ def _acquisition(ome: OME, annotations: _Annotations) -> tuple[AcquisitionProfil
             return "MICS cycle type", _mics_fields(ome, annotations, value)
         case (None, str(value)):
             return "ScanType", _scan_fields(annotations, value)
+
     raise annotations.origin.error(
         found=f"acquisition annotations 'MICS cycle type'={mics_type!r} and 'ScanType'={scan_type!r}",
         expected="exactly one non-empty 'MICS cycle type' or 'ScanType' annotation",

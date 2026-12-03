@@ -34,6 +34,7 @@ def _bbox(
     value: tuple[float, float, float, float] | None,
     option: str,
 ) -> tuple[float, float, float, float] | None:
+    """Normalize a finite, positive-area XY window while preserving an omitted query."""
     if value is None:
         return None
     if not isinstance(value, tuple) or len(value) != _BBOX_SIZE or any(type(v) not in (int, float) for v in value):
@@ -51,6 +52,7 @@ def _bbox(
 
 
 def _cell_ids(values: Sequence[int] | None) -> tuple[int, ...] | None:
+    """Freeze distinct packed int64 identifiers and exclude the unassigned sentinel."""
     if values is None:
         return None
     if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
@@ -75,6 +77,7 @@ def _validate_table_selection(
     table_cell_ids: Sequence[int] | None,
     table_bbox: tuple[float, float, float, float] | None,
 ) -> None:
+    """Enforce mutually exclusive row and feature selectors and require a table."""
     if feature_types is not None and feature_ids is not None:
         message = "Choose one of feature_types and feature_ids."
         raise ValueError(message)
@@ -90,6 +93,7 @@ def _validate_table_selection(
 
 
 def _names(values: Sequence[str] | None, option: str) -> tuple[str, ...] | None:
+    """Freeze a sequence of distinct literal names without changing their spelling."""
     if values is None:
         return None
     if isinstance(values, str) or not isinstance(values, Sequence):
@@ -117,6 +121,7 @@ class GriddedCellSelection:
 def _cell_boundary_grid(
     level: int | None, bbox: tuple[float, float, float, float] | None, *, include: bool
 ) -> GriddedCellSelection | None:
+    """Validate the native detail level and its optional box window for enabled cell outlines."""
     if level is None:
         if bbox is not None:
             message = "cell_boundary_bbox requires a cell_boundary_level."
@@ -204,6 +209,7 @@ def select_products(  # noqa: PLR0913
     if any(not isinstance(flag, bool) for flag in flags):
         message = "Atera include_* switches must be booleans."
         raise TypeError(message)
+
     if table_target is not None and not isinstance(table_target, str):
         message = "table_target requires a target name or None."
         raise TypeError(message)
@@ -226,6 +232,7 @@ def select_products(  # noqa: PLR0913
     if not include_transcripts and transcript_features is not None:
         message = "transcript_features requires include_transcripts=True."
         raise ValueError(message)
+
     validate_tiff_index(morphology_level, parameter="morphology_level", optional=True)
     validate_tiff_index(morphology_3d_level, parameter="morphology_3d_level", optional=True)
     raster = make_raster_options(scale_factors)
@@ -241,6 +248,7 @@ def select_products(  # noqa: PLR0913
     if not any(flags) and morphology_level is None and morphology_3d_level is None:
         message = "Select at least one Atera product."
         raise ValueError(message)
+
     types = (
         "all" if isinstance(feature_types, str) and feature_types == "all" else _names(feature_types, "feature_types")
     )

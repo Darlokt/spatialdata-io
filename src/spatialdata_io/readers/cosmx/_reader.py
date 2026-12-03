@@ -231,6 +231,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
         include_transcripts=include_transcripts,
         path_policy=path_policy,
     )
+
     transcripts = None
     if layout.transcripts is not None:
         transcripts = (_transcripts_name(dataset_id, layout.file_prefix), layout.transcripts)
@@ -244,6 +245,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     table = build_table(
         counts, metadata, path=layout.metadata.path, linked=layout.labels is not None, pixel_size_um=pixel_size_um
     )
+
     points: dict[str, DataFrame] = {}
     if transcripts is not None:
         name, source = transcripts
@@ -345,6 +347,7 @@ def _rasters(
             options=options,
             pixel_size_um=pixel_size_um,
         )
+
     labels: dict[str, DataArray | DataTree] = {}
     for item in () if layout.labels is None else layout.labels.files:
         labels[f"{item.fov}_labels"], dtype = read_labels(

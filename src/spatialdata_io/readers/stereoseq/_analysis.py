@@ -189,7 +189,8 @@ def _match_counts(
 ) -> None:
     """Compare filtered/reordered native identities against independent raw targets."""
     coordinates = matching.coordinates
-    if isinstance(source.population, str) and schema.cell_ids is not None:
+    cell_population = isinstance(source.population, str)
+    if cell_population and schema.cell_ids is not None:
         # Integer centroids may coincide. Explicit semantic cell IDs identify
         # filtered cells independently; coordinates then verify that association.
         positions = matching.table.obs_names.get_indexer(pd.Index(schema.cell_ids))
@@ -202,16 +203,17 @@ def _match_counts(
             )
     else:
         raw_index = _coordinate_index(coordinates)
-        if isinstance(source.population, str) and not raw_index.is_unique:
+        if cell_population and not raw_index.is_unique:
             raise _schemas.schema_error(
                 source.file,
                 "GEF coordinates",
                 found="ambiguous source centroids without semantic analysis cell IDs",
                 expected="unique coordinate identities for native analysis matching",
             )
+
         analysis_index = _coordinate_index(schema.coordinates)
         positions = raw_index.get_indexer(analysis_index)
-        if not isinstance(source.population, str):
+        if not cell_population:
             _require_unique_square_coordinates(analysis_index, source.file)
         if np.any(positions < 0):
             raise _schemas.schema_error(
@@ -220,13 +222,14 @@ def _match_counts(
                 found="coordinates absent from selected GEF",
                 expected="exact source-coordinate membership",
             )
-        if not analysis_index.is_unique:
+        if cell_population and not analysis_index.is_unique:
             raise _schemas.schema_error(
                 source.file,
                 "analysis coordinates",
                 found="repeated cell coordinates",
                 expected="unique coordinate matches or explicit source cell IDs",
             )
+
     if np.any(matching.table.var_names.get_indexer(table.var_names) < 0):
         raise _schemas.schema_error(
             source.file,
@@ -237,10 +240,12 @@ def _match_counts(
 
 
 def _coordinate_index(coordinates: npt.NDArray[np.int64]) -> pd.MultiIndex:
+    """Index exact coordinate pairs without packing or converting them to floats."""
     return pd.MultiIndex.from_arrays((coordinates[:, 0], coordinates[:, 1]))
 
 
 def _require_unique_square_coordinates(index: pd.MultiIndex, path: ArtifactFile) -> None:
+    """Reject analyses with more than one observation per square bin."""
     if not index.is_unique:
         raise _schemas.schema_error(
             path, "analysis coordinates", found="repeated square coordinates", expected="one observation per square bin"

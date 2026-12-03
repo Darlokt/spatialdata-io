@@ -92,6 +92,7 @@ class _Vertices:
 
 
 def _read_vertices(source: TabularSource, context: ReaderErrorContext) -> _Vertices:
+    """Project and normalize polygon vertex records from the selected Parquet or CSV artifact."""
     path, types = source.file, source.types
     if source.kind == "parquet":
         with open_parquet(path, context=context) as parquet:
@@ -112,9 +113,10 @@ def _read_vertices(source: TabularSource, context: ReaderErrorContext) -> _Verti
                     column_types=types, include_columns=list(columns), null_values=[], strings_can_be_null=False
                 ),
             )
-    require_no_nulls(table, path=path, context=context)
 
+    require_no_nulls(table, path=path, context=context)
     ids = id_index(normalize_ids(table[CELL_ID], types.field(CELL_ID).type, path=path, context=context))
+
     # float32 vertices are exact in the float64 coordinates Shapely uses.
     coordinates = np.column_stack(
         [
@@ -125,6 +127,7 @@ def _read_vertices(source: TabularSource, context: ReaderErrorContext) -> _Verti
             for name in VERTICES
         ]
     )
+
     labels = None
     if LABEL_ID in columns:
         kind = types.field(LABEL_ID).type
@@ -136,18 +139,23 @@ def _runs(vertices: _Vertices, path: Path, context: ReaderErrorContext) -> tuple
     """Return the first row and the row count of every polygon, checking contiguity and closure."""
 
     def error(*, found: str, expected: str) -> ReaderFormatError:
+        """Identify this boundary file when its vertex runs are malformed."""
         return ReaderFormatError(context=context, path=path, found=found, expected=expected)
 
     if not np.isfinite(vertices.coordinates).all():
         raise error(found="nonfinite vertices", expected="finite micrometre vertices")
+
     # A polygon is one run of equal keys: label_id when present, otherwise cell_id.
     id_codes = vertices.ids.factorize()[0]
     keys = id_codes if vertices.labels is None else vertices.labels
     starts = np.flatnonzero(np.concatenate([[True], keys[1:] != keys[:-1]])) if len(keys) else np.empty(0, np.intp)
     if len(np.unique(keys[starts])) != len(starts):
         raise error(found="interleaved polygon rows", expected="contiguous rows per polygon")
+
     lengths = np.diff(np.append(starts, len(keys)))
-    if (id_codes != np.repeat(id_codes[starts], lengths)).any():
+    # A run keyed by cell_id already belongs to one cell. Runs keyed by
+    # label_id need a separate check because their rows also name the owner.
+    if vertices.labels is not None and (id_codes != np.repeat(id_codes[starts], lengths)).any():
         raise error(found="a polygon spanning several cells", expected="one cell per label_id")
     if not (vertices.coordinates[starts] == vertices.coordinates[starts + lengths - 1]).all():
         raise error(found="open rings", expected="rings repeating their first vertex")
@@ -180,8 +188,8 @@ def read_polygons(
             found="nucleus boundaries without label_id (early XOA 2.0 builds)",
             expected="label_id to separate the nuclei of multinucleate cells; use include_nucleus_boundaries=False",
         )
-    starts, lengths = _runs(vertices, path, context)
 
+    starts, lengths = _runs(vertices, path, context)
     degenerate = lengths < _MIN_RING_COORDINATES
     if degenerate.any():
         geometries = np.full(len(starts), None, dtype=object)
@@ -202,10 +210,12 @@ def read_polygons(
         labels = _uint32_labels(cell_ids.to_numpy(dtype=np.uint64), path, context)
     else:
         labels = None
+
     return Polygons(kind, cell_ids, labels, geometries, degenerate, path, context)
 
 
 def _polygons(coordinates: NDArray[np.float64], lengths: NDArray[np.intp]) -> NDArray[np.object_]:
+    """Build polygon exteriors from contiguous vertices and their ring lengths."""
     offsets = np.concatenate([[0], np.cumsum(lengths)])
     return shapely.from_ragged_array(shapely.GeometryType.POLYGON, coordinates, (offsets, np.arange(len(lengths) + 1)))
 
@@ -213,6 +223,7 @@ def _polygons(coordinates: NDArray[np.float64], lengths: NDArray[np.intp]) -> ND
 def _uint32_labels(
     values: NDArray[np.uint32] | NDArray[np.uint64], path: Path, context: ReaderErrorContext
 ) -> NDArray[np.uint32]:
+    """Convert label IDs to uint32 without truncation and reject background labels."""
     labels = cast_column(pa.chunked_array([values]), pa.uint32(), LABEL_ID, path=path, context=context).to_numpy()
     if (labels == 0).any():
         raise ReaderFormatError(
@@ -292,6 +303,7 @@ def apply_policy(polygons: Polygons, policy: InvalidGeometryPolicy) -> NDArray[n
 
 
 def _parse(frame: gpd.GeoDataFrame, polygons: Polygons, pixel_size: float) -> gpd.GeoDataFrame:
+    """Return nonempty shapes registered from pixel centres to the morphology corner frame."""
     if frame.empty:
         raise ReaderFormatError(
             context=polygons.context,

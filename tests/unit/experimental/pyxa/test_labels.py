@@ -18,7 +18,7 @@ from xarray import DataArray
 
 from spatialdata_io.experimental.pyxa import _labels
 from spatialdata_io.experimental.pyxa._label_index import _cache_directory
-from spatialdata_io.experimental.pyxa._labels import _Tile, read_labels
+from spatialdata_io.experimental.pyxa._labels import _Tile, read_segmentation
 from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.image import ZarrArraySource, make_raster_options
@@ -54,7 +54,7 @@ class TestTile:
         assert tile.owners.item() == 3
 
 
-class TestReadLabels:
+class TestReadSegmentation:
     @pytest.fixture(autouse=True)
     def isolated_cache(self, tmp_path: Path, mocker: MockerFixture) -> None:
         mocker.patch.dict(os.environ, {"XDG_CACHE_HOME": str(tmp_path / "xdg")})
@@ -85,14 +85,16 @@ class TestReadLabels:
     ) -> None:
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
         sample = mocker.spy(_labels, "_sample_slab")
-        elements = read_labels(
+        shapes, elements = read_segmentation(
             geometry,
             cell_ids=pd.Index(["007", "01-unrepresented", "7"]),
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
+            boundaries="none",
             policy="keep",
             raster=make_raster_options(),
         )
+        assert not shapes
         labels, mask = elements["cell_labels"], elements["cell_label_ambiguity"]
         assert isinstance(labels, DataArray)
         assert isinstance(mask, DataArray)
@@ -118,14 +120,17 @@ class TestReadLabels:
 
     def test_graph_reopens_after_pickle_and_missing_index_fails(self, grid: MosaicGrid, geometry: ArtifactFile) -> None:
         cache = _cache_directory()
-        labels = read_labels(
+        shapes, elements = read_segmentation(
             geometry,
             cell_ids=pd.Index(["007", "7", "private-unrepresented-cell-sentinel"]),
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
+            boundaries="none",
             policy="raise",
             raster=make_raster_options(),
-        )["cell_labels"]
+        )
+        assert not shapes
+        labels = elements["cell_labels"]
         assert isinstance(labels, DataArray)
         payload = pickle.dumps(labels.data)
         assert b"private-unrepresented-cell-sentinel" not in payload
@@ -146,14 +151,16 @@ class TestReadLabels:
             "label_candidates",
             return_value=[[(maximum, shapely.to_wkb(shapely.box(-1, -1, 8, 6)))]],
         )
-        elements = read_labels(
+        shapes, elements = read_segmentation(
             geometry,
             cell_ids=pd.Index(["007", "7"]),
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
+            boundaries="none",
             policy="keep",
             raster=make_raster_options(),
         )
+        assert not shapes
         labels, ambiguity = elements["cell_labels"], elements["cell_label_ambiguity"]
         assert isinstance(labels, DataArray)
         assert isinstance(ambiguity, DataArray)
@@ -175,14 +182,17 @@ class TestReadLabels:
             raise RuntimeError(detail)
 
         mocker.patch.object(_labels, "label_candidates", side_effect=malformed)
-        labels = read_labels(
+        shapes, elements = read_segmentation(
             geometry,
             cell_ids=pd.Index(["007", "7"]),
             grid=grid,
             calibration=SegmentationCalibration(1.0, 1.0, 1.0),
+            boundaries="none",
             policy="keep",
             raster=make_raster_options(),
-        )["cell_labels"]
+        )
+        assert not shapes
+        labels = elements["cell_labels"]
         assert isinstance(labels, DataArray)
         with pytest.raises(RuntimeError, match="injected candidate decode"):
             labels.data[4, 4, 6].compute(scheduler="synchronous")

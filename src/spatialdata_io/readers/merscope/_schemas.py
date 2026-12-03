@@ -228,11 +228,13 @@ def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
     # Unlike csv_header, a Parquet schema may repeat a field name.
     if len(set(names)) != len(names):
         raise schema_error(path, BOUNDARIES, found=f"repeated fields in {list(names)!r}", expected="unique field names")
+
     columns = ("EntityID", "ZIndex", "Geometry")
     if not set(columns).issubset(names):
         raise schema_error(
             path, BOUNDARIES, found=f"columns {list(names)!r}", expected="EntityID, ZIndex and Geometry fields"
         )
+
     projection = (*columns, "Type") if "Type" in names else columns
     types = {name: _boundary_value_type(schema.field(name).type) for name in projection}
     text = (pa.string(), pa.large_string(), pa.string_view())
@@ -240,6 +242,7 @@ def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
         raise schema_error(
             path, BOUNDARIES, found=f"EntityID dtype {types['EntityID']}", expected="exact integer or text identities"
         )
+
     plane = types["ZIndex"]
     # Building a VPT GeoDataFrame from mixed integer and missing plane values
     # can produce a float64 column. Its populated values are checked below.
@@ -247,6 +250,7 @@ def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
         raise schema_error(
             path, BOUNDARIES, found=f"ZIndex dtype {plane}", expected="nullable integer or floating-point plane indexes"
         )
+
     geometry = types["Geometry"]
     if not (
         pa.types.is_binary(geometry)

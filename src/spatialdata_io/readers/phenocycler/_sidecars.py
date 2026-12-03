@@ -26,7 +26,7 @@ from spatialdata_io.readers.phenocycler._metadata import _marker, fusion_protoco
 from spatialdata_io.readers.phenocycler._schemas import channel_schema, hubmap_annotations
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from spatialdata_io.readers._utils.paths import ArtifactFile
     from spatialdata_io.readers.phenocycler._layout import RegionFiles
@@ -35,6 +35,7 @@ _SIDECAR_BYTES = 4 * 1024 * 1024
 
 
 def _check_size(data: bytes, path: ArtifactFile, context: ReaderErrorContext) -> None:
+    """Enforce the byte limit before decoding a sidecar."""
     if len(data) > _SIDECAR_BYTES:
         raise ReaderFormatError(
             context=context,
@@ -45,6 +46,7 @@ def _check_size(data: bytes, path: ArtifactFile, context: ReaderErrorContext) ->
 
 
 def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int], set[str]]:
+    """Read a bounded Fusion protocol and return its cycle summary and distinct markers."""
     try:
         with path.open("rb") as source:
             data = source.read(_SIDECAR_BYTES + 1)
@@ -52,6 +54,7 @@ def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int
         add_reader_context(error, context=context, path=path)
         raise
     _check_size(data, path, context)
+
     try:
         decoded = data.decode("utf-8-sig")
     except UnicodeDecodeError as error:
@@ -64,17 +67,19 @@ def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int
         raise ReaderFormatError(
             context=context, path=path, found="a non-array wells field", expected="an array of Fusion protocol wells"
         )
+
     details = {"cycle_count": protocol.cycles}
     if protocol.version is not None:
         details["format_version"] = protocol.version
     return details, {channel.marker for channel in protocol.channels}
 
 
-def _channels_csv(path: ArtifactFile, context: ReaderErrorContext, names: tuple[str, ...]) -> dict[str, object]:
+def _channels_csv(path: ArtifactFile, context: ReaderErrorContext, names: tuple[str, ...]) -> Mapping[str, object]:
     """Read a bounded marker list or HuBMAP panel and project its supported fields."""
     with open_csv_stream(path, context=context, compressed=False) as source:
         data = source.read(_SIDECAR_BYTES + 1)
     _check_size(data, path, context)
+
     header = csv_header(path, source=io.BytesIO(data), context=context)
     schema = channel_schema(header, context=context, path=path)
     with csv_errors(context=context, path=path):
@@ -91,22 +96,25 @@ def _channels_csv(path: ArtifactFile, context: ReaderErrorContext, names: tuple[
                 false_values=["No", "NO", "no"],
             ),
         )
+
     if len(schema) > 1:
         return {"annotations": hubmap_annotations(rows, len(names), context=context, path=path)}
     markers: set[str] = set()
     for value in rows.column(0):
         if (name := _marker(value.as_py())) is not None:
             markers.add(name)
-    return dict(_summary(markers, set(names), context))
+    return _summary(markers, set(names), context)
 
 
 def _summary(markers: set[str], scan_markers: set[str], context: ReaderErrorContext) -> dict[str, int]:
+    """Count marker agreement and warn when the sidecar and measured vocabularies differ."""
+    matching = markers & scan_markers
     if markers and markers != scan_markers:
         warn_user(
             f"{context.artifact} contains {len(markers)} distinct markers, of which "
-            f"{len(markers & scan_markers)} match the {len(scan_markers)} QPI marker names."
+            f"{len(matching)} match the {len(scan_markers)} QPI marker names."
         )
-    return {"marker_count": len(markers), "matching_marker_count": len(markers & scan_markers)}
+    return {"marker_count": len(markers), "matching_marker_count": len(matching)}
 
 
 def read_sidecars(

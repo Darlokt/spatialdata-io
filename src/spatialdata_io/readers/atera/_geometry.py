@@ -82,6 +82,7 @@ class _PolygonArrays:
 
 
 def _unique_strings(group: Group, key: str, artifact: ArtifactFile, context: ReaderErrorContext) -> tuple[str, ...]:
+    """Read an ordered vocabulary of distinct, nonempty names from the polygon metadata."""
     raw = group.attrs.get(key)
     values = tuple(item for item in raw if isinstance(item, str) and item) if isinstance(raw, list) else ()
     if not isinstance(raw, list) or not values or len(values) != len(raw) or len(values) != len(set(values)):
@@ -102,6 +103,7 @@ def _decode(
     context: ReaderErrorContext,
     start: int,
 ) -> NDArray[np.object_]:
+    """Strip inactive padding and construct Shapely polygons from finite, closed XY rings."""
     pairs = vertices.reshape(len(counts), -1, 2)
     coords = pairs[np.arange(pairs.shape[1])[None, :] < counts[:, None]]
     if not np.isfinite(coords).all():
@@ -118,6 +120,7 @@ def _decode(
             expected="each active polygon ring to repeat its first XY vertex at the end",
             found=f"an unclosed ring in the batch starting at row {start}",
         )
+
     ring_offsets = np.empty(len(counts) + 1, dtype=np.int64)
     ring_offsets[0] = 0
     np.cumsum(counts, dtype=np.int64, out=ring_offsets[1:])
@@ -126,10 +129,12 @@ def _decode(
 
 
 def _polygon_arrays(polygons: Group, source: BoundarySource, context: ReaderErrorContext) -> _PolygonArrays:
+    """Validate that the padded vertex matrix and its three annotations share a polygon row axis."""
     vertices = array(polygons, "vertices")
     counts = array(polygons, "num_vertices")
     owners = array(polygons, "cell_index")
     methods = array(polygons, "method")
+
     if (
         vertices.ndim != _VERTEX_RANK
         or np.dtype(vertices.dtype) != np.float32
@@ -178,6 +183,7 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
     polygons = group_at(group, f"polygon_sets/{set_index}")
     arrays = _polygon_arrays(polygons, source, context)
     rows, width = arrays.vertices.shape
+
     geometry = np.empty(rows, dtype=np.object_)
     owner_rows = np.empty(rows, dtype=np.uint32)
     source_owners = np.empty(rows, dtype=np.uint32) if require_complete else None
@@ -201,6 +207,8 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
             )
         if source_owners is not None:
             source_owners[start:stop] = batch_owners
+
+        # A zero count marks an absent outline but still occupies a source ordinal.
         present = batch_counts != 0
         if not present.any():
             continue
@@ -220,6 +228,7 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
                 expected="method codes indexing segmentation_methods",
                 found=f"an out-of-range code in the batch starting at row {start}",
             )
+
         target = slice(size, size + len(active_counts))
         batch_vertices = np.asarray(arrays.vertices[start:stop], dtype=np.float32)
         active_vertices = batch_vertices if present.all() else batch_vertices[present]
@@ -239,6 +248,7 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
             path=source.path,
             context=context,
         )
+
     ids = cell_index if labels is None else pd.Index(labels[:size], name="label_id")
     annotations = {"label_id": owner_rows[:size] + np.uint32(1)} if kind == "cell" else {"cell_id": cell_index}
     active_geometry = geometry[:size]
@@ -261,6 +271,7 @@ def _check_cell_outlines(
     path: ArtifactFile,
     context: ReaderErrorContext,
 ) -> None:
+    """Check cell owner uniqueness and require every source record when linking a table."""
     if not index.is_unique:
         raise ReaderFormatError(
             context=context, path=path, expected="at most one outline per cell", found="duplicate cell owners"

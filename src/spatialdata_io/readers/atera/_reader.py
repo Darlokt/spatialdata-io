@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 
 def _assemble(layout: AteraLayout, products: Products) -> SpatialData:
+    """Build the selected elements and finalize table linkage against the retained segmentation."""
     cells = None
     if layout.cells is not None:
         cells = read_cells(
@@ -51,6 +52,7 @@ def _assemble(layout: AteraLayout, products: Products) -> SpatialData:
             table_bbox=products.table_bbox,
             cell_boundary_grid=products.cell_boundary_grid,
         )
+
     images: dict[str, DataArray | DataTree] = {
         name: read_morphology(source, version=layout.version, raster=products.raster)
         for name, source in (("morphology", layout.morphology), ("morphology_3d", layout.volume))
@@ -63,6 +65,7 @@ def _assemble(layout: AteraLayout, products: Products) -> SpatialData:
         if layout.transcripts is not None
         else {}
     )
+
     tables = {}
     if layout.counts is not None:
         cell_ids = cells.cell_ids if cells is not None else None
@@ -84,6 +87,7 @@ def _assemble(layout: AteraLayout, products: Products) -> SpatialData:
         tables["table"] = finalize_table(
             table, target=products.target, cell_ids=cell_ids, boundary_ids=boundary_ids, selected_cells=selected_cells
         )
+
     result = SpatialData(
         images=images,
         labels=dict(cells.labels) if cells is not None else None,

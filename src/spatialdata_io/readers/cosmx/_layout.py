@@ -169,6 +169,7 @@ def _fov_files(
     directory = optional_metadata_directory(root, name, context=context)
     if directory is None:
         return None
+
     files: dict[int, FovFile] = {}
     for entry in list_directory(directory, context=context):
         if entry.name.startswith("."):
@@ -181,6 +182,7 @@ def _fov_files(
                 found=f"file {entry.name!r}",
                 expected=f"<prefix>_F<positive FOV>.<{'|'.join(sorted(suffixes))}>",
             )
+
         fov = int(match["fov"])
         if not 1 <= fov <= 2**64 - 1:
             raise _error(
@@ -193,6 +195,7 @@ def _fov_files(
             raise _error(entry, artifact, found=f"two files for FOV {fov}", expected="one raster per FOV")
         path = require_metadata_file(root, f"{name}/{entry.name}", context=context)
         files[fov] = FovFile(fov, path, _IMAGE_ENCODINGS[match["suffix"].lower()])
+
     return directory, tuple(files[fov] for fov in sorted(files))
 
 

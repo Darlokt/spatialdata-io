@@ -24,6 +24,7 @@ class _GzipStream(io.RawIOBase):
     """Adapt zlib's gzip member decoder to a bounded, sequential file stream."""
 
     def __init__(self, source: BinaryIO) -> None:
+        """Initialize the gzip decoder over a binary stream owned by the caller."""
         super().__init__()
         self._source = source
         self._decoder = zlib.decompressobj(_GZIP_WINDOW)

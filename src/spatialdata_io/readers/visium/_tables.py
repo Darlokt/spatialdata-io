@@ -150,8 +150,9 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
 ) -> PreparedTable:
     """Read sparse counts and align position metadata without filtering spots."""
     adata = _read_counts(layout, make_var_names_unique=make_var_names_unique)
-    if not adata.obs_names.is_unique:
-        duplicates = tuple(adata.obs_names[adata.obs_names.duplicated()].unique()[:5])
+    barcodes = adata.obs_names
+    if not barcodes.is_unique:
+        duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
         raise ReaderFormatError(
             context=ReaderErrorContext("visium", "count matrix", layout.spaceranger_version),
             found=f"duplicate observation barcodes {duplicates!r}",
@@ -159,20 +160,24 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
             path=layout.counts.path,
         )
 
-    missing = adata.obs_names.difference(positions.index, sort=False)
-    if len(missing):
+    row_indexer = positions.index.get_indexer(barcodes)
+    # A missing barcode gives -1, which iloc would interpret as the last row.
+    missing = row_indexer < 0
+    if missing.any():
         raise ReaderFormatError(
             context=ReaderErrorContext("visium", "tissue positions", layout.spaceranger_version),
-            found=f"count barcodes absent from tissue positions {tuple(missing[:5])!r}",
+            found=f"count barcodes absent from tissue positions {tuple(barcodes[missing][:5])!r}",
             expected="every count barcode exactly once in the position table",
             path=layout.positions,
         )
 
-    aligned = positions.loc[adata.obs_names]
+    aligned = positions.iloc[row_indexer]
+    aligned.index = aligned.index.rename(barcodes.name)
     obs = cast("pd.DataFrame", adata.obs)
     for column in OBS_POSITION_COLUMNS:
         obs[column] = aligned[column].array
-    obs[INSTANCE_KEY] = pd.Series(adata.obs_names, dtype=SPOT_ID_DTYPE).array
+
+    obs[INSTANCE_KEY] = pd.Series(barcodes, dtype=SPOT_ID_DTYPE).array
     obs[REGION_KEY] = pd.Categorical(np.repeat(dataset_id, adata.n_obs), categories=[dataset_id])
 
     # Vendor CSV coordinates are row/column, while SpatialData uses x/y.
@@ -183,6 +188,7 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
         )
     )
     adata.obsm["spatial_pixels"] = pixel_centres
+
     description: PositionsMetadata = {
         "schema_version": 1,
         "coordinates": {
@@ -212,6 +218,7 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
             "position": "spot centre",
             "calibration": {"global": "Full-resolution TIFF OME PhysicalSizeX and PhysicalSizeY"},
         }
+
     adata.uns[POSITIONS_KEY] = description
     adata.uns["spatial"] = {
         dataset_id: {

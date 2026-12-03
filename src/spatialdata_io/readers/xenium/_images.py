@@ -50,6 +50,7 @@ def read_morphology(
     metadata = inspect_tiff(image.entry, context=context)
 
     def error(*, found: str, expected: str) -> ReaderFormatError:
+        """Identify the morphology entry responsible for an OME contract error."""
         return ReaderFormatError(context=context, path=image.entry, found=found, expected=expected)
 
     series = select_tiff_series(metadata, None, context=context)
@@ -61,6 +62,7 @@ def read_morphology(
     names = [channel.name for channel in pixels.channels]
     if any(not name for name in names) or len(set(names)) != len(names):
         raise error(found=f"channel names {names!r}", expected="unique nonempty OME channel names")
+
     for size, unit in (
         (pixels.physical_size_x, pixels.physical_size_x_unit),
         (pixels.physical_size_y, pixels.physical_size_y_unit),
@@ -91,6 +93,7 @@ def read_morphology(
         raise error(found=str(cause), expected="channel, Y and X axes with only singleton other axes") from cause
     if data.shape[0] != len(names):
         raise error(found=f"{data.shape[0]} channels for {len(names)} names", expected="one OME name per channel")
+
     raster.validate_image_pyramid(data, element="the morphology image")
     return Image2DModel.parse(
         data,

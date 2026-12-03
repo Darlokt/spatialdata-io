@@ -125,6 +125,7 @@ def read_matrix_source(
             found=f"X/data {data.shape}, X/indices {indices.shape}, and X/indptr {indptr.shape}",
             expected=f"equal data and index lengths and {major_size + 1} indptr entries",
         )
+
     pointers = np.asarray(indptr[:])
     if pointers[0] != 0 or pointers[-1] != data.shape[0] or np.any(pointers[1:] < pointers[:-1]):
         raise matrix_error(
@@ -140,6 +141,7 @@ def read_matrix_source(
 
 
 def _matches_matrix_properties(properties: object, axis: Literal["cell", "feature"], shape: tuple[int, int]) -> bool:
+    """Compare the declared major axis and integer dimensions with the annotation axes."""
     if not isinstance(properties, dict) or properties.get("major_axis") != axis:
         return False
     counts = properties.get("num_cells"), properties.get("num_features")
@@ -147,6 +149,7 @@ def _matches_matrix_properties(properties: object, axis: Literal["cell", "featur
 
 
 def _indices(source: MatrixSource, start: int, stop: int) -> NDArray[np.integer]:
+    """Read a compressed span and check its minor-axis indices before any narrowing cast."""
     values = np.asarray(source.indices[start:stop])
     if values.size and (values.min() < 0 or values.max() >= source.minor_size):
         raise matrix_error(
@@ -156,6 +159,7 @@ def _indices(source: MatrixSource, start: int, stop: int) -> NDArray[np.integer]
 
 
 def _counts(source: MatrixSource, start: int, stop: int) -> NDArray[np.integer]:
+    """Read a count span at its native integer width and reject negative entries."""
     values = np.asarray(source.data[start:stop])
     if values.min(initial=0) < 0:
         raise matrix_error(source.artifact, found="negative X/data", expected="nonnegative integer counts")
@@ -163,16 +167,19 @@ def _counts(source: MatrixSource, start: int, stop: int) -> NDArray[np.integer]:
 
 
 def _index_dtype(shape: tuple[int, int], nnz: int) -> np.dtype[_Index]:
+    """Choose the smallest SciPy index width that can represent the shape and nonzero count."""
     return np.dtype(np.int32 if max(*shape, nnz) <= np.iinfo(np.int32).max else np.int64)
 
 
 def _check_unique(matrix: csr_array | csc_array, source: MatrixSource) -> None:
+    """Sort compressed slices in place and reject duplicate cell-feature coordinates."""
     matrix.sort_indices()
     if not matrix.has_canonical_format:
         raise matrix_error(source.artifact, found="duplicate X coordinates", expected="one entry per cell-feature pair")
 
 
 def _row_batches(pointers: NDArray[np.int64]) -> Iterator[tuple[int, int]]:
+    """Yield complete CSR row spans within the row and entry limits, allowing one oversized row."""
     start = 0
     while start < len(pointers) - 1:
         limit = int(np.searchsorted(pointers, int(pointers[start]) + _NNZ_BATCH, side="right")) - 1
@@ -199,6 +206,7 @@ def _check_batch_indices(indices: NDArray[np.integer], pointers: NDArray[np.int6
 
 
 def _read_csr(source: MatrixSource) -> csr_array:
+    """Fill the full CSR buffers in bounded reads and check that all coordinates are unique."""
     nnz = int(source.pointers[-1])
     dtype = _index_dtype(source.shape, nnz)
     indices = np.empty(nnz, dtype=dtype)
@@ -207,6 +215,7 @@ def _read_csr(source: MatrixSource) -> csr_array:
         stop = min(start + _NNZ_BATCH, nnz)
         indices[start:stop] = _indices(source, start, stop)
         values[start:stop] = _counts(source, start, stop)
+
     result = csr_array((values, indices, source.pointers.astype(dtype, copy=False)), shape=source.shape, copy=False)
     _check_unique(result, source)
     return result
@@ -232,11 +241,14 @@ def _selection_batches(
 
 
 def _project_csr(source: MatrixSource, selected: NDArray[np.intp], rows: NDArray[np.intp] | None) -> csr_array:
+    """Project selected rows and features through the native CSR in two bounded passes."""
     pointers = source.pointers
     column_map = np.full(source.shape[1], -1, dtype=np.intp)
     column_map[selected] = np.arange(len(selected), dtype=np.intp)
     shape = (source.shape[0] if rows is None else len(rows), len(selected))
     batches = list(_selection_batches(pointers, rows))
+
+    # Count retained entries per row before allocating exact-size output buffers.
     output_pointers = np.empty(shape[0] + 1, dtype=np.int64)
     output_pointers[0] = 0
     for start, stop, output_start, output_stop in batches:
@@ -260,12 +272,14 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp], rows: NDArray
         keep = columns >= 0
         indices[destination] = columns[keep]
         values[destination] = _counts(source, first, last)[keep]
+
     result = csr_array((values, indices, output_pointers.astype(dtype, copy=False)), shape=shape, copy=False)
     result.sort_indices()
     return result
 
 
 def _project_csc(source: MatrixSource, selected: NDArray[np.intp]) -> csr_array:
+    """Read contiguous runs of selected feature columns and convert the result to CSR."""
     source_starts, source_stops = source.pointers[selected], source.pointers[selected + 1]
     pointers = np.empty(len(selected) + 1, dtype=np.int64)
     pointers[0] = 0
@@ -275,6 +289,8 @@ def _project_csc(source: MatrixSource, selected: NDArray[np.intp]) -> csr_array:
     dtype = _index_dtype(shape, nnz)
     values = np.empty(nnz, dtype=source.dtype)
     indices = np.empty(nnz, dtype=dtype)
+
+    # Coalesce column spans when their stored entries touch, including across empty columns.
     starts = np.concatenate(([0], np.flatnonzero(source_starts[1:] != source_stops[:-1]) + 1))
     stops = np.concatenate((starts[1:], [len(selected)]))
     for first_col, last_col in zip(starts, stops, strict=True):
@@ -285,6 +301,7 @@ def _project_csc(source: MatrixSource, selected: NDArray[np.intp]) -> csr_array:
             destination = slice(target, target + stop - start)
             indices[destination] = _indices(source, start, stop)
             values[destination] = _counts(source, start, stop)
+
     result = csc_array((values, indices, pointers.astype(dtype, copy=False)), shape=shape, copy=False)
     _check_unique(result, source)
     return result.tocsr()

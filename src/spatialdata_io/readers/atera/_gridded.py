@@ -43,6 +43,7 @@ _MIN_VERTICES = 3
 
 
 def _methods(group: Group, n_cells: int) -> NDArray[np.int64]:
+    """Map cell ordinals to full-resolution method codes, with -1 for missing owners."""
     owner_source = array(group, "cell_index")
     method_source = array(group, "method")
     context = ReaderErrorContext("atera", group.path)
@@ -75,6 +76,7 @@ def _decode_tile(
     *,
     policy: Literal["keep", "drop", "raise"],
 ) -> tuple[NDArray[np.uint32], NDArray[np.object_]] | None:
+    """Validate tile ownership and decode the selected nonempty quantized rings."""
     context = ReaderErrorContext("atera", group.path)
     owner_source = array(group, "cell_index")
     if owner_source.ndim != 1 or owner_source.dtype != np.uint32:
@@ -102,6 +104,7 @@ def _decode_tile(
         raise ReaderFormatError(
             context=context, expected="int32 counts and flat uint8 XY pairs", found="incompatible vertex arrays"
         )
+
     counts = np.asarray(count_source[:], dtype=np.int32)
     offsets = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(2 * counts.astype(np.int64))))
     if (counts < 0).any() or offsets[-1] != vertices.size:
@@ -110,6 +113,7 @@ def _decode_tile(
             expected="counts partitioning the complete vertex array into XY pairs",
             found="invalid counts",
         )
+
     active = selected & (counts > 0)
     short = active & (counts < _MIN_VERTICES)
     if short.any() and policy != "drop":
@@ -130,14 +134,17 @@ def _rings(
     rows: NDArray[np.intp],
     bboxes: NDArray[np.float64],
 ) -> NDArray[np.object_]:
+    """Project packed XY bytes, dequantize within owner boxes and close each ring."""
     if len(rows) == len(counts):
         raw = np.asarray(vertices[:], dtype=np.uint8)
     else:
         selected = np.concatenate([np.arange(offsets[i], offsets[i + 1], dtype=np.int64) for i in rows])
         raw = np.asarray(vertices.oindex[selected], dtype=np.uint8)
+
     counts = counts[rows]
     relative = raw.reshape(-1, 2).astype(np.float64) / 255.0
     xy = np.repeat(bboxes[:, :2], counts, axis=0) + relative * np.repeat(bboxes[:, 2:] - bboxes[:, :2], counts, axis=0)
+
     # Add a closing vertex to each ring without changing the order of its original vertices.
     ring_offsets = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(counts.astype(np.int64) + 1)))
     polygon_offsets = np.arange(len(counts) + 1, dtype=np.int64)
@@ -170,6 +177,7 @@ def read_gridded_cells(
         raise ReaderFormatError(
             context=context, path=source.path, expected="finite ordered cell boxes", found="invalid bboxes"
         )
+
     candidates = np.ones(len(cell_ids), dtype=bool) if selection.bbox is None else box_overlap(boxes, selection.bbox)
     seen = np.zeros(len(cell_ids), dtype=bool)
     tiles = [
@@ -184,6 +192,7 @@ def read_gridded_cells(
             expected="at least one selected cell polygon",
             found="no selected outlines",
         )
+
     owners = np.concatenate([indices for indices, _ in tiles])
     geometries = np.concatenate([polygons for _, polygons in tiles])
     order = np.argsort(owners)
@@ -196,6 +205,7 @@ def read_gridded_cells(
             expected="full-resolution segmentation methods for each selected cell",
             found="missing or invalid method indexes",
         )
+
     frame = GeoDataFrame(
         {
             "label_id": owners + np.uint32(1),

@@ -77,12 +77,14 @@ class _Shapes:
 
 
 def _boolean(name: str, value: object) -> None:
+    """Reject non-boolean values for product selection flags."""
     if not isinstance(value, bool):
         message = f"{name} must be a boolean; found {type(value).__name__}."
         raise TypeError(message)
 
 
 def _choice(name: str, value: object, choices: tuple[str, ...]) -> None:
+    """Validate a public string option against its allowed values."""
     if not isinstance(value, str):
         message = f"{name} must be one of {choices}; found {type(value).__name__}."
         raise TypeError(message)
@@ -92,6 +94,7 @@ def _choice(name: str, value: object, choices: tuple[str, ...]) -> None:
 
 
 def _feature_types(value: object) -> FeatureSelection:
+    """Freeze explicit feature names while retaining the default and all-feature selectors."""
     if value is None or value == "all":
         return value
     if isinstance(value, str) or not isinstance(value, Sequence):
@@ -204,23 +207,28 @@ def _shapes(
         kept = apply_policy(polygons, policy)
         dropped = polygons.cell_ids[~kept]
         elements["cell_boundaries"] = make_cell_polygons(polygons, kept, pixel_size)
+
     if layout.nucleus_boundaries is not None:
         context = layout.experiment.context("nucleus boundaries")
         nuclei = read_polygons(layout.nucleus_boundaries, family, "nucleus", store, context=context)
         kept = apply_policy(nuclei, policy) & ~nuclei.cell_ids.isin(dropped)
         elements["nucleus_boundaries"] = make_nucleus_polygons(nuclei, kept, pixel_size)
+
     if circles and cells is not None:
         elements["cell_circles"] = make_circles(cells, ~cells.ids.isin(dropped))
+
     return _Shapes(elements, dropped)
 
 
 def _labels(
     layout: XeniumLayout, masks: Mapping[MaskRole, ZarrArraySource], selection: Selection, raster: RasterOptions
 ) -> dict[str, DataArray | DataTree]:
+    """Wrap requested masks in the calibrated pixel grid and reject unusable selections."""
     labels: dict[str, DataArray | DataTree] = {}
     for role, requested in (("cell", selection.cell_labels), ("nucleus", selection.nucleus_labels)):
         if not requested:
             continue
+
         context = layout.experiment.context(f"{role} labels")
         mask = masks.get(role)
         if mask is None:
@@ -230,12 +238,14 @@ def _labels(
                 found=f"no usable {role} mask (absent, or a single-polygon-set Xenium Ranger import)",
                 expected=f"a {role} mask in cells.zarr.zip; use include_{role}_labels=False",
             )
+
         pixel_size = layout.experiment.pixel_size
         labels[f"{role}_labels"] = read_labels(mask, pixel_size=pixel_size, raster=raster, context=context)
     return labels
 
 
 def _images(layout: XeniumLayout, raster: RasterOptions) -> dict[str, DataArray | DataTree]:
+    """Build morphology and post-run images with their available registrations."""
     pixel_size = layout.experiment.pixel_size
     images: dict[str, DataArray | DataTree] = {}
     for name, image, artifact in (
@@ -245,6 +255,8 @@ def _images(layout: XeniumLayout, raster: RasterOptions) -> dict[str, DataArray 
         if image is not None:
             context = layout.experiment.context(artifact)
             images[name] = read_morphology(image, pixel_size=pixel_size, raster=raster, context=context)
+
+    # Post-run images may have an independent pixel frame when no registration was supplied.
     for image in layout.aligned:
         context = layout.experiment.context(f"post-Xenium {image.kind.upper()} image")
         transformations: dict[str, BaseTransformation] = (
@@ -259,6 +271,7 @@ def _images(layout: XeniumLayout, raster: RasterOptions) -> dict[str, DataArray 
 
 
 def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:
+    """Get the full-resolution raster shape without decoding any pixels."""
     if isinstance(element, DataTree):
         return tuple(next(iter(element["scale0"].data_vars.values())).shape)
     return tuple(element.shape)
@@ -560,7 +573,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
             masks = read_masks_store(
                 layout.cells_store, experiment.family, pixel_size=experiment.pixel_size, context=context
             )
+
     cells = None if layout.cells is None else read_cells(layout.cells, context=experiment.context("cells table"))
+
     gene_panel = None
     if layout.gene_panel is not None:
         gene_panel = read_gene_panel(
@@ -572,6 +587,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     panel = None
     if layout.protein_panel is not None:
         panel = read_protein_panel(layout.protein_panel, context=experiment.context("protein_panel.json"))
+
     count_inputs = layout.counts
     counts = None
     if count_inputs is not None and selection.table:
@@ -582,13 +598,17 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     shapes = _shapes(layout, store, cells, circles=selection.cell_circles, policy=options.invalid_geometries)
     labels = _labels(layout, masks, selection, options.raster)
     images = _images(layout, options.raster)
+
+    # Only the native morphology and masks are required to share a pixel lattice.
     morphology = {name: image for name, image in images.items() if name.startswith("morphology")}
     _check_grid(labels | morphology, layout.root.path, experiment.context("pixel grid"))
+
     points = (
         {"transcripts": _transcripts(count_inputs, experiment, counts)}
         if isinstance(count_inputs, TranscriptInputs)
         else {}
     )
+
     tables = {}
     if counts is not None and cells is not None:
         tables["table"] = _table(layout, counts, cells, store=store, shapes=shapes, target=selection.table_target)

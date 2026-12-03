@@ -93,6 +93,7 @@ class AteraLayout:
 
 
 def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSection, key: str) -> ArtifactFile:
+    """Resolve a required manifest reference with its field-specific error context."""
     reference, context = manifest.required_reference(section, key)
     return require_metadata_file(root, reference, context=context)
 
@@ -100,10 +101,12 @@ def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSectio
 def _registration(
     root: DatasetRoot, image_name: str, suffix: str, *, context: ReaderErrorContext
 ) -> ArtifactFile | AlignmentKeypoints | None:
+    """Find a stain's alignment matrix or fall back to its paired keypoints."""
     stem = image_name.removesuffix(".ome.tif")
     matrix = optional_metadata_file(root, stem + "alignment.csv", context=context)
     if matrix is not None:
         return matrix
+
     keypoint_context = replace(context, artifact="image alignment keypoints")
     points = optional_metadata_file(root, stem + "_keypoints.csv", context=keypoint_context)
     if points is None and suffix == "he_image.ome.tif":
@@ -113,6 +116,7 @@ def _registration(
 
 
 def _post_run_images(root: DatasetRoot, manifest: Manifest) -> PostRunImages | None:
+    """Resolve at most one TIFF per stain and retain the reference DAPI spacing."""
     context = ReaderErrorContext("atera", "post-Atera images", manifest.version)
     entries = list_directory(root.path, context=context)
     images: list[AlignedImage] = []
@@ -149,10 +153,12 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
             ) from error
         raise
     manifest = read_manifest(file)
+
     counts = None
     if products.table:
         csr = _require_file(root, manifest, "explorer_files", "cell_feature_zarr_filepath")
         csc = None
+        # The secondary index helps a feature projection without a cell selection.
         if (
             products.ids is not None
             and products.table_cell_ids is None
@@ -162,6 +168,7 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
             reference, reference_context = optional
             csc = optional_metadata_file(root, reference, context=reference_context)
         counts = CountSource(csr, csc)
+
     cells = image = volume = None
     if products.cells or products.morphology is not None or products.volume is not None:
         xy = manifest.spacing("pixel_size")
@@ -178,6 +185,7 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
                 xy,
                 manifest.spacing("z_step_size"),
             )
+
     return AteraLayout(
         root,
         manifest.version,

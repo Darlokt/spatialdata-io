@@ -287,6 +287,7 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
     frames = make_frames(dataset_id, vendor_scales)
     images, microns_per_pixel = read_images(layout, dataset_id=dataset_id, frames=frames, options=image_options)
 
+    # Align to count order before building the circles that the table will reference.
     positions = read_positions(layout)
     prepared = prepare_table(
         layout,
@@ -297,6 +298,7 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
         make_var_names_unique=make_var_names_unique,
         microns_per_pixel=microns_per_pixel,
     )
+
     # Space Ranger reports a spot diameter; ShapesModel stores the radius.
     circles = make_circles(
         prepared.positions,
@@ -319,5 +321,6 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
         }
         if versions:
             result.attrs["visium"] = versions
+
     set_reader_provenance(result.attrs, reader="visium")
     return result

@@ -115,6 +115,40 @@ class TestReadAnalysis:
         result = read_analysis(source, counts={"bin50": raw})
         np.testing.assert_array_equal(result.coordinates, [[30, 40], [10, 20]])
 
+    @pytest.mark.parametrize("population", [None, 50])
+    @pytest.mark.parametrize("with_counts", [False, True])
+    def test_rejects_repeated_square_coordinates(
+        self, tmp_path: Path, population: int | None, *, with_counts: bool
+    ) -> None:
+        """Identify duplicate square bins across filename layouts and count selections."""
+        filename = "sample.spatial.cluster.h5ad" if population is None else "sample.bin50_0.50.h5ad"
+        path = tmp_path / filename
+        table = _analysis(path, cell_ids=False)
+        table.uns.update(bin_type="bins", bin_size=50)
+        # With counts, these rows are both duplicated and absent from the raw grid.
+        table.obs_names = ["first:99_60", "second:99_60"]
+        table.obsm["spatial"] = np.array([[99, 60], [99, 60]], dtype=np.uint32)
+        table.write_h5ad(path)
+        counts = {"bin50": _counts(square=True)} if with_counts else {}
+        source = AnalysisSource(ArtifactFile(path), population, "0_50" if population is not None else None, "sample")
+
+        with pytest.raises(ReaderFormatError, match="repeated square coordinates") as caught:
+            read_analysis(source, counts=counts)
+
+        assert caught.value.path == source.file
+        assert caught.value.context.artifact == "analysis coordinates"
+
+    def test_missing_cell_coordinates_take_precedence_over_duplicate_coordinates(self, tmp_path: Path) -> None:
+        """Report missing raw centroids first when an unmatched cell coordinate repeats."""
+        path = tmp_path / "sample.cellbin_0.50.h5ad"
+        table = _analysis(path, cell_ids=False)
+        table.obs_names = ["first:99_60", "second:99_60"]
+        table.obsm["spatial"] = np.array([[99, 60], [99, 60]], dtype=np.uint32)
+        table.write_h5ad(path)
+
+        with pytest.raises(ReaderFormatError, match="coordinates absent from selected GEF"):
+            read_analysis(_source(path), counts={"cells": _counts()})
+
     def test_missing_semantic_cell_id_fails_before_coordinate_lookup(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cellbin_0.50.h5ad"
         table = _analysis(path)

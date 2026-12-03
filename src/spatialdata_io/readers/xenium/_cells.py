@@ -84,6 +84,7 @@ class _Store:
     context: ReaderErrorContext
 
     def error(self, *, found: str, expected: str) -> ReaderFormatError:
+        """Construct an error tied to this native cell store."""
         return ReaderFormatError(context=self.context, path=self.path, found=found, expected=expected)
 
     def validate_family(self, family: Family) -> None:
@@ -96,6 +97,7 @@ class _Store:
             )
 
     def array(self, key: str) -> zarr.Array[ArrayMetadata]:
+        """Require a Zarr array at the given store key."""
         node = self.group.get(key)
         if not isinstance(node, zarr.Array):
             raise self.error(found=f"no array {key!r}", expected=f"a {key!r} array")
@@ -108,6 +110,7 @@ class _Store:
             raise self.error(
                 found=f"{key!r} with shape {array.shape} and dtype {array.dtype}", expected=f"a {ndim}-D {key!r} array"
             )
+
         return np.asarray(array[...])
 
 
@@ -119,6 +122,7 @@ def _labels(store: _Store, values: np.ndarray, name: str) -> NDArray[np.uint32]:
 
 
 def _hex_ids(store: _Store) -> pd.Index:
+    """Decode the native unsigned prefix and suffix pairs into unique cell IDs."""
     pairs = store.read("cell_id", ndim=2, kind="u")
     try:
         ids = pd.Index(decode_cell_ids(pairs), dtype="str")
@@ -158,6 +162,7 @@ def _polygon_sets(store: _Store, n_cells: int) -> tuple[NDArray[np.uint32], NDAr
     cell_index = store.read(f"{cell_set}/cell_index", ndim=1, kind="ui")
     if not np.array_equal(np.sort(cell_index), np.arange(n_cells)):
         raise store.error(found="cell polygons not one per cell", expected="one cell polygon per cell")
+
     cell_index = cell_index.astype(np.int64)
     # Label p + 1 belongs to cell cell_index[p].
     cell_labels = np.empty(n_cells, dtype=np.uint32)
@@ -175,6 +180,7 @@ def _polygon_sets(store: _Store, n_cells: int) -> tuple[NDArray[np.uint32], NDAr
             found="cell methods outside segmentation_methods",
             expected="indexes into the segmentation_methods attribute",
         )
+
     cell_methods = np.empty(n_cells, dtype=object)
     cell_methods[cell_index] = np.asarray(methods, dtype=object)[method_index.astype(np.int64)]
 
@@ -184,6 +190,7 @@ def _polygon_sets(store: _Store, n_cells: int) -> tuple[NDArray[np.uint32], NDAr
         if (owners < 0).any() or (owners >= n_cells).any():
             raise store.error(found="nuclei owned by unknown cells", expected="nucleus cell_index values below N")
         nucleus_cells = owners.astype(np.int64)
+
     return cell_labels, nucleus_cells, cell_methods.astype(np.str_)
 
 
@@ -200,6 +207,7 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
     )
 
     def column(name: str) -> NDArray[np.float64]:
+        """Read one named summary column without loading other values."""
         return np.asarray(summary[:, columns.index(name)], dtype=np.float64)
 
     centroids = np.column_stack([column("nucleus_centroid_x"), column("nucleus_centroid_y")])
@@ -207,6 +215,7 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
         raise store.error(found="infinite nucleus centroids", expected="finite nucleus centroids or NaN")
     if "nucleus_count" not in columns:
         return centroids, None
+
     counts = column("nucleus_count")
     # The checked cast rejects nonfinite, fractional, negative and overflowing counts.
     counts_column = cast_column(
@@ -291,6 +300,7 @@ def read_cells_store(
             # Transcript-assignment imports have one polygon set and masks that 10x
             # documents as absent or empty; they are never offered as labels.
             masks = dict[MaskRole, ZarrArraySource]()
+
         nucleus_centroids, nucleus_counts = _summary(store, len(cell_ids))
 
     return CellStore(cell_ids, cell_labels, nucleus_cells, cell_methods, nucleus_centroids, nucleus_counts, masks)

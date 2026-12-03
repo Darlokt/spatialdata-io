@@ -12,9 +12,8 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.experimental.pyxa._geometry import read_boundaries
 from spatialdata_io.experimental.pyxa._images import read_image
-from spatialdata_io.experimental.pyxa._labels import read_labels
+from spatialdata_io.experimental.pyxa._labels import read_segmentation
 from spatialdata_io.experimental.pyxa._layout import discover_layout
 from spatialdata_io.experimental.pyxa._metadata import MosaicGrids, inspect_mosaic
 from spatialdata_io.experimental.pyxa._tables import read_cells
@@ -156,6 +155,7 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         message = "scale_factors require image_level or label_level."
         raise ValueError(message)
     policy = validate_invalid_geometry_policy(invalid_geometries)
+
     layout = discover_layout(
         path,
         include_transcripts=include_transcripts,
@@ -171,33 +171,30 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         raster.validate_pyramid_extent(grids.image.shape, element="mosaic_image")
     if grids.labels is not None:
         raster.validate_pyramid_extent(grids.labels.shape, element="cell_labels")
+
     cells = read_cells(layout.counts, layout.metadata, layout.studio, with_label_ids=grids.labels is not None)
     points = {"cell_centroids": cells.centroids}
     if layout.transcripts is not None:
         points["transcripts"] = read_transcripts(
             layout.transcripts, features=cells.features, cell_ids=cells.instance_ids
         )
+
+    # Native segmentation calibration comes from the centroids. Mosaic grids
+    # carry independent registration from their NGFF metadata.
     shapes: dict[str, gpd.GeoDataFrame] = {}
     labels: dict[str, DataArray | DataTree] = {}
     if layout.geometry is not None:
         calibration = calibrate(cells.metadata, layout.metadata.path, context=layout.metadata.context)
-        if grids.labels is not None:
-            labels = read_labels(
-                layout.geometry,
-                cell_ids=cells.instance_ids,
-                grid=grids.labels,
-                calibration=calibration,
-                policy=policy,
-                raster=raster,
-            )
-        if boundaries != "none":
-            shapes = read_boundaries(
-                layout.geometry,
-                cell_ids=cells.instance_ids,
-                calibration=calibration,
-                boundaries=boundaries,
-                policy=policy,
-            )
+        shapes, labels = read_segmentation(
+            layout.geometry,
+            cell_ids=cells.instance_ids,
+            grid=grids.labels,
+            calibration=calibration,
+            boundaries=boundaries,
+            policy=policy,
+            raster=raster,
+        )
+
     result = SpatialData(
         tables={"table": cells.table},
         points=points,

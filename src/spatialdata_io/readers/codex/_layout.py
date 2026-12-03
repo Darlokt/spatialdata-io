@@ -134,6 +134,7 @@ def _regional_name(raw: str) -> str:
 
 
 def _marker_id(path: Path, match: re.Match[str]) -> tuple[int, int, str]:
+    """Extract positive cycle and channel numbers and the literal marker name from a filename."""
     cycle, channel = int(match[2]), int(match[3])
     marker = match[4]
     if cycle == 0 or channel == 0 or not marker.strip():
@@ -155,6 +156,7 @@ def _entries(
         context=_LAYOUT_CONTEXT,
         search_path=root.path,
     )
+
     pending: list[Path] = [root.path]
     visited = {root.path}
     files: list[Path] = []
@@ -187,10 +189,12 @@ def _entries(
                 pending.append(path)
             else:
                 files.append(path)
+
     return tuple(files)
 
 
 def _channel_file(root: DatasetRoot, image: Path, names_by_directory: dict[Path, list[Path]]) -> ArtifactFile | None:
+    """Find the nearest unambiguous channel-list file within the dataset root."""
     for directory in image.parents:
         if not directory.is_relative_to(root.path):
             break
@@ -212,6 +216,7 @@ def _compensation(path: Path) -> Literal["compensated", "uncompensated"] | None:
 
 
 def _table_source(path: ArtifactFile, logical_path: Path) -> CellTableSource:
+    """Classify the table format and compensation using its logical filename."""
     kind = _CELL_FORMATS.get(logical_path.suffix.lower())
     if kind is None:
         raise ReaderFormatError(
@@ -221,6 +226,7 @@ def _table_source(path: ArtifactFile, logical_path: Path) -> CellTableSource:
 
 
 def _is_cell_candidate(path: Path) -> bool:
+    """Recognize possible cell tables by extension while excluding known sidecars."""
     name = path.name.casefold()
     return (
         path.suffix.casefold() in _CELL_FORMATS
@@ -230,6 +236,7 @@ def _is_cell_candidate(path: Path) -> bool:
 
 
 def _group_tables(root: DatasetRoot, entries: Iterable[Path]) -> tuple[dict[str, list[Path]], list[Path]]:
+    """Index candidate tables by vendor region and collect unnamed root-level tables."""
     named: dict[str, list[Path]] = defaultdict(list)
     flat: list[Path] = []
     for path in entries:
@@ -247,6 +254,7 @@ def _table(
     override: str | Path | None,
     compensation: Literal["compensated", "uncompensated"] | None,
 ) -> CellTableSource | None:
+    """Resolve a table override or select one native table for the requested compensation."""
     if override is not None:
         path = require_caller_file(root, override, context=_CELL_CONTEXT)
         return _table_source(path, Path(override))
@@ -281,6 +289,7 @@ def _table(
 def _image_override(
     root: DatasetRoot, override: str | Path, names_by_directory: dict[Path, list[Path]]
 ) -> tuple[str | None, ImageSource]:
+    """Classify an explicit image and retain any region or channel sidecar its layout declares."""
     path = require_caller_file(root, override, context=_IMAGE_CONTEXT)
     logical = root.path / Path(override).expanduser()
     if is_qptiff(logical) and not _MASK.search(logical.name):
@@ -301,6 +310,7 @@ def _image_override(
 
 
 def _marker_set(root: DatasetRoot, region: str, candidates: list[tuple[Path, re.Match[str]]]) -> MarkerSet:
+    """Validate a single directory of regional marker planes and order them by cycle and channel."""
     planes: dict[tuple[int, int], MarkerImage] = {}
     directories = {path.parent for path, _ in candidates}
     if len(directories) > 1:
@@ -310,6 +320,7 @@ def _marker_set(root: DatasetRoot, region: str, candidates: list[tuple[Path, re.
             found=f"marker planes in {[str(path) for path in sorted(directories)]}",
             expected="one directory of marker planes per region",
         )
+
     for candidate, match in candidates:
         marker_region = _regional_name(match[1])
         if marker_region != region:
@@ -334,6 +345,7 @@ def _marker_set(root: DatasetRoot, region: str, candidates: list[tuple[Path, re.
 
 
 def _selected_regions(available: set[str], regions: tuple[str, ...] | None, root: DatasetRoot) -> tuple[str, ...]:
+    """Validate requested names and keep caller order or use sorted discovery order."""
     if regions is None:
         return tuple(sorted(available))
     if unknown := set(regions).difference(available):
@@ -352,6 +364,7 @@ def _flat_region(
     table: CellTableSource | None,
     image: ImageSource | None,
 ) -> RegionSource:
+    """Resolve the unregionalized layout from a root-level table or stitched image."""
     if image is None:
         candidate = optional_unique_path(
             (path for path in top_level if path.suffix.casefold() in _IMAGE_SUFFIXES and not _MASK.search(path.name)),
@@ -368,6 +381,7 @@ def _flat_region(
 
 
 def _names_by_directory(entries: Iterable[Path]) -> dict[Path, list[Path]]:
+    """Index montage channel-list candidates by the directories that declare them."""
     files: dict[Path, list[Path]] = defaultdict(list)
     for entry in entries:
         if entry.name.casefold() == "channelnames.txt":
@@ -378,6 +392,7 @@ def _names_by_directory(entries: Iterable[Path]) -> dict[Path, list[Path]]:
 def _group_images(
     entries: tuple[Path, ...],
 ) -> tuple[dict[str, list[tuple[Path, re.Match[str]]]], dict[str, list[Path]], tuple[ScanCandidate, ...]]:
+    """Group marker planes, montages and QPTIFF candidates by vendor naming conventions."""
     markers: dict[str, list[tuple[Path, re.Match[str]]]] = defaultdict(list)
     montages: dict[str, list[Path]] = defaultdict(list)
     qptiffs: list[Path] = []
@@ -404,6 +419,7 @@ def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file se
     scan: ScanCandidate | None,
     names: dict[Path, list[Path]],
 ) -> ImageSource | None:
+    """Resolve one native image layout and reject competing products for the same region."""
     if sum(candidate is not None for candidate in (markers, montages, scan)) > 1:
         raise ReaderFormatError(
             context=_IMAGE_CONTEXT,
@@ -431,12 +447,15 @@ def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
     cell_table_file: str | Path | None,
     image_override: tuple[str | None, ImageSource] | None,
 ) -> tuple[RegionSource, ...]:
+    """Resolve per-region products when the source layout or caller selects named regions."""
     tables, flat_tables = _group_tables(root, entries if read_tables else ())
     override_name, override_image = (None, None) if image_override is None else image_override
     markers, montages, scans = _group_images(entries if image_override is None else ())
     image_regions = set(markers) | set(montages) | {scan.region for scan in scans}
     if override_name is not None:
         image_regions.add(override_name)
+
+    # A single root-level table may have a region token in its name even in the flat export.
     nested_tables = any(path.parent != root.path for candidates in tables.values() for path in candidates)
     if not image_regions and not nested_tables and len(tables) <= 1 and regions is None:
         return ()
@@ -446,6 +465,7 @@ def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
     selected_scans = [scan for scan in scans if scan.region in chosen]
     validate_scan_names(selected_scans, context=_IMAGE_CONTEXT)
     scans_by_region = {scan.region: scan for scan in selected_scans}
+
     if (cell_table_file is not None or image_override is not None) and len(chosen) != 1:
         message = "cell_table_file and image_file overrides require exactly one selected CODEX region."
         raise ValueError(message)
@@ -506,6 +526,7 @@ def discover_layout(  # noqa: PLR0913 - Public format choices select independent
     experiment = (
         None if experiment_file is None else require_caller_file(root, experiment_file, context=_EXPERIMENT_CONTEXT)
     )
+
     if direct:
         selected = supplied if supplied.is_absolute() else Path(supplied.name)
         if supplied.suffix.casefold() in _CELL_FORMATS:
@@ -532,6 +553,7 @@ def discover_layout(  # noqa: PLR0913 - Public format choices select independent
         entries = tuple(exclude_mask_files(entries, excluded))
         unmasked = set(entries)
         top_level = tuple(path for path in top_level if path in unmasked)
+
     image_override = None if image_file is None else _image_override(root, image_file, _names_by_directory(entries))
     named = _named_sources(
         root,
@@ -550,9 +572,11 @@ def discover_layout(  # noqa: PLR0913 - Public format choices select independent
         )
         image = None if image_override is None else image_override[1]
         named = (_flat_region(root, top_level, table, image),)
+
     if compensation is not None and not any(source.cell_table is not None for source in named):
         message = "compensation requires a CODEX cell table in at least one selected region."
         raise ValueError(message)
+
     masks = bind_masks(
         mask_files,
         labels_to_image,
@@ -588,6 +612,7 @@ def validate_region_options(
         if not read_tables or table_selected:
             message = "compensation requires read_tables=True and no cell_table_file override."
             raise ValueError(message)
+
     if regions is None:
         return None
     if isinstance(regions, (str, bytes)) or not isinstance(regions, Sequence):

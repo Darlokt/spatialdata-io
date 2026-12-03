@@ -84,6 +84,7 @@ def validate_image_options(data_axes: str | None, tiff_series: int | None) -> No
 
 
 def _montage_names(path: ArtifactFile, count: int) -> list[str]:
+    """Read the bounded sidecar and require one nonblank name per acquisition plane."""
     try:
         with path.open("rb") as handle:
             data = handle.read(_MAX_CHANNEL_NAMES_BYTES + 1)
@@ -97,6 +98,7 @@ def _montage_names(path: ArtifactFile, count: int) -> list[str]:
             found="more than 1 MiB",
             expected="a channel-name file of at most 1 MiB",
         )
+
     encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
     try:
         names = [name.strip() for name in data.decode(encoding).splitlines()]
@@ -115,6 +117,7 @@ def _montage_names(path: ArtifactFile, count: int) -> list[str]:
 
 
 def _montage_axes(image: da.Array, source: tuple[str, ...], path: ArtifactFile, *, overridden: bool) -> da.Array:
+    """Normalize montage axes to TCYX, with contextual errors for file-declared layouts."""
     try:
         return normalize_raster_axes(image, source, target_axes=("t", "c", "y", "x"), add_missing=("t", "c"))
     except ValueError as error:
@@ -132,15 +135,18 @@ def _montage_axes(image: da.Array, source: tuple[str, ...], path: ArtifactFile, 
 def _read_montage(
     source: Montage, data_axes: str | None, tiff_series: int | None
 ) -> tuple[da.Array, list[str], tuple[float | None, ...]]:
+    """Flatten the lazy montage in cycle-major order and align its channel names and scale."""
     path = source.path
     metadata = inspect_tiff(path, context=_IMAGE_CONTEXT, include_imagej_labels=True)
     series = select_tiff_series(metadata, tiff_series, context=_IMAGE_CONTEXT, option="tiff_series")
     raster = read_tiff(metadata, series=series, level=0, context=_IMAGE_CONTEXT)
+
     axes = tuple(axis.lower() for axis in raster.axes) if data_axes is None else tuple(data_axes.lower())
     # MakeMontage writes frames as cycles and interleaves channels within each frame.
     stack = _montage_axes(raster.data, axes, path, overridden=data_axes is not None)
     cycles, channels, height, width = map(int, stack.shape)
     count = cycles * channels
+
     labels = metadata.imagej_labels
     if labels is not None and len(labels) == count and all(label.strip() for label in labels):
         if "t" in axes and "c" in axes and axes.index("c") < axes.index("t"):
@@ -153,6 +159,7 @@ def _read_montage(
         names = [
             f"cyc{cycle:03d}_ch{channel:03d}" for cycle in range(1, cycles + 1) for channel in range(1, channels + 1)
         ]
+
     sizes = _pixel_sizes(metadata, series, raster.axes, data_axes)
     return da.reshape(stack, (count, height, width)), make_index_unique(pd.Index(names)).tolist(), sizes
 
@@ -160,6 +167,7 @@ def _read_montage(
 def _read_tiff_image(
     path: ArtifactFile, data_axes: str | None, tiff_series: int | None
 ) -> tuple[da.Array, list[str] | None, tuple[float | None, ...]]:
+    """Select one TIFF series and return its lazy CYX data, channel names and XY scale."""
     metadata = inspect_tiff(path, context=_IMAGE_CONTEXT)
     series = select_tiff_series(metadata, tiff_series, context=_IMAGE_CONTEXT, option="tiff_series")
     lazy = read_tiff(metadata, series=series, level=0, context=_IMAGE_CONTEXT)
@@ -170,6 +178,7 @@ def _read_tiff_image(
 def _pixel_sizes(
     metadata: TiffMetadata, series: int, source: tuple[str, ...], override: str | None
 ) -> tuple[float | None, ...]:
+    """Read physical XY sizes only when the original spatial axes retain their meaning."""
     # An override moving Y or X changes the association of metadata to axes.
     if override is not None and any(source[override.lower().index(axis)].lower() != axis for axis in ("x", "y")):
         return None, None
@@ -179,6 +188,7 @@ def _pixel_sizes(
 def _read_marker_set(
     markers: MarkerSet, data_axes: str | None, tiff_series: int | None
 ) -> tuple[da.Array, list[str], tuple[float | None, ...]]:
+    """Stack compatible lazy marker planes in cycle and channel order."""
     pixels: list[da.Array] = []
     sizes: tuple[float | None, ...] = (None, None)
     for source in markers.planes:
@@ -202,6 +212,7 @@ def _read_marker_set(
             existing if existing is not None else size for existing, size in zip(sizes, declared, strict=True)
         )
         pixels.append(image[0])
+
     names = make_index_unique(pd.Index([source.marker for source in markers.planes])).tolist()
     return da.stack(pixels), names, sizes
 
@@ -223,9 +234,11 @@ def read_image(  # noqa: PLR0913, RUF100 - Explicit raster and registration stat
         image, channel_names, sizes = _read_montage(source, data_axes, tiff_series)
     else:
         image, channel_names, sizes = _read_tiff_image(source, data_axes, tiff_series)
+
     x, y = sizes
     if physical_frame is not None and x is not None and y is not None:
         frame, transformation = physical_frame, Scale([x, y], axes=("x", "y"))
+
     raster.validate_image_pyramid(image, element="the stitched image")
     return Image2DModel.parse(
         image,

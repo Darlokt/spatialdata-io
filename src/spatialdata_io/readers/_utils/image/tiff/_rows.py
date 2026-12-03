@@ -33,6 +33,7 @@ def physical_page(page: tifffile.TiffPage | tifffile.TiffFrame) -> tifffile.Tiff
 def _page_row_offset(
     tiff: tifffile.TiffFile, stored: tifffile.TiffPage | tifffile.TiffFrame | None, expected: tifffile.TiffPage
 ) -> int | None:
+    """Locate an in-file contiguous pixel run compatible with the expected plane."""
     if stored is None or stored.parent is not tiff or (isinstance(stored, tifffile.TiffFrame) and stored.is_virtual):
         return None
     page = physical_page(stored)
@@ -66,6 +67,7 @@ def direct_row_axis(tiff: tifffile.TiffFile, image: TiffImage, shape: tuple[int,
     page = image.keyframe
     if page.axes not in {"YX", "YXS"} or not page.is_final or shape[-page.ndim :] != page.shape:
         return None
+
     row_axis = len(shape) - page.ndim
     if isinstance(image, tifffile.TiffPage):
         eligible = _page_row_offset(tiff, image, page) is not None
@@ -123,6 +125,7 @@ def read_contiguous_rows(
         )
     if offset is None:
         return None
+
     rows = selection[row_axis]
     row_items = prod(page.shape[1:])
     # FileHandle.read_array interprets file order and returns native byte order.

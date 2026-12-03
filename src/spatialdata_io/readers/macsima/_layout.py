@@ -105,6 +105,7 @@ def validate_layout_options(parsing_style: ParsingStyle, exclude_folder_names: S
     if parsing_style not in _PARSING_STYLES:
         message = f"parsing_style must be one of {list(_PARSING_STYLES)}, not {parsing_style!r}."
         raise ValueError(message)
+
     if isinstance(exclude_folder_names, str | bytes) or not isinstance(exclude_folder_names, Sequence):
         message = "exclude_folder_names must be a sequence of folder names."
         raise TypeError(message)
@@ -114,6 +115,7 @@ def validate_layout_options(parsing_style: ParsingStyle, exclude_folder_names: S
     if not all(exclude_folder_names):
         message = "exclude_folder_names must not contain empty names."
         raise ValueError(message)
+
     if exclude_folder_names and parsing_style == "processed_single_folder":
         message = "exclude_folder_names requires parsing_style='processed_multiple_folders'."
         raise ValueError(message)
@@ -121,6 +123,7 @@ def validate_layout_options(parsing_style: ParsingStyle, exclude_folder_names: S
 
 
 def _visible(name: str) -> bool:
+    """Exclude dot-prefixed entries and macOS archive metadata from stack discovery."""
     return not name.startswith(".") and name != _ARCHIVE_METADATA
 
 
@@ -162,6 +165,7 @@ def _require_unique_names(folders: Sequence[tuple[str, StackFiles]], root: Datas
 
 
 def _single_folder(root: DatasetRoot) -> tuple[StackFiles, ...]:
+    """Collect the root folder's TIFFs into a single stack."""
     files = _candidate_files(root, root.path)
     if not files:
         raise ReaderFormatError(
@@ -171,6 +175,7 @@ def _single_folder(root: DatasetRoot) -> tuple[StackFiles, ...]:
 
 
 def _multiple_folders(root: DatasetRoot, exclude_folder_names: frozenset[str]) -> tuple[StackFiles, ...]:
+    """Collect one stack per included subfolder and reject collisions between stack names."""
     entries = [
         entry for entry in list_directory(root.path, context=_CONTEXT) if _visible(entry.name) and entry.is_dir()
     ]

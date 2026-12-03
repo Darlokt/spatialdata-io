@@ -231,6 +231,7 @@ def validate_parquet_types(source: pa.Schema, declared: pa.Schema, *, path: Path
 
 
 def _text_storage(kind: pa.DataType) -> bool:
+    """Recognize the Arrow text and binary encodings accepted by the text decoder."""
     return (
         pa.types.is_string(kind)
         or pa.types.is_large_string(kind)

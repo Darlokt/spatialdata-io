@@ -29,6 +29,7 @@ _TEXT_BATCH_SIZE = 262_144
 
 
 def _local_item(parent: h5py.Group, key: str) -> h5py.Group | h5py.Dataset:
+    """Open a child through a hard link in the same HDF5 file."""
     if not isinstance(parent.get(key, getlink=True), h5py.HardLink):
         message = f"{parent.name}/{key} must be stored in this HDF5 file"
         raise TypeError(message)
@@ -36,6 +37,7 @@ def _local_item(parent: h5py.Group, key: str) -> h5py.Group | h5py.Dataset:
 
 
 def _group(parent: h5py.Group, key: str) -> h5py.Group:
+    """Require a locally stored HDF5 group at the named child."""
     group = _local_item(parent, key)
     if not isinstance(group, h5py.Group):
         message = f"{group.name} must be an HDF5 group"
@@ -44,6 +46,7 @@ def _group(parent: h5py.Group, key: str) -> h5py.Group:
 
 
 def _vector(item: h5py.Group | h5py.Dataset, *, length: int | None = None) -> h5py.Dataset:
+    """Require a self-contained one-dimensional dataset of the expected length."""
     if not isinstance(item, h5py.Dataset) or item.ndim != 1:
         message = f"{item.name} must be a one-dimensional HDF5 dataset"
         raise ValueError(message)
@@ -57,9 +60,11 @@ def _vector(item: h5py.Group | h5py.Dataset, *, length: int | None = None) -> h5
 
 
 def _text(dataset: h5py.Dataset) -> ExtensionArray:
+    """Decode one HDF5 string vector into owned Arrow-backed strings in bounded batches."""
     if h5py.check_string_dtype(dataset.dtype) is None:
         message = f"{dataset.name} must contain HDF5 strings"
         raise ValueError(message)
+
     # Keep only a batch of the original bytes and fixed-width padding alongside
     # the final UTF-8 buffers, even on slides with millions of barcodes.
     chunks = []
@@ -68,10 +73,12 @@ def _text(dataset: h5py.Dataset) -> ExtensionArray:
         if dataset.dtype.kind == "S":
             strings = pc.call_function("utf8_rtrim", [strings], options=pc.TrimOptions("\0"))
         chunks.append(strings)
+
     return pd.array(pa.chunked_array(chunks, type=pa.large_string()), dtype=pd.StringDtype(storage="pyarrow"))
 
 
 def _matrix_group(handle: h5py.File) -> tuple[h5py.Group, bool]:
+    """Select the modern matrix or the legacy genome and return its format flag."""
     if "matrix" in handle:
         return _group(handle, "matrix"), True
     if len(handle) != 1:
@@ -82,6 +89,7 @@ def _matrix_group(handle: h5py.File) -> tuple[h5py.Group, bool]:
 
 @contextmanager
 def _matrix(path: ArtifactFile, context: ReaderErrorContext) -> Generator[tuple[h5py.Group, bool]]:
+    """Own the HDF5 handle through parsing and attach context to malformed input."""
     try:
         # A sequential pass does not reuse HDF5 chunks between vectors.
         with h5py.File(path, "r", rdcc_nbytes=0) as handle:
@@ -101,6 +109,7 @@ def _matrix(path: ArtifactFile, context: ReaderErrorContext) -> Generator[tuple[
 
 
 def _feature_group(matrix: h5py.Group) -> h5py.Group:
+    """Require the modern feature group within the count matrix."""
     if "features" not in matrix:
         message = "10x h5 has no features group"
         raise ValueError(message)
@@ -108,6 +117,7 @@ def _feature_group(matrix: h5py.Group) -> h5py.Group:
 
 
 def _string_index(group: h5py.Group, key: str, *, length: int | None = None) -> pd.Index[str]:
+    """Read a literal string index aligned to the expected matrix axis length."""
     return pd.Index(_text(_vector(_local_item(group, key), length=length)))
 
 
@@ -119,11 +129,13 @@ def read_10x_h5_axes(path: ArtifactFile, /, *, context: ReaderErrorContext) -> t
 
 
 def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
+    """Build feature annotations for the chosen layout, including optional modern tags."""
     if not modern:
         return pd.DataFrame(
             {"gene_ids": _text(_vector(_local_item(matrix, "genes"), length=length))},
             index=_string_index(matrix, "gene_names", length=length),
         )
+
     features = _feature_group(matrix)
     names = _string_index(features, "name", length=length)
     ids = _text(_vector(_local_item(features, "id"), length=length))
@@ -133,6 +145,7 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
         else {"gene_ids": ids}
     )
     fields["feature_types"] = _text(_vector(_local_item(features, "feature_type"), length=length))
+
     for name in features:
         if name in {"id", "name", "gene_id", "feature_type", "_all_tag_keys"}:
             continue
@@ -151,6 +164,7 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
         else:
             message = f"{dataset.name} must store text, boolean or numeric feature annotations"
             raise ValueError(message)
+
     return pd.DataFrame(fields, index=names, copy=False)
 
 
@@ -187,6 +201,7 @@ def read_10x_h5_components(
         if len(pointers) != n_barcodes + 1 or len(indices) != len(data):
             message = "10x matrix sparse buffer lengths disagree with its shape"
             raise ValueError(message)
+
         var = _features(matrix, modern=modern, length=n_features)
         barcodes = _string_index(matrix, "barcodes", length=n_barcodes)
         flags = {}
@@ -197,6 +212,7 @@ def read_10x_h5_components(
                 raise ValueError(message)
             flags["filtered_barcodes"] = values.astype(bool, copy=False)
         obs = pd.DataFrame(flags, index=barcodes, copy=False)
+
         indptr = pointers[:]
         if int(indptr[-1]) != len(data):
             message = "10x matrix pointers must span exactly the stored counts and indices"
@@ -204,12 +220,13 @@ def read_10x_h5_components(
         if indptr[0] != 0 or np.any(indptr[1:] < indptr[:-1]):
             message = "10x matrix pointers must be nondecreasing from zero"
             raise ValueError(message)
-        # Feature-by-barcode CSC is observation-by-feature CSR. HDF5 converts
-        # byte order during the read, including for big-endian source values.
         feature_indices = indices[:]
         if feature_indices.size and (feature_indices.min() < 0 or feature_indices.max() >= n_features):
             message = "10x matrix contains a feature index outside its shape"
             raise ValueError(message)
+
+        # Feature-by-barcode CSC is observation-by-feature CSR. HDF5 converts
+        # byte order during the read, including for big-endian source values.
         values = data.astype(data.dtype.newbyteorder("="))[:]
         expression = csr_array((values, feature_indices, indptr), shape=(len(obs), len(var)))
         return _h5_counts(expression, path, context), obs, var

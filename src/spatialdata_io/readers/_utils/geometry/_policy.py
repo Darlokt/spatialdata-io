@@ -78,8 +78,13 @@ def invalid_geometry_mask(geometries: NDArray[np.object_], /) -> NDArray[np.bool
 
 
 class _PositionalIdentifiers(Protocol):
-    def __len__(self) -> int: ...
-    def __getitem__(self, index: int, /) -> object: ...
+    def __len__(self) -> int:
+        """Return the number of identifiers aligned with the geometry mask."""
+        ...
+
+    def __getitem__(self, index: int, /) -> object:
+        """Return the identifier for a zero-based geometry position."""
+        ...
 
 
 def raise_invalid_geometries(
@@ -117,6 +122,7 @@ def raise_invalid_geometries(
     invalid_count = np.count_nonzero(mask)
     if not invalid_count:
         return
+
     examples: list[object] = []
     start = 0
     for _ in range(min(invalid_count, _EXAMPLES)):

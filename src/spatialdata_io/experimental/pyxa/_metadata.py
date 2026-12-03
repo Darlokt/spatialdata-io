@@ -84,10 +84,12 @@ class _Level:
 
 
 def _invalid(path: Path, expected: str, found: str) -> ReaderFormatError:
+    """Bind a mosaic metadata violation to its source store."""
     return ReaderFormatError(context=MOSAIC_CONTEXT, path=path, expected=expected, found=found)
 
 
 def _vector(value: object, path: Path, *, scale: bool) -> tuple[float, float, float]:
+    """Validate neutral T and C entries and return the spatial components of a transform."""
     neutral = 1 if scale else 0
     if not (
         isinstance(value, list)
@@ -101,6 +103,7 @@ def _vector(value: object, path: Path, *, scale: bool) -> tuple[float, float, fl
 
 
 def _channel_names(omero: object, path: Path) -> tuple[str, ...]:
+    """Return unique OMERO channel labels in the declared image order."""
     records = omero.get("channels") if isinstance(omero, dict) else None
     if isinstance(records, list) and records:
         names = tuple(record.get("label") if isinstance(record, dict) else None for record in records)
@@ -111,6 +114,7 @@ def _channel_names(omero: object, path: Path) -> tuple[str, ...]:
 
 
 def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[int, _Level], tuple[str, ...]]:
+    """Validate the NGFF profile and bind just the requested native levels."""
     attributes = metadata.get("attributes")
     ome = attributes.get("ome") if isinstance(attributes, dict) else None
     if (
@@ -125,6 +129,7 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
             pass
         case _:
             raise _invalid(selected.path, "one multiscale record", "incompatible image profile")
+
     axes = multiscale.get("axes")
     if (
         not isinstance(axes, list)
@@ -142,6 +147,7 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
         raise _invalid(
             selected.path, "registration at each stored level", "additional multiscale coordinate transformations"
         )
+
     datasets = multiscale.get("datasets")
     if not isinstance(datasets, list):
         raise _invalid(selected.path, "a list of native mosaic levels", "missing level list")
@@ -152,11 +158,13 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
         if index >= len(datasets):
             raise _invalid(selected.path, f"an entry for native {option} {index}", "missing level")
         levels[index] = _level(datasets[index], selected.path)
+
     channels = _channel_names(ome.get("omero"), selected.path) if selected.image_level is not None else ()
     return levels, channels
 
 
 def _level(entry: object, path: Path) -> _Level:
+    """Parse one contained array key and its ordered scale and translation."""
     if isinstance(entry, dict):
         match entry:
             case {
@@ -178,6 +186,7 @@ def _level(entry: object, path: Path) -> _Level:
 
 
 def _json(raw: bytes, path: Path) -> dict[str, object]:
+    """Decode one bounded UTF-8 Zarr metadata object using the strict JSON grammar."""
     if len(raw) > _MAX_JSON:
         raise _invalid(path, "at most 1 MiB per Zarr metadata object", "oversized metadata")
     try:
@@ -188,6 +197,7 @@ def _json(raw: bytes, path: Path) -> dict[str, object]:
 
 
 def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFile) -> dict[int, MosaicGrid]:
+    """Inspect selected grids in stored ZIP members beneath the unique group root."""
     roots = [
         p
         for p in archive.namelist()
@@ -201,9 +211,13 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFil
         raise _invalid(selected.path, "stored and unencrypted group metadata", root)
     if info.file_size > _MAX_JSON:
         raise _invalid(selected.path, "at most 1 MiB of group metadata", "oversized ZIP member")
+
     levels, channels = _select(_json(archive.read(root), selected.path), selected)
     wrapper = root.removesuffix("zarr.json")
     keys = dict.fromkeys(level.key for level in levels.values())
+
+    # Range reads within a selected array require uncompressed, unencrypted
+    # ZIP members with unambiguous names, including its chunks and shards.
     prefixes = tuple(f"{wrapper}{key}/" for key in keys)
     seen: set[str] = set()
     for member in archive.infolist():
@@ -211,6 +225,7 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFil
             if member.filename in seen or member.compress_type != ZIP_STORED or member.flag_bits & 1:
                 raise _invalid(selected.path, "unique, stored and unencrypted selected ZIP members", member.filename)
             seen.add(member.filename)
+
     arrays: dict[str, ZarrArraySource] = {}
     for key in keys:
         internal = wrapper + key
@@ -218,6 +233,7 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFil
         if leaf not in seen or archive.getinfo(leaf).file_size > _MAX_JSON:
             raise _invalid(selected.path, "a selected array with at most 1 MiB metadata", leaf)
         arrays[key] = _array_source(selected, store_path, internal, _json(archive.read(leaf), selected.path))
+
     return {
         index: _grid(arrays[level.key], level, selected.path, channels if index == selected.image_level else ())
         for index, level in levels.items()
@@ -225,9 +241,11 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFil
 
 
 def _directory_grids(selected: MosaicSource) -> dict[int, MosaicGrid]:
+    """Inspect selected grids in an unpacked store, validating each metadata path."""
     root = normalize_dataset_root(selected.path, context=MOSAIC_CONTEXT, path_policy=selected.path_policy)
 
     def header_at(key: str) -> dict[str, object]:
+        """Open and read one contained metadata file up to the inspection limit."""
         file = require_metadata_file(root, key, context=MOSAIC_CONTEXT)
         with file.open("rb") as stream:
             return _json(stream.read(_MAX_JSON + 1), file)
@@ -237,6 +255,7 @@ def _directory_grids(selected: MosaicSource) -> dict[int, MosaicGrid]:
         key: _array_source(selected, root.path, key, header_at(f"{key}/zarr.json"))
         for key in dict.fromkeys(level.key for level in levels.values())
     }
+
     return {
         index: _grid(arrays[level.key], level, selected.path, channels if index == selected.image_level else ())
         for index, level in levels.items()
@@ -246,6 +265,7 @@ def _directory_grids(selected: MosaicSource) -> dict[int, MosaicGrid]:
 def _array_source(
     selected: MosaicSource, store_path: ArtifactDirectory | ArtifactFile, key: str, header: dict[str, object]
 ) -> ZarrArraySource:
+    """Record inspected storage metadata for a nonempty TCZYX array with singleton time."""
     if header.get("dimension_names") != list(_ARRAY_AXES):
         raise _invalid(selected.path, "an array with TCZYX dimension_names", key)
     try:
@@ -255,8 +275,10 @@ def _array_source(
         dtype = array.data_type.to_native_dtype()
     except (ValueError, KeyError, TypeError, NotImplementedError) as error:
         raise _invalid(selected.path, "a valid regular Zarr v3 array", f"{key}: {error}") from error
+
     if len(array.shape) != len(_ARRAY_AXES) or array.shape[0] != 1 or min(array.shape) <= 0:
         raise _invalid(selected.path, "a nonempty TCZYX volume with singleton time", str(array.shape))
+
     return ZarrArraySource(
         store_path,
         selected.storage,
@@ -270,11 +292,13 @@ def _array_source(
 
 
 def _grid(array: ZarrArraySource, level: _Level, path: Path, channels: tuple[str, ...]) -> MosaicGrid:
+    """Validate physical extents and attach channel metadata for a requested image grid."""
     if channels:
         if len(channels) != array.shape[1]:
             raise _invalid(path, f"{array.shape[1]} OMERO channel labels for {array.key}", f"{len(channels)} labels")
         if array.dtype.kind != "u":
             raise _invalid(path, f"unsigned integer mosaic intensities at {array.key}", str(array.dtype))
+
     # Both the physical outer edges and the intrinsic-to-global transform must be representable.
     with np.errstate(over="ignore", invalid="ignore"):
         spacing = np.asarray(level.spacing)
@@ -296,6 +320,7 @@ def inspect_mosaic(selected: MosaicSource) -> MosaicGrids:
             raise _invalid(selected.path, "a readable mosaic ZIP", str(error)) from error
     else:
         grids = _directory_grids(selected)
+
     return MosaicGrids(
         grids[selected.image_level] if selected.image_level is not None else None,
         grids[selected.label_level] if selected.label_level is not None else None,

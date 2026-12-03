@@ -586,6 +586,8 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         if metadata is None
         else (metadata.nrows, metadata.ncols)
     )
+
+    # Every product shares the slide frame fitted from the native 2 µm positions.
     frame, base_table = _calibrate_bins(
         layout,
         shape,
@@ -597,6 +599,7 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
     shapes, tables = _segmentations(
         layout, frame, policy=options.invalid_geometries, make_var_names_unique=options.make_var_names_unique
     )
+
     labels: dict[str, DataArray | DataTree] = {}
     for source in layout.bins:
         size = source.size_um
@@ -615,6 +618,7 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         rows = obs["array_row"].to_numpy(dtype=np.uint32)
         cols = obs["array_col"].to_numpy(dtype=np.uint32)
 
+        # Squares or label pixels use the same IDs in count-matrix order.
         instance_ids = bin_instance_ids(table.n_obs)
         ids = pd.Index(instance_ids)
         table.obs["instance_id"] = ids
@@ -640,6 +644,7 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         raise ValueError(message)
 
     result = SpatialData(images=images, labels=labels, shapes=shapes, tables=tables)
+
     source_attrs: dict[str, object] = {
         "library_id": layout.identity.library_id,
         "microns_per_pixel": scales.microns_per_pixel,

@@ -104,6 +104,7 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
     if source.level >= len(levels):
         msg = f"{context.describe(path=source.path)} has {len(levels)} level(s), requested level {source.level}."
         raise ValueError(msg)
+
     prefix = levels[: source.level + 1]
     grids = tuple(dict(zip(level.axes, level.shape, strict=True)) for level in prefix)
     original = grids[0]
@@ -138,6 +139,7 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
             expected=f"uint16 OME levels with axes {sorted(axes)} and the declared channel and plane counts",
             found=f"OME type {pixels.type.value}, level grids and dtypes {summary}",
         )
+
     factor = _native_reduction(tuple((sizes["Y"], sizes["X"]) for sizes in grids), context=context, path=source.path)
     calibration = ome_pixel_sizes_um(metadata, series=series, axes=("x", "y", "z"), context=context)
     require_matching_pixel_sizes(
@@ -148,6 +150,7 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
         path=source.path,
         expected="agreement with experiment.spatial",
     )
+
     channels = ome_channel_names(metadata, series=series, count=pixels.size_c, samples=False, context=context)
     decoded = read_tiff(metadata, series=series, level=source.level, context=context)
     xy = source.pixel_size * factor

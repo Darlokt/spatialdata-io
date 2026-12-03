@@ -112,6 +112,7 @@ def _same_optional_pair(
     *,
     compare: Callable[[tuple[float, float], tuple[float, float]], bool],
 ) -> bool:
+    """Apply the comparison only when both scans declare the field, allowing omission by both."""
     if first is None or second is None:
         return first is second
     return compare(first, second)
@@ -131,6 +132,7 @@ def validate_companion(primary: QpiScan, companion: QpiScan, *, context: ReaderE
             found=f"extended-range dtype {primary.dtype} and ordinary dtype {companion.dtype}",
             expected="an unsigned extended-range scan with an unsigned 8-bit companion",
         )
+
     if (
         primary.shape != companion.shape
         or _channel_identity(primary) != _channel_identity(companion)
@@ -147,6 +149,8 @@ def validate_companion(primary: QpiScan, companion: QpiScan, *, context: ReaderE
             found="an ordinary scan with a different channel or spatial grid",
             expected="same-generation variants with matching channels, XY shape, calibration and stage",
         )
+
+    # A variant can omit profile metadata, but shared fields must agree.
     for high, low in zip(primary.channels, companion.channels, strict=True):
         for field in _PROFILE_IDENTITY_FIELDS:
             if field in high.metadata and field in low.metadata and high.metadata[field] != low.metadata[field]:
@@ -160,6 +164,7 @@ def validate_companion(primary: QpiScan, companion: QpiScan, *, context: ReaderE
 
 
 def _channel_identity(scan: QpiScan) -> tuple[tuple[object, ...], ...]:
+    """Collect ordered channel IDs and page marker fields for bit-depth comparison."""
     return tuple(
         (channel.channel_id, channel.metadata.get("biomarker"), channel.metadata.get("band_name"))
         for channel in scan.channels

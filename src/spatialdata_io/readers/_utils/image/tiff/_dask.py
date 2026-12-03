@@ -67,6 +67,8 @@ def _task_chunks(level: _TiffRasterMetadata) -> tuple[int, ...]:
     if row_axis == len(chunks) - 1 or any(chunks[axis] != level.shape[axis] for axis in trailing):
         return chunks
 
+    # Direct reads can start at any row. Decoded bands must start at native
+    # strip or tile boundaries so adjacent tasks do not share storage chunks.
     native_rows = chunks[row_axis]
     rows_per_read = 1 if level.direct_row_axis is not None else native_rows
     row_bytes = prod(chunks) // native_rows * level.dtype.itemsize
@@ -80,9 +82,11 @@ def _check_ome_selection(
 ) -> None:
     # A missing linked page is a fill chunk to Zarr. Check only the
     # page range covered by this task, in the series' storage order.
+    """Reject missing OME planes that the requested chunk could otherwise zero-fill."""
     first = np.ravel_multi_index(tuple(part.start for part in selection), shape)
     last = np.ravel_multi_index(tuple(part.stop - 1 for part in selection), shape)
     page_size = level.keyframe.size
+
     for index in range(int(first) // page_size, int(last) // page_size + 1):
         if index >= len(level.pages) or level.pages[index] is None:
             message = f"OME TIFF {location} has a missing image plane {index}."
@@ -90,6 +94,7 @@ def _check_ome_selection(
 
 
 def _read_store(store: ZarrTiffStore, selection: ChunkSelection) -> NDArray[np.generic]:
+    """Read one TIFF-backed Zarr selection and close the temporary store."""
     try:
         return np.asarray(zarr.open_array(store=store, mode="r")[selection])
     finally:
@@ -100,6 +105,7 @@ def _read_tiff_selection(source: _TiffArray, selection: ChunkSelection) -> NDArr
     """Decode one bounded selection and close every task-owned resource."""
     index = source.index
     location = f"page={index}" if isinstance(index, int) else f"series={index[0]}, level={index[1]}"
+
     try:
         with tifffile.TiffFile(source.path) as tiff:
             if isinstance(index, int):
@@ -185,11 +191,13 @@ def _select_level(metadata: TiffMetadata, *, series: int, level: int) -> TiffLev
 def _select_raster(
     metadata: TiffMetadata, *, series: int | None, level: int | None, page: int | None
 ) -> tuple[int | tuple[int, int], _TiffRasterMetadata]:
+    """Validate mutually exclusive IFD and series-level selections against inspection."""
     if page is None:
         if series is None or level is None:
             message = "Select a TIFF page or provide both series and level."
             raise ValueError(message)
         return (series, level), _select_level(metadata, series=series, level=level)
+
     if series is not None or level is not None:
         message = "A TIFF page selection cannot be combined with series or level."
         raise ValueError(message)
@@ -266,6 +274,7 @@ def read_tiff(
     except (IndexError, ValueError) as error:
         add_reader_context(error, context=context, path=metadata.path)
         raise
+
     source = _TiffArray(metadata.path, index, selected.shape, selected.dtype, selected.direct_row_axis is not None)
     chunks = _task_chunks(selected)
     name = f"spatialdata-io-tiff-{tokenize(source, chunks)}"

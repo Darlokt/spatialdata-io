@@ -101,6 +101,7 @@ def read_counts(source: CsvFile) -> Counts:
     context = ReaderErrorContext("cosmx", COUNTS)
     types = count_types(csv_header(path, context=context, compressed=source.compressed), path)
     features = tuple(types.names[2:])
+
     blocks: list[sparse.csr_array] = []
     fovs: list[pa.Array] = []
     cell_ids: list[pa.Array] = []
@@ -128,6 +129,7 @@ def read_counts(source: CsvFile) -> Counts:
             blocks.append(count_batch_to_csr(retained.select(features), context=context, path=path))
             fovs.append(retained.column(FOV))
             cell_ids.append(retained.column(CELL_ID))
+
     expression = (
         sparse.vstack(blocks, format="csr") if blocks else sparse.csr_array((0, len(features)), dtype=np.float32)
     )
@@ -164,6 +166,7 @@ def read_metadata(source: CsvFile) -> CellMetadata:
                 column_types=types, include_columns=types.names, null_values=["", "NA"], strings_can_be_null=False
             ),
         )
+
     obs, keys = normalize_cell_metadata(records, path)
 
     local = np.empty((records.num_rows, 2), dtype=np.float64)
@@ -198,10 +201,12 @@ def read_fov_positions(source: CsvFile) -> dict[int, FovPosition]:
                 column_types=types, include_columns=types.names, null_values=[], strings_can_be_null=False
             ),
         )
+
     require_positive(records[fov_name], path, POSITIONS, fov_name)
     fovs = pd.Index(pd.arrays.ArrowExtensionArray(records[fov_name]))
     if not fovs.is_unique:
         raise schema_error(path, POSITIONS, found="repeated FOV positions", expected="one position per FOV")
+
     x, x_half = placement_values(records[x_name], path, POSITIONS, x_name)
     y, y_half = placement_values(records[y_name], path, POSITIONS, y_name)
     return {

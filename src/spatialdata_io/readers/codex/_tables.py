@@ -118,6 +118,7 @@ def _read_csv(path: ArtifactFile) -> ad.AnnData:
     columns, labels = csv_column_names(list(csv_header(path, context=CELL_TABLE_CONTEXT)), path)
     features, metadata = cell_columns(columns, path)
     types = csv_types(columns, features)
+
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
     try:
@@ -195,7 +196,8 @@ def read_cell_table(source: CellTableSource, *, expected_region: str | None = No
     path = source.path
     fcs = source.kind == "fcs"
     table = _read_fcs(path) if fcs else _read_csv(path)
-    # This reader constructs eager AnnData, never backed annotation frames.
+
+    # The table reader constructs eager AnnData with pandas annotation frames.
     obs = cast("pd.DataFrame", table.obs)
     if fcs:
         obs["cell_id"] = fcs_cell_ids(obs["cell_id"], path)

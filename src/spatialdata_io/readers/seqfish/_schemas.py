@@ -114,7 +114,7 @@ def transcript_types(header: Sequence[str], path: ArtifactFile) -> dict[str, pa.
             found=f"columns {list(header)!r}",
             expected="transcript fields name, x and y",
         )
-    return {name: kind for name, kind in TRANSCRIPT_TYPES.items() if name in _TRANSCRIPT_REQUIRED or name in header}
+    return {name: kind for name, kind in TRANSCRIPT_TYPES.items() if name in header}
 
 
 def normalize_transcript_partition(frame: pd.DataFrame, *, features: pd.Index, path: ArtifactFile) -> pd.DataFrame:
@@ -133,6 +133,7 @@ def normalize_transcript_partition(frame: pd.DataFrame, *, features: pd.Index, p
             expected="names in the expression vocabulary",
         )
     frame["name"] = categories
+
     for axis in ("x", "y"):
         values = frame[axis].to_numpy(dtype=np.float64)
         if not np.isfinite(values).all():
@@ -143,6 +144,7 @@ def normalize_transcript_partition(frame: pd.DataFrame, *, features: pd.Index, p
                 expected="finite coordinates",
             )
         frame[axis] = values
+
     if "z" in frame:
         # Vendor z is a nonnegative image-plane index, not physical distance.
         frame["z_raw"] = frame.pop("z")
@@ -181,6 +183,7 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
             found="empty or malformed boundary collection",
             expected="a nonempty FeatureCollection",
         )
+
     raw_ids: list[str] = []
     for feature in features:
         if not isinstance(feature, dict) or feature.get("type") != "Feature":
@@ -190,6 +193,7 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
                 found="malformed boundary feature",
                 expected="GeoJSON Features with explicit id",
             )
+
         identifier = feature.get("id")
         if isinstance(identifier, bool) or not isinstance(identifier, str | int):
             raise ReaderFormatError(
@@ -199,6 +203,7 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
                 expected="an explicit positive string or integer id",
             )
         raw_ids.append(str(identifier))
+
         if "geometry" not in feature:
             raise ReaderFormatError(
                 context=BOUNDARIES_CONTEXT,
@@ -206,7 +211,8 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
                 found="missing Feature.geometry",
                 expected="a geometry field for every boundary feature",
             )
-        # GeoJSON requires this field; null properties carry no annotations.
+
+        # Treat absent or null properties as a feature without annotations.
         properties = feature.get("properties")
         if properties is not None and not isinstance(properties, dict):
             raise ReaderFormatError(
@@ -223,6 +229,7 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
                 expected="geometry only in Feature.geometry",
             )
         feature["properties"] = properties
+
     expected = "unique positive uint64 feature ids"
     try:
         identifiers = pc.cast(pa.array(raw_ids, pa.string()), CELL_ID)

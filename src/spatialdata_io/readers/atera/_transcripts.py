@@ -103,18 +103,22 @@ class _TileSlice:
 
     @property
     def first(self) -> int:
+        """Return the first selected row's ordinal in the archive."""
         return self.offset + self.ranges[0][0]
 
     @property
     def last(self) -> int:
+        """Return the last selected row's ordinal in the archive, inclusive."""
         return self.offset + self.ranges[-1][1] - 1
 
     @property
     def length(self) -> int:
+        """Count selected rows, excluding gaps between the ranges."""
         return sum(stop - start for start, stop in self.ranges)
 
 
 def _strings(archive: _Archive, name: str, values: JSON) -> tuple[str, ...]:
+    """Validate an ordered JSON list of nonempty text values."""
     if not isinstance(values, list):
         raise archive.error(name, expected="a list of nonempty strings", value=type(values).__name__)
     checked: list[str] = []
@@ -126,18 +130,21 @@ def _strings(archive: _Archive, name: str, values: JSON) -> tuple[str, ...]:
 
 
 def _unsigned(archive: _Archive, name: str, value: JSON, maximum: int) -> int:
+    """Read a JSON integer within the given nonnegative range."""
     if type(value) is not int or not 0 <= value <= maximum:
         raise archive.error(name, expected=f"an integer from 0 to {maximum}", value=value)
     return value
 
 
 def _integers(archive: _Archive, name: str, values: JSON, length: int, maximum: int) -> tuple[int, ...]:
+    """Validate a fixed-length JSON sequence of bounded nonnegative integers."""
     if not isinstance(values, list) or len(values) != length:
         raise archive.error(name, expected=f"a list of {length} nonnegative integers", value=values)
     return tuple(_unsigned(archive, name, value, maximum) for value in values)
 
 
 def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, ...] | None) -> _Vocabulary:
+    """Validate the molecule coordinate frame and map codewords to source feature categories."""
     attrs = root.attrs
     for name, value in (
         ("name", "RnaDataset"),
@@ -147,6 +154,7 @@ def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, .
         found = attrs.get(name)
         if found != value:
             raise archive.error(name, expected=repr(value), value=found)
+
     names = _strings(archive, "gene_names", attrs.get("gene_names"))
     if _unsigned(archive, "number_genes", attrs.get("number_genes"), _MAX_WORD) != len(names):
         raise archive.error(
@@ -168,11 +176,14 @@ def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, .
             )
         requested = frozenset(features)
         selected = tuple(index for index, name in enumerate(names) if name in requested)
+
+    # Keep one categorical label for repeated names while retaining every native feature index.
     categories = {name: index for index, name in enumerate(dict.fromkeys(names))}
     return _Vocabulary(tuple(categories), tuple(categories[name] for name in names), mapping, selected)
 
 
 def _tile_directory(root: zarr.Group, grid: zarr.Group, archive: _Archive) -> tuple[tuple[str, int], ...]:
+    """Read the tile directory in source order and reconcile its sizes with the total molecule count."""
     keys = _strings(archive, "grid_keys", grid.attrs.get("grid_keys"))
     if len(set(keys)) != len(keys) or any(_TILE_KEY.fullmatch(key) is None for key in keys):
         raise archive.error(name="grid_keys", expected="unique signed 'x,y' keys", value=keys)
@@ -189,6 +200,7 @@ def _tile_directory(root: zarr.Group, grid: zarr.Group, archive: _Archive) -> tu
 def _check_array(
     source: zarr.Array[ArrayMetadata], archive: _Archive, shape: tuple[int, int], dtype: np.dtype[np.generic]
 ) -> None:
+    """Check one array header against its expected native shape and dtype."""
     if source.shape != shape or source.dtype != dtype:
         raise archive.error(
             source.path, expected=f"shape {shape} and dtype {dtype}", value=(source.shape, source.dtype)
@@ -196,6 +208,7 @@ def _check_array(
 
 
 def _tile_arrays(tile: zarr.Group, rows: int, archive: _Archive) -> dict[str, zarr.Array[ArrayMetadata]]:
+    """Open the projected arrays and check that they follow the tile's row count."""
     result: dict[str, zarr.Array[ArrayMetadata]] = {}
     for name, dtype, width in TRANSCRIPT_ARRAYS:
         source = array(tile, name)
@@ -207,8 +220,10 @@ def _tile_arrays(tile: zarr.Group, rows: int, archive: _Archive) -> dict[str, za
 def _selected_ranges(
     tile: zarr.Group, rows: int, vocabulary: _Vocabulary, selected: tuple[int, ...], archive: _Archive
 ) -> Iterator[tuple[int, int]]:
+    """Yield nonempty feature intervals after validating the tile's full row offset index."""
     source = array(tile, "gene_offset")
     _check_array(source, archive, (len(vocabulary.feature_categories), 2), np.dtype(np.uint32))
+
     offsets = np.asarray(source[:], dtype=np.uint32)
     starts, stops = offsets.T
     if (
@@ -218,6 +233,7 @@ def _selected_ranges(
         or not np.array_equal(stops[:-1], starts[1:])
     ):
         raise archive.error(source.path, expected=f"contiguous half-open intervals covering {rows} rows", value=offsets)
+
     for feature in selected:
         start, stop = int(starts[feature]), int(stops[feature])
         if start < stop:
@@ -247,6 +263,7 @@ def _batches(ranges: Iterator[tuple[int, int]], size: int) -> Iterator[tuple[tup
 
 
 def _chunk_layout(sources: dict[str, zarr.Array[ArrayMetadata]]) -> tuple[tuple[int, int], ...]:
+    """Describe each array's row chunk height and padded bytes per row."""
     layout: list[tuple[int, int]] = []
     for source in sources.values():
         rows, columns = source.chunks
@@ -270,12 +287,14 @@ def _decoded_bytes(ranges: tuple[tuple[int, int], ...], chunks: tuple[tuple[int,
 def _tile_slices(
     grid: zarr.Group, directory: tuple[tuple[str, int], ...], vocabulary: _Vocabulary, archive: _Archive
 ) -> Iterator[tuple[_TileSlice, int]]:
+    """Yield row selections and decoded chunk costs while preserving archive-wide molecule offsets."""
     offset = 0
     for key, rows in directory:
         if rows == 0:
             continue
         tile = group_at(grid, key)
         sources = _tile_arrays(tile, rows, archive)
+
         native_chunk = sources["location"].chunks[0]
         limit = _MAX_PARTITION_ROWS
         chunks: tuple[tuple[int, int], ...] = ()
@@ -285,8 +304,10 @@ def _tile_slices(
             edges = sum(2 * (height - 1) * width for height, width in chunks)
             width = sum(width for _, width in chunks)
             limit = min(limit, max(1, (_PROJECTED_CHUNK_BYTES - edges) // width))
+
         # Round down to a whole number of location chunks when one fits the row cap.
         size = (limit // native_chunk) * native_chunk or limit
+
         ranges = (
             iter(((0, rows),))
             if vocabulary.selected is None
@@ -300,6 +321,7 @@ def _tile_slices(
 def _plan(
     grid: zarr.Group, directory: tuple[tuple[str, int], ...], vocabulary: _Vocabulary, archive: _Archive
 ) -> list[tuple[_TileSlice, ...]]:
+    """Plan delayed partitions, batching small projected reads within decoded byte and row budgets."""
     partitions: list[tuple[_TileSlice, ...]] = []
     pending: list[_TileSlice] = []
     decoded_total = row_total = 0
@@ -307,6 +329,7 @@ def _plan(
         if vocabulary.selected is None:
             partitions.append((selection,))
             continue
+
         rows = selection.length
         if pending and (decoded_total + decoded > _PROJECTED_CHUNK_BYTES or row_total + rows > _MAX_PARTITION_ROWS):
             partitions.append(tuple(pending))
@@ -315,6 +338,7 @@ def _plan(
         pending.append(selection)
         decoded_total += decoded
         row_total += rows
+
     if pending:
         partitions.append(tuple(pending))
     return partitions
@@ -331,6 +355,7 @@ def _frame(  # noqa: PLR0913, PLR0917, RUF100 - One buffer per value column or c
     overlaps: NDArray[np.bool_],
     index: pd.Index,
 ) -> pd.DataFrame:
+    """Build the typed molecule frame with categorical features and nullable packed cell IDs."""
     category_codes = np.asarray(vocabulary.feature_categories, dtype=np.intp)[features]
     return pd.DataFrame(
         {
@@ -354,6 +379,7 @@ def _frame(  # noqa: PLR0913, PLR0917, RUF100 - One buffer per value column or c
 
 
 def _empty(vocabulary: _Vocabulary) -> pd.DataFrame:
+    """Build the typed empty point frame used as Dask metadata or an empty result."""
     return _frame(
         vocabulary,
         np.empty((0, 3), dtype=np.float32),
@@ -370,6 +396,7 @@ def _empty(vocabulary: _Vocabulary) -> pd.DataFrame:
 def _read_rows(
     source: zarr.Array[ArrayMetadata], rows: slice | NDArray[np.intp], length: int, archive: _Archive
 ) -> NDArray[np.generic]:
+    """Read contiguous or indexed tile rows and verify the decoded buffer metadata."""
     values = np.asarray(
         source[rows, :] if isinstance(rows, slice) else source.get_orthogonal_selection((rows, slice(None)))
     )
@@ -381,6 +408,8 @@ def _read_rows(
 
 
 def _read_tile(archive: _Archive, tile: zarr.Group, partition: _TileSlice, vocabulary: _Vocabulary) -> pd.DataFrame:
+    """Decode and validate selected molecules, retaining their original row ordinals."""
+    # Select tile-local rows while retaining archive-wide ordinals as the point index.
     rows: slice | NDArray[np.intp]
     index: pd.Index
     length = partition.length
@@ -392,12 +421,14 @@ def _read_tile(archive: _Archive, tile: zarr.Group, partition: _TileSlice, vocab
         positions = chain.from_iterable(range(start, stop) for start, stop in partition.ranges)
         rows = np.fromiter(positions, dtype=np.intp, count=length)
         index = pd.Index(rows.astype(np.int64, copy=False) + partition.offset)
+
     sources = _tile_arrays(tile, partition.tile_rows, archive)
     coordinates = np.asarray(_read_rows(sources["location"], rows, length, archive), dtype=np.float32)
     qv = np.asarray(_read_rows(sources["quality_score"], rows, length, archive)[:, 0], dtype=np.float32)
     codewords = np.asarray(_read_rows(sources["codeword_identity"], rows, length, archive)[:, 0], dtype=np.uint32)
     cells = np.asarray(_read_rows(sources[_CELL_ID], rows, length, archive), dtype=np.uint32)
     overlaps = np.asarray(_read_rows(sources["overlaps_nucleus"], rows, length, archive)[:, 0], dtype=np.uint8)
+
     for name, values in (("location", coordinates), ("quality_score", qv)):
         if not np.isfinite(values).all():
             raise archive.error(
@@ -413,18 +444,22 @@ def _read_tile(archive: _Archive, tile: zarr.Group, partition: _TileSlice, vocab
             expected="known codes",
             value="a code outside the vocabulary",
         )
+
     features = np.asarray(vocabulary.codeword_features, dtype=np.uint32)[codewords]
     if vocabulary.selected is not None:
+        # The offset table and decoded codewords are independent source indexes.
         requested = np.zeros(len(vocabulary.feature_categories), dtype=np.bool_)
         requested[list(vocabulary.selected)] = True
         if not requested[features].all():
             member = f"grid/{partition.tile}/gene_offset"
             raise archive.error(member, expected="ranges for the requested features", value="an unselected codeword")
+
     unassigned = (cells[:, 0] == _MAX_WORD) & (cells[:, 1] == _MAX_WORD)
     return _frame(vocabulary, coordinates, qv, codewords, features, pack_ids(cells), unassigned, overlaps != 0, index)
 
 
 def _read_partition(archive: _Archive, slices: tuple[_TileSlice, ...], vocabulary: _Vocabulary) -> pd.DataFrame:
+    """Reopen the ZIP once for a planned partition and close it after decoding its tile slices."""
     if len(slices) == 1:
         selection = slices[0]
         with open_group(archive.path, path=f"grid/{selection.tile}") as tile:
@@ -467,6 +502,7 @@ def read_transcripts(artifact: ArtifactFile, *, features: tuple[str, ...] | None
         vocabulary = _read_vocabulary(root, archive, features)
         grid = group_at(root, "grid")
         partitions = _plan(grid, _tile_directory(root, grid, archive), vocabulary, archive)
+
     meta = _empty(vocabulary)
     if partitions:
         shared_vocabulary = dask.delayed(vocabulary, pure=True)
@@ -475,6 +511,7 @@ def read_transcripts(artifact: ArtifactFile, *, features: tuple[str, ...] | None
         frame = dd.from_delayed(parts, meta=meta, divisions=divisions)
     else:
         frame = dd.from_pandas(meta, npartitions=1)
+
     with suppress_points_index_warning():
         return PointsModel.parse(
             frame,

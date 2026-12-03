@@ -67,6 +67,7 @@ _COORDINATE_COLUMNS = ["array_row", "array_col", "pxl_row_in_fullres", "pxl_col_
 
 
 def _context(version: str | None) -> ReaderErrorContext:
+    """Identify the positions artifact and its detected Space Ranger version."""
     return ReaderErrorContext("visium_hd", "tissue positions", version)
 
 
@@ -151,6 +152,7 @@ def iter_position_batches(
 def _verified_batches(
     source: pq.ParquetFile, positions: ArtifactFile, shape: tuple[int, int], *, version: str | None
 ) -> Iterator[tuple[pa.RecordBatch, NDArray[np.int64]]]:
+    """Yield typed batches with flat indices while verifying complete and unique grid coverage."""
     context = _context(version)
     if source.metadata.num_rows != shape[0] * shape[1]:
         raise ReaderFormatError(
@@ -163,6 +165,7 @@ def _verified_batches(
     seen = np.zeros(shape[0] * shape[1], dtype=np.bool_)
     for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=POSITIONS_SCHEMA.names):
         validate_position_batch(batch, positions, context=context)
+
         rows = batch.column("array_row").to_numpy()
         cols = batch.column("array_col").to_numpy()
         if np.any(rows >= shape[0]) or np.any(cols >= shape[1]):
@@ -220,14 +223,17 @@ class PositionSelection:
         *,
         version: str | None,
     ) -> None:
+        """Allocate selected-row buffers and index matrix barcodes by flattened grid position."""
         self._path = positions
         self._context = _context(version)
         self._names = names
         self._rows, self._cols = parse_bin_barcodes(names, size_um, shape, positions, version=version)
         indices = self._rows.astype(np.int64) * shape[1] + self._cols
+
         # Search spatially sorted IDs, then scatter values back into matrix order.
         self._order = np.argsort(indices)
         self._sorted_indices = indices[self._order]
+
         self._tissue = np.empty(len(names), dtype=np.uint8)
         self._x = np.empty(len(names), dtype=np.float64)
         self._y = np.empty(len(names), dtype=np.float64)
@@ -290,6 +296,8 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
         frame.spot_to_image, np.array([[0, 0], [factor - 1, factor - 1]], dtype=np.float64), context=registration
     )
     offset = (corners[1] - corners[0]) / 2
+
+    # Prove registration against the full source grid before using selected rows.
     for batch, indices in iter_position_batches(positions, shape, version=version):
         expected = apply_projective(frame.spot_to_image, factor * _grid(batch), context=registration) + offset
         error_px = np.max(np.linalg.norm(expected - _pixels(batch), axis=1), initial=0.0)
@@ -381,6 +389,7 @@ def fit_slide_frame(
                     description="declared microscope",
                 )
 
+            # Fit image pixels to manufactured bin centres in micrometres.
             values = np.column_stack((pixels, SPOT_PITCH_UM * (grid + 0.5)))
             batch_count = len(values)
             batch_mean = values.mean(axis=0)
@@ -398,6 +407,7 @@ def fit_slide_frame(
                 np.concatenate(sample_source), np.concatenate(sample_target), context=registration
             )
             homography.flags.writeable = False
+
         linear = np.linalg.solve(covariance[:2, :2], covariance[:2, 2:]).T
         origin = mean[2:] - linear @ mean[:2]
         rigid, affine = _orient_frame(linear, origin)

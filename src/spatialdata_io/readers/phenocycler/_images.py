@@ -119,6 +119,7 @@ def matching_stage_positions(first: tuple[float, float], second: tuple[float, fl
 def _tiff_pixel_size(
     page: TiffPageMetadata, *, context: ReaderErrorContext, path: ArtifactFile
 ) -> tuple[float, float] | None:
+    """Convert calibrated TIFF resolutions to square-pixel XY spacing in micrometres."""
     # In QPI, the inch unit (typically 96 px/in) is an uncalibrated display default.
     if page.resolution_unit != _CENTIMETRE:
         return None
@@ -144,6 +145,7 @@ def _tiff_pixel_size(
 def _tiff_stage_position(
     page: TiffPageMetadata, *, context: ReaderErrorContext, path: ArtifactFile
 ) -> tuple[float, float] | None:
+    """Read paired stage coordinates in micrometres when the TIFF declares centimetres."""
     if page.resolution_unit != _CENTIMETRE or page.x_position is None or page.y_position is None:
         return None
     x, y = page.x_position, page.y_position
@@ -160,6 +162,7 @@ def _tiff_stage_position(
 def _scan_grid(
     pages: Sequence[TiffPageMetadata], *, context: ReaderErrorContext, path: ArtifactFile
 ) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
+    """Reconcile the calibrated size and stage position declared across full-resolution pages."""
     sizes = [
         (page.index, size) for page in pages if (size := _tiff_pixel_size(page, context=context, path=path)) is not None
     ]
@@ -168,6 +171,7 @@ def _scan_grid(
         for page in pages
         if (position := _tiff_stage_position(page, context=context, path=path)) is not None
     ]
+
     for tag, measures, agree in (
         ("pixel sizes", sizes, matching_pixel_sizes),
         ("stage positions", positions, matching_stage_positions),
@@ -183,6 +187,7 @@ def _scan_grid(
 
 
 def _spatial_shape(page: TiffPageMetadata) -> tuple[int, int]:
+    """Return the YX dimensions in spatial order, independent of sample layout."""
     axes = tuple(axis.upper() for axis in page.axes)
     return page.shape[axes.index("Y")], page.shape[axes.index("X")]
 
@@ -190,6 +195,7 @@ def _spatial_shape(page: TiffPageMetadata) -> tuple[int, int]:
 def _validate_pages(
     pages: Sequence[TiffPageMetadata], *, context: ReaderErrorContext, path: ArtifactFile
 ) -> tuple[int, int]:
+    """Require a consistent top-left monochrome stack or a single top-left RGB page."""
     first = pages[0]
     for page in pages:
         axes = {axis.upper() for axis in page.axes}
@@ -221,6 +227,7 @@ def _validate_pages(
 
 
 def _channel_ids(names: Sequence[str]) -> tuple[str, ...]:
+    """Disambiguate repeated channel names without taking any literal source name."""
     taken = set(names)
     seen: set[str] = set()
     next_suffix: dict[str, int] = {}
@@ -239,10 +246,12 @@ def _channel_ids(names: Sequence[str]) -> tuple[str, ...]:
 
 
 def _source_text(value: str | None) -> str | None:
+    """Suppress TIFF text that looks like a local path before exposing it as metadata."""
     return value if value is not None and _PATH_LIKE_TEXT.match(value) is None else None
 
 
 def _sample_value(value: float | tuple[int | float, ...] | None) -> int | float | list[int | float] | None:
+    """Retain finite TIFF sample extrema and serialize multiple values as a list."""
     if isinstance(value, tuple):
         if not all(math.isfinite(item) for item in value):
             return None
@@ -257,6 +266,7 @@ def _channels(
     context: ReaderErrorContext,
     path: ArtifactFile,
 ) -> tuple[QpiChannel, ...]:
+    """Combine measured channel identities with matched acquisition profile annotations."""
     color_names = raster_channel_names(pages[0].color, samples=True, ome=None)
     if color_names is not None:
         pages = [pages[0]] * len(color_names)
@@ -267,6 +277,7 @@ def _channels(
             _source_text(text(root, "Biomarker")) or _source_text(text(root, "Name")) or f"channel_{index}"
             for index, root in enumerate(descriptions)
         ]
+
     records = match_profile(names, profile_channels(descriptions[0], context=context, path=path))
     result = []
     for channel_id, name, page, root, profile in zip(
@@ -302,6 +313,7 @@ def _channels(
 def _full_resolution(
     metadata: TiffMetadata, *, context: ReaderErrorContext
 ) -> tuple[tuple[TiffPageMetadata, ...], tuple[ET.Element, ...], str | None]:
+    """Select physical IFDs tagged FullResolution and retain their QPI description version."""
     pages = metadata.pages or ()
     if not pages or not pages[0].software.startswith("PerkinElmer-QPI"):
         raise ReaderFormatError(
@@ -310,6 +322,7 @@ def _full_resolution(
             found="a TIFF without the QPI Software signature",
             expected="a TIFF whose first Software tag begins with PerkinElmer-QPI",
         )
+
     full_pages: list[TiffPageMetadata] = []
     full_descriptions: list[ET.Element] = []
     version = None
@@ -323,6 +336,7 @@ def _full_resolution(
                 context = replace(context, detected_version=version)
             full_pages.append(page)
             full_descriptions.append(root)
+
     if not full_pages:
         raise ReaderFormatError(
             context=context,
@@ -334,6 +348,7 @@ def _full_resolution(
 
 
 def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext, path: ArtifactFile) -> str | None:
+    """Return the consistent known slide identifier shared by the full-resolution pages."""
     # Unknown values cannot establish that separately saved scans share a slide.
     slides = {
         slide
@@ -354,11 +369,14 @@ def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext) -> QpiScan:
     """Inspect the physical IFDs, grid and channel identities without reading pixels."""
     metadata = inspect_tiff(path, context=context, include_pages=True)
     pages, descriptions, version = _full_resolution(metadata, context=context)
+
+    # The first full-resolution description carries the scan-wide profile.
     baseline = descriptions[0]
     context = replace(context, detected_version=version)
     shape = _validate_pages(pages, context=context, path=path)
     calibrated, stage = _scan_grid(pages, context=context, path=path)
     nominal = nominal_pixel_size_um(baseline)
+
     return QpiScan(
         tiff=metadata,
         pages=tuple(page.index for page in pages),
@@ -376,6 +394,7 @@ def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext) -> QpiScan:
 
 
 def _names(scan: QpiScan, names: Sequence[str] | None) -> list[str]:
+    """Choose source channel coordinates or check the length of the caller's override."""
     if names is None:
         return list(scan.channel_ids)
     if len(names) != len(scan.channels):
@@ -387,6 +406,7 @@ def _names(scan: QpiScan, names: Sequence[str] | None) -> list[str]:
 
 
 def _read_pixels(scan: QpiScan, context: ReaderErrorContext) -> da.Array:
+    """Build a lazy CYX array from the selected physical pages in channel order."""
     # Read the XML-selected IFDs directly. A series read would rebuild the
     # complete QPI series and pyramid index for every requested source tile.
     rasters = (read_tiff(scan.tiff, page=page, context=context) for page in scan.pages)

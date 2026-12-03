@@ -39,6 +39,7 @@ _CONTEXT = ReaderErrorContext("xenium", "experiment.xenium")
 
 
 def _field(experiment: Mapping[str, object], name: str, path: Path) -> int | None:
+    """Read one optional nonnegative version component from experiment metadata."""
     value = experiment.get(name)
     if value is None:
         return None

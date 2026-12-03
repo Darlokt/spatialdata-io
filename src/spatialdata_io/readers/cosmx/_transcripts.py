@@ -88,6 +88,7 @@ def _decode_member(
     handle.seek(offset + len(pending))
     decoder = zlib.decompressobj(31)
     member_start = len(payload)
+
     while not decoder.eof:
         chunk = pending or handle.read(_READ_BYTES)
         if not chunk:
@@ -102,6 +103,7 @@ def _decode_member(
             ) from error
         payload.extend(decoded)
         pending = decoder.unconsumed_tail
+
     if len(payload) == member_start or not payload.endswith(b"\n"):
         raise schema_error(
             path,
@@ -126,6 +128,7 @@ def _gzip_range(projection: _Projection, cursor: tuple[int, int], *, stop: int) 
     with path.open("rb") as handle:
         while offset < stop:
             offset, pending = _decode_member(handle, offset, path, payload, pending)
+
     if cursor[0] == 0:
         del payload[: payload.find(b"\n") + 1]
     block = parse_csv_records(payload, header=projection.names, schema=projection.types, context=_CONTEXT, path=path)

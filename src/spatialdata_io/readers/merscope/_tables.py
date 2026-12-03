@@ -30,8 +30,8 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table import (
     TableLinkage,
@@ -84,29 +84,27 @@ def _read_counts(path: ArtifactFile) -> tuple[sparse.csr_array, pd.Index, tuple[
     types = count_types(csv_header(path, context=_COUNTS_CONTEXT), path)
     identifiers: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
-    try:
-        with (
-            path.open("rb") as handle,
-            csv_errors(context=_COUNTS_CONTEXT, path=path),
-            pacsv.open_csv(
-                handle,
-                read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
-                parse_options=_PARSE,
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types, include_columns=types.names, null_values=[], strings_can_be_null=False
-                ),
-            ) as reader,
-        ):
-            for batch in reader:
-                identifiers.append(batch.column(0))
-                # Counts are complete at ingestion. Immediate finalization retains
-                # float storage; stacking promotes blocks exactly when needed.
-                blocks.append(
-                    count_batch_to_csr(batch.select(range(1, batch.num_columns)), context=_COUNTS_CONTEXT, path=path)
-                )
-    except OSError as error:
-        add_reader_context(error, context=_COUNTS_CONTEXT, path=path)
-        raise
+
+    with (
+        open_csv_stream(path, context=_COUNTS_CONTEXT, compressed=False) as handle,
+        csv_errors(context=_COUNTS_CONTEXT, path=path),
+        pacsv.open_csv(
+            handle,
+            read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
+            parse_options=_PARSE,
+            convert_options=pacsv.ConvertOptions(
+                column_types=types, include_columns=types.names, null_values=[], strings_can_be_null=False
+            ),
+        ) as reader,
+    ):
+        for batch in reader:
+            identifiers.append(batch.column(0))
+            # Counts are complete at ingestion. Immediate finalization retains
+            # float storage; stacking promotes blocks exactly when needed.
+            blocks.append(
+                count_batch_to_csr(batch.select(range(1, batch.num_columns)), context=_COUNTS_CONTEXT, path=path)
+            )
+
     if not blocks:
         raise schema_error(path, COUNTS, found="no cells", expected="a nonempty count population")
     ids = pd.Series(pa.chunked_array(identifiers, pa.string()), dtype=STRING_DTYPE)
@@ -119,18 +117,18 @@ def _read_counts(path: ArtifactFile) -> tuple[sparse.csr_array, pd.Index, tuple[
 def _read_metadata(path: ArtifactFile) -> pd.DataFrame:
     """Read typed eager annotations, preserving additional source fields literally."""
     types = metadata_types(csv_header(path, context=_METADATA_CONTEXT), path)
-    try:
-        with path.open("rb") as handle, csv_errors(context=_METADATA_CONTEXT, path=path):
-            source = pacsv.read_csv(
-                handle,
-                parse_options=_PARSE,
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types, include_columns=list(types), null_values=[""], strings_can_be_null=False
-                ),
-            )
-    except OSError as error:
-        add_reader_context(error, context=_METADATA_CONTEXT, path=path)
-        raise
+    with (
+        open_csv_stream(path, context=_METADATA_CONTEXT, compressed=False) as handle,
+        csv_errors(context=_METADATA_CONTEXT, path=path),
+    ):
+        source = pacsv.read_csv(
+            handle,
+            parse_options=_PARSE,
+            convert_options=pacsv.ConvertOptions(
+                column_types=types, include_columns=list(types), null_values=[""], strings_can_be_null=False
+            ),
+        )
+
     return normalize_metadata(source.to_pandas(types_mapper=pd.ArrowDtype), path)
 
 

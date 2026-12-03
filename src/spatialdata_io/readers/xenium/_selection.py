@@ -50,6 +50,7 @@ _MAX_COLOR_CHANNEL = 255
 
 
 def _csv_error(path: Path, *, found: str) -> ReaderFormatError:
+    """Report an Explorer CSV violation with the accepted export layouts."""
     return ReaderFormatError(context=_CONTEXT, path=path, found=found, expected=_EXPECTED_CSV)
 
 
@@ -96,6 +97,7 @@ def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
                 column_types=SELECTION_TYPES, include_columns=list(header), null_values=[], strings_can_be_null=False
             ),
         )
+
     if not table.num_rows:
         raise _csv_error(path, found="a header without records")
     names = [single_name] * table.num_rows if single_name is not None else table["Selection"].to_pylist()
@@ -112,6 +114,7 @@ def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
             found="a selection name in several runs",
             expected="contiguous rows per selection",
         )
+
     ends = [*starts[1:], len(names)]
     polygons = []
     for name, start, end in zip(order, starts, ends, strict=True):
@@ -124,6 +127,7 @@ def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
                 expected="polygonal selections",
             )
         polygons.append(shapely.Polygon(ring))
+
     index = pd.Index(order, dtype="str", name="selection")
     frame = gpd.GeoDataFrame(geometry=gpd.GeoSeries(polygons, index=index))
     if header == _ANNOTATED_CSV:
@@ -132,6 +136,7 @@ def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
 
 
 def _geojson_object(value: object, *, member: str, path: ArtifactFile) -> dict[str, object]:
+    """Require a named object from the decoded Explorer feature collection."""
     if type(value) is not dict:
         raise ReaderFormatError(
             context=_CONTEXT, path=path, found=f"{member} without an object", expected=_EXPECTED_GEOJSON
@@ -154,6 +159,7 @@ def _hex_color(color: object, *, member: str, path: ArtifactFile) -> str:
 
 
 def _z_plane(geometry: dict[str, object], *, feature: int, path: ArtifactFile) -> int | None:
+    """Read an optional uint32 z-plane index from the polygon geometry."""
     if "plane" not in geometry:
         return None
     plane = _geojson_object(geometry["plane"], member=f"feature {feature} plane", path=path)
@@ -171,6 +177,7 @@ def _z_plane(geometry: dict[str, object], *, feature: int, path: ArtifactFile) -
 def _annotation_class(
     properties: dict[str, object], *, feature: int, path: ArtifactFile
 ) -> tuple[str | None, str | None]:
+    """Read the optional Explorer class name and its RGB color."""
     if "classification" not in properties:
         return None, None
     label = _geojson_object(properties["classification"], member=f"feature {feature} classification", path=path)
@@ -211,6 +218,7 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
             raise ReaderFormatError(
                 context=_CONTEXT, path=path, found=f"malformed feature {index}", expected=_EXPECTED_GEOJSON
             )
+
         names.append(name)
         colors.append(_hex_color(properties.get("color"), member=f"feature {index}", path=path))
         coordinates = geometry.get("coordinates")
@@ -226,6 +234,7 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
         class_name, class_color = _annotation_class(properties, feature=index, path=path)
         classes.append(class_name)
         class_colors.append(class_color)
+
     try:
         index = pd.Index(names, dtype="str", name="selection")
         columns = {"color": pd.Series(colors, index=index, dtype=STRING_DTYPE)}
@@ -244,6 +253,7 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
             found=f"duplicate selection name {duplicate!r}",
             expected="unique selection names",
         )
+
     if any(plane is not None for plane in planes):
         columns["z_plane"] = pd.Series(planes, index=index, dtype=pd.ArrowDtype(pa.uint32()))
     polygons = geojson_polygons(geometries, context=_CONTEXT, path=path)
@@ -251,6 +261,7 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
 
 
 def _image_registration(transformation: BaseTransformation | None) -> Affine:
+    """Normalize the export image's XY registration to a finite, invertible affine."""
     if transformation is None:
         message = (
             "image_to_global is required for Explorer GeoJSON. Use the global transform of the image chosen at export."
@@ -259,6 +270,7 @@ def _image_registration(transformation: BaseTransformation | None) -> Affine:
     if not isinstance(transformation, BaseTransformation):
         message = "image_to_global must be a SpatialData transformation."
         raise TypeError(message)
+
     matrix = np.asarray(transformation.to_affine_matrix(input_axes=_XY_AXES, output_axes=_XY_AXES), dtype=np.float64)
     if (
         matrix.shape != (3, 3)

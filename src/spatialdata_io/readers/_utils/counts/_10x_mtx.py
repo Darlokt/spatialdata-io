@@ -123,6 +123,7 @@ def _blocks(stream: BinaryIO) -> Iterator[bytes]:
 
 
 def _dimensions(stream: BinaryIO) -> tuple[int, int, int]:
+    """Read the first uncommented size record as feature, barcode and entry counts."""
     while line := stream.readline(_BLOCK_BYTES):
         if len(line) == _BLOCK_BYTES and not line.endswith(b"\n"):
             message = "Matrix Market size or comment line exceeds the source block limit"
@@ -139,6 +140,7 @@ def _dimensions(stream: BinaryIO) -> tuple[int, int, int]:
 def _coordinates(
     stream: BinaryIO, shape: tuple[int, int], entries: int
 ) -> tuple[NDArray[np.int32 | np.int64], NDArray[np.int32 | np.int64], NDArray[np.int64]] | None:
+    """Parse the declared number of decimal coordinate records in bounded blocks."""
     index = pa.int32() if max(shape) <= np.iinfo(np.int32).max else pa.int64()
     types = {"feature": index, "barcode": index, "count": pa.int64()}
     read = pacsv.ReadOptions(column_names=list(types))
@@ -146,6 +148,7 @@ def _coordinates(
     convert = pacsv.ConvertOptions(
         column_types=types, include_columns=list(types), null_values=[], strings_can_be_null=False
     )
+
     tables = []
     seen = 0
     for block in _blocks(stream):
@@ -160,11 +163,13 @@ def _coordinates(
         raise ValueError(message)
     if not tables:
         return None
+
     rows, columns, data = pa.concat_tables(tables).columns
     return rows.to_numpy(), columns.to_numpy(), data.to_numpy()
 
 
 def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErrorContext) -> sparse.csr_array:
+    """Validate integer coordinates and build exact observation-by-feature CSR counts."""
     path = member.file
     with open_csv_stream(path, context=context, compressed=member.compressed) as stream:
         banner = stream.readline(_BLOCK_BYTES)
@@ -184,12 +189,14 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
                 found=f"MatrixMarket header {banner[:128]!r}",
                 expected="an integer coordinate matrix with general or symmetric storage",
             )
+
         features, barcodes, entries = _dimensions(stream)
         symmetric = header[-1] == b"symmetric"
         if (features, barcodes) != shape or (symmetric and features != barcodes):
             message = f"Matrix Market dimensions {(features, barcodes)} do not match annotations {shape} or symmetry"
             raise ValueError(message)
         coordinates = _coordinates(stream, shape, entries)
+
     if coordinates is None:
         return sparse.csr_array((barcodes, features), dtype=np.float32)
     row, column, data = coordinates
@@ -199,6 +206,7 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
     if data.min() < 0:
         message = "negative MatrixMarket count"
         raise ValueError(message)
+
     if symmetric:
         if (row < column).any():
             message = "symmetric Matrix Market records must occupy the lower triangle"
@@ -206,6 +214,7 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
         off_diagonal = row != column
         row, column = np.concatenate((row, column[off_diagonal])), np.concatenate((column, row[off_diagonal]))
         data = np.concatenate((data, data[off_diagonal]))
+
     source = sparse.coo_array((data, (column - 1, row - 1)), shape=(barcodes, features))
     # SciPy's native conversion sums duplicate coordinates in the input dtype.
     # Use it when even concentrating all contributions in one cell is safe.
@@ -226,6 +235,7 @@ def read_10x_mtx(files: MtxFiles, /, *, context: ReaderErrorContext, make_unique
     if not files.legacy:
         fields["feature_types"] = 2
     var = read_10x_mtx_fields(files.features, fields, context=context)
+
     try:
         counts = _mtx_counts(files.matrix, (len(var), len(barcodes)), context=context)
     except ReaderFormatError:
@@ -237,6 +247,7 @@ def read_10x_mtx(files: MtxFiles, /, *, context: ReaderErrorContext, make_unique
             found=str(error),
             expected="a well-formed 10x integer coordinate matrix aligned to the annotation TSVs",
         ) from error
+
     obs = pd.DataFrame(index=pd.Index(barcodes["barcode"].array))
     var.index = pd.Index(var.pop("symbol").array)
     table = AnnData(

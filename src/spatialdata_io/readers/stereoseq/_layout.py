@@ -187,6 +187,7 @@ class StereoseqLayout:
 
 
 def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
+    """Describe a layout violation at the responsible path."""
     return ReaderFormatError(
         context=ReaderErrorContext("stereoseq", "dataset layout"), path=path, found=found, expected=expected
     )
@@ -263,8 +264,11 @@ def _analysis_source(file: ArtifactFile) -> AnalysisSource:
 
 
 def _analysis_sources(root: DatasetRoot, files: tuple[str | Path, ...]) -> tuple[AnalysisSource, ...]:
+    """Resolve explicit analysis files and reject repeated products or paths."""
     context = ReaderErrorContext("stereoseq", "dataset layout")
     sources = tuple(_analysis_source(require_caller_file(root, file, context=context)) for file in files)
+
+    # Historical square-cluster names defer the population identity to H5AD metadata.
     identities: set[tuple[str, str | int, str | None]] = set()
     for source in sources:
         if source.population is not None:
@@ -274,6 +278,7 @@ def _analysis_sources(root: DatasetRoot, files: tuple[str | Path, ...]) -> tuple
                     source.file, "duplicate analysis identity", "distinct population/clustering-resolution products"
                 )
             identities.add(key)
+
     if len({source.file for source in sources}) != len(sources):
         raise _error(root.path, "duplicate analysis artifact", "distinct selected analysis files")
     return sources
@@ -285,6 +290,7 @@ def _resolution_name(value: str) -> str:
 
 
 def _count_identity(path: Path, *, sample_id: str | None = None) -> tuple[str, CountPopulation | None] | None:
+    """Decode the sample and count population from a GEF filename."""
     for suffix, population in _COUNT_SUFFIXES.items():
         if not path.name.endswith(suffix):
             continue
@@ -363,6 +369,7 @@ def _select_sample(
     image_files: tuple[Path, ...],
     image_roles: tuple[ImageRole, ...],
 ) -> str | None:
+    """Infer a unique sample from selected counts or analyses, then from images when needed."""
     if count_and_analysis_samples:
         return _unique_sample(root, count_and_analysis_samples)
 
@@ -380,6 +387,7 @@ def _select_sample(
 
 
 def _unique_sample(root: DatasetRoot, samples: set[str]) -> str | None:
+    """Return the sole inferred sample or require a selector when several are present."""
     if len(samples) > 1:
         raise _error(root.path, f"samples {sorted(samples)}", "sample_id when more than one sample is present")
     return next(iter(samples), None)
@@ -393,6 +401,7 @@ def _count_file(
     population: CountPopulation,
     family: Family,
 ) -> ArtifactFile:
+    """Use the explicit count override or resolve one matching artifact from a producer directory."""
     artifact = _COUNT_ARTIFACTS[population]
     context = ReaderErrorContext("stereoseq", artifact)
 
@@ -445,6 +454,7 @@ def _image_directories(family: Literal["compact_numbered", "numbered", "outs"], 
 def _images(
     root: DatasetRoot, family: Family, files: tuple[Path, ...], sample: str | None, roles: tuple[ImageRole, ...]
 ) -> tuple[ImageSource, ...]:
+    """Resolve requested image roles for the selected sample and assign unique element names."""
     selected: dict[str, ImageSource] = {}
     found_roles: set[ImageRole] = set()
 
@@ -461,6 +471,7 @@ def _images(
         if stem and inferred != sample:
             continue
         file = require_metadata_file(root, path, context=ReaderErrorContext("stereoseq", role))
+
         if role == "distance_mask":
             if not stain:
                 raise _error(path, "distance mask without stain", "a documented stain/sample distance-mask name")
@@ -469,6 +480,7 @@ def _images(
             name = f"{stain}_{role}"
         else:
             name = "expression_tissue_cut" if file.name == "bin1_img_tissue_cut.tif" else role
+
         # The stain comes from the file name, so it may not be a valid element name.
         name = sanitize_element_name(name, source="stereoseq: the image name from its file name", parameter=None)
         # SpatialData compares element names case-insensitively.
@@ -540,6 +552,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public product selec
         samples = override_samples | {name for population in discovered_counts for name in candidates[population]}
         samples.update(source.sample_id for source in analyses)
         sample = _select_sample(root, family, samples, image_files, image_roles)
+
     if any(source.sample_id != sample for source in analyses):
         raise _error(root.path, "analysis/sample disagreement", "selected analyses from the selected sample")
 

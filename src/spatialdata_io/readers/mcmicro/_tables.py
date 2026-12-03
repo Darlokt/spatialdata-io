@@ -42,8 +42,8 @@ from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table import (
     TableLinkage,
@@ -103,39 +103,36 @@ def _read_measurements(
     annotation_names = [CELL_ID, *columns.morphology, *columns.text]
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
-    try:
-        with (
-            path.open("rb") as handle,
-            csv_errors(context=QUANTIFICATION_CONTEXT, path=path),
-            pacsv.open_csv(
-                handle,
-                read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
-                parse_options=pacsv.ParseOptions(newlines_in_values=True),
-                convert_options=pacsv.ConvertOptions(
-                    column_types=columns.types,
-                    include_columns=columns.types.names,
-                    null_values=[""],
-                    strings_can_be_null=False,
-                ),
-            ) as reader,
-        ):
-            for batch in reader:
-                validate_measurements(batch, columns, label_dtype, path)
-                dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
-                # The projected tensor is two-dimensional float64. Only its values can violate the CSR contract.
-                try:
-                    blocks.append(as_csr_array(dense))
-                except ValueError as error:
-                    raise ReaderFormatError(
-                        context=QUANTIFICATION_CONTEXT,
-                        path=path,
-                        found="nonfinite marker intensities",
-                        expected="finite float64 marker intensities",
-                    ) from error
-                annotations.append(batch.select(annotation_names))
-    except OSError as error:
-        add_reader_context(error, context=QUANTIFICATION_CONTEXT, path=path)
-        raise
+
+    with (
+        open_csv_stream(path, context=QUANTIFICATION_CONTEXT, compressed=False) as handle,
+        csv_errors(context=QUANTIFICATION_CONTEXT, path=path),
+        pacsv.open_csv(
+            handle,
+            read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+            convert_options=pacsv.ConvertOptions(
+                column_types=columns.types,
+                include_columns=columns.types.names,
+                null_values=[""],
+                strings_can_be_null=False,
+            ),
+        ) as reader,
+    ):
+        for batch in reader:
+            validate_measurements(batch, columns, label_dtype, path)
+            dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
+            # The projected tensor is two-dimensional float64. Only its values can violate the CSR contract.
+            try:
+                blocks.append(as_csr_array(dense))
+            except ValueError as error:
+                raise ReaderFormatError(
+                    context=QUANTIFICATION_CONTEXT,
+                    path=path,
+                    found="nonfinite marker intensities",
+                    expected="finite float64 marker intensities",
+                ) from error
+            annotations.append(batch.select(annotation_names))
 
     schema = pa.schema([columns.types.field(name) for name in annotation_names])
     return _Measurements(source, grid, blocks, pa.Table.from_batches(annotations, schema=schema))
@@ -272,6 +269,7 @@ def _positions(
             )
             offset = stop
         embeddings["spatial"] = physical
+
         # Calibrated grids use their micrometre frame, never a pixel frame.
         evidence = {grid.frame: grid.calibration for grid in grids}
         if codes is None:

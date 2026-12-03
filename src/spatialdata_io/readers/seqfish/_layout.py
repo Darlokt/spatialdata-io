@@ -226,9 +226,11 @@ def _roi_layout(root: DatasetRoot, prefix: str, selection: Selection) -> RoiLayo
     name = sanitize_element_name(prefix, source="seqfish: the ROI file prefix", parameter=None)
 
     def artifact(kind: str, extension: str) -> ArtifactFile:
+        """Resolve a required file for this ROI using its vendor filename."""
         return require_metadata_file(root, f"{prefix}_{kind}.{extension}", context=ReaderErrorContext("seqfish", kind))
 
     def named_artifact(kind: str, extension: str) -> NamedArtifact:
+        """Pair an ROI file with the SpatialData element name derived from its role."""
         return NamedArtifact(f"{name}_{kind}", artifact(kind, extension))
 
     counts = artifact("CellxGene", "csv")

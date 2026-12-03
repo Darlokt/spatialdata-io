@@ -34,6 +34,7 @@ type BinEntries = tuple[NDArray[np.uint8 | np.uint16 | np.uint32 | np.uint64], N
 
 
 def _scatter(shape: tuple[int, int], batches: list[BinEntries]) -> NDArray[np.uint32]:
+    """Fill selected offsets of one chunk with table-order IDs and leave other pixels zero."""
     block = np.zeros(shape, dtype=np.uint32)
     pixels = block.reshape(-1)
     for offsets, ids in batches:
@@ -42,6 +43,7 @@ def _scatter(shape: tuple[int, int], batches: list[BinEntries]) -> NDArray[np.ui
 
 
 def _ordered_chunk(shape: tuple[int, int], row: int, col: int, grid_width: int) -> NDArray[np.uint32]:
+    """Compute one chunk of a complete row-major label grid directly from grid indices."""
     rows = np.arange(row, row + shape[0], dtype=np.uint32)
     cols = np.arange(col + 1, col + shape[1] + 1, dtype=np.uint32)
     return rows[:, None] * grid_width + cols
@@ -100,15 +102,20 @@ def _lazy_bin_grid(
     shape: tuple[int, int],
     chunk_shape: tuple[int, int],
 ) -> Array:
+    """Build independent chunk tasks for a complete or sparse matrix of bins."""
     chunk_y, chunk_x = (min(size, chunk) for size, chunk in zip(shape, chunk_shape, strict=True))
     y_chunks = tuple(min(chunk_y, shape[0] - start) for start in range(0, shape[0], chunk_y))
     x_chunks = tuple(min(chunk_x, shape[1] - start) for start in range(0, shape[1], chunk_x))
+
+    # A complete row-major grid is determined by its shape, so its graph can
+    # skip the per-row chunk entries and their tokenization.
     if _is_complete_row_major(rows, cols, ids, shape):
         entries = None
         name = f"visium-hd-bin-labels-{tokenize(shape, y_chunks, x_chunks)}"
     else:
         entries = _chunk_entries(rows, cols, ids, (chunk_y, chunk_x), x_chunks)
         name = f"visium-hd-bin-labels-{tokenize(shape, y_chunks, x_chunks, rows, cols, ids)}"
+
     graph: dict[tuple[str, int, int], tuple[object, ...]] = {}
     for y, height in enumerate(y_chunks):
         for x, width in enumerate(x_chunks):

@@ -129,6 +129,7 @@ def _csv_data_buffer(
                     expected="one record per line with paired quotes; quoted fields cannot span lines",
                 )
             start = end + 1
+
     # Arrow treats the start of each input as a possible file BOM. A blank
     # record protects a literal U+FEFF in the first field of a data block.
     return b"\n" + block if block.startswith(codecs.BOM_UTF8) else block
@@ -176,6 +177,7 @@ def parse_csv_records(
             found=f"a {size}-byte CSV record",
             expected="a record fitting an Arrow parser block",
         ) from error
+
     with pa.BufferReader(records) as source, csv_errors(context=context, path=path):
         table = pacsv.read_csv(
             source,
@@ -187,6 +189,7 @@ def parse_csv_records(
                 strings_can_be_null=False,
             ),
         )
+
     return table.to_pandas(types_mapper=pd.ArrowDtype)
 
 

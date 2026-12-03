@@ -50,6 +50,7 @@ _FEATURE_IDS = "a unique nonempty string or signed 64-bit integer 'id' on every 
 
 
 def _error(path: Path, found: str) -> ReaderFormatError:
+    """Describe a malformed polygon collection at its source path."""
     return ReaderFormatError(
         context=_CONTEXT,
         path=path,
@@ -71,6 +72,7 @@ def _feature_index(identifiers: list[object], path: Path) -> pd.Index:
                 found=f"Feature id {identifier!r} at position {position}",
                 expected=_FEATURE_IDS,
             )
+
     dtype = pd.StringDtype(storage="pyarrow", na_value=float("nan")) if identifier_type is str else "int64"
     try:
         index = pd.Index(identifiers, dtype=dtype)
@@ -94,6 +96,7 @@ def _geojson_rows(document: dict[str, object], path: Path, *, use_feature_ids: b
         features = document.get("features")
         if not isinstance(features, list):
             raise _error(path, "missing or malformed features")
+
         geometries: list[object] = []
         for position, feature in enumerate(features):
             if not isinstance(feature, dict) or feature.get("type") != "Feature":
@@ -115,6 +118,7 @@ def _geojson_rows(document: dict[str, object], path: Path, *, use_feature_ids: b
         geometries = members
     else:
         raise _error(path, f"unsupported top-level type {kind!r}")
+
     if not geometries:
         raise _error(path, "an empty collection")
     index = _feature_index(identifiers, path) if use_feature_ids else pd.RangeIndex(len(geometries))

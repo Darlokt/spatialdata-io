@@ -125,6 +125,7 @@ class _TiffSelection:
 
 
 def _image_format(path: Path) -> _ImageFormat:
+    """Select the decoder from the case-insensitive file suffix."""
     image_format = _FORMATS.get(path.suffix.lower())
     if image_format is None:
         message = f"Unsupported image suffix {path.suffix!r}. Expected one of {VALID_IMAGE_TYPES}."
@@ -146,6 +147,7 @@ def _source_axes(data_axes: str) -> tuple[str, ...]:
 
 
 def _validate_tiff_selection(image_format: _ImageFormat, *, tiff_series: int | None, tiff_level: int) -> None:
+    """Check series and level indices and reject TIFF selections on encoded images."""
     validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
     validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
     if image_format != "tiff" and (tiff_series is not None or tiff_level != 0):
@@ -154,6 +156,7 @@ def _validate_tiff_selection(image_format: _ImageFormat, *, tiff_series: int | N
 
 
 def _normalize_chunks(chunks: Chunks | None, *, axes: tuple[str, ...]) -> dict[str, int]:
+    """Return one positive chunk size for each canonical output axis."""
     if chunks is None:
         # One channel and, for volumes, one plane with the shared y/x tiles.
         channel, tile_y, tile_x = DEFAULT_CHUNKS
@@ -189,6 +192,7 @@ def _normalize_chunks(chunks: Chunks | None, *, axes: tuple[str, ...]) -> dict[s
 def _read_raster(
     path: Path, image_format: _ImageFormat, *, tiff_series: int | None, tiff_level: int
 ) -> tuple[LazyRaster, _TiffSelection | None]:
+    """Build the lazy source raster and retain TIFF metadata for channel names and calibration."""
     file = require_file(path, context=_CONTEXT)
     if image_format == "tiff":
         metadata = inspect_tiff(file, context=_CONTEXT)
@@ -201,6 +205,7 @@ def _read_raster(
 
 
 def _spatial_positions(axes: tuple[str, ...]) -> tuple[str | None, ...]:
+    """Keep each spatial axis in its source position for comparison with the declared OME axes."""
     return tuple(axis if axis in _SPATIAL_AXES else None for axis in axes)
 
 

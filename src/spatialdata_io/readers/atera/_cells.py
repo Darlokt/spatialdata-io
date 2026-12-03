@@ -75,6 +75,7 @@ class Cells:
 
 
 def _number_cells(group: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> int:
+    """Validate the segmentation archive identity and get the count of representable cell ordinals."""
     attrs = group.attrs
     name = attrs.get("name")
     if name != "CellSegmentationDataset":
@@ -96,6 +97,7 @@ def _number_cells(group: Group, artifact: ArtifactFile, context: ReaderErrorCont
 
 
 def _read_ids(group: Group, artifact: ArtifactFile, context: ReaderErrorContext, count: int) -> pd.Index:
+    """Pack source prefix and suffix pairs into unique cell IDs in mask ordinal order."""
     ids = array(group, "cell_id")
     if ids.shape != (count, 2) or np.dtype(ids.dtype) != np.uint32:
         raise ReaderFormatError(
@@ -104,6 +106,7 @@ def _read_ids(group: Group, artifact: ArtifactFile, context: ReaderErrorContext,
             expected=f"a uint32 cell_id array with shape ({count}, 2)",
             found=f"cell_id with shape {ids.shape} and dtype {ids.dtype}",
         )
+
     decoded = pd.Index(pack_ids(np.asarray(ids[:], dtype=np.uint32)), name="cell_id")
     if not decoded.is_unique or -1 in decoded:
         raise ReaderFormatError(
@@ -144,11 +147,13 @@ def _read_bbox_ids(
 def _mask_spacing(
     group: Group, artifact: ArtifactFile, context: ReaderErrorContext, pixel_size: float
 ) -> tuple[float, float]:
+    """Verify the physical-to-pixel transform against the manifest and recover XY spacing in micrometres."""
     units = group.attrs.get("spatial_units")
     if units != "microns":
         raise ReaderFormatError(
             context=context, path=artifact, expected="spatial_units='microns'", found=f"spatial_units={units!r}"
         )
+
     transform = array(group, "masks/homogeneous_transform")
     if transform.shape != _TRANSFORM_SHAPE or np.dtype(transform.dtype) != np.float32:
         raise ReaderFormatError(
@@ -157,6 +162,7 @@ def _mask_spacing(
             expected="a 4 x 4 float32 masks/homogeneous_transform",
             found=f"transform with shape {transform.shape} and dtype {transform.dtype}",
         )
+
     matrix = np.asarray(transform[:], dtype=np.float64)
     expected = np.diag([1 / pixel_size, 1 / pixel_size, 1, 1])
     if not np.isfinite(matrix).all() or not np.allclose(matrix, expected, rtol=_TRANSFORM_RTOL, atol=0):
@@ -174,6 +180,7 @@ def _mask_spacing(
 
 
 def _mask_source(group: Group, artifact: ArtifactFile, context: ReaderErrorContext, key: str) -> ZarrArraySource:
+    """Capture the validated YX mask header for lazy reads after the ZIP closes."""
     node = array(group, key)
     dtype = np.dtype(node.dtype)
     if node.ndim != _MASK_RANK or min(node.shape) <= 0 or dtype != np.uint32:
@@ -189,6 +196,7 @@ def _mask_source(group: Group, artifact: ArtifactFile, context: ReaderErrorConte
 def _labels(
     sources: dict[str, ZarrArraySource], *, pixel_sizes: tuple[float, float], version: str, raster: RasterOptions
 ) -> dict[str, DataArray | DataTree]:
+    """Register lazy mask arrays to the physical XY grid and apply the requested pyramid."""
     labels: dict[str, DataArray | DataTree] = {}
     for name, source in sources.items():
         context = ReaderErrorContext("atera", name, version)
@@ -227,6 +235,8 @@ def read_cells(  # noqa: PLR0913 - Product switches determine which native artif
         version = store_version(group, artifact)
         context = ReaderErrorContext("atera", "cells archive", version)
         count = _number_cells(group, artifact, context)
+
+        # Masks alone only need the grid. Geometry and linkage also need the owner index.
         cell_ids = (
             _read_ids(group, artifact, context, count)
             if table_target is not None or boundaries_selected or table_bbox is not None
@@ -237,6 +247,7 @@ def read_cells(  # noqa: PLR0913 - Product switches determine which native artif
             if cell_ids is not None and table_bbox is not None
             else None
         )
+
         pixel_sizes = (
             _mask_spacing(group, artifact, context, pixel_size)
             if cell_labels or nucleus_labels or boundaries_selected
@@ -253,6 +264,7 @@ def read_cells(  # noqa: PLR0913 - Product switches determine which native artif
                 expected="cell and nucleus masks on the same YX grid",
                 found=f"mask shapes {[source.shape for source in mask_sources.values()]}",
             )
+
         if cell_ids is not None and boundaries_selected:
             source = BoundarySource.from_group(group, artifact=artifact, version=version, pixel_sizes=pixel_sizes)
             if cell_boundaries:
@@ -274,6 +286,8 @@ def read_cells(  # noqa: PLR0913 - Product switches determine which native artif
                 shapes["nucleus_boundaries"] = read_boundaries(
                     group, source, kind="nucleus", cell_ids=cell_ids, policy=invalid_geometries
                 )
+
+    # Lazy masks retain their array headers and reopen the ZIP in pixel tasks.
     return Cells(
         _labels(mask_sources, pixel_sizes=pixel_sizes, version=version, raster=raster), shapes, cell_ids, selected_ids
     )

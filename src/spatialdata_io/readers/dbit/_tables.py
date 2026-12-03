@@ -18,9 +18,8 @@ stored. An imported ``obsm["spatial"]`` is kept unchanged as
 ``obsm["spatial_source"]``; no physical ``spatial`` embedding is produced.
 
 The table may hold any subset of the grid. Rows stay in source order here: the
-reader links the table first, which converts dense expression to sparse CSR,
-and only then sorts the rows by A and then B (see ``sort_rows``). Sorting
-before that conversion would copy a dense matrix.
+reader converts expression to sparse CSR before sorting the rows by A and
+then B (see ``sort_rows``). It links the reordered rows to their grid shapes.
 """
 
 from __future__ import annotations

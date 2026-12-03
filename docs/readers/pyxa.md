@@ -243,7 +243,10 @@ pass `invalid_geometries="drop"` to exclude all planes of the affected cells.
 The first label request for a grid scans the source geometry and builds a
 spatial index in the user cache. On the published 492,155-cell colon region
 the finest-level index occupies 15.3 GB. To choose a cache volume, set
-`XDG_CACHE_HOME` to an absolute path. Subsequent reads reuse the index.
+`XDG_CACHE_HOME` to an absolute path. If you also request boundary shapes,
+the reader builds the index and reads the shapes in one pass over the source
+polygons. Once the index is cached, a label-only request skips the geometry
+Parquet file's rows. A request that includes shapes reads those rows once.
 
 Keep the cache available to every Dask worker at the same path while using
 these lazy labels.

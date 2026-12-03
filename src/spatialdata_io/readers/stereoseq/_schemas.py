@@ -156,6 +156,7 @@ def integer_dtype(
 
 
 def _field(dataset: h5py.Dataset, name: str, path: ArtifactFile) -> np.dtype[np.generic]:
+    """Require a named member of a compound HDF5 dataset and return its dtype."""
     fields = dataset.dtype.fields
     if fields is None or name not in fields:
         raise schema_error(path, dataset.name, found=str(dataset.dtype), expected=f"a named field {name!r}")
@@ -343,6 +344,7 @@ def optional_counts(group: h5py.Group, name: str, size: int, path: ArtifactFile)
 
 
 def _analysis_integer(value: object, path: ArtifactFile, name: str) -> int:
+    """Read a positive integer from an analysis annotation without coercing other types."""
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
         raise schema_error(path, name, found=repr(value), expected="a positive integer")
     return int(value)

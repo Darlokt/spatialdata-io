@@ -40,6 +40,7 @@ _CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
 
 
 def _normalize_channel_names(channel_names: Sequence[str] | None) -> tuple[str, ...] | None:
+    """Validate and freeze the caller's literal channel coordinates before discovery."""
     if channel_names is None:
         return None
     if isinstance(channel_names, str | bytes) or not isinstance(channel_names, Sequence):
@@ -207,6 +208,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         message = "read_all_bit_depths must be a boolean."
         raise TypeError(message)
     options = make_raster_options(scale_factors, chunks)
+
     layout = discover_layout(
         path,
         regions=selected_regions,
@@ -215,6 +217,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         labels=labels,
         labels_to_image=labels_to_image,
     )
+
     scans = {files.scan.region: inspect_scan(files.scan.image, context=_CONTEXT) for files in layout.regions}
     transformations = scan_transformations(scans)
     region_attrs = {}
@@ -224,6 +227,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         region_attrs[region] = scan_attributes(scan, names) | read_sidecars(
             files, (channel.source_name for channel in scan.channels), detected_version=scan.format_version
         )
+
         if files.scan.lower_bit_depth is not None:
             companion = inspect_scan(files.scan.lower_bit_depth, context=_CONTEXT)
             validate_companion(scan, companion, context=_CONTEXT)
@@ -248,6 +252,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         for files in layout.regions
         if files.mask is not None
     }
+
     result = SpatialData(images=images, labels=masks, attrs={"akoya": {"regions": region_attrs}})
     versions = {scan.format_version for scan in scans.values()}
     set_reader_provenance(

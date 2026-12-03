@@ -62,6 +62,7 @@ def _normalize_partition(
             found="unknown transcript features",
             expected="gene names from the complete count feature vocabulary",
         )
+
     assigned = ~frame[CELL_ID].str.endswith(UNASSIGNED_SUFFIX)
     # Look up only the distinct assigned identities, reusing the cell index
     # rather than rebuilding an index of the entire population per block.
@@ -73,6 +74,7 @@ def _normalize_partition(
             found="unknown assigned cell IDs",
             expected="cell population IDs or an unassigned ID ending in '_-1'",
         )
+
     # PointsModel requires native numeric coordinate columns. Keep the vendor
     # pixel coordinates and textual annotations Arrow-backed.
     frame = frame.rename(columns=_COORDINATE_NAMES).astype(_COORDINATE_DTYPES)
@@ -89,6 +91,7 @@ def read_transcripts(source: TabularSource, *, features: tuple[str, ...], cell_i
     meta = meta.rename(columns=_COORDINATE_NAMES).astype(_COORDINATE_DTYPES)
     meta["Gene"] = pd.Categorical([], categories=vocabulary)
     meta["assigned"] = pd.Series(dtype=pd.ArrowDtype(pa.bool_()))
+
     normalized = frame.map_partitions(
         _normalize_partition, features=vocabulary, cell_ids=cell_ids, source=source, meta=meta
     )

@@ -110,6 +110,7 @@ def bind_masks(
     if unknown := named.keys() - image_regions:
         message = f"labels references regions without selected images: {sorted(unknown)}."
         raise ValueError(message)
+
     if labels_to_image is None:
         registrations: dict[str, Affine] = {}
     elif isinstance(labels_to_image, Affine):
@@ -151,6 +152,7 @@ def read_mask(
             found=f"dtype {pixels.dtype}, declared TIFF orientations {sorted(orientations)}",
             expected="a top-left oriented integer instance mask",
         )
+
     base = image["scale0"] if isinstance(image, DataTree) else image
     if source.to_image is None and pixels.shape != (base.sizes["y"], base.sizes["x"]):
         raise ReaderFormatError(
@@ -159,6 +161,7 @@ def read_mask(
             found=f"mask shape {pixels.shape} for image YX {(base.sizes['y'], base.sizes['x'])}",
             expected="equal extents on a caller-associated grid, or an explicit labels_to_image registration",
         )
+
     # SpatialData returns a mapping for get_all=True; its annotation combines both overloads.
     inherited = cast("dict[str, BaseTransformation]", get_transformation(image, get_all=True))
     transformations: dict[str, BaseTransformation] = {}
@@ -182,6 +185,7 @@ def read_mask(
                 expected="mask OME physical sizes consistent with its registration",
             )
         transformations[frame] = composed
+
     options.validate_label_pyramid(pixels, element=f"mask {source.path.name!r}")
     return Labels2DModel.parse(
         pixels,

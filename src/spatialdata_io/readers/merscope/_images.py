@@ -67,6 +67,7 @@ def read_images(mosaics: Mosaics, *, dataset_id: str, options: RasterOptions) ->
     transformations: dict[str, BaseTransformation] = (
         {"mosaic_pixels": Identity()} if mosaics.transform is None else {"global": read_transform(mosaics.transform)}
     )
+
     images: dict[str, DataArray | DataTree] = {}
     reference: tuple[tuple[int, ...], np.dtype[np.generic]] | None = None
     for layer in mosaics.layers:
@@ -83,6 +84,7 @@ def read_images(mosaics: Mosaics, *, dataset_id: str, options: RasterOptions) ->
                     found=f"YX shape {array.shape} and dtype {array.dtype}",
                     expected=f"common shape {reference[0]} and dtype {reference[1]}",
                 )
+
         image = da.stack(arrays, axis=0)
         options.validate_image_pyramid(image, element="a MERSCOPE mosaic")
         images[f"{dataset_id}_z{layer.z}"] = Image2DModel.parse(

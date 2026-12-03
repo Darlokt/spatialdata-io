@@ -165,19 +165,18 @@ def metadata_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema:
             raise schema_error(
                 path, METADATA, found=f"a source {name!r} column", expected="no column the reader adds to obs"
             )
-    return pa.schema(
-        [
-            (
-                name,
-                pa.uint64()
-                if name in {FOV, CELL_ID}
-                else pa.float64()
-                if _NUMERIC_METADATA.fullmatch(name)
-                else pa.string(),
-            )
-            for name in columns
-        ]
-    )
+
+    fields: list[pa.Field] = []
+    for name in columns:
+        if name in {FOV, CELL_ID}:
+            dtype = pa.uint64()
+        elif _NUMERIC_METADATA.fullmatch(name):
+            dtype = pa.float64()
+        else:
+            # Placement uses the precision of the printed coordinates.
+            dtype = pa.string()
+        fields.append(pa.field(name, dtype))
+    return pa.schema(fields)
 
 
 def cell_keys(fovs: pd.Index, identifiers: pd.Index, path: ArtifactFile, artifact: Artifact) -> pd.MultiIndex:
@@ -221,6 +220,7 @@ def fov_position_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema 
         raise schema_error(
             path, POSITIONS, found=f"columns {list(columns)!r}", expected="exactly one 'fov' or 'FOV' field"
         )
+
     names = set(columns)
     pixels = [pair for pair in _FOV_POSITION_PIXELS if names.intersection(pair)]
     stage = [pair for pair in _FOV_POSITION_STAGE if names.intersection(pair)]

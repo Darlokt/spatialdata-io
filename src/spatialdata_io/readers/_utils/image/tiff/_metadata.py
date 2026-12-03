@@ -66,6 +66,7 @@ _MAX_IMAGEJ_METADATA_BYTES = 16 * 2**20
 
 
 def _has_tiff_signature(path: Path) -> bool:
+    """Recognize the byte-order and version signature without relying on the filename."""
     with path.open("rb") as stream:
         return stream.read(4) in _TIFF_SIGNATURES
 
@@ -83,6 +84,7 @@ def _native_chunks(
 
 
 def _store_chunks(store: ZarrTiffStore) -> tuple[int, ...]:
+    """Get chunk geometry from a temporary TIFF store and close it on every exit."""
     try:
         array = zarr.open_array(store=store, mode="r")
         return tuple(array.chunks)
@@ -126,12 +128,14 @@ def _level_metadata(
     if tiff.is_ome and any(page is None for page in level.pages):
         message = f"OME series {series_index} level {level_index} has a missing image plane."
         raise RasterFormatError(message)
+
     shape = tuple(level.shape)
     axes = tuple(level.axes)
     native_chunks = _native_chunks(tiff, series=series_index, level=level_index)
     if not shape or any(size <= 0 for size in shape):
         message = f"TIFF series {series_index} level {level_index} has invalid shape {shape}."
         raise RasterFormatError(message)
+
     # tifffile versions differ in whether series metadata retains shaped-file
     # singleton C/T/Z axes. Match squeeze=True in both metadata and pixel stores,
     # while retaining singleton spatial dimensions.
@@ -144,6 +148,7 @@ def _level_metadata(
             f"chunks {native_chunks} for shape {shape}."
         )
         raise RasterFormatError(message)
+
     return TiffLevelMetadata(
         shape=shape,
         # Canonicalize equivalent NumPy aliases (notably longlong) for Zarr
@@ -157,6 +162,7 @@ def _level_metadata(
 
 
 def _page_text(page: tifffile.TiffPage, code: int) -> str:
+    """Read an optional bounded text tag, defaulting to empty text when absent."""
     tag = page.tags.get(code)
     if tag is None:
         return ""
@@ -167,6 +173,7 @@ def _page_text(page: tifffile.TiffPage, code: int) -> str:
 
 
 def _rational_tag(page: tifffile.TiffPage, code: int) -> tuple[int, int] | None:
+    """Preserve an optional rational tag as its original numerator and denominator."""
     tag = page.tags.get(code)
     if tag is None:
         return None
@@ -179,6 +186,7 @@ def _rational_tag(page: tifffile.TiffPage, code: int) -> tuple[int, int] | None:
 
 
 def _integer_tag(page: tifffile.TiffPage, code: int) -> int | None:
+    """Read an optional integer tag while normalizing integer subclasses."""
     tag = page.tags.get(code)
     if tag is None:
         return None
@@ -190,6 +198,7 @@ def _integer_tag(page: tifffile.TiffPage, code: int) -> int | None:
 
 
 def _sample_tag(page: tifffile.TiffPage, code: int) -> int | float | tuple[int | float, ...] | None:
+    """Read an optional scalar or per-sample numeric tag, including byte-valued samples."""
     tag = page.tags.get(code)
     if tag is None:
         return None
@@ -205,6 +214,7 @@ def _sample_tag(page: tifffile.TiffPage, code: int) -> int | float | tuple[int |
 
 
 def _page_metadata(tiff: tifffile.TiffFile, page: tifffile.TiffPage) -> TiffPageMetadata:
+    """Capture raster storage and optional standard tags for a physical IFD."""
     shape, axes, dtype = page.shape, tuple(page.axes), page.dtype
     if not shape or any(size <= 0 for size in shape) or len(axes) != len(shape) or dtype is None:
         message = f"TIFF IFD {page.index} has invalid raster metadata (shape {shape}, axes {axes}, dtype {dtype})."
@@ -213,6 +223,7 @@ def _page_metadata(tiff: tifffile.TiffFile, page: tifffile.TiffPage) -> TiffPage
     if len(native_chunks) != len(shape) or any(size <= 0 for size in native_chunks):
         message = f"TIFF IFD {page.index} has invalid native chunks {native_chunks} for shape {shape}."
         raise RasterFormatError(message)
+
     return TiffPageMetadata(
         shape=shape,
         dtype=np.dtype(dtype.str),
@@ -237,6 +248,7 @@ def _page_metadata(tiff: tifffile.TiffFile, page: tifffile.TiffPage) -> TiffPage
 
 
 def _imagej_labels(tiff: tifffile.TiffFile) -> tuple[str, ...] | None:
+    """Read ordered ImageJ plane labels from the bounded IJMetadata tag."""
     if not tiff.is_imagej or (tag := tiff.pages.first.tags.get(50839)) is None:
         return None
     # tifffile decodes IJMetadata when it reads the IFD, including overlays
@@ -305,6 +317,7 @@ def _validate_ome_mappings(root: Path, tiff: tifffile.TiffFile, ome: OME) -> Non
 
     @cache
     def file_plane_count(path: Path) -> int:
+        """Check linked file headers and count IFDs once per physical source."""
         if path == root:
             return len(tiff.pages)
         _require_linked_tiff(path)
@@ -330,6 +343,7 @@ def _validate_ome_mappings(root: Path, tiff: tifffile.TiffFile, ome: OME) -> Non
                     f"with only {file_planes} IFDs."
                 )
                 raise RasterFormatError(message)
+
             if len(ome.images) == 1 and len(image.pixels.tiff_data_blocks) == 1:
                 continue
             # Within a block the IFD and the logical plane increase together.
@@ -492,6 +506,7 @@ def _inspect(path: ArtifactFile, *, include_pages: bool, include_imagej_labels: 
                     f"but tifffile discovered {len(tiff.series)} image series."
                 )
                 raise RasterFormatError(message)
+
         series_metadata: list[TiffSeriesMetadata] = []
         for series_index, series in enumerate(tiff.series):
             levels = tuple(
@@ -504,8 +519,10 @@ def _inspect(path: ArtifactFile, *, include_pages: bool, include_imagej_labels: 
                 for level_index, level in enumerate(series.levels)
             )
             series_metadata.append(TiffSeriesMetadata(levels=levels))
+
         pages = tuple(_page_metadata(tiff, physical_page(page)) for page in tiff.pages) if include_pages else None
         imagej_labels = _imagej_labels(tiff) if include_imagej_labels else None
+
     return TiffMetadata(
         path=path,
         series=tuple(series_metadata),

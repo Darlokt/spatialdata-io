@@ -51,6 +51,7 @@ def read_transform(path: ArtifactFile) -> Affine:
             found="malformed transform values",
             expected="a 3x3 space-delimited numeric matrix",
         ) from error
+
     # A nonfinite coefficient can still give a finite inverse, e.g. diag(inf, 1, 1).
     if not np.isfinite(matrix).all() or not np.array_equal(matrix[-1], [0, 0, 1]):
         raise ReaderFormatError(
@@ -59,6 +60,7 @@ def read_transform(path: ArtifactFile) -> Affine:
             found=f"matrix shape/values {matrix!r}",
             expected="a finite 3x3 matrix with homogeneous row [0, 0, 1]",
         )
+
     try:
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             inverse = np.linalg.inv(matrix)

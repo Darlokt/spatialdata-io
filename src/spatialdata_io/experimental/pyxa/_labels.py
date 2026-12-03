@@ -22,12 +22,15 @@ from dask.array.core import normalize_chunks
 from dask.base import tokenize
 from spatialdata.models import Labels3DModel
 
-from spatialdata_io.experimental.pyxa._label_index import get_label_index, label_candidates, sampling_grid
+from spatialdata_io.experimental.pyxa._geometry import read_boundaries
+from spatialdata_io.experimental.pyxa._label_index import label_candidates, open_label_index, sampling_grid
 
 if TYPE_CHECKING:
     import sqlite3
+    from typing import Literal
 
     import pandas as pd
+    from geopandas import GeoDataFrame
     from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
@@ -46,6 +49,7 @@ class _Tile:
     """Track only owners at the highest precedence sampled at each centre."""
 
     def __init__(self, y: NDArray[np.float64], x: NDArray[np.float64]) -> None:
+        """Allocate owner, precedence and ambiguity state for the requested XY centres."""
         self.y = y
         self.x = x
         shape = (len(y), len(x))
@@ -54,6 +58,7 @@ class _Tile:
         self.priority = np.zeros(shape, dtype=np.uint8)
 
     def sample(self, geometry: shapely.Polygon | shapely.MultiPolygon, label: int) -> None:
+        """Update the winning owner at each centre covered by this polygon."""
         xmin, ymin, xmax, ymax = geometry.bounds
         x0 = int(self.x.searchsorted(xmin))
         x1 = int(self.x.searchsorted(xmax, side="right"))
@@ -61,10 +66,14 @@ class _Tile:
         y1 = int(self.y.searchsorted(ymax, side="right"))
         if x0 == x1 or y0 == y1:
             return
+
+        # Bound the GEOS predicates to centres within this polygon's extent.
+        # Interior hits score above boundary hits.
         xx, yy = self.x[None, x0:x1], self.y[y0:y1, None]
         inside = shapely.contains_xy(geometry, xx, yy)
         closed = shapely.intersects_xy(geometry, xx, yy)
         score = np.maximum(inside.astype(np.uint8) * 2, closed)
+
         selected = np.s_[y0:y1, x0:x1]
         scores = self.priority[selected]
         higher = score > scores
@@ -78,6 +87,7 @@ class _Tile:
 def _sample_slab(
     database: sqlite3.Connection, plane: int, y: NDArray[np.float64], x: NDArray[np.float64]
 ) -> tuple[NDArray[np.uint32], NDArray[np.bool_]]:
+    """Resolve labels and ambiguity for one native plane within an XY tile."""
     tile = _Tile(y, x)
     for batch in label_candidates(database, plane, y, x):
         labels, wkb = zip(*batch, strict=True)
@@ -90,10 +100,12 @@ def _sample_slab(
 def _read_tile(
     *, index: LabelIndex, grid: SamplingGrid, tile_chunks: tuple[int, int, int], block_id: tuple[int, int, int]
 ) -> NDArray[np.void]:
+    """Sample a ZYX block, reusing adjacent slices that fall in the same source slab."""
     starts = tuple(size * block for size, block in zip(tile_chunks, block_id, strict=True))
     stops = tuple(min(start + size, n) for start, size, n in zip(starts, tile_chunks, grid.shape, strict=True))
     z, y, x = (grid.centres(axis, start, stop) for axis, (start, stop) in enumerate(zip(starts, stops, strict=True)))
     planes = np.floor(z).astype(np.int64)
+
     tile = np.empty((len(planes), len(y), len(x)), dtype=_TILE_DTYPE)
     last_plane = None
     with index.open() as database:
@@ -103,28 +115,44 @@ def _read_tile(
             else:
                 tile["label"][offset], tile["ambiguity"][offset] = _sample_slab(database, int(plane), y, x)
             last_plane = plane
+
     return tile
 
 
-def read_labels(  # noqa: PLR0913 - explicit inputs select and register native segmentation.
+def read_segmentation(  # noqa: PLR0913 - independent selections share the same source artifact.
     path: ArtifactFile,
     *,
     cell_ids: pd.Index,
-    grid: MosaicGrid,
+    grid: MosaicGrid | None,
     calibration: SegmentationCalibration,
+    boundaries: Literal["none", "planes", "footprints", "both"],
     policy: InvalidGeometryPolicy,
     raster: RasterOptions,
-) -> dict[str, DataArray | DataTree]:
-    """Index native polygons and construct lazy label and ambiguity rasters.
+) -> tuple[dict[str, GeoDataFrame], dict[str, DataArray | DataTree]]:
+    """Build selected shapes and lazy label rasters from native plane polygons.
 
     Source cell IDs are unique and already sorted by the caller, with ranks
-    fitting in uint32. The shared tile task produces both outputs so a joint
-    compute queries each tile once.
+    fitting in uint32 when labels are selected. The shared tile task produces
+    both rasters so a joint compute queries each tile once.
     Under ``drop``, every plane from a cell with an invalid polygon is
     excluded. Other policies require valid source polygons for rasterization.
     """
+    if grid is None:
+        return read_boundaries(
+            path, cell_ids=cell_ids, calibration=calibration, boundaries=boundaries, policy=policy
+        ), {}
+
     sampling = sampling_grid(grid, calibration, path)
-    index = get_label_index(path, cell_ids=cell_ids, grid=sampling, policy=policy)
+    with open_label_index(path, cell_ids=cell_ids, grid=sampling, policy=policy) as (index, build):
+        shapes = read_boundaries(
+            path,
+            cell_ids=cell_ids,
+            calibration=calibration,
+            boundaries=boundaries,
+            policy=policy,
+            index_build=build,
+        )
+
     tiles = da.map_blocks(
         _read_tile,
         dtype=_TILE_DTYPE,
@@ -135,7 +163,8 @@ def read_labels(  # noqa: PLR0913 - explicit inputs select and register native s
         grid=sampling,
         tile_chunks=_CHUNKS,
     )
-    return {
+
+    labels = {
         name: Labels3DModel.parse(
             tiles[field],
             dims=("z", "y", "x"),
@@ -145,3 +174,4 @@ def read_labels(  # noqa: PLR0913 - explicit inputs select and register native s
         )
         for name, field in (("cell_labels", "label"), ("cell_label_ambiguity", "ambiguity"))
     }
+    return shapes, labels

@@ -161,6 +161,7 @@ def read_boundaries(path: ArtifactFile, *, policy: InvalidGeometryPolicy) -> Cel
     invalid_cells = source_ids.isin(invalid_ids)
     if policy == "raise":
         raise_invalid_geometries(invalid_cells, source_ids, context=_CONTEXT, path=path)
+
     retained_ids = source_ids[~invalid_cells] if policy == "drop" else source_ids
     if retained_ids.empty:
         raise ReaderFormatError(
@@ -169,14 +170,20 @@ def read_boundaries(path: ArtifactFile, *, policy: InvalidGeometryPolicy) -> Cel
             found="all cell boundaries dropped, leaving an empty element",
             expected="at least one retained cell boundary",
         )
-    invalid_rows = identifiers.isin(invalid_ids)
+
     slices = gpd.GeoDataFrame({"EntityID": pd.Series(identifiers, dtype=STRING_DTYPE)}, geometry=geometry)
-    parts: list[gpd.GeoDataFrame] = []
-    if (~invalid_rows).any():
-        parts.append(_union_footprints(slices.loc[~invalid_rows] if invalid_rows.any() else slices, path))
-    if policy == "keep" and invalid_rows.any():
-        parts.append(_source_components(slices.loc[invalid_rows]))
-    footprints = parts[0] if len(parts) == 1 else gpd.GeoDataFrame(pd.concat(parts), geometry="geometry")
+    if invalid_ids.empty:
+        footprints = _union_footprints(slices, path)
+    else:
+        # One invalid slice affects every slice of its cell.
+        invalid_rows = identifiers.isin(invalid_ids)
+        parts: list[gpd.GeoDataFrame] = []
+        if len(invalid_ids) < len(source_ids):
+            parts.append(_union_footprints(slices.loc[~invalid_rows], path))
+        if policy == "keep":
+            parts.append(_source_components(slices.loc[invalid_rows]))
+        footprints = parts[0] if len(parts) == 1 else gpd.GeoDataFrame(pd.concat(parts), geometry="geometry")
+
     if not footprints.index.equals(retained_ids):
         footprints = footprints.loc[retained_ids]
     return CellBoundaries(ShapesModel.parse(footprints, transformations={"global": Identity()}), source_ids)

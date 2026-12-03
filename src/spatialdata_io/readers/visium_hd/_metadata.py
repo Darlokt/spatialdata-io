@@ -112,6 +112,7 @@ class SourceMetadata:
 
 
 def _positive(values: dict[str, object], name: str, *, path: ArtifactFile, context: ReaderErrorContext) -> float:
+    """Read a positive numeric calibration value from strict JSON metadata."""
     value = values.get(name)
     # Strict JSON numbers are finite; booleans are ints in Python but never a size.
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
@@ -248,6 +249,7 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
 
 
 def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErrorContext) -> NDArray[np.float64] | None:
+    """Normalize a flat or nested registration matrix to a read-only 3-by-3 array."""
     if value is None:
         return None
 
@@ -269,6 +271,7 @@ def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErro
 
 
 def _dimension(values: dict[str, object], name: str, *, path: ArtifactFile, context: ReaderErrorContext) -> int:
+    """Read one strictly positive integer grid dimension."""
     value = values.get(name)
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ReaderFormatError(
@@ -281,6 +284,7 @@ def _dimension(values: dict[str, object], name: str, *, path: ArtifactFile, cont
 def _matrix_pair(
     values: dict[str, object], frame: str, *, path: ArtifactFile, context: ReaderErrorContext
 ) -> NDArray[np.float64] | None:
+    """Validate both directions of a registration and retain the spot-to-image matrix."""
     forward = f"spot_colrow_to_{frame}_colrow"
     inverse = f"{frame}_colrow_to_spot_colrow"
     if forward not in values or inverse not in values:
@@ -293,6 +297,7 @@ def _matrix_pair(
 
     first = _matrix(values[forward], path=path, name=forward, context=context)
     second = _matrix(values[inverse], path=path, name=inverse, context=context)
+
     if (first is None) != (second is None):
         raise ReaderFormatError(
             context=context,
@@ -300,12 +305,15 @@ def _matrix_pair(
             found=f"partly null {frame} matrix pair",
             expected="two matrices or two null values",
         )
+
     if first is not None and second is not None:
+        # Homographies describe the same map up to a nonzero scalar factor.
         product = first @ second
         if product[2, 2] == 0 or not np.allclose(product / product[2, 2], np.eye(3), rtol=1e-6, atol=1e-6):
             raise ReaderFormatError(
                 context=context, path=path, found=f"inconsistent {frame} matrix pair", expected="mutual inverses"
             )
+
     return first
 
 
@@ -320,6 +328,7 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
     except OSError as error:
         add_reader_context(error, context=context, path=path)
         raise
+
     values = parse_json_object(text, context=context, path=path)
 
     matrices = values.get("transform_matrices")

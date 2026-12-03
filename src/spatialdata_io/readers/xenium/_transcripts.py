@@ -82,6 +82,7 @@ class _Partitioning:
 
 
 def _empty(spec: _Partitioning) -> pa.Table:
+    """Build a zero-row table with the projected transcript types for Dask metadata."""
     return pa.table({name: pa.array([], type=kind) for name, kind in spec.types})
 
 
@@ -126,8 +127,10 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
 
 
 def _read_row_group(spec: _Partitioning, row_group: int, offset: int) -> pd.DataFrame:
+    """Read one projected Parquet row group and restore its absolute source row positions."""
     with open_parquet(spec.source.file, context=spec.context) as parquet:
         table = parquet.read_row_group(row_group, columns=[name for name, _ in spec.types])
+
     return _normalize(table, spec).set_axis(pd.RangeIndex(offset, offset + table.num_rows))
 
 
@@ -139,6 +142,7 @@ def _normalize_block(block: pd.DataFrame, spec: _Partitioning) -> pd.DataFrame:
     if pa.types.is_integer(kind):
         ids = decimal_ids(table[CELL_ID], kind, path=spec.source.file, context=spec.context)
         table = table.set_column(table.column_names.index(CELL_ID), CELL_ID, ids)
+
     frame = _normalize(table, spec)
     frame.index = block.index
     return frame

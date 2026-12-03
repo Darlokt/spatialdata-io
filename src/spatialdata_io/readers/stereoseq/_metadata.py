@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 def _pitches(handle: h5py.File, source: SquareSource | CellSource) -> tuple[int, ...]:
+    """Read pitch attributes from the cell root or each stored square bin."""
     path = source.file
     if isinstance(source, CellSource):
         _schemas.require_group(handle, "cellBin", path)

@@ -41,6 +41,7 @@ class Manifest:
     _fields: Mapping[str, object]
 
     def _value(self, section: ManifestSection, key: str) -> object:
+        """Read an untyped manifest field, treating an absent or non-object section as missing."""
         mapping = self._fields.get(section)
         return mapping.get(key) if isinstance(mapping, dict) else None
 

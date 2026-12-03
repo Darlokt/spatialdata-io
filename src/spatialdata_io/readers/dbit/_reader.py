@@ -284,6 +284,7 @@ def dbit(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bou
             parameter="dataset_id",
             reserved=_RESERVED_NAMES,
         )
+
     image_options = (
         data_axes is not None
         or tiff_series is not None
@@ -328,6 +329,7 @@ def dbit(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bou
         expression_layers=("counts",) if "counts" in table.layers else (),
         duplicate_sums=duplicate_sums,
     )
+
     table = sort_rows(table, order)
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
     obs["region"] = pd.Categorical([dataset_id] * table.n_obs)

@@ -132,6 +132,7 @@ def _read(path: ArtifactFile, context: ReaderErrorContext, target_axes: tuple[st
 
 
 def _grid(name: str, calibrated_frame: str, array: Array, metadata: TiffMetadata) -> ImageGrid:
+    """Pair the raster's YX extent with the pixel sizes declared for its X and Y axes."""
     x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT)
     # TIFF inspection provides finite integer dimensions; Dask's general Array
     # annotation also permits unknown NaN dimensions.
@@ -139,6 +140,7 @@ def _grid(name: str, calibrated_frame: str, array: Array, metadata: TiffMetadata
 
 
 def _read_labels(path: ArtifactFile, options: RasterOptions) -> tuple[Array, TiffMetadata]:
+    """Build a lazy YX mask and check its integer dtype and requested pyramid."""
     labels, metadata = _read(path, _LABELS_CONTEXT, _LABEL_AXES)
     if labels.dtype.kind not in {"i", "u"}:
         raise ReaderFormatError(
@@ -149,6 +151,7 @@ def _read_labels(path: ArtifactFile, options: RasterOptions) -> tuple[Array, Tif
 
 
 def _labels_element(labels: Array, grid: ImageGrid, options: RasterOptions) -> DataArray | DataTree:
+    """Place a mask in its grid's frame using the requested chunks and scales."""
     return Labels2DModel.parse(
         labels,
         dims=_LABEL_AXES,

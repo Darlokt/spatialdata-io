@@ -81,11 +81,13 @@ class _ContainedLocalStore(LocalStore):
     """Validate metadata and pixel keys when the decoder requests them."""
 
     def __init__(self, path: Path, *, path_policy: PathPolicy, context: ReaderErrorContext) -> None:
+        """Open a read-only local store with the reader's key containment policy."""
         super().__init__(path, read_only=True)
         self._path_policy = path_policy
         self._context = context
 
     def _checked_key(self, key: str) -> str:
+        """Reject unsafe key syntax and enforce target containment in strict mode."""
         relative = Path(key)
         if relative.anchor or ".." in relative.parts or "\\" in key:
             raise ReaderFormatError(
@@ -113,6 +115,7 @@ class _ContainedLocalStore(LocalStore):
         prototype: BufferPrototype | None = None,
         byte_range: ByteRequest | None = None,
     ) -> Buffer | None:
+        """Read a single checked key through Zarr's asynchronous interface."""
         return await super().get(self._checked_key(key), prototype, byte_range)
 
     @override
@@ -123,12 +126,14 @@ class _ContainedLocalStore(LocalStore):
         prototype: BufferPrototype | None = None,
         byte_range: ByteRequest | None = None,
     ) -> Buffer | None:
+        """Read a single checked key through Zarr's synchronous interface."""
         return super().get_sync(self._checked_key(key), prototype=prototype, byte_range=byte_range)
 
     @override
     async def get_partial_values(
         self, prototype: BufferPrototype, key_ranges: Iterable[tuple[str, ByteRequest | None]]
     ) -> list[Buffer | None]:
+        """Read the requested byte ranges after checking their storage keys."""
         return await super().get_partial_values(
             prototype, ((self._checked_key(key), byte_range) for key, byte_range in key_ranges)
         )
@@ -137,9 +142,11 @@ class _ContainedLocalStore(LocalStore):
 def _read_selection(
     source: ZarrArraySource, selection: tuple[slice, ...], *, context: ReaderErrorContext
 ) -> NDArray[np.generic]:
+    """Open a task-owned store and verify one decoded chunk against inspection metadata."""
     expected_shape = tuple(part.stop - part.start for part in selection)
     if 0 in expected_shape:
         return np.empty(expected_shape, dtype=source.dtype)
+
     try:
         store = (
             ZipStore(source.path, mode="r")
@@ -153,6 +160,7 @@ def _read_selection(
         error.add_note(f"Zarr array {source.key!r}, selection {selection}.")
         add_reader_context(error, context=context, path=source.path)
         raise
+
     if result.shape != expected_shape or result.dtype != source.dtype:
         message = (
             f"{context.describe(path=source.path)}. Zarr array {source.key!r}, selection {selection}. "

@@ -88,6 +88,7 @@ def _profile_text(value: str | None) -> str | None:
 
 
 def _nonnegative_integer(value: str | None, *, maximum: int | None = None) -> int | None:
+    """Parse a bounded decimal metadata value, treating unsupported text as absent."""
     if value is None or re.fullmatch(r"[0-9]{1,18}", value) is None:
         return None
     number = int(value)
@@ -95,6 +96,7 @@ def _nonnegative_integer(value: str | None, *, maximum: int | None = None) -> in
 
 
 def _number(value: str | None) -> float | None:
+    """Parse a finite floating-point value from optional metadata text."""
     if value is None:
         return None
     try:
@@ -105,17 +107,20 @@ def _number(value: str | None) -> float | None:
 
 
 def _positive(value: str | None) -> float | None:
+    """Retain only finite, strictly positive physical quantities."""
     number = _number(value)
     return number if number is not None and number > 0 else None
 
 
 def _bool(value: str | None) -> bool | None:
+    """Parse the case-insensitive XML flag spellings true and false."""
     if value is None:
         return None
     return {"true": True, "false": False}.get(value.lower())
 
 
 def _integers(value: str | None, *, maximum: int | None = None) -> list[int] | None:
+    """Parse a comma- or whitespace-delimited integer list only when every item is valid."""
     if value is None:
         return None
     numbers = [_nonnegative_integer(item, maximum=maximum) for item in re.split(r"[,\s]+", value)]
@@ -179,15 +184,18 @@ def nominal_pixel_size_um(root: ET.Element) -> float | None:
 
 
 def _object(value: object) -> dict[str, object]:
+    """Use a decoded JSON object or return an empty mapping for other optional values."""
     # The shared JSON decoder recursively builds dictionaries with string keys.
     return cast("dict[str, object]", value) if isinstance(value, dict) else {}
 
 
 def _items(value: object) -> Sequence[object]:
+    """Expose an array of decoded JSON values or treat the field as absent."""
     return value if isinstance(value, list) else ()
 
 
 def _marker(value: object) -> str | None:
+    """Keep portable marker text and omit placeholders for empty channels."""
     if not isinstance(value, str):
         return None
     marker = value.strip()
@@ -195,6 +203,7 @@ def _marker(value: object) -> str | None:
 
 
 def _reagent_text(value: object) -> str | None:
+    """Keep portable reagent text, omitting the Fusion sentinel for unused fields."""
     if not isinstance(value, str):
         return None
     label = value.strip()
@@ -213,6 +222,7 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
             marker = _marker(record.get("markerName"))
             if marker is None:
                 continue
+
             exposure = record.get("exposure")
             # The shared JSON boundary checks that decoded integers and floats
             # are representable as finite float64.
@@ -221,6 +231,7 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
                 if isinstance(exposure, int | float) and not isinstance(exposure, bool) and exposure >= 0
                 else None
             )
+
             channels.append(
                 ProfileChannel(
                     marker,
@@ -233,6 +244,7 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
                     dye=_reagent_text(record.get("dye")),
                 )
             )
+
     return FusionProtocol(version if type(version) is int and version >= 0 else None, len(wells), tuple(channels))
 
 
@@ -253,6 +265,7 @@ def profile_channels(root: ET.Element, *, context: ReaderErrorContext, path: Pat
             for channel in cycle.iterfind("Channels/Channel")
             if (marker := _marker(text(channel, "MarkerName"))) is not None and text(channel, "MarkerClass") != "Blank"
         )
+
     content = text(root, "ScanProfile")
     if content is None or not content.startswith("{"):
         return ()
@@ -261,6 +274,7 @@ def profile_channels(root: ET.Element, *, context: ReaderErrorContext, path: Pat
 
 
 def _marker_key(name: str) -> str:
+    """Build a case-insensitive punctuation-free key for matching IFD and profile marker names."""
     # Some CIM releases sanitize punctuation when the marker is written to an IFD.
     return "".join(character for character in name.casefold() if character.isalnum()) or name
 
@@ -279,6 +293,7 @@ def match_profile(names: Sequence[str], channels: Sequence[ProfileChannel]) -> t
         profile_names = profile.get(key, {})
         for name, indices in page_names.items():
             records = profile_names.get(name, ())
+            # Use punctuation-normalized matching only for an unambiguous spelling pair.
             if not records and len(page_names) == len(profile_names) == 1:
                 records = next(iter(profile_names.values()))
             if len(indices) == len(records):

@@ -102,6 +102,7 @@ def _read_counts(source: TabularSource) -> tuple[sparse.csr_array, pd.Index]:
             identifiers.append(batch.column(0))
             counts = batch.select(range(1, batch.num_columns))
             blocks.append(count_batch_to_csr(counts, path=source.path, context=source.context))
+
     if not blocks:
         raise ReaderFormatError(
             context=source.context, path=source.path, found="no count rows", expected="at least one cell"
@@ -177,6 +178,9 @@ def read_cells(
             found="different count and metadata cell populations",
             expected="the same cell IDs in both artifacts",
         )
+
+    # Centroids retain metadata order. Only the table annotations and its
+    # accompanying XY positions follow the count rows.
     xyz = source_metadata[list(MICRON_COLUMNS)].to_numpy(dtype=np.float64)
     observations = source_metadata.drop(columns=list(MICRON_COLUMNS[:2]))
     xy = xyz[:, :2]
@@ -222,6 +226,7 @@ def read_cells(
         },
     }
     table.uns[POSITIONS_KEY] = position_metadata
+
     centroids = PointsModel.parse(
         xyz, annotation=pd.DataFrame(index=metadata_ids), sort=False, transformations={"global": Identity()}
     )

@@ -27,8 +27,8 @@ import pandas as pd
 import pyarrow.csv as pacsv
 import yaml
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.mcmicro._schemas import (
     MARKERS_CONTEXT,
     MarkerPanel,
@@ -93,22 +93,22 @@ def read_workflow(path: ArtifactFile) -> Literal["wsi", "tma"]:
 
 def read_markers(path: ArtifactFile) -> MarkerPanel:
     """Parse the marker panel as exact text under one source owner."""
-    try:
-        with path.open("rb") as source, csv_errors(context=MARKERS_CONTEXT, path=path):
-            columns = csv_header(path, context=MARKERS_CONTEXT, source=source)
-            types = marker_types(columns, path)
-            source.seek(0)
-            table = pacsv.read_csv(
-                source,
-                parse_options=pacsv.ParseOptions(newlines_in_values=True),
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types,
-                    include_columns=types.names,
-                    null_values=[],
-                    strings_can_be_null=False,
-                ),
-            )
-    except OSError as error:
-        add_reader_context(error, context=MARKERS_CONTEXT, path=path)
-        raise
+    with (
+        open_csv_stream(path, context=MARKERS_CONTEXT, compressed=False) as source,
+        csv_errors(context=MARKERS_CONTEXT, path=path),
+    ):
+        columns = csv_header(path, context=MARKERS_CONTEXT, source=source)
+        types = marker_types(columns, path)
+
+        source.seek(0)
+        table = pacsv.read_csv(
+            source,
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+            convert_options=pacsv.ConvertOptions(
+                column_types=types,
+                include_columns=types.names,
+                null_values=[],
+                strings_can_be_null=False,
+            ),
+        )
     return normalize_markers(table.to_pandas(types_mapper=pd.ArrowDtype), path)

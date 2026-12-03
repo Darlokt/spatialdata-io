@@ -169,16 +169,19 @@ def _validate_and_scale_centroids(
     by_image = {grid.image_name: grid for grid in grids.values()}
     calibrated = all(grid.calibration is not None for grid in grids.values())
     physical = np.empty(native.shape, dtype=np.float64) if calibrated else None
+
     # A slice avoids an index array and a gather for the single-sample layout.
     groups = (
         {next(iter(by_image)): slice(None)}
         if len(by_image) == 1
         else obs.groupby("image", observed=True, sort=False).indices
     )
+
     for image, rows in groups.items():
         grid = by_image[str(image)]
         values = native[rows]
         validate_centroids(values, grid, path)
+
         if physical is not None and grid.calibration is not None:
             if isinstance(rows, slice):
                 scaled = physical[rows]

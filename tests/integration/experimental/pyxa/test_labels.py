@@ -256,6 +256,60 @@ class TestPyxaLabels:
         assert image.shape == (1, 3, 3, 4)
         assert image.isel(c=0, z=0, y=0, x=0).compute().item() == 41
 
+    @pytest.mark.parametrize(
+        ("boundaries", "disk_staged"), [("both", False), ("footprints", False), ("footprints", True)]
+    )
+    def test_joint_read_uses_one_geometry_scan(
+        self, tmp_path: Path, mocker: MockerFixture, boundaries: Literal["both", "footprints"], *, disk_staged: bool
+    ) -> None:
+        """Share a cold scan across products, retaining cells on planes outside the label grid."""
+        root = write_export(tmp_path / "input")
+        path = root / "segmentation_geometries_v1.parquet"
+        planes = pq.read_table(path)
+        # Only cell_10 has a plane wholly outside the selected mosaic depth.
+        planes = planes.set_column(planes.schema.get_field_index("ZIndex"), "ZIndex", pa.array([-1, 1, 100, 1]))
+        pq.write_table(planes, path, row_group_size=1)
+        if disk_staged:
+            mocker.patch("spatialdata_io.experimental.pyxa._geometry._IN_MEMORY_FOOTPRINT_ROWS", 0)
+        expected_labels, expected_ambiguity = _finest_oracle(path)
+        expected_shapes = pyxa(root, boundaries=boundaries).shapes
+
+        scans = mocker.spy(pq.ParquetFile, "iter_batches")
+        for _ in range(2):  # Cold build, then reuse the published index.
+            scans.reset_mock()
+            data = pyxa(root, label_level=0, boundaries=boundaries)
+            assert scans.call_count == 1
+            labels, ambiguity = _label_arrays(data)
+            actual_labels, actual_ambiguity = dask.compute(labels.data, ambiguity.data)
+            assert_array_equal(actual_labels, expected_labels)
+            assert_array_equal(actual_ambiguity, expected_ambiguity)
+            assert data.shapes.keys() == expected_shapes.keys()
+            for name, expected in expected_shapes.items():
+                pd.testing.assert_frame_equal(data.shapes[name], expected)
+                assert_array_equal(shapely.to_wkb(data.shapes[name].geometry), shapely.to_wkb(expected.geometry))
+                assert get_transformation(data.shapes[name], "global") == get_transformation(expected, "global")
+
+        scans.reset_mock()
+        pyxa(root, label_level=0)
+        scans.assert_not_called()
+
+    def test_invalid_plane_annotation_allows_label_only_retry(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        """A field required for returned planes can be corrupt in otherwise usable label input."""
+        root = write_export(tmp_path / "input")
+        path = root / "segmentation_geometries_v1.parquet"
+        planes = pq.read_table(path)
+        planes = planes.set_column(planes.schema.get_field_index("ROI"), "ROI", pa.array(["R", "R", "R", ""]))
+        pq.write_table(planes, path, row_group_size=1)
+        mocker.patch("spatialdata_io.experimental.pyxa._geometry._BATCH_ROWS", 1)
+
+        with pytest.raises(ReaderFormatError, match="invalid values in 'ROI'"):
+            pyxa(root, label_level=0, boundaries="planes")
+
+        expected_labels, expected_ambiguity = _finest_oracle(path)
+        labels, ambiguity = _label_arrays(pyxa(root, label_level=0))
+        assert_array_equal(labels.to_numpy(), expected_labels)
+        assert_array_equal(ambiguity.to_numpy(), expected_ambiguity)
+
     def test_label_only_reads_grid_metadata_with_no_pixel_reads(self, tmp_path: Path, mocker: MockerFixture) -> None:
         root = write_export(tmp_path / "input", split=True)
         mosaic = root / "Region" / "mosaic" / "mosaic_3d.ome.zarr"
@@ -327,9 +381,11 @@ class TestPyxaLabels:
         with pytest.raises(ReaderFormatError, match="duplicate"):
             pyxa(root, label_level=0, invalid_geometries="drop")
 
+    @pytest.mark.parametrize("boundaries", ["none", "both", "footprints"])
     def test_drop_excludes_the_whole_cell_and_resolves_rival_ownership(
-        self, tmp_path: Path, mocker: MockerFixture
+        self, tmp_path: Path, mocker: MockerFixture, boundaries: Literal["none", "both", "footprints"]
     ) -> None:
+        """A late invalid off-grid plane removes earlier slices of its cell from every product."""
         root = write_export(tmp_path / "input")
         geometry = root / "segmentation_geometries_v1.parquet"
         table = pq.read_table(geometry)
@@ -338,9 +394,16 @@ class TestPyxaLabels:
         last = last.set_column(last.schema.get_field_index("geometry"), "geometry", pa.array([shapely.to_wkb(_BOWTIE)]))
         pq.write_table(pa.concat_tables([table, last]), geometry, row_group_size=1)
         mocker.patch("spatialdata_io.experimental.pyxa._geometry._BATCH_ROWS", 1)
+        if boundaries == "footprints":
+            mocker.patch("spatialdata_io.experimental.pyxa._geometry._IN_MEMORY_FOOTPRINT_ROWS", 0)
 
-        data = pyxa(root, label_level=0, invalid_geometries="drop")
+        data = pyxa(root, label_level=0, boundaries=boundaries, invalid_geometries="drop")
         _assert_centroid_mapping(data)
+        if boundaries != "none":
+            assert data.shapes["cell_footprints"].index.tolist() == ["cell_2", "cell_10"]
+        if boundaries == "both":
+            assert data.shapes["cell_boundaries_z"]["cell_id"].tolist() == ["cell_2", "cell_10"]
+
         labels, mask = _label_arrays(data)
         assert labels.isel(z=0, y=0, x=5).compute().item() == 0
         assert labels.isel(z=2, y=1, x=2).compute().item() == 3

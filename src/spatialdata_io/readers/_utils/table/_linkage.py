@@ -295,6 +295,7 @@ def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnos
         target = pd.Index(_integer_comparison_values(target, dtype=kind, region=region, context=context, path=path))
     if observed.equals(target):
         return
+
     missing = target.difference(observed, sort=False)
     unexpected = observed.difference(target, sort=False)
     if len(missing) or len(unexpected):
@@ -330,11 +331,13 @@ def _validate_instances(
             found=f"missing observation columns {missing_columns!r}",
             expected=f"linkage columns {linkage.region_key!r} and {linkage.instance_key!r}",
         )
+
     obs = cast("pd.DataFrame", adata.obs)
     region_values = obs[linkage.region_key]
     instance_values = obs[linkage.instance_key]
     _validate_region_values(region_values, linkage, context=context, path=path)
     identifiers = _validate_instance_values(instance_values, context=context, path=path)
+
     groups = (
         ((linkage.regions[0], instance_values),)
         if len(linkage.regions) == 1

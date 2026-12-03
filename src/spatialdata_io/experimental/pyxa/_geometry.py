@@ -28,7 +28,7 @@ import re
 import reprlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from functools import reduce
 from itertools import groupby, islice
@@ -46,7 +46,12 @@ import shapely
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.experimental.pyxa._schemas import BOUNDARY_CONTEXT, boundary_columns, validate_boundary_batch
+from spatialdata_io.experimental.pyxa._schemas import (
+    BOUNDARY_CONTEXT,
+    BoundaryBatch,
+    boundary_columns,
+    validate_boundary_batch,
+)
 from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.geometry import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.metadata import parse_json_object
@@ -57,6 +62,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from spatialdata.transformations import BaseTransformation
 
+    from spatialdata_io.experimental.pyxa._label_index import LabelIndexBuild
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.paths import ArtifactFile
@@ -91,6 +97,7 @@ def _validate_geoparquet(schema: pa.Schema, path: ArtifactFile) -> None:
         raise ReaderFormatError(
             context=BOUNDARY_CONTEXT, path=path, expected=expected, found="geo metadata outside UTF-8"
         ) from error
+
     metadata = parse_json_object(decoded, context=BOUNDARY_CONTEXT, path=path)
     columns = metadata.get("columns")
     geometry = columns.get("geometry") if isinstance(columns, dict) else None
@@ -140,18 +147,10 @@ def open_boundary_batches(
         raise
 
 
-@dataclass(frozen=True, slots=True)
-class BoundaryBatch:
-    """One validated native batch with positions in the independent cell index."""
-
-    codes: NDArray[np.intp]
-    planes: NDArray[np.int64]
-    wkb: NDArray[np.object_]
-    geometry: NDArray[np.object_]
-
-
-def decode_boundary_batch(batch: pa.RecordBatch, cell_ids: pd.Index, path: ArtifactFile) -> BoundaryBatch:
-    """Decode structural polygon invariants and resolve literal source cell IDs."""
+def decode_boundary_batch(
+    batch: pa.RecordBatch, cell_ids: pd.Index, path: ArtifactFile, *, classify_topology: bool
+) -> BoundaryBatch:
+    """Decode structural invariants, resolve cell IDs, and classify topology when needed."""
     validate_boundary_batch(batch, path)
     identifiers = pd.Index(batch.column("cell_id").to_pandas(types_mapper=pd.ArrowDtype))
     codes = cell_ids.get_indexer(identifiers)
@@ -162,6 +161,7 @@ def decode_boundary_batch(batch: pa.RecordBatch, cell_ids: pd.Index, path: Artif
             found=f"unknown segmentation cell ID {identifiers[int(codes.argmin())]!r}",
             expected="literal cell IDs present in the cell metadata",
         )
+
     wkb = batch.column("geometry").to_numpy(zero_copy_only=False)
     expected = "finite, nonempty 2D Polygon or MultiPolygon WKB"
     try:
@@ -180,7 +180,9 @@ def decode_boundary_batch(batch: pa.RecordBatch, cell_ids: pd.Index, path: Artif
         raise ReaderFormatError(
             context=BOUNDARY_CONTEXT, path=path, found="unsupported polygonal WKB", expected=expected
         )
-    return BoundaryBatch(codes, batch.column("ZIndex").to_numpy(), wkb, geometry)
+
+    invalid_codes = codes[invalid_geometry_mask(geometry)] if classify_topology else np.empty(0, dtype=np.intp)
+    return BoundaryBatch(codes, batch.column("ZIndex").to_numpy(), wkb, geometry, invalid_codes, batch)
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,31 +191,35 @@ class _NativePlanes:
     z_indices: NDArray[np.int64]
     geometry: NDArray[np.object_]
     annotations: list[pa.RecordBatch]
+    invalid_cells: NDArray[np.bool_]
 
 
 def _read_native(
-    path: ArtifactFile,
-    cell_ids: pd.Index,
     row_count: int,
-    batches: Iterator[pa.RecordBatch],
+    cell_count: int,
+    batches: Iterator[BoundaryBatch],
     *,
     include_planes: bool,
 ) -> _NativePlanes:
+    """Collect validated batches into preallocated arrays in source row order."""
     annotations: list[pa.RecordBatch] = []
     geometry = np.empty(row_count, dtype=object)
     codes = np.empty(row_count, dtype=np.intp)
     z_indices = np.empty(row_count, dtype=np.int64)
+    invalid_cells = np.zeros(cell_count, dtype=bool)
     start = 0
+
     for batch in batches:
-        decoded = decode_boundary_batch(batch, cell_ids, path)
-        stop = start + batch.num_rows
-        geometry[start:stop] = decoded.geometry
-        codes[start:stop] = decoded.codes
-        z_indices[start:stop] = decoded.planes
+        stop = start + batch.record.num_rows
+        geometry[start:stop] = batch.geometry
+        codes[start:stop] = batch.codes
+        z_indices[start:stop] = batch.planes
+        invalid_cells[batch.invalid_codes] = True
         if include_planes:
-            annotations.append(batch.select(_ANNOTATIONS))
+            annotations.append(batch.record.select(_ANNOTATIONS))
         start = stop
-    return _NativePlanes(codes, z_indices, geometry, annotations)
+
+    return _NativePlanes(codes, z_indices, geometry, annotations, invalid_cells)
 
 
 def _check_plane_pairs(
@@ -230,10 +236,11 @@ def _check_plane_pairs(
         duplicate = (codes[previous] == codes[current]) & (planes[previous] == planes[current])
         if duplicate.any():
             row = current[int(duplicate.argmax())]
-            raise _duplicate_plane(cell_ids[codes[row]], int(planes[row]), path)
+            raise duplicate_plane(cell_ids[codes[row]], int(planes[row]), path)
 
 
-def _duplicate_plane(cell_id: str, plane: int, path: ArtifactFile) -> ReaderFormatError:
+def duplicate_plane(cell_id: str, plane: int, path: ArtifactFile) -> ReaderFormatError:
+    """Describe the repeated cell and plane found by a geometry backend."""
     return ReaderFormatError(
         context=BOUNDARY_CONTEXT,
         path=path,
@@ -250,6 +257,7 @@ def _footprints(
 ) -> gpd.GeoDataFrame:
     # Sorting by cell and plane validates duplicates. Restore source order
     # within each union and order the resulting cells by first appearance.
+    """Build one footprint per represented cell, ordered by first source occurrence."""
     codes, planes = source.codes, source.z_indices
     sorted_codes = codes[order]
     starts = np.r_[0, np.flatnonzero(sorted_codes[1:] != sorted_codes[:-1]) + 1]
@@ -257,6 +265,7 @@ def _footprints(
     first_rows = np.minimum.reduceat(order, starts)
 
     def union(offsets: tuple[int, int]) -> shapely.Polygon | shapely.MultiPolygon:
+        """Union the source-ordered planes for one cell in the in-memory group."""
         start, stop = offsets
         rows = np.sort(order[start:stop])
         return _union_footprint(source.geometry[rows], cell_ids[codes[rows[0]]], planes[rows], path)
@@ -267,6 +276,7 @@ def _footprints(
         dtype=object,
         count=len(starts),
     )
+
     source_order = np.argsort(first_rows)
     identifiers = cell_ids.take(codes[first_rows[source_order]])
     return gpd.GeoDataFrame(geometry=footprints[source_order], index=identifiers)
@@ -275,12 +285,14 @@ def _footprints(
 def _union_footprint(
     geometry: NDArray[np.object_], cell_id: str, planes: NDArray[np.int64] | list[int], path: ArtifactFile
 ) -> shapely.Polygon | shapely.MultiPolygon:
+    """Project one cell to XY, retrying GEOS overlay with a different grouping if needed."""
     try:
         footprint = _polygonal_footprint(_balanced_union(geometry))
     except shapely.errors.GEOSException:
         footprint = None
     if footprint is not None:
         return footprint
+
     # GEOS overlay can fail for a particular grouping of intermediate
     # boundaries. Retry with a left fold on the unmodified source polygons.
     try:
@@ -296,6 +308,7 @@ def _balanced_union(geometry: NDArray[np.object_]) -> shapely.Geometry:
     # A cascaded unary union can introduce holes in closely aligned
     # floating-point boundaries. Combine source-adjacent pairs in balanced
     # rounds, without rounding or shifting native coordinates.
+    """Combine adjacent source planes in balanced pairwise rounds."""
     while len(geometry) > 1:
         paired = len(geometry) - len(geometry) % 2
         merged = shapely.union(geometry[:paired:2], geometry[1:paired:2])
@@ -304,6 +317,7 @@ def _balanced_union(geometry: NDArray[np.object_]) -> shapely.Geometry:
 
 
 def _polygonal_footprint(union: shapely.Geometry) -> shapely.Polygon | shapely.MultiPolygon | None:
+    """Retain a valid positive-area polygonal result or signal an overlay failure."""
     if isinstance(union, shapely.GeometryCollection):
         # A polygon overlay can emit zero-area fragments at nearly coincident
         # edges. Keep every areal member, including interior rings.
@@ -317,6 +331,7 @@ def _polygonal_footprint(union: shapely.Geometry) -> shapely.Polygon | shapely.M
 
 
 def _polygon_members(geometry: shapely.Geometry) -> Iterator[shapely.Polygon]:
+    """Yield polygon components recursively while preserving their interior rings."""
     if isinstance(geometry, shapely.Polygon):
         yield geometry
     elif isinstance(geometry, shapely.GeometryCollection | shapely.MultiPolygon):
@@ -325,6 +340,7 @@ def _polygon_members(geometry: shapely.Geometry) -> Iterator[shapely.Polygon]:
 
 
 def _footprint_error(cell_id: str, planes: NDArray[np.int64] | list[int], path: ArtifactFile) -> ReaderFormatError:
+    """Identify the cell and native planes that failed to produce a usable union."""
     return ReaderFormatError(
         context=BOUNDARY_CONTEXT,
         path=path,
@@ -336,6 +352,7 @@ def _footprint_error(cell_id: str, planes: NDArray[np.int64] | list[int], path: 
 def _ordered_unions[Group, Result](
     union: Callable[[Group], Result], groups: Iterator[Group], *, parallel: bool
 ) -> Iterator[Result]:
+    """Yield complete cell unions in order with a bounded number of outstanding jobs."""
     # GEOS releases the GIL. Submit only a few complete cells at a time
     # and consume their results in submission order, including exceptions.
     if not parallel:
@@ -350,7 +367,12 @@ type _StagedRow = tuple[int, int, int, bytes]
 
 
 def _staged_footprints(
-    batches: Iterator[pa.RecordBatch], cell_ids: pd.Index, path: ArtifactFile, policy: InvalidGeometryPolicy
+    batches: Iterator[BoundaryBatch],
+    cell_ids: pd.Index,
+    path: ArtifactFile,
+    policy: InvalidGeometryPolicy,
+    *,
+    validated_by_index: bool,
 ) -> gpd.GeoDataFrame:
     """Keep the original WKB and plane index on disk until a complete cell is needed."""
     invalid_cells = np.zeros(len(cell_ids), dtype=bool)
@@ -365,22 +387,23 @@ def _staged_footprints(
         store.execute("PRAGMA synchronous = OFF")
         store.execute("PRAGMA temp_store = FILE")
         store.execute("CREATE TABLE planes (cell INTEGER, plane INTEGER, wkb BLOB)")
+
         for batch in batches:
-            decoded = decode_boundary_batch(batch, cell_ids, path)
-            if policy != "keep":
-                invalid_cells[decoded.codes[invalid_geometry_mask(decoded.geometry)]] = True
+            invalid_cells[batch.invalid_codes] = True
             store.executemany(
                 "INSERT INTO planes VALUES (?, ?, ?)",
-                zip(decoded.codes.tolist(), decoded.planes.tolist(), decoded.wkb, strict=True),
+                zip(batch.codes.tolist(), batch.planes.tolist(), batch.wkb, strict=True),
             )
+
         store.execute("CREATE INDEX cell_planes ON planes (cell, plane)")
         store.commit()
-        duplicate = store.execute(
-            "SELECT cell, plane FROM planes GROUP BY cell, plane HAVING count(*) > 1 ORDER BY cell, plane LIMIT 1"
-        ).fetchone()
-        if duplicate is not None:
-            code, plane = duplicate
-            raise _duplicate_plane(cell_ids[code], plane, path)
+        if not validated_by_index:
+            duplicate = store.execute(
+                "SELECT cell, plane FROM planes GROUP BY cell, plane HAVING count(*) > 1 ORDER BY cell, plane LIMIT 1"
+            ).fetchone()
+            if duplicate is not None:
+                code, plane = duplicate
+                raise duplicate_plane(cell_ids[code], plane, path)
         if policy == "raise":
             raise_invalid_geometries(invalid_cells, cell_ids, context=BOUNDARY_CONTEXT, path=path)
 
@@ -399,6 +422,7 @@ def _staged_footprints(
         )
 
         def union(group: tuple[int, list[_StagedRow]]) -> tuple[int, int, shapely.Polygon | shapely.MultiPolygon]:
+            """Decode one detached SQLite group and return its footprint and first source row."""
             code, records = group
             geometry = shapely.from_wkb([wkb for _, _, _, wkb in records])
             planes = [plane for _, plane, _, _ in records]
@@ -416,6 +440,7 @@ def _staged_footprints(
 
 
 def _no_retained_planes(path: ArtifactFile) -> ReaderFormatError:
+    """Report a boundary selection that has no shapes to return."""
     return ReaderFormatError(
         context=BOUNDARY_CONTEXT,
         path=path,
@@ -425,6 +450,7 @@ def _no_retained_planes(path: ArtifactFile) -> ReaderFormatError:
 
 
 def _xy_transformations(calibration: SegmentationCalibration) -> dict[str, BaseTransformation]:
+    """Register native XY globally only when both segmentation scales are known."""
     if calibration.x is None or calibration.y is None:
         return {"segmentation_pixels": Identity()}
     return {"global": Scale([calibration.x, calibration.y], axes=("x", "y"))}
@@ -433,9 +459,11 @@ def _xy_transformations(calibration: SegmentationCalibration) -> dict[str, BaseT
 def _plane_frame(
     source: _NativePlanes, retained: NDArray[np.bool_], calibration: SegmentationCalibration, path: ArtifactFile
 ) -> gpd.GeoDataFrame:
+    """Pair retained native polygons with their annotations and calibrated plane centres."""
     frame = pa.Table.from_batches(source.annotations).to_pandas(types_mapper=pd.ArrowDtype)
     if not retained.all():
         frame = frame.loc[retained]
+
     if calibration.z is not None:
         with np.errstate(over="ignore"):
             z_um = (source.z_indices[retained].astype(np.float64) + 0.5) * calibration.z
@@ -444,52 +472,97 @@ def _plane_frame(
                 context=BOUNDARY_CONTEXT, path=path, found="overflowed Z plane centres", expected="finite Z_um"
             )
         frame["Z_um"] = pd.Series(z_um, index=frame.index, dtype=pd.ArrowDtype(pa.float64()))
+
     geometry = source.geometry
     return gpd.GeoDataFrame(frame, geometry=geometry if len(frame) == len(geometry) else geometry[retained])
 
 
-def read_boundaries(
+def _native_shapes(  # noqa: PLR0913 - explicit selection and diagnostic context for retained native planes.
+    source: _NativePlanes,
+    cell_ids: pd.Index,
     path: ArtifactFile,
     *,
-    cell_ids: pd.Index,
     calibration: SegmentationCalibration,
     boundaries: Literal["planes", "footprints", "both"],
     policy: InvalidGeometryPolicy,
+    validated_by_index: bool,
 ) -> dict[str, gpd.GeoDataFrame]:
-    """Read native slices for the selected geometry products."""
-    include_planes = boundaries != "footprints"
-    transformations = _xy_transformations(calibration)
-    with open_boundary_batches(path, include_annotations=include_planes) as (row_count, batches):
-        if not include_planes and (
-            row_count > _IN_MEMORY_FOOTPRINT_ROWS or path.stat().st_size > _IN_MEMORY_FOOTPRINT_BYTES
-        ):
-            try:
-                footprints = _staged_footprints(batches, cell_ids, path, policy)
-            except sqlite3.Error as error:
-                add_reader_context(error, context=BOUNDARY_CONTEXT, path=path)
-                raise
-            return {"cell_footprints": ShapesModel.parse(footprints, transformations=transformations)}
-        source = _read_native(path, cell_ids, row_count, batches, include_planes=include_planes)
-    order = np.lexsort((source.z_indices, source.codes))
-    _check_plane_pairs(order, source, cell_ids, path)
-    if policy == "keep":
-        retained = np.ones(len(order), dtype=bool)
-    else:
-        invalid = invalid_geometry_mask(source.geometry)
-        invalid_cells = np.zeros(len(cell_ids), dtype=bool)
-        invalid_cells[source.codes[invalid]] = True
-        if policy == "raise":
-            raise_invalid_geometries(invalid_cells, cell_ids, context=BOUNDARY_CONTEXT, path=path)
-        retained = ~invalid_cells[source.codes]
+    """Validate retained eager planes and assemble the selected shape models."""
+    # Duplicate source pairs are malformed even if their cells would be
+    # dropped. A cold index already validated these keys in SQLite.
+    order = None
+    if not validated_by_index:
+        order = np.lexsort((source.z_indices, source.codes))
+        _check_plane_pairs(order, source, cell_ids, path)
+    if policy == "raise":
+        raise_invalid_geometries(source.invalid_cells, cell_ids, context=BOUNDARY_CONTEXT, path=path)
+    retained = ~source.invalid_cells[source.codes]
     if not retained.any():
         raise _no_retained_planes(path)
 
+    transformations = _xy_transformations(calibration)
     shapes = {}
-    if include_planes:
+    if boundaries in ("planes", "both"):
         shapes["cell_boundaries_z"] = ShapesModel.parse(
             _plane_frame(source, retained, calibration, path), transformations=transformations
         )
     if boundaries != "planes":
+        if order is None:
+            order = np.lexsort((source.z_indices, source.codes))
         footprints = _footprints(order[retained[order]], source, cell_ids, path)
         shapes["cell_footprints"] = ShapesModel.parse(footprints, transformations=transformations)
     return shapes
+
+
+def read_boundaries(  # noqa: PLR0913 - explicit choices also govern the shared source pass.
+    path: ArtifactFile,
+    *,
+    cell_ids: pd.Index,
+    calibration: SegmentationCalibration,
+    boundaries: Literal["none", "planes", "footprints", "both"],
+    policy: InvalidGeometryPolicy,
+    index_build: LabelIndexBuild | None = None,
+) -> dict[str, gpd.GeoDataFrame]:
+    """Stage a cold label index and build any selected shapes from the same native batches."""
+    if boundaries == "none" and index_build is None:
+        return {}
+    include_planes = boundaries in ("planes", "both")
+    classify_topology = policy != "keep" or index_build is not None
+
+    with (
+        open_boundary_batches(path, include_annotations=include_planes) as (row_count, records),
+        ExitStack() as owners,
+    ):
+        batches: Iterator[BoundaryBatch] = (
+            decode_boundary_batch(record, cell_ids, path, classify_topology=classify_topology) for record in records
+        )
+        if index_build is not None:
+            batches = owners.enter_context(closing(index_build.batches(batches)))
+        if boundaries == "none":
+            # A label-only read stages the index without retaining source polygons.
+            for _batch in batches:
+                pass
+            return {}
+
+        if boundaries == "footprints" and (
+            row_count > _IN_MEMORY_FOOTPRINT_ROWS or path.stat().st_size > _IN_MEMORY_FOOTPRINT_BYTES
+        ):
+            try:
+                footprints = _staged_footprints(
+                    batches, cell_ids, path, policy, validated_by_index=index_build is not None
+                )
+            except sqlite3.Error as error:
+                add_reader_context(error, context=BOUNDARY_CONTEXT, path=path)
+                raise
+            return {"cell_footprints": ShapesModel.parse(footprints, transformations=_xy_transformations(calibration))}
+        source = _read_native(row_count, len(cell_ids), batches, include_planes=include_planes)
+
+    return _native_shapes(
+        source,
+        cell_ids,
+        path,
+        calibration=calibration,
+        boundaries=boundaries,
+        policy=policy,
+        validated_by_index=index_build is not None,
+    )

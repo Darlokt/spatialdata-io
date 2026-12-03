@@ -63,6 +63,7 @@ def _read_sources(stack: StackFiles) -> list[ChannelSource]:
 
 
 def _stack_versions(plan: StackPlan) -> tuple[set[str | None], dict[str, list[str]]]:
+    """Collect channel versions for stack metadata and dataset-wide provenance."""
     software_versions: set[str] = set()
     format_versions: set[str | None] = set()
     for channel in chain(plan.channels, plan.nuclei or ()):
@@ -70,6 +71,7 @@ def _stack_versions(plan: StackPlan) -> tuple[set[str | None], dict[str, list[st
         format_versions.add(source.format_version)
         if source.software_version is not None:
             software_versions.add(source.software_version)
+
     return format_versions, {
         "software_versions": sorted(software_versions),
         "format_versions": sorted(version for version in format_versions if version is not None),

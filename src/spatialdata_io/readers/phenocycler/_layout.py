@@ -111,10 +111,12 @@ class QpiLayout:
 
 
 def _base(path: Path) -> str:
+    """Strip the complete raster extension so ordinary and extended-range paths pair."""
     return _EXTENSION.sub("", path.name)
 
 
 def _extended(path: Path) -> bool:
+    """Identify the extended-range QPTIFF variant by its compound suffix."""
     return path.name.lower().endswith(".er.qptiff")
 
 
@@ -124,6 +126,7 @@ def is_qptiff(path: Path) -> bool:
 
 
 def _region_name(base: str) -> str | None:
+    """Normalize an embedded CODEX region token to its padded numeric name."""
     match = _REGION.search(base)
     if match is None:
         return None
@@ -137,6 +140,7 @@ def _resolve_variant(
     context: ReaderErrorContext,
     explicit: tuple[Path, ArtifactFile] | None,
 ) -> ArtifactFile:
+    """Resolve one unambiguous bit-depth variant, reusing an explicitly validated path."""
     path = paths[0]
     if len(paths) > 1:
         raise ReaderFormatError(
@@ -184,6 +188,7 @@ def validate_scan_names(scans: Sequence[ScanCandidate], *, context: ReaderErrorC
 
 
 def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
+    """Collect scan and sidecar entries outside raw acquisition and hidden trees."""
     entries: list[Path] = []
     directories: list[tuple[Path, frozenset[Path]]] = [(root.path, frozenset((root.path,)))]
     while directories:
@@ -212,6 +217,7 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
 
 
 def _processed_dir(scan: Path, root: DatasetRoot) -> Path | None:
+    """Find the HuBMAP processed image directory associated with a raw scan."""
     for ancestor in scan.parents:
         if ancestor.name == "raw":
             candidate = ancestor.parent / "lab_processed" / "images"
@@ -222,6 +228,7 @@ def _processed_dir(scan: Path, root: DatasetRoot) -> Path | None:
 
 
 def _index_sidecars(entries: Sequence[Path]) -> dict[tuple[Path, str, str], list[Path]]:
+    """Group sidecars by directory, scan stem and type for nearest-file lookup."""
     sidecars: dict[tuple[Path, str, str], list[Path]] = defaultdict(list)
     for path in entries:
         name = path.name.lower()
@@ -240,6 +247,7 @@ def _match_sidecar(
     context: ReaderErrorContext,
     suffix: str,
 ) -> ArtifactFile | None:
+    """Resolve the nearest uniquely named scan sidecar in the local or processed directory."""
     name = _base(image).lower()
     processed = _processed_dir(image, root)
     for directory in (image.parent, processed):
@@ -264,6 +272,7 @@ def _generic_channels(
     candidates: Mapping[tuple[Path, str, str], Sequence[Path]],
     scan_counts: Counter[Path],
 ) -> ArtifactFile | None:
+    """Use a generic HuBMAP panel only when it can identify a single scan."""
     processed = _processed_dir(image, root)
     if processed is None:
         return None
@@ -281,6 +290,7 @@ def _generic_channels(
 
 
 def _select_regions(scans: tuple[ScanCandidate, ...], regions: tuple[str, ...] | None) -> tuple[ScanCandidate, ...]:
+    """Select scans in caller order and reject missing or ambiguous region names."""
     if regions is None:
         selected = scans
     else:
@@ -323,6 +333,7 @@ def normalize_regions(regions: Sequence[str] | None) -> tuple[str, ...] | None:
 def _single_source(
     source: Path, *, read_all_bit_depths: bool, path_policy: PathPolicy
 ) -> tuple[DatasetRoot, tuple[Path, ...], tuple[Path, ...], tuple[Path, ArtifactFile]]:
+    """Bind an explicit TIFF and discover its requested bit-depth counterpart beside it."""
     root = normalize_dataset_root(source.parent, context=_LAYOUT, path_policy=path_policy)
     lexical: Path = root.path / source.name
     selected = require_caller_file(root, source if source.is_absolute() else source.name, context=_IMAGE)
@@ -372,8 +383,10 @@ def discover_layout(  # noqa: PLR0913 - Scan selection and explicit label regist
         raise ReaderFormatError(
             context=_LAYOUT, path=root.path, found="no processed QPTIFF scans", expected="at least one .qptiff scan"
         )
+
     sidecars = _index_sidecars(entries)
     scans = discover_scans(candidates)
+    # A generic panel must identify one scan in the deposit, even for a regional subset.
     processed_counts = Counter(
         directory for scan in scans if (directory := _processed_dir(scan.primary[0], root)) is not None
     )
@@ -390,6 +403,7 @@ def discover_layout(  # noqa: PLR0913 - Scan selection and explicit label regist
             found=f"derived bit-depth names colliding with region names {clashes}",
             expected="distinct region names including the _8bit companion name",
         )
+
     masks = bind_masks(
         mask_files,
         labels_to_image,

@@ -130,6 +130,7 @@ def _read_records(
 def _read_bin(
     group: h5py.Group, bin_size: int, path: ArtifactFile, sample_id: str | None, format_version: str | None
 ) -> SquareCounts:
+    """Turn one stored bin into an exact sparse table with its native grid metadata."""
     genes = _schemas.require_dataset(group, "gene", path)
     expression = _schemas.require_dataset(group, "expression", path)
     schema = _schemas.feature_schema(genes, path, kind="square")
@@ -160,6 +161,7 @@ def _read_bin(
     completed = finalize_count_arrays(
         matrices, context=ReaderErrorContext("stereoseq", f"square bin{bin_size} counts"), path=path
     )
+
     table = ad.AnnData(
         completed[0], obs=pd.DataFrame(index=pd.Index([str(row) for row in range(len(coordinates))])), var=annotations
     )
@@ -179,7 +181,6 @@ def read_square(source: SquareSource) -> tuple[SquareCounts, ...]:
             group = _schemas.require_group(handle, "geneExp", source.file)
 
             available = _schemas.square_bin_names(group, source.file)
-
             selected = tuple(sorted(available)) if source.bins == "all" else source.bins
             if not selected or any(size not in available for size in selected):
                 raise _schemas.schema_error(
@@ -188,6 +189,7 @@ def read_square(source: SquareSource) -> tuple[SquareCounts, ...]:
                     found=f"available bins {sorted(available)}",
                     expected=f"selected stored bins {selected}",
                 )
+
             sample = _schemas.sample_id(handle, source.file)
             version = _schemas.format_version(handle.attrs, source.file)
 

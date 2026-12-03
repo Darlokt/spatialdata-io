@@ -213,6 +213,7 @@ def _require_origin_kind(
     _require_resolved_kind(lexical, target, context=context, kind=kind)
     if origin == "metadata" and root.path_policy == "strict":
         return target
+
     # Annex and DVC targets are named by content hashes: keep the given name and suffix.
     parent = _resolve_existing(lexical.parent, context=context, expected="an existing parent directory")
     if origin == "metadata" and not parent.is_relative_to(root.path):
@@ -249,6 +250,7 @@ def _optional_metadata_kind(
     except OSError as error:
         add_reader_context(error, context=context, path=lexical)
         raise
+
     return _require_origin_kind(root, lexical, context=context, origin="metadata", kind=kind)
 
 

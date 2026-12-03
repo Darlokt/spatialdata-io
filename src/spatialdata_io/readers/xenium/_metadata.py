@@ -80,6 +80,7 @@ class GenePanel:
 
 
 def _positive(value: object, name: str, path: ArtifactFile, context: ReaderErrorContext) -> float:
+    """Read a positive JSON number for a physical size or spacing."""
     # JSON booleans are ints in Python but never a size; strict JSON numbers are finite.
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
         raise ReaderFormatError(context=context, path=path, found=f"{name} = {value!r}", expected=f"a positive {name}")
@@ -87,6 +88,7 @@ def _positive(value: object, name: str, path: ArtifactFile, context: ReaderError
 
 
 def _object(value: object, name: str, path: ArtifactFile, context: ReaderErrorContext) -> dict[str, object]:
+    """Require a named object from metadata already decoded as strict JSON."""
     if not isinstance(value, dict):
         raise ReaderFormatError(
             context=context,
@@ -122,6 +124,7 @@ def read_experiment(path: ArtifactFile) -> Experiment:
         )
     version, family = detect_version(experiment, software, path=path)
     context = replace(context, detected_version=version)
+
     pixel_size = _positive(experiment.get("pixel_size"), "pixel_size", path, context)
     if "z_step_size" in experiment:
         _positive(experiment["z_step_size"], "z_step_size", path, context)
@@ -136,6 +139,7 @@ def read_experiment(path: ArtifactFile) -> Experiment:
     if "xenium_ranger" in attrs:
         ranger = _object(attrs["xenium_ranger"], "xenium_ranger", path, context)
         attrs["xenium_ranger"] = {key: ranger[key] for key in _RANGER_KEYS if key in ranger}
+
     return Experiment(version, family, pixel_size, {key: str(value) for key, value in images.items()}, attrs)
 
 
@@ -198,16 +202,19 @@ def _panel_identity(panel: dict[str, object], path: ArtifactFile, context: Reade
 def _gene_coverage(
     values: object, path: ArtifactFile, context: ReaderErrorContext
 ) -> dict[tuple[str, str], GeneCoverage]:
+    """Read uint64 coverage by exact gene ID, name and base or current panel category."""
     if type(values) is not list:
         raise ReaderFormatError(
             context=context, path=path, found="no targets list", expected="payload.targets as a list"
         )
+
     coverage: dict[tuple[str, str], GeneCoverage] = {}
     for item in values:
         target = _object(item, "target", path, context)
         kind = _object(target.get("type"), "target.type", path, context)
         if kind.get("descriptor") != "gene":
             continue
+
         data = _object(kind.get("data"), "gene target.type.data", path, context)
         source = _object(target.get("source"), "gene target.source", path, context)
         info = _object(target.get("info"), "gene target.info", path, context)
@@ -228,6 +235,7 @@ def _gene_coverage(
                 found=f"gene target {name!r}, ID {identifier!r}, source {category!r}, coverage {count!r}",
                 expected="nonempty gene ID and name, a base or current source, and uint64 gene_coverage",
             )
+
         key = identifier, name
         previous = coverage.get(key, GeneCoverage())
         if (previous.base if category == "base" else previous.current) is not None:

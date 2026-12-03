@@ -121,6 +121,7 @@ class FeatureIndex:
 
 
 def _source_path(source: CountSource) -> Path:
+    """Identify the count artifact to name in errors."""
     return source.matrix.file if isinstance(source, MtxFiles) else source.file
 
 
@@ -202,10 +203,12 @@ def _protein_scaling(source: CountSource, context: ReaderErrorContext) -> int:
 def _selected_types(
     available: tuple[str, ...], feature_types: FeatureSelection, path: Path, context: ReaderErrorContext
 ) -> tuple[str, ...]:
+    """Resolve default or explicit feature types against the count matrix vocabulary."""
     if feature_types == "all":
         return available
     if feature_types is None:
         return tuple(kind for kind in available if kind in (_GENE_EXPRESSION, _PROTEIN_EXPRESSION))
+
     missing = [kind for kind in feature_types if kind not in available]
     if missing:
         raise ReaderFormatError(
@@ -346,6 +349,7 @@ def read_counts(
 
 
 def _mtx_feature_index(features: MtxMember, barcodes: MtxMember, context: ReaderErrorContext) -> FeatureIndex:
+    """Project the feature symbols and barcodes needed by a transcript-only read."""
     names = read_10x_mtx_fields(features, {"symbol": 1}, context=context)
     ids = read_10x_mtx_fields(barcodes, {"barcode": 0}, context=context)
     return FeatureIndex(pd.Index(names["symbol"].array, dtype="str"), pd.Index(ids["barcode"].array, dtype="str"))
@@ -436,6 +440,7 @@ def build_table(  # noqa: PLR0913, RUF100 - Every table source and the error ori
     """
 
     def error(*, found: str, expected: str) -> ReaderFormatError:
+        """Tie count and annotation disagreements to the cells-table artifact."""
         return ReaderFormatError(context=context, path=path, found=found, expected=expected)
 
     barcodes = counts.table.obs_names
@@ -446,6 +451,7 @@ def build_table(  # noqa: PLR0913, RUF100 - Every table source and the error ori
     # requires identical identifier values and order, not identical backends.
     if store is not None and (len(store.cell_ids) != len(cells.ids) or not (store.cell_ids == cells.ids).all()):
         raise error(found="cell IDs differing from cells.zarr.zip", expected="identical IDs in order")
+
     conflicts = [name for name in READER_OBS if name in cells.frame]
     if conflicts:
         raise error(found=f"reserved columns {conflicts!r}", expected="no reader-owned names")
@@ -454,6 +460,7 @@ def build_table(  # noqa: PLR0913, RUF100 - Every table source and the error ori
     obs.columns = sanitize_column_names(
         list(obs.columns), source="xenium: the cells table header", reserved=(*CELL_COLUMNS, *READER_OBS)
     )
+
     if store is not None:
         # Arrow-backed like the cells columns; pa.array keeps NaN centroids as NaN, not null.
         obs["label_id"] = pd.arrays.ArrowExtensionArray(pa.array(store.cell_labels))
@@ -483,6 +490,7 @@ def build_table(  # noqa: PLR0913, RUF100 - Every table source and the error ori
         },
     }
     table.uns[POSITIONS_KEY] = positions
+
     if analysis is not None:
         _add_analysis(table, analysis, path, context)
     return table

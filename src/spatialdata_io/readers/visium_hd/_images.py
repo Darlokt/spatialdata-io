@@ -170,6 +170,7 @@ def _parse(
     *,
     pyramid: bool = False,
 ) -> DataArray | DataTree:
+    """Wrap lazy CYX pixels with named channels and their physical affine."""
     return Image2DModel.parse(
         image.pixels,
         dims=_AXES,
@@ -182,6 +183,7 @@ def _parse(
 
 
 def _registration_attrs(frame: SlideFrame, scales: ScaleFactors) -> dict[str, float]:
+    """Record the fitted microscope affine residuals and nominal source calibration."""
     return {
         "registration_max_residual_um": frame.max_residual_um,
         "registration_rms_residual_um": frame.rms_residual_um,
@@ -212,6 +214,8 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
         message = "data_axes, tiff_series and scale_factors require a full-resolution image."
         raise ValueError(message)
 
+    # If there is no original image, the hires preview supplies the reference
+    # dimensions for validating the lowres preview.
     images: dict[str, DataArray | DataTree] = {}
     hires_shape: tuple[int, int] | None = None
     for name, artifact, path, scale in (
@@ -225,6 +229,7 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
         image = _Image(
             *normalize_cyx_image(read_png(path, context=context), None, tiff=None, context=context, path=path)
         )
+
         height, width = (int(size) for size in image.pixels.shape[1:])
         reference = fullres_shape if fullres_shape is not None else hires_shape
         if reference is not None:
@@ -238,6 +243,7 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
             )
         if name == "hires_image":
             hires_shape = (width, height)
+
         matrix = frame.image_pixels_to_global @ np.diag([1 / scale, 1 / scale, 1.0])
         images[name] = _parse(image, matrix, options.raster)
 
@@ -261,6 +267,7 @@ def _cytassist_image(
     *,
     version: str | None,
 ) -> DataArray | DataTree:
+    """Register native CytAssist pixels in the slide frame by lazy bilinear resampling."""
     registration = ReaderErrorContext("visium_hd", "CytAssist registration", version)
     if source is None or source.cytassist is None:
         raise ReaderFormatError(
@@ -275,6 +282,7 @@ def _cytassist_image(
     series = select_tiff_series(metadata, None, context=context)
     raster = read_tiff(metadata, series=series, level=0, context=context)
     pixels, channels = normalize_cyx_image(raster, None, tiff=(metadata, series), context=context, path=path)
+
     warped, matrix = warp_cytassist(pixels, frame, source.cytassist, options, context=registration)
     parsed = _parse(_Image(warped, channels), matrix, options)
     parsed.attrs["interpolation"] = "bilinear"
@@ -284,8 +292,12 @@ def _cytassist_image(
 def _warp_grid(
     source_shape: tuple[int, int], source_to_global: NDArray[np.float64], *, context: ReaderErrorContext
 ) -> tuple[tuple[int, int], NDArray[np.float64], Polygon]:
+    """Derive the axis-aligned output grid and its projected source footprint."""
     height, width = source_shape
     corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64)
+
+    # The denominator is affine in the source coordinates, so corner extrema
+    # suffice to detect a horizon anywhere inside the image.
     with np.errstate(over="ignore", invalid="ignore"):
         denominators = corners @ source_to_global[2, :2] + source_to_global[2, 2]
     if np.min(denominators) <= 0 <= np.max(denominators):
@@ -318,6 +330,7 @@ def _warp_grid(
             found=f"output dimensions {dimensions.tolist()} at pitch {step}",
             expected="a finite positive output pitch and two positive output dimensions within int64",
         )
+
     matrix = np.array([[step, 0, origin[0]], [0, step, origin[1]], [0, 0, 1]], dtype=np.float64)
     polygon = Polygon(output_footprint)
     if not polygon.is_valid:
@@ -366,6 +379,7 @@ def _warp_tile(
     output_slice: tuple[int, int, int, int],
     source_origin: tuple[int, int],
 ) -> NDArray[np.generic]:
+    """Sample one output tile bilinearly from its bounded source window."""
     y0, y1, x0, x1 = output_slice
     yy, xx = np.indices((y1 - y0, x1 - x0), dtype=np.float64)
 
@@ -374,6 +388,7 @@ def _warp_tile(
     denominator = points @ output_to_source[2, :2] + output_to_source[2, 2]
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         coordinates = (points @ output_to_source[:2, :2].T + output_to_source[:2, 2]) / denominator[:, None]
+
     # An inverse horizon can cross the rectangular output outside the projected source.
     # Its undefined pixels sample background, just like other out-of-source positions.
     coordinates[~np.isfinite(coordinates)] = -1

@@ -30,6 +30,9 @@ from spatialdata_io.readers._utils.csv import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
 COUNTS_CONTEXT = ReaderErrorContext("pyxa", "count matrix")
@@ -92,6 +95,22 @@ class TabularSource:
     header: tuple[str, ...]
     schema: pa.Schema
     context: ReaderErrorContext
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryBatch:
+    """Decoded native polygons and their projected source fields.
+
+    Codes index the complete cell population. Topology classification fills
+    ``invalid_codes`` only when the requested products or policy require it.
+    """
+
+    codes: NDArray[np.intp]
+    planes: NDArray[np.int64]
+    wkb: NDArray[np.object_]
+    geometry: NDArray[np.object_]
+    invalid_codes: NDArray[np.intp]
+    record: pa.RecordBatch
 
 
 def bind_counts(path: ArtifactFile, *, version: str | None = None) -> TabularSource:

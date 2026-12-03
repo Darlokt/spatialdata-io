@@ -63,7 +63,7 @@ def discover_layout(path: str | Path, *, path_policy: PathPolicy = "strict") -> 
     prefixes: set[str] = set()
 
     def resolve(artifact: str, suffix: str) -> ArtifactFile:
-        # The pattern makes a missing or ambiguous file actionable.
+        """Resolve the unique artifact for this suffix and record its sample prefix."""
         artifact_context = ReaderErrorContext("curio", f"{artifact} (*_{suffix})")
         candidate = require_unique_path(
             (item for item in candidates if item.name.endswith(f"_{suffix}")),

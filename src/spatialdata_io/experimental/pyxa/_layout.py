@@ -100,6 +100,7 @@ class _VersionedArtifact:
 
 
 def _versioned_artifacts(entries: tuple[Path, ...]) -> tuple[_VersionedArtifact, ...]:
+    """Match whole vendor filenames for known roles and their prescribed extensions."""
     candidates: list[_VersionedArtifact] = []
     for path in entries:
         match = _VERSIONED_NAME.fullmatch(path.name)
@@ -131,6 +132,7 @@ class _Region:
                 )
             if matches:
                 selected[role] = matches[0]
+
         versions = {source.version for source in selected.values()}
         if len(versions) > 1:
             raise ReaderFormatError(
@@ -143,6 +145,7 @@ class _Region:
             pattern = f"{roles[0]}_v<digits>{_ARTIFACT_SUFFIXES[roles[0]]}"
             reason = _LAYOUT.describe_failure(found="no selected RNA artifacts", expected=pattern)
             raise FileNotFoundError(errno.ENOENT, reason, str(self.tables))
+
         version = versions.pop()
         files = {
             role: require_metadata_file(
@@ -157,23 +160,27 @@ class _Region:
         return version, files
 
     def mosaic(self, override: str | Path | None, *, image_level: int | None, label_level: int | None) -> MosaicSource:
+        """Bind both requested levels to the same resolved mosaic store."""
         path, storage = self._mosaic_path(override)
         return MosaicSource(path, storage, self.root.path_policy, image_level=image_level, label_level=label_level)
 
     def _mosaic_path(
         self, override: str | Path | None
     ) -> tuple[ArtifactDirectory | ArtifactFile, Literal["directory", "zip"]]:
+        """Resolve an override by filesystem kind or find the mosaic for the selected layout."""
         if override is not None:
             try:
                 directory = require_caller_directory(self.root, override, context=_MOSAIC)
             except NotADirectoryError:
                 return require_caller_file(self.root, override, context=_MOSAIC), "zip"
             return directory, "directory"
+
         if self.tables == self.root.path:
             directory, entries = self.tables, self.entries
         else:
             directory = self.root.path / "Region" / "mosaic"
             entries = list_directory(require_metadata_directory(self.root, directory, context=_MOSAIC), context=_MOSAIC)
+
         names = {p.name for p in entries}
         zipped = _MOSAIC_NAME + ".zip"
         if zipped in names:
@@ -192,12 +199,16 @@ class _Region:
 
 
 def _region(path: str | Path, path_policy: PathPolicy) -> _Region:
+    """Choose the flat or instrument table root from evidence of required artifacts."""
     root = normalize_dataset_root(path, context=_LAYOUT, path_policy=path_policy)
     entries = list_directory(root.path, context=_LAYOUT)
     flat = _versioned_artifacts(entries)
     tables = root.path / "ag_output"
     if tables not in entries:
         return _Region(root, root.path, entries, flat)
+
+    # Optional backups do not identify a second export. Only a required RNA
+    # role is evidence that two table roots compete.
     instrument_entries = list_directory(require_metadata_directory(root, tables, context=_LAYOUT), context=_LAYOUT)
     instrument = _versioned_artifacts(instrument_entries)
     if any(source.role in _REQUIRED_ROLES for source in flat):
@@ -213,6 +224,7 @@ def _region(path: str | Path, path_policy: PathPolicy) -> _Region:
 
 
 def _check_level(level: int | None, option: str) -> None:
+    """Reject invalid native level indices before opening any artifacts."""
     if level is None:
         return
     if isinstance(level, bool) or not isinstance(level, int):
@@ -254,6 +266,7 @@ def discover_layout(  # noqa: PLR0913 - each selected source has its own layout 
         if not needs_mosaic:
             msg = "pyxa: mosaic_path requires image_level or label_level."
             raise ValueError(msg)
+
     region = _region(path, path_policy)
     roles = list(_REQUIRED_ROLES)
     if include_transcripts:
@@ -262,6 +275,7 @@ def discover_layout(  # noqa: PLR0913 - each selected source has its own layout 
         roles.append("pyxa_studio")
     if boundaries != "none" or label_level is not None:
         roles.append("segmentation_geometries")
+
     version, files = region.selected_files(tuple(roles))
     return PyxaLayout(
         region.root,

@@ -67,6 +67,7 @@ def _polygon_vertices(
     """Read planar exterior-ring coordinates independently of topology policy."""
 
     def fail(found: str, expected: str) -> ReaderFormatError:
+        """Identify the polygon artifact responsible for the vertex error."""
         return ReaderFormatError(context=context, found=found, expected=expected, path=path)
 
     if geometry.isna().any() or geometry.is_empty.any() or (geometry.geom_type != "Polygon").any():
@@ -97,6 +98,7 @@ def read_boundaries(
     context = ReaderErrorContext("visium_hd", f"{kind} boundaries", version)
 
     def fail(found: str, expected: str) -> ReaderFormatError:
+        """Identify the boundary artifact responsible for the GeoJSON error."""
         return ReaderFormatError(context=context, found=found, expected=expected, path=path)
 
     try:

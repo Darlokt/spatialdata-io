@@ -52,6 +52,7 @@ def _maximum_count(array: csr_array, context: ReaderErrorContext, path: Path | N
     data = array.data[: array.nnz]
     if data.dtype.kind in "bu" or (data.dtype.kind == "i" and data.min(initial=0) >= 0):
         return int(data.max(initial=0))
+
     maximum = 0
     for start in range(0, array.nnz, _VALIDATION_BATCH_SIZE):
         values = array.data[start : start + _VALIDATION_BATCH_SIZE]
@@ -129,6 +130,7 @@ def finalize_count_arrays(
             found="counts above 2**53 in integer or mixed storage",
             expected="counts at most 2**53, or a family already stored in one floating dtype",
         )
+
     return tuple(
         array
         if array.dtype == dtype

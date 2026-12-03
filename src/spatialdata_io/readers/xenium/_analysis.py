@@ -74,6 +74,7 @@ class _AnalysisCSV(RawIOBase):
     """Replay a validated header in memory before borrowing the remaining source bytes."""
 
     def __init__(self, header: tuple[str, ...], source: IO[bytes]) -> None:
+        """Prepare the expected header bytes and borrow the stream at its first data row."""
         self._prefix = (",".join(header) + "\n").encode()
         self._source = source
 
@@ -153,6 +154,7 @@ def _members(
                 identity = _identity(str(PurePosixPath(member.name)), seen, source.file, context)
                 if identity is not None:
                     members.append((order, *identity, member))
+
             # Parse in physical order. The gzip stream needs one rewind after preflight;
             # the saved order determines the returned annotations.
             for order, kind, method, member in sorted(members, key=lambda item: item[3].offset):
@@ -203,11 +205,13 @@ def _rows(table: pa.Table, barcodes: pd.Index, path: Path, context: ReaderErrorC
 
 
 def _clusters(table: pa.Table, barcodes: pd.Index, path: Path, context: ReaderErrorContext) -> pd.Categorical:
+    """Align positive cluster labels to matrix barcodes and mark absent analysis rows as missing."""
     values = table[CLUSTER].to_numpy()
     if (values == 0).any():
         raise ReaderFormatError(
             context=context, path=path, found="nonpositive clusters", expected="positive integer clusters"
         )
+
     categories = np.unique(values)
     codes = np.full(len(barcodes), -1, dtype=np.int64)
     codes[_rows(table, barcodes, path, context)] = np.searchsorted(categories, values)
@@ -217,12 +221,14 @@ def _clusters(table: pa.Table, barcodes: pd.Index, path: Path, context: ReaderEr
 def _projection(
     table: pa.Table, header: tuple[str, ...], barcodes: pd.Index, path: Path, context: ReaderErrorContext
 ) -> NDArray[np.float64]:
+    """Align finite component vectors to matrix barcodes, filling absent rows with NaN."""
     # AnnData stores the projection as one NumPy obsm array.
     values = np.column_stack([table[name].to_numpy() for name in header[1:]])
     if not np.isfinite(values).all():
         raise ReaderFormatError(
             context=context, path=path, found="nonfinite projections", expected="finite projections"
         )
+
     matrix = np.full((len(barcodes), len(header) - 1), np.nan)
     matrix[_rows(table, barcodes, path, context)] = values
     return matrix

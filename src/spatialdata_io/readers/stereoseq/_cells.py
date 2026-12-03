@@ -55,6 +55,7 @@ def _canonical_native(
     features: int,
     path: ArtifactFile,
 ) -> csr_array:
+    """Sort each cell's feature indices and reject repeated native records."""
     matrix = csr_array((counts, feature_indices, indptr), shape=(len(indptr) - 1, features))
     matrix.sort_indices()
     if not matrix.has_canonical_format:
@@ -72,6 +73,7 @@ def _read_expression(
     feature_count: int,
     path: ArtifactFile,
 ) -> tuple[csr_array, csr_array | None]:
+    """Decode cell counts and optional aligned exon counts into exact, canonical CSR arrays."""
     # Sparse numerical consumers require native byte order. Assignment converts
     # each bounded source slice directly into its final integer destination.
     counts = np.empty(len(expression), dtype=expression.dtype["count"].newbyteorder("="))
@@ -79,11 +81,13 @@ def _read_expression(
     exon_values = None if exons is None else np.empty(len(expression), dtype=exons.dtype.newbyteorder("="))
     record_bytes = expression.dtype.itemsize + (0 if exons is None else exons.dtype.itemsize)
     records_per_slice = max(1, _EXPRESSION_BUFFER_BYTES // record_bytes)
+
     for start in range(0, len(expression), records_per_slice):
         stop = min(start + records_per_slice, len(expression))
         block = expression[start:stop]
         counts[start:stop] = block["count"]
         feature_indices[start:stop] = block["geneID"]
+
         if np.any(feature_indices[start:stop] >= feature_count):
             raise _schemas.schema_error(
                 path, expression.name, found="out-of-range feature index", expected=f"indices below {feature_count}"
@@ -100,6 +104,7 @@ def _read_expression(
         exon_matrix = csr_array((exon_values, exon_indices, cell_indptr.copy()), shape=matrix.shape)
         exon_matrix.sort_indices()
         exon_matrix = as_csr_array(exon_matrix)
+
     completed = finalize_count_arrays(
         (matrix,) if exon_matrix is None else (matrix, exon_matrix),
         context=ReaderErrorContext("stereoseq", "cell counts"),
@@ -109,6 +114,7 @@ def _read_expression(
 
 
 def _borders(group: h5py.Group, cell_count: int, path: ArtifactFile) -> npt.NDArray[np.int16]:
+    """Read the fixed-size signed offsets that encode each cell contour."""
     value = _schemas.require_dataset(group, "cellBorder", path, ndim=3)
     if value.shape != (cell_count, _BORDER_VERTICES, _SPATIAL_DIMENSIONS) or value.dtype != np.dtype(np.int16):
         raise _schemas.schema_error(path, "cellBorder", found=str(value), expected=f"int16 shape ({cell_count}, 32, 2)")
@@ -117,6 +123,7 @@ def _borders(group: h5py.Group, cell_count: int, path: ArtifactFile) -> npt.NDAr
 
 
 def _read_cells(handle: h5py.File, source: CellSource, *, read_borders: bool) -> CellCounts:
+    """Read one population's source-order counts, annotations, grid metadata and optional borders."""
     path = source.file
     group = _schemas.require_group(handle, "cellBin", path)
     cells_dataset = _schemas.require_dataset(group, "cell", path)
@@ -126,6 +133,7 @@ def _read_cells(handle: h5py.File, source: CellSource, *, read_borders: bool) ->
     expression = _schemas.require_dataset(group, "cellExp", path)
     _schemas.expression_schema(expression, path, kind="cell")
     exons = _schemas.optional_counts(group, "cellExpExon", len(expression), path)
+
     origin = (
         _schemas.integer_attribute(handle.attrs, "offsetX", path, "cell origin"),
         _schemas.integer_attribute(handle.attrs, "offsetY", path, "cell origin"),
@@ -147,6 +155,7 @@ def _read_cells(handle: h5py.File, source: CellSource, *, read_borders: bool) ->
         )
     coordinates = np.stack((cells["x"], cells["y"]), axis=1, dtype=np.int64)
 
+    # Native IDs establish the observation order for both the table and contours.
     observations = pd.DataFrame(index=pd.Index([str(identity) for identity in ids]))
     for name in columns:
         observations[name] = (
@@ -165,6 +174,7 @@ def _read_cells(handle: h5py.File, source: CellSource, *, read_borders: bool) ->
     table = ad.AnnData(matrix, obs=observations, var=annotations)
     if exon_matrix is not None:
         table.layers["exon"] = exon_matrix
+
     table.obsm["spatial"] = coordinates
     metadata: dict[str, int | list[int] | list[str]] = {"origin": list(origin), "resolution": resolution}
     table.uns["stereoseq"] = metadata

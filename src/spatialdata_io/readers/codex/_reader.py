@@ -314,6 +314,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         regions, read_tables=read_tables, table_selected=cell_table_file is not None, compensation=compensation
     )
     raster = make_raster_options(scale_factors, chunks)
+
     layout = discover_layout(
         path,
         cell_table_file=cell_table_file,
@@ -334,6 +335,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         image_to_table=image_to_table,
         calibrate=pixel_size_um is not None or layout.experiment is not None,
     )
+
     calibration = resolve_calibration(pixel_size_um, layout.experiment)
     images, metadata = _read_images(
         layout, raster, calibration, data_axes=data_axes, tiff_series=tiff_series, registration=image_to_table
@@ -356,6 +358,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
             masks[mask_name] = mask
             full_mask = mask["scale0"]["image"] if isinstance(mask, DataTree) else mask
             mask_target = (mask_name, full_mask.dtype)
+
         if source.cell_table is None:
             continue
         target, table, geometry = _read_region_table(
@@ -376,6 +379,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         akoya["experiment_version"] = calibration.producer_version
     if akoya:
         result.attrs["akoya"] = akoya
+
     format_version: str | None = None
     if len(metadata) == len(layout.regions):
         versions = {scan.get("description_version") for scan in metadata.values()}
@@ -394,6 +398,7 @@ def _validate_sources(  # noqa: PLR0913 - Independent image and calibration opti
     image_to_table: Affine | None,
     calibrate: bool,
 ) -> None:
+    """Check which raster and calibration options are supported by the selected artifacts."""
     images = [source.image for source in layout.regions if source.image is not None]
     tiff_options = data_axes is not None or tiff_series is not None
     has_table = any(source.cell_table is not None for source in layout.regions)
@@ -412,6 +417,7 @@ def _validate_sources(  # noqa: PLR0913 - Independent image and calibration opti
 
 
 def _table_frame(region: str | None, *, multiple: bool, calibrated: bool) -> str:
+    """Name the table coordinate system from its units and the scope of its region."""
     if multiple:
         return f"{region}_table_um" if calibrated else f"{region}_table_pixels"
     return "global" if calibrated else "table_pixels"
@@ -426,10 +432,12 @@ def _read_region_table(  # noqa: PLR0913 - Geometry and mask association have in
     mask_target: tuple[str, np.dtype[np.integer]] | None,
     register_mask: bool,
 ) -> tuple[str, AnnData, GeoDataFrame | None]:
+    """Build one linked table and provide centroid shapes when the mask is unregistered or absent."""
     cells = read_cell_table(source, expected_region=region)
     table = cells.table
     if source.compensation is not None:
         table.uns["spatialdata_io_compensation"] = source.compensation
+
     target = cells.region
     if mask_target is not None:
         mask_name, dtype = mask_target
@@ -447,6 +455,9 @@ def _read_region_table(  # noqa: PLR0913 - Geometry and mask association have in
             table.uns["spatialdata_io_mask_region"] = mask_name
             if target.lower() == mask_name.lower():
                 target = "cell_centroids"
+
+    # A registered mask can be the table target. Without registration, the table
+    # needs centroid geometry in its own coordinate system.
     shapes = None
     if mask_target is None or not register_mask:
         transformation = Identity() if calibration is None else Scale([calibration.pixel_size_um] * 2, axes=("x", "y"))
@@ -503,6 +514,7 @@ def _read_images(  # noqa: PLR0913 - Explicit raster axis, series and registrati
         if scans
         else ({}, {})
     )
+
     for source in layout.regions:
         if source.image is None:
             continue
@@ -555,6 +567,7 @@ def _read_cim_scans(
                 found=scan.generation,
                 expected="a CODEX Instrument Manager scan",
             )
+
     transformations = scan_transformations(scans)
     if len(scans) == 1:
         ((region, scan),) = scans.items()

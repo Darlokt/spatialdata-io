@@ -26,7 +26,7 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,10 +35,9 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import shapely
 
-from spatialdata_io.experimental.pyxa._geometry import decode_boundary_batch, open_boundary_batches
+from spatialdata_io.experimental.pyxa._geometry import duplicate_plane
 from spatialdata_io.experimental.pyxa._schemas import BOUNDARY_CONTEXT
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
-from spatialdata_io.readers._utils.geometry import invalid_geometry_mask
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
@@ -47,6 +46,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
+    from spatialdata_io.experimental.pyxa._schemas import BoundaryBatch
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.paths import ArtifactFile
@@ -58,6 +58,7 @@ _MAX_EXACT_DEPTH = 65_536
 _QUERY_ROWS = 512
 _RTREE_LIMIT = float(np.finfo(np.float32).max)
 _INVALID_ID_EXAMPLES = 10
+type _SourceStat = tuple[int, int, int, int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,7 @@ class SamplingGrid:
         return self._native(axis, np.array([0, self.shape[axis] - 1], dtype=np.float64))
 
     def _native(self, axis: int, indices: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Convert zero-based mosaic sample indices to native segmentation coordinates."""
         return (self.origin[axis] + self.spacing[axis] * indices) / self.scale[axis]
 
 
@@ -90,6 +92,7 @@ def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, path: 
             found="incomplete centroid calibration",
             expected="verified positive segmentation scales along X, Y, and Z",
         )
+
     result = SamplingGrid(grid.shape, grid.spacing, grid.origin, (calibration.z, calibration.y, calibration.x))
     with np.errstate(over="ignore", invalid="ignore"):
         z, y, x = (result.extent(axis) for axis in range(3))
@@ -100,6 +103,7 @@ def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, path: 
             found="mosaic centres outside the native coordinate range",
             expected="finite segmentation XY and signed int64 source slabs",
         )
+
     return result
 
 
@@ -149,12 +153,14 @@ def _cache_directory() -> Path:
     return base / "spatialdata-io" / "pyxa-labels"
 
 
-def _source_stat(path: ArtifactFile) -> tuple[int, int, int, int, int]:
+def _source_stat(path: ArtifactFile) -> _SourceStat:
+    """Capture file identity and change times without reading the Parquet payload."""
     stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def _cell_ids_digest(cell_ids: pd.Index) -> str:
+    """Hash the exact sequence of ranked cell IDs with a length prefix per ID."""
     digest = hashlib.sha256()
     for cell in cell_ids:
         raw = cell.encode("utf-8")
@@ -163,14 +169,55 @@ def _cell_ids_digest(cell_ids: pd.Index) -> str:
     return digest.hexdigest()
 
 
-def get_label_index(
+@dataclass(frozen=True, slots=True)
+class LabelIndexBuild:
+    """A cold cache entry reserved by a per-key SQLite build lock."""
+
+    index: LabelIndex
+    lock: sqlite3.Connection
+    path: ArtifactFile
+    source_stat: _SourceStat
+    cell_ids: pd.Index
+    grid: SamplingGrid
+    policy: Literal["drop", "raise"]
+
+    def batches(self, source: Iterator[BoundaryBatch]) -> Generator[BoundaryBatch]:
+        """Stage each validated batch, publishing only after the stream is exhausted."""
+        try:
+            with TemporaryDirectory(prefix=".build-", dir=self.index.path.parent) as staged:
+                candidate = Path(staged) / "index.sqlite3"
+                with closing(sqlite3.connect(candidate)) as database:
+                    yield from _stage_index_batches(database, self, source)
+                    database.execute("CREATE TABLE index_identity (key TEXT PRIMARY KEY)")
+                    database.execute("INSERT INTO index_identity VALUES (?)", (self.index.key,))
+                    database.commit()
+                if _source_stat(self.path) != self.source_stat:
+                    raise ReaderFormatError(
+                        context=BOUNDARY_CONTEXT,
+                        path=self.path,
+                        found="a changed Parquet source during index construction",
+                        expected="a stable source while building the label index",
+                    )
+                candidate.replace(self.index.path)
+            # A shape consumer may still have expensive footprint work after
+            # staging finishes. Allow waiting readers to use the published file.
+            self.lock.rollback()
+            with self.index.open():
+                pass
+        except sqlite3.Error as error:
+            add_reader_context(error, context=_CONTEXT, path=self.index.path)
+            raise
+
+
+@contextmanager
+def open_label_index(
     path: ArtifactFile,
     *,
     cell_ids: pd.Index,
     grid: SamplingGrid,
     policy: InvalidGeometryPolicy,
-) -> LabelIndex:
-    """Get or atomically build the grid-clipped index in the persistent cache."""
+) -> Generator[tuple[LabelIndex, LabelIndexBuild | None]]:
+    """Verify a warm entry or reserve a cold cache key for one shared source pass."""
     cache = _cache_directory()
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     cache = cache.resolve()
@@ -190,43 +237,34 @@ def get_label_index(
     )
     key = hashlib.sha256(json.dumps(identity, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     index = LabelIndex(cache / f"{key}.sqlite3", key)
-    try:
+
+    build = None
+    with ExitStack() as owners:
         if not index.path.is_file():
             # A SQLite transaction holds an OS lock during a cold build. Other
             # readers can use existing entries without acquiring this lock.
-            with closing(sqlite3.connect(cache / f".{key}.lock", timeout=_BUILD_TIMEOUT_SECONDS)) as lock:
+            try:
+                lock = owners.enter_context(
+                    closing(sqlite3.connect(cache / f".{key}.lock", timeout=_BUILD_TIMEOUT_SECONDS))
+                )
                 lock.execute("BEGIN IMMEDIATE")
-                if not index.path.is_file():
-                    with TemporaryDirectory(prefix=".build-", dir=cache) as staged:
-                        candidate = Path(staged) / "index.sqlite3"
-                        with closing(sqlite3.connect(candidate)) as database:
-                            _build_index(database, path, cell_ids, grid, effective_policy)
-                            database.execute("CREATE TABLE index_identity (key TEXT PRIMARY KEY)")
-                            database.execute("INSERT INTO index_identity VALUES (?)", (key,))
-                            database.commit()
-                        if _source_stat(path) != source_stat:
-                            raise ReaderFormatError(
-                                context=BOUNDARY_CONTEXT,
-                                path=path,
-                                found="a changed Parquet source during index construction",
-                                expected="a stable source while building the label index",
-                            )
-                        candidate.replace(index.path)
-        with index.open():
-            return index
-    except sqlite3.Error as error:
-        add_reader_context(error, context=_CONTEXT, path=index.path)
-        raise
+                if index.path.is_file():
+                    owners.close()
+                else:
+                    build = LabelIndexBuild(index, lock, path, source_stat, cell_ids, grid, effective_policy)
+            except sqlite3.Error as error:
+                add_reader_context(error, context=_CONTEXT, path=index.path)
+                raise
+        if build is None:
+            with index.open():
+                pass
+        yield index, build
 
 
-def _build_index(
-    database: sqlite3.Connection,
-    path: ArtifactFile,
-    cell_ids: pd.Index,
-    grid: SamplingGrid,
-    policy: Literal["drop", "raise"],
-) -> None:
-    """Validate all source slices and stage WKB only where the grid can reach."""
+def _stage_index_batches(
+    database: sqlite3.Connection, build: LabelIndexBuild, batches: Iterator[BoundaryBatch]
+) -> Generator[BoundaryBatch]:
+    """Check all cell-plane keys, index eligible WKB, and yield each batch to the shape consumer."""
     database.executescript(
         """
         CREATE TABLE polygons (
@@ -240,6 +278,10 @@ def _build_index(
         CREATE TABLE dropped (label INTEGER PRIMARY KEY);
         """
     )
+
+    # Large depths use a bounded pruning range. Each tile still selects
+    # exact native slabs when it executes.
+    grid = build.grid
     depth = grid.shape[0]
     target_planes = (
         np.unique(np.floor(grid.centres(0, 0, depth)).astype(np.int64)) if depth <= _MAX_EXACT_DEPTH else None
@@ -247,77 +289,72 @@ def _build_index(
     zmin, zmax = np.floor(grid.extent(0)).astype(np.int64)
     ymin, ymax = grid.extent(1)
     xmin, xmax = grid.extent(2)
-    dropped = np.zeros(len(cell_ids), dtype=bool)
-    with open_boundary_batches(path, include_annotations=False) as (_, batches):
-        start = 1
-        for batch in batches:
-            decoded = decode_boundary_batch(batch, cell_ids, path)
-            invalid_codes = decoded.codes[invalid_geometry_mask(decoded.geometry)]
-            if policy == "raise" and len(invalid_codes):
-                examples = cell_ids.take(invalid_codes[:_INVALID_ID_EXAMPLES]).tolist()
-                raise ReaderFormatError(
-                    context=BOUNDARY_CONTEXT,
-                    path=path,
-                    found=f"{len(invalid_codes)} invalid geometries (not shapely.is_valid), e.g. {examples!r}",
-                    expected="valid source polygons or invalid_geometries='drop' to remove affected cells",
-                )
-            dropped[invalid_codes] = True
-            labels = decoded.codes.astype(np.int64, copy=False) + 1
-            stop = start + len(labels)
-            bounds = shapely.bounds(decoded.geometry)
-            # Large depths use a bounded pruning range. Each tile still
-            # selects exact native slabs when it executes.
-            sampled = (
-                (decoded.planes >= zmin) & (decoded.planes <= zmax)
-                if target_planes is None
-                else np.isin(decoded.planes, target_planes)
+
+    dropped = np.zeros(len(build.cell_ids), dtype=bool)
+    start = 1
+    for batch in batches:
+        invalid_codes = batch.invalid_codes
+        if build.policy == "raise" and len(invalid_codes):
+            examples = build.cell_ids.take(invalid_codes[:_INVALID_ID_EXAMPLES]).tolist()
+            raise ReaderFormatError(
+                context=BOUNDARY_CONTEXT,
+                path=build.path,
+                found=f"{len(invalid_codes)} invalid geometries (not shapely.is_valid), e.g. {examples!r}",
+                expected="valid source polygons or invalid_geometries='drop' to remove affected cells",
             )
-            eligible = (
-                ~dropped[decoded.codes]
-                & sampled
-                & (bounds[:, 0] <= xmax)
-                & (bounds[:, 2] >= xmin)
-                & (bounds[:, 1] <= ymax)
-                & (bounds[:, 3] >= ymin)
-            )
-            z_indices = decoded.planes.tolist()
-            changes = database.total_changes
-            try:
-                database.executemany(
-                    "INSERT INTO polygons VALUES (?, ?, ?, ?)",
-                    zip(
-                        range(start, stop),
-                        z_indices,
-                        labels.tolist(),
-                        (wkb if use else None for wkb, use in zip(decoded.wkb, eligible, strict=True)),
-                        strict=True,
-                    ),
-                )
-            except sqlite3.IntegrityError as error:
-                row = database.total_changes - changes
-                raise ReaderFormatError(
-                    context=BOUNDARY_CONTEXT,
-                    path=path,
-                    found=(
-                        f"duplicate (cell_id, ZIndex) pair "
-                        f"({cell_ids[decoded.codes[row]]!r}, {int(decoded.planes[row])})"
-                    ),
-                    expected="at most one source geometry for a cell on a plane",
-                ) from error
-            # The R*Tree rounds its float32 bounds outwards. Monotone clipping
-            # in both indexing and querying preserves extreme candidates.
-            selected = np.flatnonzero(eligible)
-            indexed_bounds = np.clip(bounds[selected], -_RTREE_LIMIT, _RTREE_LIMIT)
+        dropped[invalid_codes] = True
+
+        labels = batch.codes.astype(np.int64, copy=False) + 1
+        stop = start + len(labels)
+        bounds = shapely.bounds(batch.geometry)
+        sampled = (
+            (batch.planes >= zmin) & (batch.planes <= zmax)
+            if target_planes is None
+            else np.isin(batch.planes, target_planes)
+        )
+        eligible = (
+            ~dropped[batch.codes]
+            & sampled
+            & (bounds[:, 0] <= xmax)
+            & (bounds[:, 2] >= xmin)
+            & (bounds[:, 1] <= ymax)
+            & (bounds[:, 3] >= ymin)
+        )
+
+        # Keep every cell-plane key for duplicate detection. Only planes
+        # with a chance of contributing voxels need their WKB and bounds.
+        z_indices = batch.planes.tolist()
+        changes = database.total_changes
+        try:
             database.executemany(
-                "INSERT INTO extents VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    (row + start, z_indices[row], z_indices[row], low_y, high_y, low_x, high_x)
-                    for row, (low_x, low_y, high_x, high_y) in zip(
-                        selected.tolist(), indexed_bounds.tolist(), strict=True
-                    )
+                "INSERT INTO polygons VALUES (?, ?, ?, ?)",
+                zip(
+                    range(start, stop),
+                    z_indices,
+                    labels.tolist(),
+                    (wkb if use else None for wkb, use in zip(batch.wkb, eligible, strict=True)),
+                    strict=True,
                 ),
             )
-            start = stop
+        except sqlite3.IntegrityError as error:
+            row = database.total_changes - changes
+            raise duplicate_plane(build.cell_ids[batch.codes[row]], int(batch.planes[row]), build.path) from error
+
+        # The R*Tree rounds its float32 bounds outwards. Monotone clipping
+        # in both indexing and querying preserves extreme candidates.
+        selected = np.flatnonzero(eligible)
+        indexed_bounds = np.clip(bounds[selected], -_RTREE_LIMIT, _RTREE_LIMIT)
+        database.executemany(
+            "INSERT INTO extents VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                (row + start, z_indices[row], z_indices[row], low_y, high_y, low_x, high_x)
+                for row, (low_x, low_y, high_x, high_y) in zip(selected.tolist(), indexed_bounds.tolist(), strict=True)
+            ),
+        )
+        start = stop
+        yield batch
+
+    # Late invalid planes can invalidate candidates inserted in earlier batches.
     database.executemany("INSERT INTO dropped VALUES (?)", ((int(code) + 1,) for code in np.flatnonzero(dropped)))
 
 

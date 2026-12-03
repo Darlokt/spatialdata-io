@@ -92,6 +92,7 @@ if TYPE_CHECKING:
 _FULLRES_NAME = re.compile(r"(?:.+_)?tissue_image\.(?:btf|tif|tiff)", flags=re.IGNORECASE)
 _FULLRES_SUFFIXES = frozenset({".btf", ".tif", ".tiff", ".png", ".jpg", ".jpeg"})
 _BIN_DIRECTORY = re.compile(r"square_(\d{3,})um")
+_BASE_BIN_SIZE = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +170,7 @@ class VisiumHDLayout:
 
 
 def _context(artifact: str) -> ReaderErrorContext:
+    """Identify the Visium HD artifact involved in a layout error."""
     return ReaderErrorContext(reader="visium_hd", artifact=artifact)
 
 
@@ -221,6 +223,7 @@ def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entr
 
 
 def _fullres(root: DatasetRoot, override: str | Path | None, entries: tuple[Path, ...]) -> FullresImageSource | None:
+    """Resolve a caller-supplied microscope image or discover the sole native full-resolution image."""
     context = _context("full-resolution image")
     if override is not None:
         path = require_caller_file(root, override, context=context)
@@ -243,7 +246,7 @@ def _bin_directories(root: DatasetRoot, selection: tuple[int, ...] | Literal["al
     """Resolve the directly nested selected bins and the native calibration bin."""
     context = _context("bin directories")
     binned = require_metadata_directory(root, "binned_outputs", context=context)
-    needed = None if selection == "all" else {2, *selection}
+    needed = None if selection == "all" else {_BASE_BIN_SIZE, *selection}
     candidates: dict[int, Path] = {}
     available: set[int] = set()
 
@@ -311,7 +314,7 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
     selected = tuple(sorted(directories)) if selection.bin_sizes == "all" else selection.bin_sizes
 
     # Every product shares the physical frame calibrated from the native 2 µm grid.
-    base = directories.get(2) or require_metadata_directory(
+    base = directories.get(_BASE_BIN_SIZE) or require_metadata_directory(
         root, "binned_outputs/square_002um", context=_context("2 micrometre bins")
     )
     base_positions = require_metadata_file(
@@ -324,23 +327,21 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         if selection.bin_counts_kind == "raw_probe"
         else f"{selection.bin_counts_kind}_feature_bc_matrix.h5"
     )
-    bins = tuple(
-        BinLayout(
-            size,
-            require_metadata_file(
-                root,
-                directories[size] / bin_matrix,
-                context=_context("bin counts"),
-            ),
-            require_metadata_file(
-                root, directories[size] / "spatial/tissue_positions.parquet", context=_context("tissue positions")
-            ),
-            require_metadata_file(
-                root, directories[size] / "spatial/scalefactors_json.json", context=_context("scale factors")
-            ),
+    bins: list[BinLayout] = []
+    for size in selected:
+        directory = directories[size]
+        counts = require_metadata_file(root, directory / bin_matrix, context=_context("bin counts"))
+        if size == _BASE_BIN_SIZE:
+            bins.append(BinLayout(size, counts, base_positions, base_scale))
+            continue
+
+        positions = require_metadata_file(
+            root, directory / "spatial/tissue_positions.parquet", context=_context("tissue positions")
         )
-        for size in selected
-    )
+        scale = require_metadata_file(
+            root, directory / "spatial/scalefactors_json.json", context=_context("scale factors")
+        )
+        bins.append(BinLayout(size, counts, positions, scale))
 
     nucleus_requested = True if selection.include_nucleus_table else selection.include_nucleus_boundaries
     segmented_context = _context("segmented outputs")
@@ -365,6 +366,7 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         cell_counts = require_metadata_file(
             root, segmented / f"{selection.cell_counts_kind}_feature_cell_matrix.h5", context=_context("cell counts")
         )
+
     segmentation = SegmentationLayout(cell_counts, cell, nucleus) if cell is not None or nucleus is not None else None
     nucleus_counts = _nucleus_counts(root, base, segmented, entries) if selection.include_nucleus_table else None
 
@@ -400,12 +402,13 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         sources.append(cell_counts)
     if nucleus_counts is not None:
         sources.append(nucleus_counts.raw_two_micron_counts)
+
     return VisiumHDLayout(
         reconcile_identities(sources, feature_slice=feature),
         feature,
         base_positions,
         base_scale,
-        bins,
+        tuple(bins),
         segmentation,
         nucleus_counts,
         images,

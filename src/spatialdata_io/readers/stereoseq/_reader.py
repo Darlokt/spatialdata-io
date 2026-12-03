@@ -51,6 +51,7 @@ IMAGE_PIXELS = "image_pixels"
 
 
 def _choice[T: str](value: T, name: str, choices: tuple[T, ...]) -> T:
+    """Check a string option against its supported values."""
     if not isinstance(value, str):
         message = f"{name} must be one of {list(choices)}; found {type(value).__name__}."
         raise TypeError(message)
@@ -61,6 +62,7 @@ def _choice[T: str](value: T, name: str, choices: tuple[T, ...]) -> T:
 
 
 def _sequence[T](values: Sequence[T], name: str) -> tuple[T, ...]:
+    """Freeze a public sequence option after rejecting bare strings and scalars."""
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
         message = f"{name} must be a sequence, not a scalar or string."
         raise TypeError(message)
@@ -81,6 +83,7 @@ def _sample_id(value: str | None) -> str | None:
 
 
 def _bin_selection(values: Sequence[int] | Literal["all"]) -> tuple[int, ...] | Literal["all"]:
+    """Normalize the requested bins to sorted distinct positive sizes or the all-bins selector."""
     if isinstance(values, str) and values == "all":
         return "all"
 
@@ -96,6 +99,7 @@ def _bin_selection(values: Sequence[int] | Literal["all"]) -> tuple[int, ...] | 
 
 
 def _path(value: str | Path, name: str) -> str | Path:
+    """Check the type of an artifact option before resolving it against the root."""
     if not isinstance(value, (str, Path)):
         message = f"{name} must contain filesystem paths; found {type(value).__name__}."
         raise TypeError(message)
@@ -103,6 +107,7 @@ def _path(value: str | Path, name: str) -> str | Path:
 
 
 def _image_roles(values: Sequence[ImageRole]) -> tuple[ImageRole, ...]:
+    """Validate image role names and preserve the caller's selection order."""
     roles = tuple(_choice(role, "image_roles", _IMAGE_ROLES) for role in _sequence(values, "image_roles"))
     if len(set(roles)) != len(roles):
         message = f"image_roles must be distinct; found {list(roles)}."
@@ -143,6 +148,7 @@ def _require_products(
 
 
 def _population(source: CellSource) -> Literal["cells", "adjusted_cells"]:
+    """Name the target population for a raw cell-bin source."""
     return "cells" if source.kind == "unadjusted" else "adjusted_cells"
 
 
@@ -474,6 +480,7 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
         image_roles=roles,
         path_policy=path_policy,
     )
+
     square_counts = read_square(layout.square) if layout.square is not None else ()
     cell_counts = tuple(read_cells(source, read_borders=cell_geometry == "polygons") for source in layout.cells)
     products: tuple[SquareCounts | CellCounts, ...] = (*square_counts, *cell_counts)
@@ -492,6 +499,7 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
     )
     if pitch is None:
         pitch = read_image_pitch(layout.calibration, sample_id=layout.sample_id)
+
     transformations = _transformations(pitch)
     raster_transformations = _transformations(pitch, raster=True)
 

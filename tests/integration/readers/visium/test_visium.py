@@ -39,9 +39,11 @@ if TYPE_CHECKING:
 
 
 _MEX_MEMBERS = ("matrix.mtx", "barcodes.tsv", "features.tsv")
+_BARCODES = ("barcode-a", "barcode-b", "barcode-c")
 
 
-def _write_h5(path: Path, *, library_id: bytes | None = b"sample") -> None:
+def _write_h5(path: Path, *, library_id: bytes | None = b"sample", barcodes: tuple[str, str, str] = _BARCODES) -> None:
+    """Write a 10x count matrix with caller-supplied barcode spellings and order."""
     with h5py.File(path, "w") as source:
         if library_id is not None:
             source.attrs["library_ids"] = np.asarray([library_id])
@@ -51,7 +53,7 @@ def _write_h5(path: Path, *, library_id: bytes | None = b"sample") -> None:
         source.attrs["software_version"] = b"spaceranger-9.9.9"
 
         matrix = source.create_group("matrix")
-        matrix.create_dataset("barcodes", data=np.asarray([b"barcode-a", b"barcode-b", b"barcode-c"]))
+        matrix.create_dataset("barcodes", data=np.asarray([barcode.encode() for barcode in barcodes]))
         matrix.create_dataset("data", data=np.asarray([1, 5, 2, 3, 4, 6], dtype=np.int32))
         matrix.create_dataset("indices", data=np.asarray([0, 2, 1, 0, 1, 2], dtype=np.int32))
         matrix.create_dataset("indptr", data=np.asarray([0, 2, 3, 6], dtype=np.int32))
@@ -72,13 +74,14 @@ def _gzip(source: Path) -> None:
     source.unlink()
 
 
-def _write_mex(path: Path, *, compressed: bool) -> None:
+def _write_mex(path: Path, *, compressed: bool, barcodes: tuple[str, str, str] = _BARCODES) -> None:
+    """Write the equivalent Matrix Market count directory, optionally gzip-compressed."""
     path.mkdir()
     mmwrite(
         path / "matrix.mtx",
         sparse.coo_array(np.asarray([[1, 0, 3], [0, 2, 4], [5, 0, 6]], dtype=np.int32)),
     )
-    (path / "barcodes.tsv").write_text("barcode-a\nbarcode-b\nbarcode-c\n", encoding="utf-8")
+    (path / "barcodes.tsv").write_text("\n".join(barcodes) + "\n", encoding="utf-8")
     (path / "features.tsv").write_text(
         (
             "gene-id-a\tgene-a\tGene Expression\n"
@@ -283,6 +286,34 @@ class TestVisiumSyntheticWorkflow:
         assert isinstance(table.X, sparse.csr_array)
         np.testing.assert_array_equal(table.X.data, np.asarray([1, 5, 2, 3, 4, 6], dtype=np.float32))
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[20, 10], [40, 30], [60, 50]])
+
+    @pytest.mark.parametrize("count_format", ["hdf5", "mex"])
+    def test_aligns_literal_count_barcodes_to_shuffled_positions(
+        self, tmp_path: Path, count_format: Literal["hdf5", "mex"]
+    ) -> None:
+        """Keep literal barcode identity and count order across the table and spot shapes."""
+        barcodes = ("NA", "7", "007")
+        if count_format == "hdf5":
+            _write_h5(tmp_path / "filtered_feature_bc_matrix.h5", barcodes=barcodes)
+        else:
+            _write_mex(tmp_path / "filtered_feature_bc_matrix", compressed=False, barcodes=barcodes)
+
+        _write_spatial(tmp_path, version="v2")
+        path = tmp_path / "spatial" / "tissue_positions.csv"
+        header = path.read_text(encoding="utf-8").splitlines()[0]
+        path.write_text(
+            header + "\n007,1,0,2,10,20\nunused,1,3,3,70,80\nNA,1,2,0,50,60\n7,0,1,1,30,40\n",
+            encoding="utf-8",
+        )
+
+        result = visium(tmp_path, dataset_id="sample")
+
+        table = result.tables["table"]
+        assert table.obs_names.tolist() == list(barcodes)
+        assert table.obs["spot_id"].tolist() == list(barcodes)
+        assert table.obs["in_tissue"].tolist() == [1, 0, 1]
+        assert result.shapes["sample"].index.tolist() == list(barcodes)
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[60, 50], [40, 30], [20, 10]])
 
     def test_named_positions_accept_reordered_fields_and_project_extensions(self, tmp_path: Path) -> None:
         """Named positions accept reordered fields and project extensions."""

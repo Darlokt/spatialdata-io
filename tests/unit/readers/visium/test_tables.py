@@ -173,7 +173,11 @@ class TestReadPositions:
 class TestPrepareTable:
     """Align count order while preserving CSR-array sparsity and extra position rows."""
 
-    def test_aligns_positions_and_populates_spatial_metadata(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    @pytest.mark.parametrize("index_name", [None, "count_barcode", ("counts", "barcodes")])
+    def test_aligns_positions_and_populates_spatial_metadata(
+        self, tmp_path: Path, mocker: MockerFixture, index_name: str | tuple[str, str] | None
+    ) -> None:
+        """Carry the count index name and order into the selected positions."""
         path = tmp_path / "positions.csv"
         path.write_text(_position_rows(), encoding="utf-8")
         layout = _layout(
@@ -182,7 +186,7 @@ class TestPrepareTable:
         positions = read_positions(layout)
         adata = AnnData(
             X=sparse.csr_array(np.asarray([[1, 0], [0, 2]], dtype=np.float32)),
-            obs=pd.DataFrame(index=pd.Index(["a", "b"], dtype="string")),
+            obs=pd.DataFrame(index=pd.Index(["a", "b"], dtype="string", name=index_name)),
             var=pd.DataFrame(index=pd.Index(["gene-a", "gene-b"], dtype="string")),
         )
         mocker.patch("spatialdata_io.readers.visium._tables._read_counts", return_value=adata)
@@ -200,7 +204,7 @@ class TestPrepareTable:
         assert isinstance(result.adata.X, sparse.sparray)
         assert not isinstance(result.adata.X, sparse.spmatrix)
 
-        assert result.positions.index.tolist() == ["a", "b"]
+        pd.testing.assert_index_equal(result.positions.index, positions.index.take([1, 0]).rename(index_name))
         assert result.adata.obs["spot_id"].tolist() == ["a", "b"]
         assert result.adata.obs["region"].tolist() == ["sample", "sample"]
         np.testing.assert_array_equal(result.adata.obsm["spatial_pixels"], np.asarray([[20.0, 10.0], [40.5, 30.5]]))
@@ -225,13 +229,14 @@ class TestPrepareTable:
         path = tmp_path / "positions.csv"
         path.write_text("a,1,0,0,1,2\n", encoding="utf-8")
         layout = _layout(tmp_path, path, headered=False)
+        barcodes = ["zeta", "a", "echo", "beta", "theta", "gamma", "delta"]
         adata = AnnData(
-            X=sparse.csr_array((2, 1), dtype=np.float32),
-            obs=pd.DataFrame(index=["a", "missing"]),
+            X=sparse.csr_array((len(barcodes), 1), dtype=np.float32),
+            obs=pd.DataFrame(index=barcodes),
         )
         mocker.patch("spatialdata_io.readers.visium._tables._read_counts", return_value=adata)
 
-        with pytest.raises(ReaderFormatError, match="absent from tissue positions"):
+        with pytest.raises(ReaderFormatError, match="absent from tissue positions") as caught:
             prepare_table(
                 layout,
                 read_positions(layout),
@@ -241,9 +246,14 @@ class TestPrepareTable:
                 make_var_names_unique=True,
             )
 
+        examples = ("zeta", "echo", "beta", "theta", "gamma")
+        assert caught.value.found == f"count barcodes absent from tissue positions {examples!r}"
+        assert caught.value.path == layout.positions
+        assert caught.value.context.artifact == "tissue positions"
+
     def test_rejects_duplicate_count_barcodes(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "positions.csv"
-        path.write_text("a,1,0,0,1,2\n", encoding="utf-8")
+        path.write_text("b,1,0,0,1,2\n", encoding="utf-8")
         layout = _layout(tmp_path, path, headered=False)
         with pytest.warns(UserWarning, match="Observation names are not unique"):
             adata = AnnData(X=sparse.csr_array((2, 1), dtype=np.float32), obs=pd.DataFrame(index=["a", "a"]))

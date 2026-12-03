@@ -48,11 +48,13 @@ def calibrate(
     """Check all paired centroids against one positive through-origin scale on each axis."""
 
     def axis_scale(axis: str) -> float | None:
+        """Fit from the largest absolute pixel coordinate and verify every paired centroid."""
         pixels = metadata[f"{axis}_pixels"].to_numpy(dtype=np.float64)
         observed = metadata[f"{axis}_um"].to_numpy(dtype=np.float64)
         low, high = int(pixels.argmin()), int(pixels.argmax())
         anchor = low if -pixels[low] > pixels[high] else high
         denominator = pixels[anchor]
+
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             scale = observed[anchor] / denominator if denominator else 1.0
             valid = np.isfinite(scale) and scale > 0
@@ -68,6 +70,7 @@ def calibrate(
                         expected=f"a positive through-origin {axis} pixel to micrometre scale",
                         found="inconsistent paired centroid coordinates",
                     )
+
         return None if pixels[low] == pixels[high] else float(scale)
 
     return SegmentationCalibration(axis_scale("X"), axis_scale("Y"), axis_scale("Z"))
