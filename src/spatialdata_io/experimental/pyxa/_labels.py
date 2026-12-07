@@ -43,7 +43,6 @@ if TYPE_CHECKING:
     from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.image import RasterOptions
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
 _CHUNKS = (8, 256, 256)
@@ -159,7 +158,8 @@ def read_segmentation(  # noqa: PLR0913 - independent selections share the same 
     calibration: SegmentationCalibration,
     boundaries: Literal["none", "planes", "footprints", "both"],
     policy: InvalidGeometryPolicy,
-    raster: RasterOptions,
+    scale_factors: list[int | dict[str, int]] | None,
+    chunks: dict[str, int],
 ) -> tuple[dict[str, GeoDataFrame], dict[str, DataArray | DataTree]]:
     """Construct selected shapes and a lazy, maximum-ID label raster from one source pass.
 
@@ -181,7 +181,7 @@ def read_segmentation(  # noqa: PLR0913 - independent selections share the same 
         _label_array(builder),
         dims=("z", "y", "x"),
         transformations={"global": grid.transformation()},
-        scale_factors=raster.model_scale_factors,
-        chunks=_CHUNKS if raster.scale_factors else None,
+        scale_factors=scale_factors,
+        chunks=chunks,
     )
     return shapes, {"cell_labels": labels}

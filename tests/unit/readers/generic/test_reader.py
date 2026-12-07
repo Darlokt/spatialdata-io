@@ -60,7 +60,7 @@ class TestGeneric:
             coordinate_system="global",
             tiff_series=None,
             tiff_level=0,
-            scale_factors=(),
+            scale_factors="auto",
             chunks=None,
         )
 

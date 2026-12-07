@@ -13,5 +13,8 @@ DEFAULT_TILE_SIZE = 1024
 DEFAULT_CHUNKS: tuple[int, int, int] = (1, DEFAULT_TILE_SIZE, DEFAULT_TILE_SIZE)
 """Image chunks in ``c, y, x`` order: one channel per chunk; labels use the y/x sizes."""
 
-DEFAULT_SCALE_FACTORS: tuple[int, ...] = ()
-"""Generated pyramid levels; empty for a single scale."""
+DEFAULT_VOLUME_CHUNKS: tuple[int, int, int, int] = (1, 8, 256, 256)
+"""Volume chunks in ``c, z, y, x`` order. Labels use the spatial sizes."""
+
+DEFAULT_SCALE_FACTORS = "auto"
+"""Generate levels automatically using the output chunk sizes."""

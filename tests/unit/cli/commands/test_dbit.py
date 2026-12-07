@@ -246,7 +246,6 @@ class TestDbitCommand:
             "data_axes",
             "tiff_series",
             "tiff_level",
-            "scale_factors",
             "chunks",
         ):
             assert options[name].default == reader_parameters[name].default
@@ -275,5 +274,5 @@ class TestDbitCommand:
             assert isinstance(option_type, click.IntRange)
             assert option_type.min == 0
 
-        assert options["scale_factors"].default == DEFAULT_SCALE_FACTORS
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
         assert options["chunks"].default == DEFAULT_CHUNKS

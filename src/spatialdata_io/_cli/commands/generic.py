@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
 from spatialdata_io._cli._common import scale_factors_option
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS
+from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_VOLUME_CHUNKS
 
 if TYPE_CHECKING:
     from typing import Literal, TypedDict, Unpack
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
         coordinate_system: str | None
         tiff_series: int | None
         tiff_level: int
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: tuple[int, ...]
         use_feature_ids: bool
         invalid_geometries: Literal["keep", "drop", "raise"]
@@ -75,8 +75,7 @@ if TYPE_CHECKING:
     default=(),
     help=(
         "Image chunks: pass once for every axis, or once per axis in canonical CYX/CZYX order. "
-        f"Omitted: {DEFAULT_CHUNKS} for CYX and {(DEFAULT_CHUNKS[0], 1, *DEFAULT_CHUNKS[1:])} for CZYX images, "
-        "one channel and one plane per chunk."
+        f"Omitted: {DEFAULT_CHUNKS} for CYX and {DEFAULT_VOLUME_CHUNKS} for CZYX."
     ),
 )
 @click.option(

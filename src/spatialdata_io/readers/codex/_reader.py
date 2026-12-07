@@ -65,7 +65,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
     image_to_table: Affine | None = None,
     data_axes: str | None = None,
     tiff_series: int | None = None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     labels: str | Path | Mapping[str, str | Path] | None = None,
     labels_to_image: Affine | Mapping[str, Affine] | None = None,
@@ -160,6 +160,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
         Integer factors of at least two, one per generated pyramid level of the
         image and each supplied mask. Empty keeps a single scale. Nondefault
         values require an image.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes; by default
         one channel per chunk and square 1024-pixel tiles. Nondefault values
@@ -402,7 +403,12 @@ def _validate_sources(  # noqa: PLR0913 - Independent image and calibration opti
     images = [source.image for source in layout.regions if source.image is not None]
     tiff_options = data_axes is not None or tiff_series is not None
     has_table = any(source.cell_table is not None for source in layout.regions)
-    if not images and (image_to_table is not None or tiff_options or raster != make_raster_options()):
+    if not images and (
+        image_to_table is not None
+        or tiff_options
+        or raster.chunks != DEFAULT_CHUNKS
+        or raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ())
+    ):
         message = "image_to_table, data_axes, tiff_series, and nondefault scale_factors or chunks require an image."
         raise ValueError(message)
     if tiff_options and any(isinstance(source, ScanFiles) for source in images):

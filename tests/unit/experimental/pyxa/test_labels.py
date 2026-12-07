@@ -25,7 +25,7 @@ from spatialdata_io.experimental.pyxa._labels import _Tile, read_segmentation
 from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource, make_raster_options
+from spatialdata_io.readers._utils.image import ZarrArraySource
 from spatialdata_io.readers._utils.paths import ArtifactDirectory
 from tests.unit.experimental.pyxa.test_geometry import _write
 
@@ -52,7 +52,8 @@ def _label_array(path: ArtifactFile, grid: MosaicGrid, *, policy: InvalidGeometr
         calibration=_CALIBRATION,
         boundaries="none",
         policy=policy,
-        raster=make_raster_options(),
+        scale_factors=None,
+        chunks=dict(zip(("z", "y", "x"), _labels._CHUNKS, strict=True)),
     )
 
     assert not shapes
@@ -153,7 +154,8 @@ class TestReadSegmentation:
             calibration=_CALIBRATION,
             boundaries="planes",
             policy="keep",
-            raster=make_raster_options(),
+            scale_factors=None,
+            chunks={"z": 1, "y": 1024, "x": 1024},
         )
 
         assert list(shapes) == ["cell_boundaries_z"]

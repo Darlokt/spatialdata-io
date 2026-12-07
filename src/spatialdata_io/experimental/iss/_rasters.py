@@ -79,7 +79,8 @@ class IssRasters:
 def read_rasters(layout: IssLayout, *, data_axes: str | None, raster: RasterOptions) -> IssRasters:
     """Build the image and labels models without executing pixel tasks.
 
-    One pyramid applies to both, because they share a pixel grid.
+    The image and labels share a pixel grid at every scale. The label dtype
+    determines whether the pair can be downsampled safely.
     """
     raw, image_metadata = _read_raster(layout.raw_image, context=_IMAGE_CONTEXT)
     image, channels = normalize_cyx_image(
@@ -111,7 +112,7 @@ def read_rasters(layout: IssLayout, *, data_axes: str | None, raster: RasterOpti
             found=f"dtype {labels.dtype}",
             expected="integer label pixels, with zero reserved for background",
         )
-    raster.validate_label_pyramid(labels, element=f"ISS labels {layout.labels}")
+    scale_factors = raster.label_scale_factors(labels, element=f"ISS labels {layout.labels}")
 
     source_axes = tuple(axis.lower() for axis in raw.axes)
     scale = _micrometre_scale(image_metadata, label_metadata, source_axes, data_axes)
@@ -124,14 +125,14 @@ def read_rasters(layout: IssLayout, *, data_axes: str | None, raster: RasterOpti
             c_coords=channels,
             rgb=False,
             chunks=raster.image_chunks(),
-            scale_factors=raster.model_scale_factors,
+            scale_factors=scale_factors,
             transformations={frame: transform},
         ),
         Labels2DModel.parse(
             labels,
             dims=_LABEL_AXES,
             chunks=raster.label_chunks(),
-            scale_factors=raster.model_scale_factors,
+            scale_factors=scale_factors,
             transformations={frame: transform},
         ),
         labels.dtype,

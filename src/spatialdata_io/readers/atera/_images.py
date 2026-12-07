@@ -4,7 +4,7 @@ The 2D focus series can link channel peers such as
 ``morphology_2d/ch0000_dapi.ome.tif`` and ``ch0001_18s.ome.tif``. The
 separate volume can start at ``morphology_3d/ch0000_dapi_3d.ome.tif``.
 OME channel records and plane mappings determine names and order. The
-reader returns uint16 CYX or CZYX, with native chunks and every declared
+reader returns uint16 CYX or CZYX, with every declared
 channel. Native volume levels retain all Z planes.
 
 OME and manifest metadata calibrate the base grid. At each coarser native
@@ -157,20 +157,18 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
     if source.z_step is None:
         dims = ("c", "y", "x")
         cyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims, add_missing={"c"})
-        raster.validate_image_pyramid(cyx, element=context.artifact)
         return Image2DModel.parse(
             cyx,
             dims=dims,
             c_coords=channels,
             rgb=False,
             transformations={"global": Scale([xy, xy], axes=("x", "y"))},
-            scale_factors=raster.model_scale_factors,
-            chunks=tuple(map(max, cyx.chunks)),
+            scale_factors=raster.image_scale_factors(cyx, element=context.artifact),
+            chunks=raster.image_chunks(),
         )
 
     dims_3d = ("c", "z", "y", "x")
     czyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims_3d, add_missing={"c", "z"})
-    raster.validate_image_pyramid(czyx, element=context.artifact)
     # The export calibrates Z spacing but does not locate plane centres against the transcript Z origin.
     return Image3DModel.parse(
         czyx,
@@ -178,6 +176,6 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
         c_coords=channels,
         rgb=False,
         transformations={"morphology_3d_um": Scale([xy, xy, source.z_step], axes=("x", "y", "z"))},
-        scale_factors=raster.model_scale_factors,
-        chunks=tuple(map(max, czyx.chunks)),
+        scale_factors=raster.image_scale_factors(czyx, element=context.artifact),
+        chunks=raster.image_chunks(volume=True),
     )

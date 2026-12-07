@@ -54,7 +54,7 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
     make_var_names_unique: bool = True,
     data_axes: str | None = None,
     tiff_series: int | None = None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -132,9 +132,10 @@ def visium(  # noqa: PLR0913, RUF100 - explicit format choices keep the public b
         has several series. Requires a TIFF ``fullres_image_file``.
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
-        full-resolution image; empty for a single scale. Requires
-        ``fullres_image_file``; the hires and lowres PNGs stay single-scale.
+        full-resolution image; empty for a single scale. Explicit factors
+        require ``fullres_image_file``. The hires and lowres PNGs stay single-scale.
         Unrelated to ``scale_factors_file``.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes, applied to
         every image; by default one channel per chunk and square 1024-pixel

@@ -53,7 +53,7 @@ def seqfish(  # noqa: PLR0913, RUF100 - Supported public products remain explici
     shape_geometry: Literal["polygons", "circles", "both"] = "polygons",
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
     rois: Sequence[str] | None = None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -105,6 +105,7 @@ def seqfish(  # noqa: PLR0913, RUF100 - Supported public products remain explici
         Integer factors of at least two, one per generated pyramid level of
         the images and labels; empty for a single scale. Label pyramids need
         labels of at most 32 bits.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         Chunk size for every axis, or ``(c, y, x)`` sizes of the images;
         labels use the ``y`` and ``x`` sizes.

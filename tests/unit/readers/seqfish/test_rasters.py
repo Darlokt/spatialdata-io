@@ -54,7 +54,7 @@ def _write_dapi(path: Path, *, names: list[str] | None = None, compression: str 
 DEFAULT_OPTIONS = make_raster_options()
 # The default 1024-pixel tiles merge the 16-pixel fixture tiles into one chunk;
 # tests of bounded reads and per-task resources request the stored tiles.
-NATIVE_CHUNKS = make_raster_options(chunks=(1, 16, 16))
+NATIVE_CHUNKS = make_raster_options((), chunks=(1, 16, 16))
 
 
 class TestReadCalibration:
@@ -224,7 +224,7 @@ class TestReadImage:
         path = tmp_path / "DAPI.tiff"
         _write_dapi(path, names=names)
         dapi = read_dapi(ArtifactFile(path))
-        image = read_image(dapi, frame="Roi1", options=make_raster_options(chunks=(2, 12, 16)))
+        image = read_image(dapi, frame="Roi1", options=make_raster_options((), chunks=(2, 12, 16)))
         assert isinstance(image, DataArray)
         assert image.coords["c"].values.tolist() == ["Channel:0:0", "Channel:0:1"]
         assert image.data.chunks[0] == (2,)

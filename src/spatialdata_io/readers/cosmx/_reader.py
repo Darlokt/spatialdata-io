@@ -48,7 +48,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     include_labels: bool = True,
     include_transcripts: bool = True,
     pixel_size_um: float | None = None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -96,6 +96,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
         images and labels; empty for a single scale.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes of the
         images; labels use the ``y`` and ``x`` sizes. By default one channel per
@@ -269,7 +270,7 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Mirrors the public reader opti
     include_labels: bool,
     include_transcripts: bool,
     pixel_size_um: object,
-    scale_factors: Sequence[int],
+    scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int],
 ) -> RasterOptions:
     """Validate the public options in signature order, before any I/O; ``path_policy`` is checked by discovery."""

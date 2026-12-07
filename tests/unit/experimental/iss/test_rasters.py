@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import pickle
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pytest
 import tifffile
 from dask.callbacks import Callback
 from spatialdata.transformations import Identity, get_transformation
-from xarray import DataTree
+from xarray import DataArray, DataTree
 
 import spatialdata_io.readers._utils.image.tiff._dask as tiff_dask
+from spatialdata_io._raster_defaults import DEFAULT_CHUNKS
 from spatialdata_io.experimental.iss._layout import discover_layout
 from spatialdata_io.experimental.iss._rasters import _read_raster, read_rasters
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
@@ -210,7 +211,7 @@ class TestReadRasters:
             tmp_path, raw_image_file="raw.tiff", labels_file="labels.tiff", table_file="cells.h5ad"
         )
         # Chunks equal to the 16-pixel tiles keep one task per stored tile.
-        raster = make_raster_options(chunks=(1, 16, 16))
+        raster = make_raster_options((), chunks=(1, 16, 16))
         pixels = mocker.spy(tiff_dask, "_read_tiff_selection")
         tasks = mocker.Mock()
 
@@ -228,9 +229,9 @@ class TestReadRasters:
         assert pixels.call_count == 3
 
     @pytest.mark.parametrize("dtype", [np.uint16, np.uint32, np.int32])
-    @pytest.mark.parametrize("factors", [(2, 2, 2), (3, 2)])
+    @pytest.mark.parametrize("factors", [(2, 2, 2), (3, 2), "auto"])
     def test_every_label_pyramid_level_preserves_dtype_limit_ids(
-        self, tmp_path: Path, dtype: type[np.uint16 | np.uint32 | np.int32], factors: tuple[int, ...]
+        self, tmp_path: Path, dtype: type[np.uint16 | np.uint32 | np.int32], factors: tuple[int, ...] | Literal["auto"]
     ) -> None:
         write_iss_dataset(tmp_path)
         identifiers = np.asarray([1, 3, np.iinfo(dtype).max - 1, np.iinfo(dtype).max], dtype=dtype)
@@ -247,14 +248,39 @@ class TestReadRasters:
         layout = discover_layout(
             tmp_path, raw_image_file="raw.tiff", labels_file="labels.tiff", table_file="cells.h5ad"
         )
-        result = read_rasters(layout, data_axes=None, raster=make_raster_options(factors))
+        chunks = (1, 16, 16) if factors == "auto" else DEFAULT_CHUNKS
+        result = read_rasters(layout, data_axes=None, raster=make_raster_options(factors, chunks))
 
+        assert isinstance(result.image, DataTree)
         assert isinstance(result.labels, DataTree)
-        for level in result.labels.children.values():
+        assert list(result.image.children) == list(result.labels.children)
+        for key, level in result.labels.children.items():
+            image = result.image[key]["image"]
+            assert image.shape[1:] == level["image"].shape
+            assert image.data.chunks[1:] == level["image"].data.chunks
             values = level["image"].data.compute()
             assert values.dtype == np.dtype(dtype)
             np.testing.assert_array_equal(np.unique(values), identifiers)
             np.testing.assert_array_equal(values[np.ix_([0, -1], [0, -1])], identifiers.reshape(2, 2))
+
+    def test_auto_keeps_both_rasters_single_scale_with_a_64_bit_mask(self, tmp_path: Path) -> None:
+        dataset = write_iss_dataset(tmp_path)
+        mask = dataset.labels.astype(np.uint64)
+        identifier = 2**53 + 1
+        mask[0, 0] = identifier
+        tifffile.imwrite(tmp_path / "labels.tiff", mask, photometric="minisblack")
+        layout = discover_layout(
+            tmp_path, raw_image_file="raw.tiff", labels_file="labels.tiff", table_file="cells.h5ad"
+        )
+
+        result = read_rasters(layout, data_axes=None, raster=make_raster_options(chunks=(1, 16, 16)))
+
+        assert isinstance(result.image, DataArray)
+        assert isinstance(result.labels, DataArray)
+        assert result.image.shape[1:] == result.labels.shape
+        assert result.image.data.chunks[1:] == result.labels.data.chunks
+        assert result.labels.dtype == np.uint64
+        assert result.labels.data[0, 0].compute().item() == identifier
 
 
 class TestPhysicalTransform:

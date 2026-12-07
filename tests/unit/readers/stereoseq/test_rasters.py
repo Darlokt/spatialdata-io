@@ -45,7 +45,7 @@ class TestReadImage:
         with Callback(posttask=tasks):
             image = read_image(
                 ImageSource(ArtifactFile(path), "registered", "image"),
-                raster=make_raster_options(chunks=(1, 32, 32)),
+                raster=make_raster_options((), chunks=(1, 32, 32)),
                 transformations=FRAME,
             )
         assert isinstance(image, DataArray)
@@ -67,7 +67,7 @@ class TestReadImage:
 
         image = read_image(
             ImageSource(ArtifactFile(path), "registered", "image"),
-            raster=make_raster_options(chunks=(1, 8, 8)),
+            raster=make_raster_options((), chunks=(1, 8, 8)),
             transformations=FRAME,
         )
         assert isinstance(image, DataArray)
@@ -207,7 +207,7 @@ class TestReadMask:
         with Callback(posttask=tasks):
             labels = read_mask(
                 ImageSource(ArtifactFile(path), "mask", "labels"),
-                raster=make_raster_options(chunks=(1, 32, 32)),
+                raster=make_raster_options((), chunks=(1, 32, 32)),
                 transformations=FRAME,
             )
         assert isinstance(labels, DataArray)

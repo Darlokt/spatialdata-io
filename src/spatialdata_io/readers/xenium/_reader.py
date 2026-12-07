@@ -126,7 +126,7 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Every public product and forma
     include_morphology_mip: bool,
     include_aligned_images: bool,
     include_analysis: bool,
-    scale_factors: Sequence[int],
+    scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int],
 ) -> _Options:
     """Check every option in signature order, then their combination, before any I/O."""
@@ -367,7 +367,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     include_morphology_mip: bool = False,
     include_aligned_images: bool = True,
     include_analysis: bool = False,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -440,6 +440,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
         images and labels; empty for a single scale.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes of the
         images; labels use the ``y`` and ``x`` sizes. By default one channel per

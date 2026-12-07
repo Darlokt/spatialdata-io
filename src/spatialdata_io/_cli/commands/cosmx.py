@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
         include_labels: bool
         include_transcripts: bool
         pixel_size_um: float | None
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
 

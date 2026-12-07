@@ -148,7 +148,7 @@ class TestStereoseqCommand:
         for name in ("bin_sizes", "image_roles", "analysis_files"):
             assert options[name].multiple
             assert options[name].default == ()
-        assert options["scale_factors"].default == DEFAULT_SCALE_FACTORS
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
         assert options["chunks"].default == DEFAULT_CHUNKS
         assert options["cell_bins"].default == "none"
         assert options["cell_geometry"].default == "centroids"

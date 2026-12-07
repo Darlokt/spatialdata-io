@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 def mcmicro(
     path: str | Path,
     *,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -80,6 +80,7 @@ def mcmicro(
         Integer factors of at least two, one per generated pyramid level of the
         images and labels; empty for a single scale. Generated label levels
         require labels of at most 32 bits.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes of the
         images; labels use the ``y`` and ``x`` sizes. By default one channel per

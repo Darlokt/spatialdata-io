@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import BaseTransformation, Identity
 
+from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image import (
     inspect_tiff,
@@ -115,7 +116,7 @@ def make_image_options(
     *,
     data_axes: str | None,
     tiff_series: int | None,
-    scale_factors: Sequence[int],
+    scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int],
 ) -> ImageOptions:
     """Validate the image options against the kind of full-resolution image before any I/O.
@@ -130,7 +131,7 @@ def make_image_options(
     if fullres_kind != "tiff" and (data_axes is not None or tiff_series is not None):
         message = "data_axes and tiff_series require a TIFF-family fullres_image_file."
         raise ValueError(message)
-    if fullres_kind is None and raster.scale_factors:
+    if fullres_kind is None and raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ()):
         message = "scale_factors require fullres_image_file; the hires and lowres images stay single-scale."
         raise ValueError(message)
 
@@ -143,7 +144,7 @@ def _parse(
     channels: list[str] | None,
     transformations: dict[str, BaseTransformation],
     raster: RasterOptions,
-    scale_factors: list[int] | None = None,
+    scale_factors: list[int | dict[str, int]] | None = None,
 ) -> DataArray | DataTree:
     """Build the image model with explicit channel names and chunks."""
     return Image2DModel.parse(
@@ -179,7 +180,7 @@ def _read_fullres(
         raster = read_jpeg(path, context=context)
 
     image, channels = normalize_cyx_image(raster, options.data_axes, tiff=tiff, context=context, path=path)
-    options.raster.validate_image_pyramid(image, element="the full-resolution image")
+    scale_factors = options.raster.image_scale_factors(image, element="the full-resolution image")
     height, width = (int(size) for size in image.shape[1:])
     microns_per_pixel = None
     transformations: dict[str, BaseTransformation] = {frame: Identity()}
@@ -205,7 +206,7 @@ def _read_fullres(
         channels=channels,
         transformations=transformations,
         raster=options.raster,
-        scale_factors=options.raster.model_scale_factors,
+        scale_factors=scale_factors,
     )
     return parsed, (width, height), microns_per_pixel
 

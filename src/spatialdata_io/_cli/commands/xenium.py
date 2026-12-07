@@ -29,7 +29,7 @@ if TYPE_CHECKING:
         include_morphology_mip: bool
         include_aligned_images: bool
         include_analysis: bool
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
 

@@ -46,6 +46,8 @@ class TestIssCommandWorkflow:
                 "segmentation_id",
                 "--dataset-id",
                 "cli_region",
+                "--scale-factors",
+                "none",
                 "--chunks",
                 "16",
             ],

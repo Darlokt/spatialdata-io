@@ -186,11 +186,11 @@ def read_mask(
             )
         transformations[frame] = composed
 
-    options.validate_label_pyramid(pixels, element=f"mask {source.path.name!r}")
+    scale_factors = options.label_scale_factors(pixels, element=f"mask {source.path.name!r}")
     return Labels2DModel.parse(
         pixels,
         dims=("y", "x"),
         transformations=transformations,
         chunks=options.label_chunks(),
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
     )

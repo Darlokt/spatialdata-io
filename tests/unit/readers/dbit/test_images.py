@@ -93,7 +93,7 @@ class TestReadImage:
         tifffile.imwrite(path, source, photometric="minisblack", metadata={"axes": "CYX"})
 
         image = read_image(
-            _image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=make_raster_options(chunks=2)
+            _image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=make_raster_options((), chunks=2)
         )
 
         assert isinstance(image, DataArray)

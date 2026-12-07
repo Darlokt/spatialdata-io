@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, Literal
 
 import click
 import pytest
 from click.testing import CliRunner
 
 from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS
+from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -18,8 +19,14 @@ if TYPE_CHECKING:
 @click.command()
 @scale_factors_option
 @chunks_option
-def _probe(scale_factors: tuple[int, ...], chunks: int | tuple[int, int, int]) -> None:
+def _probe(scale_factors: tuple[int, ...] | Literal["auto"], chunks: int | tuple[int, int, int]) -> None:
     click.echo(repr((scale_factors, chunks)))
+
+
+@click.command()
+@partial(chunks_option, allow_volume=True)
+def _volume_probe(chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None) -> None:
+    click.echo(repr(chunks))
 
 
 class TestRasterOptions:
@@ -28,11 +35,13 @@ class TestRasterOptions:
     @pytest.mark.parametrize(
         ("arguments", "expected"),
         [
-            ([], ((), DEFAULT_CHUNKS)),
+            ([], (DEFAULT_SCALE_FACTORS, DEFAULT_CHUNKS)),
             (["--scale-factors", "2", "--scale-factors", "4", "--chunks", "512"], ((2, 4), 512)),
-            (["--chunks", "1", "--chunks", "256", "--chunks", "512"], ((), (1, 256, 512))),
+            (["--chunks", "1", "--chunks", "256", "--chunks", "512"], (DEFAULT_SCALE_FACTORS, (1, 256, 512))),
+            (["--scale-factors", "auto"], ("auto", DEFAULT_CHUNKS)),
+            (["--scale-factors", "none"], ((), DEFAULT_CHUNKS)),
         ],
-        ids=["defaults", "factors-and-size", "cyx"],
+        ids=["defaults", "factors-and-size", "cyx", "automatic", "single-scale"],
     )
     def test_normalized_values(self, arguments: list[str], expected: tuple[object, object]) -> None:
         result = CliRunner().invoke(_probe, arguments)
@@ -50,10 +59,36 @@ class TestRasterOptions:
 
         assert result.exit_code != 0
 
+    @pytest.mark.parametrize("factor", ["2", "auto"])
+    def test_auto_must_be_used_once_on_its_own(self, factor: str) -> None:
+        result = CliRunner().invoke(_probe, ["--scale-factors", "auto", "--scale-factors", factor])
+
+        assert result.exit_code == 2
+        assert "once, on its own" in result.output
+
     def test_help_shows_the_chunk_default(self) -> None:
         result = CliRunner().invoke(_probe, ["--help"])
 
         assert "[default: 1, 1024, 1024; x>=1]" in " ".join(result.output.split())
+
+    def test_omitted_volume_chunks_are_forwarded_as_rank_specific_defaults(self) -> None:
+        result = CliRunner().invoke(_volume_probe, [])
+        assert result.exit_code == 0
+        assert result.output.strip() == "None"
+
+    def test_four_chunk_sizes_are_only_accepted_by_volume_commands(self) -> None:
+        arguments = ["--chunks", "1", "--chunks", "2", "--chunks", "4", "--chunks", "8"]
+        allowed = CliRunner().invoke(_volume_probe, arguments)
+        assert allowed.exit_code == 0
+        assert allowed.output.strip() == "(1, 2, 4, 8)"
+        rejected = CliRunner().invoke(_probe, arguments)
+        assert rejected.exit_code == 2
+        assert "three times" in rejected.output
+
+    def test_invalid_volume_chunk_count_shows_both_axis_orders(self) -> None:
+        result = CliRunner().invoke(_volume_probe, ["--chunks", "4", "--chunks", "8"])
+        assert result.exit_code == 2
+        assert "four times in c, z, y, x order" in result.output
 
 
 @click.command()

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
 
 if TYPE_CHECKING:
-    from typing import Literal, TypedDict, Unpack
+    from typing import TypedDict, Unpack
 
     class _PyxaOptions(TypedDict):
         """Values normalized by the Pyxa command options."""
@@ -20,7 +21,8 @@ if TYPE_CHECKING:
         boundaries: Literal["none", "planes", "footprints", "both"]
         image_level: int | None
         label_level: int | None
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
+        chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None
         mosaic_path: Path | None
         invalid_geometries: Literal["keep", "drop", "raise"]
         path_policy: Literal["strict", "relaxed"]
@@ -57,6 +59,7 @@ if TYPE_CHECKING:
     help="Write 3D cell labels on this native mosaic level, finest first. The highest label ID wins overlaps.",
 )
 @scale_factors_option
+@partial(chunks_option, allow_volume=True)
 @click.option(
     "--mosaic-path", type=click.Path(path_type=Path), default=None, help="Override the mosaic directory or ZIP."
 )
@@ -80,6 +83,7 @@ def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOpt
         image_level=options["image_level"],
         label_level=options["label_level"],
         scale_factors=options["scale_factors"],
+        chunks=options["chunks"],
         mosaic_path=options["mosaic_path"],
         invalid_geometries=options["invalid_geometries"],
         path_policy=options["path_policy"],

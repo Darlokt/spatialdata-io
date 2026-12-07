@@ -228,14 +228,14 @@ def read_post_run_image(
     metadata = inspect_tiff(image, context=context)
     lazy = read_tiff(metadata, series=0, level=0, context=context)
     data, channels = normalize_cyx_image(lazy, data_axes, tiff=(metadata, 0), context=context, path=image)
-    raster.validate_image_pyramid(data, element=f"the post-{context.reader.capitalize()} image")
+    scale_factors = raster.image_scale_factors(data, element=f"the post-{context.reader.capitalize()} image")
 
     return Image2DModel.parse(
         data,
         dims=_AXES,
         c_coords=channels,
         rgb=False,
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=raster.image_chunks(),
         transformations=transformations,
     )

@@ -139,23 +139,26 @@ def _grid(name: str, calibrated_frame: str, array: Array, metadata: TiffMetadata
     return ImageGrid(name, cast("tuple[int, int]", array.shape[-2:]), (x, y), calibrated_frame)
 
 
-def _read_labels(path: ArtifactFile, options: RasterOptions) -> tuple[Array, TiffMetadata]:
+def _read_labels(
+    path: ArtifactFile, options: RasterOptions
+) -> tuple[Array, TiffMetadata, list[int | dict[str, int]] | None]:
     """Build a lazy YX mask and check its integer dtype and requested pyramid."""
     labels, metadata = _read(path, _LABELS_CONTEXT, _LABEL_AXES)
     if labels.dtype.kind not in {"i", "u"}:
         raise ReaderFormatError(
             context=_LABELS_CONTEXT, path=path, found=str(labels.dtype), expected="integer labels with background zero"
         )
-    options.validate_label_pyramid(labels, element="an MCMICRO mask")
-    return labels, metadata
+    return labels, metadata, options.label_scale_factors(labels, element="an MCMICRO mask")
 
 
-def _labels_element(labels: Array, grid: ImageGrid, options: RasterOptions) -> DataArray | DataTree:
+def _labels_element(
+    labels: Array, grid: ImageGrid, options: RasterOptions, scale_factors: list[int | dict[str, int]] | None
+) -> DataArray | DataTree:
     """Place a mask in its grid's frame using the requested chunks and scales."""
     return Labels2DModel.parse(
         labels,
         dims=_LABEL_AXES,
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=options.label_chunks(),
         transformations=grid.transformations(),
     )
@@ -173,7 +176,7 @@ def read_image(
             found=f"{image.shape[0]} channels for {len(channels)} markers",
             expected="one registered channel per markers.csv row",
         )
-    options.validate_image_pyramid(image, element="an MCMICRO raster")
+    scale_factors = options.image_scale_factors(image, element="an MCMICRO raster")
 
     grid = _grid(name, calibrated_frame, image, metadata)
     element = Image2DModel.parse(
@@ -181,7 +184,7 @@ def read_image(
         dims=_IMAGE_AXES,
         c_coords=list(channels),
         rgb=False,
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=options.image_chunks(),
         transformations=grid.transformations(),
     )
@@ -192,7 +195,7 @@ def read_labels(
     path: ArtifactFile, *, grid: ImageGrid, options: RasterOptions
 ) -> tuple[DataArray | DataTree, np.dtype[np.integer]]:
     """Return lazy integer YX segmentation labels in the frame of their source image grid."""
-    labels, metadata = _read_labels(path, options)
+    labels, metadata, factors = _read_labels(path, options)
     if labels.shape != grid.shape:
         raise ReaderFormatError(
             context=_LABELS_CONTEXT,
@@ -212,10 +215,10 @@ def read_labels(
     )
 
     # _read_labels admitted only signed and unsigned integer dtypes.
-    return _labels_element(labels, grid, options), cast("np.dtype[np.integer]", labels.dtype)
+    return _labels_element(labels, grid, options, factors), cast("np.dtype[np.integer]", labels.dtype)
 
 
 def read_mask(path: ArtifactFile, *, name: str, options: RasterOptions) -> DataArray | DataTree:
     """Return a lazy Coreograph tissue mask in its own frame, calibrated only by itself."""
-    labels, metadata = _read_labels(path, options)
-    return _labels_element(labels, _grid(name, name, labels, metadata), options)
+    labels, metadata, factors = _read_labels(path, options)
+    return _labels_element(labels, _grid(name, name, labels, metadata), options, factors)

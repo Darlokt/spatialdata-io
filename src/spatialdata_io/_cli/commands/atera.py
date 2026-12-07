@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Literal, TypedDict, Unpack
+    from typing import TypedDict, Unpack
 
     class _AteraSwitches(TypedDict):
         include_table: bool
@@ -133,6 +134,7 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     help="Include post-run H&E and IF images.",
 )
 @scale_factors_option
+@partial(chunks_option, allow_volume=True)
 @path_policy_option
 def atera_command(  # noqa: PLR0913
     input_path: Path,
@@ -148,7 +150,8 @@ def atera_command(  # noqa: PLR0913
     transcript_features: tuple[str, ...],
     morphology_level: int | None,
     morphology_3d_level: int | None,
-    scale_factors: tuple[int, ...],
+    scale_factors: tuple[int, ...] | Literal["auto"],
+    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
     **switches: Unpack[_AteraSwitches],
 ) -> None:
     """Read one 10x Genomics Atera ROI and write a SpatialData store."""
@@ -167,6 +170,7 @@ def atera_command(  # noqa: PLR0913
         morphology_level=morphology_level,
         morphology_3d_level=morphology_3d_level,
         scale_factors=scale_factors,
+        chunks=chunks,
         include_table=switches["include_table"],
         include_cell_labels=switches["include_cell_labels"],
         include_nucleus_labels=switches["include_nucleus_labels"],

@@ -54,6 +54,8 @@ class TestDbitCommandWorkflow:
                 "image.tif",
                 "--dataset-id",
                 "cli_grid",
+                "--scale-factors",
+                "none",
                 "--chunks",
                 "16",
             ],

@@ -194,7 +194,7 @@ class TestCodexCommand:
             assert options[name].default is None
         assert options["data_axes"].default is None
         assert options["tiff_series"].default is None
-        assert options["scale_factors"].default == DEFAULT_SCALE_FACTORS
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
         assert options["chunks"].default == DEFAULT_CHUNKS
 
     def test_explicit_calibration_options(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:

@@ -37,11 +37,11 @@ def read_labels(
         If ``raster`` requests more downsampling than the mask extent allows.
     """
     data = read_zarr(source, context=context)
-    raster.validate_label_pyramid(data, element=context.artifact)
+    scale_factors = raster.label_scale_factors(data, element=context.artifact)
     return Labels2DModel.parse(
         data,
         dims=("y", "x"),
         transformations={"global": Scale([pixel_size, pixel_size], axes=("y", "x"))},
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=raster.label_chunks(),
     )

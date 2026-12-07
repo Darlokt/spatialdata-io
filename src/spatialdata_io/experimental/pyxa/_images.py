@@ -1,7 +1,7 @@
 """Construct the lazy CZYX image from one inspected Pyxa mosaic grid.
 
 Drop the singleton T axis and retain source channel order, unsigned sample
-dtype and native logical chunks, including inner chunks of sharded arrays.
+dtype. Read native logical chunks, including inner chunks of sharded arrays.
 The shared Zarr reader opens and closes the source for each computed chunk.
 The SpatialData image model optionally builds coarser scales from this grid.
 """
@@ -29,6 +29,6 @@ def read_image(grid: MosaicGrid, *, raster: RasterOptions) -> DataArray | DataTr
         dims=("c", "z", "y", "x"),
         c_coords=list(grid.channels),
         transformations={"global": grid.transformation()},
-        scale_factors=raster.model_scale_factors,
-        chunks=grid.array.chunks[1:] if raster.scale_factors else None,
+        scale_factors=raster.pyramid_scale_factors(grid.shape, element="mosaic_image"),
+        chunks=raster.image_chunks(volume=True),
     )

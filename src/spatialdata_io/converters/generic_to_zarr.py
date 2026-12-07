@@ -29,7 +29,7 @@ def generic_to_zarr(  # noqa: PLR0913, RUF100
     *,
     tiff_series: int | None = None,
     tiff_level: int = 0,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: Chunks | None = None,
     use_feature_ids: bool = False,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
@@ -61,12 +61,13 @@ def generic_to_zarr(  # noqa: PLR0913, RUF100
         Zero-based TIFF pyramid level. Must remain zero for non-TIFF inputs.
     scale_factors
         Integer factors of at least two, one per generated image pyramid
-        level; empty for a single scale. Invalid for GeoJSON inputs.
+        level. Empty returns a single scale. Explicit factors require an image.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive image chunk size per canonical axis, applied at every
         pyramid level: an integer, a tuple in canonical ``CYX``/``CZYX`` order,
         or a mapping keyed by exactly the canonical axes. ``None`` selects
-        ``(1, 1024, 1024)`` for ``CYX`` and ``(1, 1, 1024, 1024)`` for
+        ``(1, 1024, 1024)`` for ``CYX`` and ``(1, 8, 256, 256)`` for
         ``CZYX``. Invalid for GeoJSON inputs.
     use_feature_ids
         GeoJSON only: store each feature's top-level ``id`` as its index, as

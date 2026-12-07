@@ -536,7 +536,7 @@ class TestSeqfish:
         decoder = mocker.spy(tifffile.TiffPage, "asarray")
         completed: list[str] = []
         with Callback(posttask=lambda key, *_: completed.append(str(key))):
-            result = seqfish(root, chunks=(1, 2, 4))
+            result = seqfish(root, chunks=(1, 2, 4), scale_factors=())
         assert completed == []
         decoder.assert_not_called()
         image = result.images["Roi1_DAPI"]

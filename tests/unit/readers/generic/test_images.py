@@ -104,7 +104,7 @@ class TestImage:
         assert parse.call_args.kwargs["chunks"] == {"c": 1, "y": 1024, "x": 1024}
         assert parse.call_args.kwargs["scale_factors"] is None
 
-    def test_default_3d_chunks_hold_one_channel_and_plane(self, mocker: MockerFixture) -> None:
+    def test_default_3d_chunks_use_the_shared_volume_layout(self, mocker: MockerFixture) -> None:
         data = da.zeros((3, 2, 11, 13), chunks=(3, 2, 11, 13), dtype=np.uint8)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
@@ -118,7 +118,7 @@ class TestImage:
         result = image("image.tif", "czyx", "global")
 
         assert result is mocker.sentinel.image
-        assert parse.call_args.kwargs["chunks"] == {"c": 1, "z": 1, "y": 1024, "x": 1024}
+        assert parse.call_args.kwargs["chunks"] == {"c": 1, "z": 8, "y": 256, "x": 256}
 
     @pytest.mark.parametrize(
         ("chunks", "expected"),

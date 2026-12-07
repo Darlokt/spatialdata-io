@@ -119,7 +119,7 @@ def read_image(  # noqa: PLR0913, RUF100 - Independent raster, encoding, placeme
     # Interleaved samples are the image channels.
     axes = tuple("c" if axis == "s" else axis for axis in declared)
     image = _normalize(raster.data, axes, path, _IMAGE_CONTEXT, _IMAGE_AXES)
-    options.validate_image_pyramid(image, element="a CosMx FOV raster")
+    scale_factors = options.image_scale_factors(image, element="a CosMx FOV raster")
     # Raster inspection provides finite integer dimensions; Dask also permits NaN dimensions.
     grid = cast("tuple[int, int]", image.shape[-2:])
     element = Image2DModel.parse(
@@ -127,7 +127,7 @@ def read_image(  # noqa: PLR0913, RUF100 - Independent raster, encoding, placeme
         dims=_IMAGE_AXES,
         c_coords=raster_channel_names(raster.color, samples="s" in declared, ome=None),
         rgb=False,
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=options.image_chunks(),
         transformations=_frames(fov, grid[0], placement, pixel_size_um, path),
     )
@@ -154,12 +154,12 @@ def read_labels(  # noqa: PLR0913, RUF100 - Independent raster/grid/placement st
         raise ReaderFormatError(
             context=_LABEL_CONTEXT, path=path, found=str(labels.dtype), expected="integer labels with background zero"
         )
-    options.validate_label_pyramid(labels, element="a CosMx FOV mask")
+    scale_factors = options.label_scale_factors(labels, element="a CosMx FOV mask")
 
     element = Labels2DModel.parse(
         labels,
         dims=_LABEL_AXES,
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=options.label_chunks(),
         transformations=_frames(fov, int(labels.shape[0]), placement, pixel_size_um, path),
     )

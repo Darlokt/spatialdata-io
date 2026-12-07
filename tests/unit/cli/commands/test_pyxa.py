@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from spatialdata_io._cli import cli
+from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.experimental import pyxa
 
 if TYPE_CHECKING:
@@ -42,6 +43,14 @@ class TestPyxaCommand:
                 "2",
                 "--scale-factors",
                 "3",
+                "--chunks",
+                "1",
+                "--chunks",
+                "2",
+                "--chunks",
+                "64",
+                "--chunks",
+                "128",
                 "--mosaic-path",
                 "image.zip",
                 "--invalid-geometries",
@@ -57,6 +66,7 @@ class TestPyxaCommand:
             image_level=2,
             label_level=0,
             scale_factors=(2, 3),
+            chunks=(1, 2, 64, 128),
             mosaic_path=Path("image.zip"),
             invalid_geometries="drop",
             path_policy="strict",
@@ -67,7 +77,9 @@ class TestPyxaCommand:
         options = {p.name: p for p in cli.commands["pyxa"].params}
         parameters = signature(pyxa).parameters
         assert set(options) - {"input_path", "output_path"} == set(parameters) - {"path"}
-        for name in set(parameters) - {"path"}:
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
+        assert parameters["scale_factors"].default == DEFAULT_SCALE_FACTORS
+        for name in set(parameters) - {"path", "scale_factors"}:
             assert options[name].default == parameters[name].default
 
     def test_label_help_explains_the_native_level_and_overlap_rule(self, runner: CliRunner) -> None:

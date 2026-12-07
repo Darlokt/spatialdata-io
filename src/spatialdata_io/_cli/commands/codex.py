@@ -8,7 +8,7 @@ and raster options pass through to the public CODEX reader.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         image_to_table: Affine | None
         data_axes: str | None
         tiff_series: int | None
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         labels: str | dict[str, str] | None
         labels_to_image: Affine | dict[str, Affine] | None

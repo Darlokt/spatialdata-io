@@ -11,7 +11,7 @@ directory contains one folder per stack. See [Folder layouts](#folder-layouts).
 ```python
 from spatialdata_io import macsima
 
-sdata = macsima("run")
+sdata = macsima("run", scale_factors=())
 channels = sdata.tables["run_table"].var
 first_channel = sdata.images["run_image"].isel(c=0)
 ```
@@ -102,7 +102,7 @@ Blank annotation values count as absent. Used keys must agree across annotation 
 
 ## Options and execution
 
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): by default a single scale and images in `(1, 1024, 1024)` chunks. Vendor-written pyramid levels are not used.
+`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): images default to `(1, 1024, 1024)` chunks. Vendor-written pyramid levels are not used.
 
 Pixels remain lazy. Computing a small region can require adjacent TIFF tiles or strips, and a whole-plane strip can require the whole plane. Keep source files available until computation or writing finishes.
 

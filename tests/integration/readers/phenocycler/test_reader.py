@@ -69,7 +69,7 @@ class TestPhenocycler:
     ) -> None:
         source = tmp_path / filename
         expected = write_qptiff(source, software=software, scan_profile=profile, dtype=dtype, rgb=rgb)
-        result = phenocycler(source, chunks=(1, 16, 16))
+        result = phenocycler(source, chunks=(1, 16, 16), scale_factors=())
         assert list(result.images) == ["Tonsil_image"]
         assert not result.labels
         assert not result.shapes
@@ -98,7 +98,7 @@ class TestPhenocycler:
         expected = write_qptiff(path, shape=(64, 96), compression=compressed, tiled=tiled)
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 16 * 96 * expected.dtype.itemsize)
         reads = mocker.spy(tiff_dask, "_read_tiff_selection")
-        image = phenocycler(path, chunks=(1, 16, 16)).images["tiled_image"]
+        image = phenocycler(path, chunks=(1, 16, 16), scale_factors=()).images["tiled_image"]
         assert isinstance(image, DataArray)
         assert isinstance(image.data, da.Array)
         assert image.data.chunks == ((1, 1), (16,) * 4, (16,) * 6)

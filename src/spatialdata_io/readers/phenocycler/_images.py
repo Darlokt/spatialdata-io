@@ -427,13 +427,13 @@ def read_scan(
     """Construct one lazy QPI CYX image and optional generated pyramid."""
     names = _names(scan, channel_names)
     pixels = _read_pixels(scan, context)
-    options.validate_image_pyramid(pixels, element=f"QPI scan {scan.tiff.path.name!r}")
+    scale_factors = options.image_scale_factors(pixels, element=f"QPI scan {scan.tiff.path.name!r}")
     return Image2DModel.parse(
         pixels,
         dims=("c", "y", "x"),
         c_coords=names,
         transformations=dict(transformations),
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=options.image_chunks(),
     )
 

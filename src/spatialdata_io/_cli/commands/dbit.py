@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
         data_axes: str | None
         tiff_series: int | None
         tiff_level: int
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
 

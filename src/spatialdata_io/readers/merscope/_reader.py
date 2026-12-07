@@ -48,7 +48,7 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     include_table: bool = True,
     include_images: bool = True,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -113,6 +113,7 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     scale_factors
         Integer factors of at least two, one per generated image pyramid
         level; empty for a single scale.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every image axis, or ``(c, y, x)`` sizes.
     path_policy

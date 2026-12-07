@@ -113,7 +113,7 @@ class SampleRasters:
 def read_rasters(
     sample: SampleLayout, raster: RasterOptions, *, metadata: ImageMetadata | None, calibrated_frame: str
 ) -> SampleRasters:
-    """Build the image and mask elements of one sample on their shared, possibly calibrated grid."""
+    """Build an image and mask on the same grid at every scale."""
     image, image_metadata = _read_raster(sample.image, target_axes=_IMAGE_AXES, context=_IMAGE_CONTEXT)
     labels, label_metadata = _read_raster(sample.labels, target_axes=_LABEL_AXES, context=_MASK_CONTEXT)
 
@@ -128,7 +128,8 @@ def read_rasters(
         raise ReaderFormatError(
             context=_MASK_CONTEXT, path=sample.labels, found=f"dtype {labels.dtype}", expected="integer mask pixels"
         )
-    raster.validate_label_pyramid(labels, element=f"the mask of sample {sample.name!r}")
+    # Use the mask's eligible levels for both rasters to keep their grids matched.
+    scale_factors = raster.label_scale_factors(labels, element=f"the mask of sample {sample.name!r}")
 
     # Axis normalization already rejected a non-singleton samples axis.
     channel_names = ome_channel_names(
@@ -152,14 +153,14 @@ def read_rasters(
             c_coords=channel_names,
             rgb=False,
             chunks=raster.image_chunks(),
-            scale_factors=raster.model_scale_factors,
+            scale_factors=scale_factors,
             transformations={frame: transform},
         ),
         labels=Labels2DModel.parse(
             labels,
             dims=_LABEL_AXES,
             chunks=raster.label_chunks(),
-            scale_factors=raster.model_scale_factors,
+            scale_factors=scale_factors,
             transformations={frame: transform},
         ),
         grid=SampleGrid(sample.image_name, shape, labels.dtype, frame, calibration),

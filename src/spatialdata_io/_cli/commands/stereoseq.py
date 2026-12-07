@@ -25,7 +25,7 @@ if TYPE_CHECKING:
         adjusted_cell_counts_file: Path | None
         analysis_files: tuple[Path, ...]
         image_roles: tuple[Literal["registered", "mask", "tissue_cut", "distance_mask", "expression"], ...]
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
 

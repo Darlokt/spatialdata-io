@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 from spatialdata.models import Image2DModel, Image3DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_VOLUME_CHUNKS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.image import (
     LazyRaster,
@@ -158,10 +158,8 @@ def _validate_tiff_selection(image_format: _ImageFormat, *, tiff_series: int | N
 def _normalize_chunks(chunks: Chunks | None, *, axes: tuple[str, ...]) -> dict[str, int]:
     """Return one positive chunk size for each canonical output axis."""
     if chunks is None:
-        # One channel and, for volumes, one plane with the shared y/x tiles.
-        channel, tile_y, tile_x = DEFAULT_CHUNKS
-        defaults = {"c": channel, "z": 1, "y": tile_y, "x": tile_x}
-        return {axis: defaults[axis] for axis in axes}
+        sizes = DEFAULT_VOLUME_CHUNKS if "z" in axes else DEFAULT_CHUNKS
+        return dict(zip(axes, sizes, strict=True))
 
     sizes: tuple[object, ...]
     if isinstance(chunks, Mapping):
@@ -261,7 +259,7 @@ def image(  # noqa: PLR0913, RUF100
     *,
     tiff_series: int | None = None,
     tiff_level: int = 0,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: Chunks | None = None,
 ) -> DataArray | DataTree:
     """Read a TIFF, PNG or JPEG file as a lazy SpatialData image.
@@ -291,18 +289,18 @@ def image(  # noqa: PLR0913, RUF100
     scale_factors
         Integer factors of at least two, one per pyramid level generated from
         the selected source level; empty for a single scale.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size per canonical axis, applied at every pyramid level:
         an integer for every axis, a tuple in canonical ``CYX``/``CZYX`` order,
-        or a mapping keyed by exactly the canonical axes. ``None`` selects one
-        channel and one plane per chunk with square 1024-pixel tiles:
-        ``(1, 1024, 1024)`` or ``(1, 1, 1024, 1024)``.
+        or a mapping keyed by exactly the canonical axes. ``None`` selects
+        ``(1, 1024, 1024)`` for CYX or ``(1, 8, 256, 256)`` for CZYX.
 
     Returns
     -------
     xarray.DataArray or xarray.DataTree
-        A 2D ``(c, y, x)`` or 3D ``(c, z, y, x)`` image, multiscale when
-        ``scale_factors`` is not empty.
+        A 2D ``(c, y, x)`` or 3D ``(c, z, y, x)`` image. A ``DataTree``
+        is returned when at least one coarser level is generated.
 
         - Values, dtype and channel order are those of the source; grayscale
           data receives a singleton channel.
@@ -375,7 +373,9 @@ def image(  # noqa: PLR0913, RUF100
         # The axes are the caller's, so a mismatch with the file is a caller error.
         add_reader_context(error, context=_CONTEXT, path=source)
         raise
-    options.validate_image_pyramid(normalized, element="the image")
+    factors = options.image_scale_factors(
+        normalized, element="the image", spatial_chunks=tuple(chunks_by_axis[axis] for axis in target_axes[1:])
+    )
     transform = _physical_transform(raster, tiff, source_axes)
     channel_names = _channel_names(raster, tiff, source_axes, int(normalized.shape[0]))
 
@@ -385,6 +385,6 @@ def image(  # noqa: PLR0913, RUF100
         dims=target_axes,
         c_coords=channel_names,
         transformations={coordinate_system: transform},
-        scale_factors=options.model_scale_factors,
+        scale_factors=factors,
         chunks=chunks_by_axis,
     )

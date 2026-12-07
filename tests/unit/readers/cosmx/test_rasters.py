@@ -192,7 +192,7 @@ class TestReadLabels:
             fov=2,
             grid=(4, 5),
             placement=_PLACEMENT,
-            options=make_raster_options(chunks=(1, 2, 3)),
+            options=make_raster_options((), chunks=(1, 2, 3)),
         )
         assert dtype == np.dtype(np.uint16)
         assert element.data.chunks == ((2, 2), (3, 2))

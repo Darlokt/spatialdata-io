@@ -116,7 +116,7 @@ Column names of `obs` (from the quantification header) and `var` (from the `mark
 
 ## Options and execution
 
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): by default a single scale, images in `(1, 1024, 1024)` chunks and labels in `(1024, 1024)` chunks. Generated label pyramids require labels of at most 32 bits; 64-bit labels need the default single scale.
+`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): images default to `(1, 1024, 1024)` chunks and labels to `(1024, 1024)` chunks. Generated label pyramids require labels of at most 32 bits; automatic sizing keeps 64-bit labels single-scale.
 
 Pixels remain lazy and computation reads the source TIFF tiles or strips needed by the output chunks. Keep source files available until computation or writing finishes.
 

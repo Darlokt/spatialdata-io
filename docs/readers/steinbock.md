@@ -38,9 +38,10 @@ cells_per_mask = table.obs["region"].value_counts()
 Sample names are sanitized with a warning where needed. Element names must
 stay unique ignoring case and must avoid collisions with derived frames.
 Images and labels follow lexical image filename order. Their chunks and
-optional pyramids use the [raster options](../user/rasters.md). Mask pyramids
-require labels of at most 32 bits. Keep the TIFF files for later computation
-or writing.
+optional pyramids use the [raster options](../user/rasters.md). Automatic
+sizing gives each image and mask pair the same level shapes and spatial
+chunks. A pair with a 64-bit mask stays single-scale to preserve exact IDs
+and a common grid. Keep the TIFF files for later computation or writing.
 
 ### Calibration and centroids
 

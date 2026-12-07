@@ -87,7 +87,7 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
     include_cycle_in_channel_names: bool = False,
     nuclei_channel_name: str = "DAPI",
     split_threshold_nuclei_channel: int | None = 2,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -139,6 +139,7 @@ def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the document
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
         images; empty for a single scale.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes of the
         images. By default one channel per chunk and square 1024-pixel tiles.

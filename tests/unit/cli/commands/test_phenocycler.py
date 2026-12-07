@@ -49,7 +49,7 @@ class TestPhenoCyclerCommand:
             channel_names=("DNA", "CD3"),
             read_all_bit_depths=True,
             chunks=64,
-            scale_factors=(),
+            scale_factors="auto",
             labels=None,
             labels_to_image=None,
             path_policy="strict",

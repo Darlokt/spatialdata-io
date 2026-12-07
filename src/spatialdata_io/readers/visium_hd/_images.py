@@ -53,7 +53,7 @@ read. Only the full-resolution image gets generated pyramid levels.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import dask.array as da
 import numpy as np
@@ -64,6 +64,7 @@ from shapely.geometry import MultiPoint, Polygon, box
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Affine
 
+from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image import (
     inspect_tiff,
@@ -106,17 +107,18 @@ class ImageOptions:
 
 @dataclass(frozen=True, slots=True)
 class _Image:
-    """One lazy CYX raster and its channel coordinates (``None`` means positional)."""
+    """Lazy CYX pixels, optional channel names, and resolved pyramid factors."""
 
     pixels: da.Array
     channels: list[str] | None
+    scale_factors: list[int | dict[str, int]] | None = None
 
 
 def make_image_options(
     *,
     data_axes: str | None,
     tiff_series: int | None,
-    scale_factors: Sequence[int],
+    scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int],
 ) -> ImageOptions:
     """Validate the public raster options, in signature order, without opening images.
@@ -137,8 +139,8 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
     if (metadata := inspect_tiff_if_recognized(path, context=context)) is not None:
         series = select_tiff_series(metadata, options.tiff_series, context=context, option="tiff_series")
         raster = read_tiff(metadata, series=series, level=0, context=context)
-        image = _Image(
-            *normalize_cyx_image(raster, options.data_axes, tiff=(metadata, series), context=context, path=path)
+        pixels, channels = normalize_cyx_image(
+            raster, options.data_axes, tiff=(metadata, series), context=context, path=path
         )
     else:
         if options.data_axes is not None or options.tiff_series is not None:
@@ -157,18 +159,16 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
                 found=f"no TIFF signature and suffix {suffix!r}",
                 expected="TIFF-family content, or a .png, .jpg or .jpeg file",
             )
-        image = _Image(*normalize_cyx_image(raster, None, tiff=None, context=context, path=path))
+        pixels, channels = normalize_cyx_image(raster, None, tiff=None, context=context, path=path)
 
-    options.raster.validate_image_pyramid(image.pixels, element="the full-resolution image")
-    return image
+    factors = options.raster.image_scale_factors(pixels, element="the full-resolution image")
+    return _Image(pixels, channels, factors)
 
 
 def _parse(
     image: _Image,
     matrix: NDArray[np.float64],
     options: RasterOptions,
-    *,
-    pyramid: bool = False,
 ) -> DataArray | DataTree:
     """Wrap lazy CYX pixels with named channels and their physical affine."""
     return Image2DModel.parse(
@@ -178,7 +178,7 @@ def _parse(
         rgb=False,
         transformations={"global": Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))},
         chunks=options.image_chunks(),
-        scale_factors=options.model_scale_factors if pyramid else None,
+        scale_factors=image.scale_factors,
     )
 
 
@@ -209,7 +209,9 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
     fullres = None if layout.fullres is None else _read_fullres(layout.fullres, options, version=version)
     fullres_shape = None if fullres is None else (int(fullres.pixels.shape[2]), int(fullres.pixels.shape[1]))
     if fullres is None and (
-        options.data_axes is not None or options.tiff_series is not None or options.raster.scale_factors
+        options.data_axes is not None
+        or options.tiff_series is not None
+        or options.raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ())
     ):
         message = "data_axes, tiff_series and scale_factors require a full-resolution image."
         raise ValueError(message)
@@ -248,7 +250,7 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
         images[name] = _parse(image, matrix, options.raster)
 
     if fullres is not None:
-        images["full_image"] = _parse(fullres, frame.image_pixels_to_global, options.raster, pyramid=True)
+        images["full_image"] = _parse(fullres, frame.image_pixels_to_global, options.raster)
 
     for image in images.values():
         image.attrs.update(_registration_attrs(frame, scales))

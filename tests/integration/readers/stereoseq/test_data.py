@@ -301,6 +301,7 @@ class TestStereoseqData:
             cell_counts_file="C04687E314.cellbin.gef",
             image_roles=("registered",),
             chunks=(1, 475, 11760),
+            scale_factors=(),
         )
         reads.assert_not_called()
         assert set(result.tables) == {"cells_table"}
@@ -504,6 +505,7 @@ class TestStereoseqData:
             cell_counts_file=cells,
             adjusted_cell_counts_file=adjusted,
             image_roles=("registered",),
+            scale_factors=(),
         )
         selected_root = task / "outs" if direct_outs else task
         # Whole-chip raw counts always require an explicit source selection.
@@ -513,6 +515,7 @@ class TestStereoseqData:
             cell_bins="both",
             square_counts_file=(expressions / square).relative_to(selected_root),
             image_roles=("registered",),
+            scale_factors=(),
         )
 
         reads.assert_not_called()

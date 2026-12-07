@@ -35,6 +35,7 @@ def _read(  # noqa: PLR0913 - Independent fixture selections.
     table_target: Literal["cell_labels", "cell_boundaries"] | None = None,
     pixel_size: float = fx.PIXEL_SIZE,
     scale_factors: tuple[int, ...] = (),
+    chunks: tuple[int, int, int] = (1, 1024, 1024),
 ) -> Cells:
     return read_cells(
         ArtifactFile(path),
@@ -45,7 +46,7 @@ def _read(  # noqa: PLR0913 - Independent fixture selections.
         nucleus_boundaries=boundaries[1],
         table_target=table_target,
         invalid_geometries="keep",
-        raster=make_raster_options(scale_factors),
+        raster=make_raster_options(scale_factors, chunks),
     )
 
 
@@ -80,7 +81,7 @@ class TestReadCells:
         close = mocker.spy(ZipStore, "close")
         tasks: list[object] = []
         with Callback(pretask=lambda *args: tasks.append(args)):
-            result = _read(path, labels=(True, True))
+            result = _read(path, labels=(True, True), chunks=(1, 3, 4))
         assert tasks == []
         assert close.call_count == 1
         assert result.cell_ids is None
@@ -101,7 +102,7 @@ class TestReadCells:
         np.testing.assert_array_equal(data[4:6, 5:7].compute(), [[2, 2], [2, 2]])
         assert close.call_count == 2
 
-    def test_generated_label_level_preserves_uint32_values_and_native_chunks(self, tmp_path: Path) -> None:
+    def test_generated_label_level_preserves_uint32_values_with_default_chunks(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"
         coarse_values = np.arange(20, dtype=np.uint32).reshape(4, 5) + np.uint32(2**32 - 20)
         labels = np.repeat(np.repeat(coarse_values, 2, axis=0), 2, axis=1)
@@ -113,7 +114,7 @@ class TestReadCells:
         assert isinstance(element, DataTree)
         base = element["scale0"]["image"]
         coarse = element["scale1"]["image"]
-        assert base.data.chunks == ((3, 3, 2), (4, 4, 2))
+        assert base.data.chunks == ((8,), (10,))
         np.testing.assert_array_equal(base.data.compute(), labels)
         assert coarse.dtype == np.uint32
         np.testing.assert_array_equal(coarse.data.compute(), coarse_values)

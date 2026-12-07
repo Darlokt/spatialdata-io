@@ -61,7 +61,7 @@ def _frames() -> VisiumFrames:
 def _options(
     kind: ImageKind | None = "tiff",
     *,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     data_axes: str | None = None,
     tiff_series: int | None = None,
@@ -188,8 +188,8 @@ class TestMakeImageOptions:
         result = _options(scale_factors=factors)
         factors.append(4)
 
-        assert result.raster.model_scale_factors == [2, 2]
-        assert _options().raster.model_scale_factors is None
+        assert result.raster.scale_factors == (2, 2)
+        assert _options().raster.scale_factors == DEFAULT_SCALE_FACTORS
         with pytest.raises(ValueError, match="at least 2"):
             _options(scale_factors=(1,))
 
@@ -247,7 +247,7 @@ class TestReadImages:
         expected = np.arange(3 * 5 * 7, dtype=np.uint16).reshape(3, 5, 7)
         tifffile.imwrite(path, expected, metadata={"axes": "CYX"}, photometric="minisblack", tile=(16, 16))
 
-        image = _read(tmp_path, path, _options(chunks=(1, 3, 4)))
+        image = _read(tmp_path, path, _options(scale_factors=(), chunks=(1, 3, 4)))
 
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
@@ -516,7 +516,7 @@ class TestReadImages:
             base = _read(tmp_path, path)
 
         assert not executed
-        # No pyramid is generated without explicit scale factors, whatever the image size.
+        # This image fits within the automatic pyramid threshold.
         assert isinstance(base, DataArray)
         pickle.dumps(base.data.__dask_graph__())
 

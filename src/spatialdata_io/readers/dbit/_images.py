@@ -99,13 +99,13 @@ def read_image(
         lazy = read_jpeg(path, context=_CONTEXT)
 
     image, channels = normalize_cyx_image(lazy, data_axes, tiff=tiff, context=_CONTEXT, path=path)
-    raster.validate_image_pyramid(image, element="the histology image")
+    scale_factors = raster.image_scale_factors(image, element="the histology image")
     return Image2DModel.parse(
         image,
         dims=_IMAGE_AXES,
         c_coords=channels,
         rgb=False,
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=raster.image_chunks(),
         transformations={IMAGE_FRAME: Identity()},
     )

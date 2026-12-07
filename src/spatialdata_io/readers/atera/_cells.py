@@ -202,13 +202,12 @@ def _labels(
         context = ReaderErrorContext("atera", name, version)
         transformation = Scale(list(pixel_sizes), axes=("x", "y"))
         data = read_zarr(source, context=context)
-        raster.validate_label_pyramid(data, element=name)
         labels[name] = Labels2DModel.parse(
             data,
             dims=("y", "x"),
             transformations={"global": transformation},
-            scale_factors=raster.model_scale_factors,
-            chunks=source.chunks,
+            scale_factors=raster.label_scale_factors(data, element=name),
+            chunks=raster.label_chunks(),
         )
     return labels
 

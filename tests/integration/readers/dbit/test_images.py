@@ -50,7 +50,7 @@ class TestDbitImages:
         # Chunks equal to the 16-pixel stored tiles; default tiles would merge
         # every tile of a channel into one chunk.
         with Callback(pretask=lambda key, *_: tasks.append(str(key))):
-            result = dbit(tmp_path, image_file="histology.tif", chunks=(1, 16, 16))
+            result = dbit(tmp_path, image_file="histology.tif", chunks=(1, 16, 16), scale_factors=())
 
         assert not tasks
         assert decode.call_count == 0
@@ -89,7 +89,7 @@ class TestDbitImages:
             expected = imagecodecs.jpeg8_decode(path.read_bytes())
         decode = mocker.spy(encoded.imagecodecs, "png_decode" if suffix == ".png" else "jpeg8_decode")
 
-        result = dbit(tmp_path, image_file=path, chunks=(1, 4, 5))
+        result = dbit(tmp_path, image_file=path, chunks=(1, 4, 5), scale_factors=())
 
         assert decode.call_count == 0
         image = result.images["sample_image"]

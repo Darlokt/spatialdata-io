@@ -108,7 +108,7 @@ class TestVisiumCommand:
         assert options["data_axes"].default is None
         assert options["tiff_series"].default is None
         assert options["scale_factors"].multiple
-        assert options["scale_factors"].default == DEFAULT_SCALE_FACTORS
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
         assert options["chunks"].multiple
         assert options["chunks"].default == DEFAULT_CHUNKS
 

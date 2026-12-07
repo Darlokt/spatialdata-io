@@ -106,7 +106,11 @@ segmentation stains are used. The released stack examples have one DAPI
 channel. The cell mask's positive labels identify rows in the cells store,
 starting at one. One cell can own several nuclei.
 
-`scale_factors=(2, 2)` asks SpatialData to generate two levels for each selected image or mask. The selected native raster is `scale0` and keeps its native chunks. Each factor reduces the spatial dimensions of the preceding resolution, including Z for volumes. The default empty tuple returns single-scale rasters. Nonempty factors require at least one selected raster and must fit every selected raster's spatial dimensions. On the CLI, repeat `--scale-factors` for each generated level.
+`scale_factors=(2, 2)` asks SpatialData to generate two levels for each selected image or mask. The selected native resolution is `scale0`. Each factor reduces the spatial dimensions of the preceding resolution, including Z for volumes. An empty tuple returns single-scale rasters. Explicit factors require at least one selected raster and must fit every selected raster's spatial dimensions. On the CLI, repeat `--scale-factors` for each generated level.
+
+`chunks` controls output chunking for every image and mask, including aligned
+images. The source TIFF and Zarr reads follow their native layout.
+[Raster options](../user/rasters.md)
 
 The `global` frame uses ROI micrometres, with X to the right and Y down. The focus image uses the manifest and OME calibration. The reader accepts a coarser native level when the stored XY dimensions establish one common integer reduction at each step from full resolution, allowing floor-rounded odd edges. Length-one axes may stay length one. For masks, the reader inverts the physical-to-pixel gain from the cells store. The volume uses `morphology_3d_um` with calibrated XY and Z distances from its intrinsic leading edges.
 

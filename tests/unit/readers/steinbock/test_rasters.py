@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pickle
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pytest
@@ -205,7 +205,7 @@ class TestReadRasters:
         # Chunks equal to the 16-pixel tiles keep one task per stored tile.
         with Callback(posttask=tasks):
             result = read_rasters(
-                sample, make_raster_options(chunks=(1, 16, 16)), metadata=None, calibrated_frame=sample.name
+                sample, make_raster_options((), chunks=(1, 16, 16)), metadata=None, calibrated_frame=sample.name
             )
         tasks.assert_not_called()
         pixels.assert_not_called()
@@ -239,7 +239,9 @@ class TestReadRasters:
     ) -> None:
         sample, _, _ = _write_sample(tmp_path)
 
-        result = read_rasters(sample, make_raster_options(chunks=chunks), metadata=None, calibrated_frame=sample.name)
+        result = read_rasters(
+            sample, make_raster_options((), chunks=chunks), metadata=None, calibrated_frame=sample.name
+        )
 
         assert isinstance(result.image, DataArray)
         assert isinstance(result.labels, DataArray)
@@ -247,9 +249,21 @@ class TestReadRasters:
         assert result.labels.data.chunksize == label_chunks
 
     @pytest.mark.parametrize("dtype", [np.uint16, np.uint32, np.int32])
-    @pytest.mark.parametrize("factors", [(2, 2, 2), (3, 2)])
+    @pytest.mark.parametrize(
+        ("factors", "chunks", "shapes"),
+        [
+            ((2, 2, 2), DEFAULT_CHUNKS, [(64, 64), (32, 32), (16, 16), (8, 8)]),
+            ((3, 2), DEFAULT_CHUNKS, [(64, 64), (21, 21), (10, 10)]),
+            ("auto", (1, 64, 16), [(64, 64), (64, 32), (64, 16)]),
+        ],
+    )
     def test_label_pyramids_preserve_extreme_ids(
-        self, tmp_path: Path, dtype: type[np.uint16 | np.uint32 | np.int32], factors: tuple[int, ...]
+        self,
+        tmp_path: Path,
+        dtype: type[np.uint16 | np.uint32 | np.int32],
+        factors: tuple[int, ...] | Literal["auto"],
+        chunks: tuple[int, int, int],
+        shapes: list[tuple[int, int]],
     ) -> None:
         sample, _, _ = _write_sample(tmp_path)
         identifiers = np.asarray([1, 3, np.iinfo(dtype).max - 1, np.iinfo(dtype).max], dtype=dtype)
@@ -264,16 +278,37 @@ class TestReadRasters:
         )
         tifffile.imwrite(sample.labels, labels, photometric="minisblack", tile=(16, 16))
 
-        result = read_rasters(sample, make_raster_options(factors), metadata=None, calibrated_frame=sample.name)
+        result = read_rasters(sample, make_raster_options(factors, chunks), metadata=None, calibrated_frame=sample.name)
 
         assert isinstance(result.image, DataTree)
         assert isinstance(result.labels, DataTree)
-        assert len(result.labels.children) == len(factors) + 1
-        for level in result.labels.children.values():
+        assert list(result.image.children) == list(result.labels.children)
+        assert [level["image"].shape for level in result.labels.children.values()] == shapes
+        assert [level["image"].shape[1:] for level in result.image.children.values()] == shapes
+        for key, level in result.labels.children.items():
+            assert result.image[key]["image"].data.chunks[1:] == level["image"].data.chunks
             values = level["image"].data.compute()
             assert values.dtype == np.dtype(dtype)
             np.testing.assert_array_equal(np.unique(values), identifiers)
             np.testing.assert_array_equal(values[np.ix_([0, -1], [0, -1])], identifiers.reshape(2, 2))
+
+    def test_auto_keeps_both_rasters_single_scale_with_a_64_bit_mask(self, tmp_path: Path) -> None:
+        sample, _, labels = _write_sample(tmp_path)
+        mask = labels.astype(np.uint64)
+        identifier = 2**53 + 1
+        mask[0, 0] = identifier
+        tifffile.imwrite(sample.labels, mask, photometric="minisblack", tile=(16, 16))
+
+        result = read_rasters(
+            sample, make_raster_options(chunks=(1, 16, 16)), metadata=None, calibrated_frame=sample.name
+        )
+
+        assert isinstance(result.image, DataArray)
+        assert isinstance(result.labels, DataArray)
+        assert result.image.shape[1:] == result.labels.shape
+        assert result.image.data.chunks[1:] == result.labels.data.chunks
+        assert result.labels.dtype == np.uint64
+        assert result.labels.data[0, 0].compute().item() == identifier
 
 
 class TestCalibration:

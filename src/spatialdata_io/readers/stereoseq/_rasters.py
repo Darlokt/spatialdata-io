@@ -82,14 +82,14 @@ def read_image(
         target=("c", "y", "x"),
         expected="Y and X axes with at most one channel or samples axis and only singleton other axes",
     )
-    raster.validate_image_pyramid(data, element=f"Stereo-seq image {source.name!r}")
+    scale_factors = raster.image_scale_factors(data, element=f"Stereo-seq image {source.name!r}")
 
     return Image2DModel.parse(
         data,
         dims=("c", "y", "x"),
         c_coords=raster_channel_names(lazy.color, samples="s" in declared, ome=None),
         rgb=False,
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=raster.image_chunks(),
         transformations=dict(transformations),
     )
@@ -111,12 +111,12 @@ def read_mask(
             found=f"{data.dtype} pixels",
             expected="a boolean or integer mask",
         )
-    raster.validate_label_pyramid(data, element=f"Stereo-seq mask {source.name!r}")
+    scale_factors = raster.label_scale_factors(data, element=f"Stereo-seq mask {source.name!r}")
 
     return Labels2DModel.parse(
         data,
         dims=("y", "x"),
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=raster.label_chunks(),
         transformations=dict(transformations),
     )

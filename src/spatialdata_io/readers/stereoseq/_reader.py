@@ -295,7 +295,7 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
     adjusted_cell_counts_file: str | Path | None = None,
     analysis_files: Sequence[str | Path] = (),
     image_roles: Sequence[Literal["registered", "mask", "tissue_cut", "distance_mask", "expression"]] = (),
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -359,6 +359,7 @@ def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public 
     scale_factors
         Integer factors of at least two, one per generated pyramid level;
         empty for a single scale. They apply to every image and mask.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes. Masks use
         the ``y, x`` sizes.

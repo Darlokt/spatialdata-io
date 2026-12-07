@@ -131,11 +131,11 @@ class TestSteinbockCommand:
         table_type = options["table_file"].type
         assert isinstance(table_type, click.Path)
         assert not table_type.dir_okay
-        assert options["scale_factors"].default == reader_parameters["scale_factors"].default == DEFAULT_SCALE_FACTORS
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
+        assert reader_parameters["scale_factors"].default == DEFAULT_SCALE_FACTORS
         assert options["chunks"].default == reader_parameters["chunks"].default == DEFAULT_CHUNKS
-        for name in ("scale_factors", "chunks"):
-            option = options[name]
-            assert option.multiple
-            option_type = option.type
-            assert isinstance(option_type, click.IntRange)
-            assert option_type.min == (1 if name == "chunks" else 2)
+        assert options["scale_factors"].multiple
+        chunks = options["chunks"]
+        assert chunks.multiple
+        assert isinstance(chunks.type, click.IntRange)
+        assert chunks.type.min == 1

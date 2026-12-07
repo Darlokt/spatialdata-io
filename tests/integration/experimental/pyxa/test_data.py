@@ -10,7 +10,7 @@ import pytest
 import shapely
 import spatialdata as sd
 from scipy import sparse
-from xarray import DataArray
+from xarray import DataTree
 
 from spatialdata_io.experimental import pyxa
 
@@ -49,8 +49,9 @@ class TestPyxaCrops:
         np.testing.assert_array_equal(expected.indptr, table.X.indptr)
         np.testing.assert_array_equal(expected.indices, table.X.indices)
         np.testing.assert_array_equal(expected.data, table.X.data)
-        image = data.images["mosaic_image"]
-        assert isinstance(image, DataArray)
+        pyramid = data.images["mosaic_image"]
+        assert isinstance(pyramid, DataTree)
+        image = pyramid["scale0"]["image"]
         assert image.dtype == np.uint8
         assert image.c.to_numpy().tolist() == ["DAPI"]
         assert image.isel(c=0, z=12, y=slice(35, 38), x=slice(27, 30)).to_numpy().shape == (3, 3)

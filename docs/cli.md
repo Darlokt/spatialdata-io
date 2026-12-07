@@ -16,7 +16,9 @@ For `merscope`, repeat `--polygon-z-layer` to request source outlines at specifi
 CODEX and PhenoCycler also accept an individual scan as input. The `pyxa` command
 accepts `--label-level` to write `cell_labels` on a native mosaic grid. The highest
 label ID wins where outlines overlap at a voxel centre.
-For Atera and Pyxa, repeat `--scale-factors` to generate coarser levels from the selected rasters.
+Readers with `--scale-factors` size their pyramids by chunks by default.
+Pass `--scale-factors none` for one scale or repeat the option with integer
+factors to specify each coarser level.
 [Pyxa reader guide](readers/pyxa.md) · [Pyramid options](user/rasters.md)
 The `generic` command takes a single file and can also append an element to a
 store. For the expected input layout and interpretation of the output, see the

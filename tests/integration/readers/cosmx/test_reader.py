@@ -448,7 +448,7 @@ class TestCosmx:
 
         tasks: list[object] = []
         with Callback(posttask=lambda *args: tasks.append(args)):
-            result = cosmx(fixture.root, chunks=(3, chunk_size, chunk_size))
+            result = cosmx(fixture.root, chunks=(3, chunk_size, chunk_size), scale_factors=())
         assert not tasks
         actual_image = result.images["2_image"]
         assert isinstance(actual_image, DataArray)

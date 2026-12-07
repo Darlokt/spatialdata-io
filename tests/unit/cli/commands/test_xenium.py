@@ -187,7 +187,7 @@ class TestXeniumCommand:
         for name in ("feature_types", "scale_factors", "chunks"):
             assert options[name].multiple
         assert options["feature_types"].default == ()
-        assert options["scale_factors"].default == DEFAULT_SCALE_FACTORS
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
         assert options["chunks"].default == DEFAULT_CHUNKS
         assert set(FEATURE_TYPES) | {"all"} == set(getattr(options["feature_types"].type, "choices", ()))
         assert getattr(options["table_target"].type, "choices", ()) == (

@@ -94,13 +94,13 @@ def read_morphology(
     if data.shape[0] != len(names):
         raise error(found=f"{data.shape[0]} channels for {len(names)} names", expected="one OME name per channel")
 
-    raster.validate_image_pyramid(data, element="the morphology image")
+    scale_factors = raster.image_scale_factors(data, element="the morphology image")
     return Image2DModel.parse(
         data,
         dims=("c", "y", "x"),
         c_coords=[str(name) for name in names],
         rgb=False,
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=raster.image_chunks(),
         transformations={"global": Scale([pixel_size, pixel_size], axes=("y", "x"))},
     )

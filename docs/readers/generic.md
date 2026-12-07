@@ -16,7 +16,7 @@ for an image using the source axis order, for example `"cyx"`. Use
 ```python
 from spatialdata_io import generic
 
-image = generic("slide.ome.tif", data_axes="cyx")
+image = generic("slide.ome.tif", data_axes="cyx", scale_factors=())
 window = image.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()
 ```
 
@@ -28,7 +28,8 @@ window = image.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()
 | `.png`, `.jpg`, `.jpeg` | lazy image | `image()` |
 | `.geojson` | eager polygon shapes | `geojson()` |
 
-Images return a `DataArray`, or a `DataTree` with `scale_factors`. GeoJSON
+Images return a `DataArray`, or a `DataTree` when `scale_factors` generates
+coarser levels. GeoJSON
 returns a `GeoDataFrame` with the polygon geometry and source properties.
 `generic_to_zarr()` writes that element under `images` or `shapes`, using the
 filename stem as the key unless you set `name`. These readers return no AnnData.
@@ -38,8 +39,8 @@ filename stem as the key unless you set `name`. These readers return no AnnData.
 Options of the other kind must keep their defaults; for example `data_axes`
 with a GeoJSON file or `invalid_geometries="drop"` with an image fails.
 GeoJSON accepts `tiff_level=0` as an integer and an empty sequence for
-`scale_factors`. Boolean and floating-point levels and non-sequence factors
-raise `TypeError`.
+`scale_factors` or the default `"auto"`. Images use `scale_factors="auto"` by default for
+[chunk-based pyramid sizing](../user/rasters.md#choose-resolutions).
 
 ## Images
 

@@ -86,13 +86,13 @@ def read_images(mosaics: Mosaics, *, dataset_id: str, options: RasterOptions) ->
                 )
 
         image = da.stack(arrays, axis=0)
-        options.validate_image_pyramid(image, element="a MERSCOPE mosaic")
+        scale_factors = options.image_scale_factors(image, element="a MERSCOPE mosaic")
         images[f"{dataset_id}_z{layer.z}"] = Image2DModel.parse(
             image,
             dims=_IMAGE_AXES,
             c_coords=[channel.stain for channel in layer.channels],
             rgb=False,
-            scale_factors=options.model_scale_factors,
+            scale_factors=scale_factors,
             chunks=options.image_chunks(),
             transformations=transformations,
         )

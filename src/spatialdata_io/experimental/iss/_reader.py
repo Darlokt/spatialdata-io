@@ -33,7 +33,7 @@ def iss(  # noqa: PLR0913, RUF100 - explicit format choices keep the public boun
     instance_key: str | None = None,
     dataset_id: str = "region",
     data_axes: str | None = None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -78,8 +78,10 @@ def iss(  # noqa: PLR0913, RUF100 - explicit format choices keep the public boun
         always use their declared axes.
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
-        image and labels; empty for a single scale. Pyramids require labels of
-        at most 32 bits, because downsampling rounds larger IDs.
+        image and labels; empty for a single scale. The default ``"auto"``
+        sizes both pyramids together from the output chunks. When labels use
+        64 bits, the pair stays single-scale to preserve label IDs and a
+        common grid. Explicit factors require labels of at most 32 bits.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes; labels use
         the ``y, x`` sizes. By default one channel per chunk and square

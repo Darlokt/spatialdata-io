@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_VOLUME_CHUNKS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 _IMAGE_RANK = 3
+_VOLUME_RANK = 4
+_SCALE_FACTOR_RANGE = click.IntRange(min=2)
 
 
 def dataset_io_options[**P](function: Callable[P, None]) -> Callable[P, None]:
@@ -60,36 +63,70 @@ def path_policy_option[**P](function: Callable[P, None]) -> Callable[P, None]:
 
 
 def _chunks(
-    _context: click.Context, _parameter: click.Parameter, values: tuple[int, ...]
-) -> int | tuple[int, int, int]:
-    """Normalize one size for every axis or three ``c, y, x`` sizes."""
+    _context: click.Context, _parameter: click.Parameter, values: tuple[int, ...], *, allow_volume: bool
+) -> int | tuple[int, int, int] | tuple[int, int, int, int] | None:
+    """Normalize scalar, CYX or CZYX sizes."""
+    if not values and allow_volume:
+        return None
     if len(values) == 1:
         return values[0]
     if len(values) == _IMAGE_RANK:
         return (values[0], values[1], values[2])
-    message = "Pass --chunks once for every axis or three times in c, y, x order."
+    if allow_volume and len(values) == _VOLUME_RANK:
+        return (values[0], values[1], values[2], values[3])
+    orders = "three times in c, y, x order"
+    if allow_volume:
+        orders += " or four times in c, z, y, x order"
+    message = f"Pass --chunks once for every axis or {orders}."
     raise click.BadParameter(message)
+
+
+def _scale_factors(
+    context: click.Context, parameter: click.Parameter, values: tuple[str | int, ...]
+) -> tuple[int, ...] | Literal["auto"]:
+    """Accept a named pyramid mode or a sequence of explicit factors."""
+    if values == ("auto",):
+        return "auto"
+    if values == ("none",):
+        return ()
+    if "auto" in values or "none" in values:
+        message = "Pass 'auto' or 'none' once, on its own."
+        raise click.BadParameter(message)
+    return tuple(
+        _SCALE_FACTOR_RANGE.convert(value, parameter, context)  # pyrefly: ignore[bad-argument-type] - Click's converter accepts CLI strings.
+        for value in values
+    )
 
 
 def scale_factors_option[**P](function: Callable[P, None]) -> Callable[P, None]:
     """Add the shared ``--scale-factors`` option of readers with images or labels."""
     return click.option(
         "--scale-factors",
-        type=click.IntRange(min=2),
+        type=click.UNPROCESSED,
+        metavar="INTEGER|auto|none",
         multiple=True,
-        default=DEFAULT_SCALE_FACTORS,
-        help="Repeat once per generated pyramid level; omitted keeps a single scale.",
+        default=(DEFAULT_SCALE_FACTORS,),
+        show_default=True,
+        callback=_scale_factors,
+        help="Size levels by chunks with 'auto', pass 'none' for one scale, or repeat an integer factor per level.",
     )(function)
 
 
-def chunks_option[**P](function: Callable[P, None]) -> Callable[P, None]:
+def chunks_option[**P](function: Callable[P, None], *, allow_volume: bool = False) -> Callable[P, None]:
     """Add the shared ``--chunks`` option of readers with images or labels."""
+    help_text = "One size for every axis or three c, y, x sizes. Labels use the y, x sizes."
+    if allow_volume:
+        help_text = (
+            f"One size for every axis, three c, y, x sizes (z defaults to {DEFAULT_VOLUME_CHUNKS[1]}), "
+            "or four c, z, y, x sizes. Labels use the spatial sizes. "
+            f"Omitted: {DEFAULT_CHUNKS} for CYX and {DEFAULT_VOLUME_CHUNKS} for CZYX."
+        )
     return click.option(
         "--chunks",
         type=click.IntRange(min=1),
         multiple=True,
-        default=DEFAULT_CHUNKS,
-        show_default=True,
-        callback=_chunks,
-        help="One size for every axis or three c, y, x sizes; labels use the y, x sizes.",
+        default=None if allow_volume else DEFAULT_CHUNKS,
+        show_default=not allow_volume,
+        callback=partial(_chunks, allow_volume=allow_volume),
+        help=help_text,
     )(function)

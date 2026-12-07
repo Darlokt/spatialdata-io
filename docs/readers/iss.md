@@ -39,10 +39,12 @@ Complete OME X and Y physical sizes on the raw image map both rasters to
 declares must agree. With incomplete calibration, or if `data_axes` moves
 X or Y, both rasters use `image_pixels`.
 
-The default is one raster scale with `(1, 1024, 1024)` image chunks and
-`(1024, 1024)` label chunks. Generated label levels require a mask of at most
-32 bits. Keep TIFF files available until lazy computation or writing is
-complete. See [raster options](../user/rasters.md).
+The image and labels use the shared `(1, 1024, 1024)` and `(1024, 1024)`
+output chunks, respectively. Automatic sizing gives the image and mask the
+same level shapes and spatial chunks. With a 64-bit mask, both rasters stay
+single-scale to preserve exact IDs and a common grid. Keep TIFF files
+available until lazy computation or writing is complete.
+See [raster options](../user/rasters.md).
 
 ### AnnData tables
 

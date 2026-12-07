@@ -40,15 +40,21 @@ A vendor reader owns:
 
 Readers that offer generated pyramids and output rechunking expose
 `scale_factors` and `chunks` with one meaning, validated by
-`make_raster_options()`. Atera and Pyxa retain native base chunks and expose
-the shared factors. Pass `RasterOptions.model_scale_factors` to the
-SpatialData image or labels model for the selected grid.
+`make_raster_options()`. Resolve factors for each selected grid with
+`RasterOptions.image_scale_factors()` or `RasterOptions.label_scale_factors()`
+and pass the result to the SpatialData model.
 
 - `scale_factors`: integer downsampling factors of at least two, one per
-  generated pyramid level, applied equally to images and labels;
-  `DEFAULT_SCALE_FACTORS = ()` returns a single scale.
+  generated pyramid level, applied equally to images and labels.
+  The default `"auto"` halves each spatial axis above 1.5 times its output chunk size
+  until every axis fits. The rule uses the same spatial chunk sizes as the
+  model. Pass spatial chunk sizes explicitly for custom layouts.
+  An empty sequence returns a single scale.
 - `chunks`: one positive size for every axis or three `c, y, x` sizes; labels
-  use the `y, x` sizes. `RasterOptions.chunks` always holds the three sizes.
+  use the spatial sizes. Volume readers also accept four `c, z, y, x` sizes
+  and default to eight Z planes per chunk when given a CYX tuple.
+  Omitted chunks use `DEFAULT_CHUNKS = (1, 1024, 1024)` for planar rasters
+  and `DEFAULT_VOLUME_CHUNKS = (1, 8, 256, 256)` for volumes.
   `DEFAULT_CHUNKS = (1, 1024, 1024)` gives one channel per chunk and square
   1024-pixel tiles.
 
@@ -58,9 +64,9 @@ as signature defaults, so a default changes in one place.
 per-axis sizes for the SpatialData model: without them the multiscale image
 builder rechunks to 256-pixel tiles and merges all channels. Square is only
 the default; any regular chunk grid is valid Zarr.
-`RasterOptions.validate_image_pyramid()` rejects factors that would shrink an
-element below one pixel, and `validate_label_pyramid()` additionally rejects
-generated levels of labels wider than 32 bits, whose IDs SpatialData's
+The methods reject explicit factors that would shrink an element below one
+pixel. `label_scale_factors()` keeps 64-bit labels single-scale in automatic
+mode and rejects explicit factors for those labels, whose IDs SpatialData's
 downsampling can round. Readers name the element in the message.
 
 ## Public workflow
@@ -94,8 +100,14 @@ metadata = inspect_tiff(path, context=context)
 series = select_tiff_series(metadata, None, context=context)
 raster = read_tiff(metadata, series=series, level=0, context=context)
 data, names = normalize_cyx_image(raster, data_axes, tiff=(metadata, series), context=context, path=path)
-options.validate_image_pyramid(data, element="the image")
-image = Image2DModel.parse(data, dims=("c", "y", "x"), c_coords=names, rgb=False)
+image = Image2DModel.parse(
+    data,
+    dims=("c", "y", "x"),
+    c_coords=names,
+    rgb=False,
+    chunks=options.image_chunks(),
+    scale_factors=options.image_scale_factors(data, element="the image"),
+)
 ```
 
 `normalize_cyx_image(raster, data_axes, tiff=..., context=..., path=...)`

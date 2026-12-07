@@ -37,7 +37,7 @@ def steinbock(  # noqa: PLR0913, RUF100 - explicit format choices keep the publi
     *,
     masks_dir: str = "masks",
     table_file: str | Path = "cells.h5ad",
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -86,9 +86,10 @@ def steinbock(  # noqa: PLR0913, RUF100 - explicit format choices keep the publi
         paths resolve against ``path``; absolute paths may point elsewhere.
     scale_factors
         Integer factors of at least two, one per generated pyramid level of
-        every image and mask; empty for a single scale. Generated mask levels
-        require masks of at most 32 bits, because downsampling rounds 64-bit
-        IDs above ``2**53``; 64-bit masks are exact at a single scale.
+        every image and mask; empty for a single scale. The default ``"auto"``
+        sizes each image and mask pair together from the output chunks. A pair
+        with a 64-bit mask stays single-scale to preserve label IDs and a
+        common grid. Explicit factors require masks of at most 32 bits.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes of the
         images; masks use the ``y`` and ``x`` sizes. By default one channel

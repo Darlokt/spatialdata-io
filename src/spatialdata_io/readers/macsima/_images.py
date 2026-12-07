@@ -53,7 +53,7 @@ def make_image(
     pixels; channels shared with another stack reuse the same graph keys.
     """
     stack = da.stack([_channel_array(channel) for channel in channels])
-    raster.validate_image_pyramid(stack, element=f"MACSima stack {frame!r}")
+    scale_factors = raster.image_scale_factors(stack, element=f"MACSima stack {frame!r}")
 
     transformation = Scale([pixel_size_um, pixel_size_um], axes=("x", "y"))
     return Image2DModel.parse(
@@ -62,6 +62,6 @@ def make_image(
         c_coords=[channel.name for channel in channels],
         rgb=False,
         chunks=raster.image_chunks(),
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         transformations={frame: transformation},
     )

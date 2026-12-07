@@ -1,7 +1,6 @@
 """Central pyramid and chunk options shared by every reader that returns images or labels.
 
-Images default to one channel per chunk and square 1024-pixel y/x tiles, labels
-to the same y/x tiles, and no generated pyramid levels. The values live in the
+Images and labels use shared spatial chunks and automatically sized pyramids. The values live in the
 dependency-free ``spatialdata_io._raster_defaults``, shared with the
 command-line interface; readers use them as visible signature defaults, so one
 edit there changes every reader and command. Model chunks are always passed
@@ -16,9 +15,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import prod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_VOLUME_CHUNKS
 
 if TYPE_CHECKING:
     import dask.array as da
@@ -26,6 +25,8 @@ if TYPE_CHECKING:
 __all__ = ["RasterOptions", "make_raster_options"]
 
 _IMAGE_AXES = ("c", "y", "x")
+_SPATIAL_AXES = ("z", "y", "x")
+_VOLUME_AXES = ("c", *_SPATIAL_AXES)
 _MIN_SCALE_FACTOR = 2
 # Generated label levels keep IDs of at most 32 bits exactly; SpatialData's
 # downsampling turns a uint64 ID of 2**53 + 1 into 2**53.
@@ -34,30 +35,58 @@ _MAX_EXACT_LABEL_BYTES = 4
 
 @dataclass(frozen=True, slots=True)
 class RasterOptions:
-    """Validated pyramid factors and ``c, y, x`` chunks; labels use the y/x sizes.
+    """Validated pyramid factors and chunk sizes for planar and volume rasters.
 
-    ``scale_factors`` is empty for a single scale.
+    ``scale_factors`` is empty for a single scale or ``"auto"`` for a chunk-sized pyramid.
     """
 
-    scale_factors: tuple[int, ...]
-    chunks: tuple[int, int, int]
+    scale_factors: tuple[int, ...] | Literal["auto"]
+    _chunks: tuple[int, int, int] | tuple[int, int, int, int] | None
 
     @property
-    def model_scale_factors(self) -> list[int] | None:
-        """Return the factors in the form SpatialData models expect."""
-        return list(self.scale_factors) if self.scale_factors else None
+    def chunks(self) -> tuple[int, int, int]:
+        """Return the planar CYX chunk sizes."""
+        if self._chunks is None:
+            return DEFAULT_CHUNKS
+        return self._chunks[0], self._chunks[-2], self._chunks[-1]
 
-    def image_chunks(self) -> dict[str, int]:
-        """Return explicit ``c, y, x`` chunk sizes of an image element."""
-        return dict(zip(_IMAGE_AXES, self.chunks, strict=True))
+    def image_chunks(self, *, volume: bool = False) -> dict[str, int]:
+        """Return the chunk sizes of an image in axis order."""
+        if not volume:
+            return dict(zip(_IMAGE_AXES, self.chunks, strict=True))
+        if self._chunks is None:
+            sizes = DEFAULT_VOLUME_CHUNKS
+        elif len(self._chunks) == len(_VOLUME_AXES):
+            sizes = self._chunks
+        else:
+            c, y, x = self.chunks
+            sizes = (c, DEFAULT_VOLUME_CHUNKS[1], y, x)
+        return dict(zip(_VOLUME_AXES, sizes, strict=True))
 
-    def label_chunks(self) -> dict[str, int]:
-        """Return explicit ``y, x`` chunk sizes of a labels element."""
-        _, y, x = self.chunks
-        return {"y": y, "x": x}
+    def label_chunks(self, *, volume: bool = False) -> dict[str, int]:
+        """Return the spatial chunk sizes in axis order."""
+        sizes = self.image_chunks(volume=volume)
+        del sizes["c"]
+        return sizes
 
-    def validate_pyramid_extent(self, shape: tuple[int, ...], /, *, element: str) -> None:
-        """Require one pixel or voxel on every spatial axis of the coarsest level."""
+    def pyramid_scale_factors(
+        self, shape: tuple[int, ...], /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
+    ) -> list[int | dict[str, int]] | None:
+        """Resolve model factors from a YX or ZYX shape and its output chunk sizes."""
+        if self.scale_factors == "auto":
+            axes = _SPATIAL_AXES[-len(shape) :]
+            chunks = spatial_chunks
+            if chunks is None:
+                chunks = tuple(self.label_chunks(volume=len(shape) == len(_SPATIAL_AXES)).values())
+            levels: list[int | dict[str, int]] = []
+            while True:
+                # Compare against 1.5 times the chunk size with integer arithmetic.
+                factors = tuple(2 if 2 * size > 3 * chunk else 1 for size, chunk in zip(shape, chunks, strict=True))
+                if all(factor == 1 for factor in factors):
+                    return levels or None
+                levels.append(dict(zip(axes, factors, strict=True)))
+                shape = tuple(size // factor for size, factor in zip(shape, factors, strict=True))
+
         if self.scale_factors and min(shape) < prod(self.scale_factors):
             extent = " x ".join(map(str, shape))
             message = (
@@ -65,9 +94,12 @@ class RasterOptions:
                 f"({extent} pixels)."
             )
             raise ValueError(message)
+        return list(self.scale_factors) or None
 
-    def validate_image_pyramid(self, data: da.Array, /, *, element: str) -> None:
-        """Reject scale factors that would reduce an image below one pixel or voxel.
+    def image_scale_factors(
+        self, data: da.Array, /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
+    ) -> list[int | dict[str, int]] | None:
+        """Resolve the generated levels for an image without reading its pixels.
 
         Parameters
         ----------
@@ -75,16 +107,22 @@ class RasterOptions:
             Lazy CYX or CZYX image. Only its shape is inspected.
         element
             Reader description of the element for the error message.
+        spatial_chunks
+            Output sizes in spatial axis order for readers using custom or native
+            chunks. Defaults to the configured spatial chunk sizes.
 
         Raises
         ------
         ValueError
             If the product of the factors exceeds a spatial extent.
         """
-        self.validate_pyramid_extent(tuple(int(size) for size in data.shape[1:]), element=element)
+        shape = tuple(int(size) for size in data.shape[1:])
+        return self.pyramid_scale_factors(shape, element=element, spatial_chunks=spatial_chunks)
 
-    def validate_label_pyramid(self, data: da.Array, /, *, element: str) -> None:
-        """Reject generated label levels that would change IDs or vanish.
+    def label_scale_factors(
+        self, data: da.Array, /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
+    ) -> list[int | dict[str, int]] | None:
+        """Resolve generated label levels and require exact label IDs.
 
         Parameters
         ----------
@@ -99,60 +137,83 @@ class RasterOptions:
             If labels wider than 32 bits would be downsampled, which rounds
             IDs above 2**53, or the factors exceed a spatial extent.
         """
-        if self.scale_factors and data.dtype.itemsize > _MAX_EXACT_LABEL_BYTES:
-            message = (
-                f"Generated label pyramids require <=32-bit labels; {element} has {data.dtype} labels. "
-                "Use scale_factors=() to keep 64-bit IDs exact."
-            )
-            raise ValueError(message)
-        self.validate_pyramid_extent(tuple(int(size) for size in data.shape), element=element)
+        if data.dtype.itemsize > _MAX_EXACT_LABEL_BYTES:
+            if self.scale_factors == "auto":
+                return None
+            if self.scale_factors:
+                message = (
+                    f"Generated label pyramids require <=32-bit labels; {element} has {data.dtype} labels. "
+                    "Use scale_factors=() to keep 64-bit IDs exact."
+                )
+                raise ValueError(message)
+        shape = tuple(int(size) for size in data.shape)
+        return self.pyramid_scale_factors(shape, element=element, spatial_chunks=spatial_chunks)
 
 
 def make_raster_options(
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
-    chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
+    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None = DEFAULT_CHUNKS,
+    *,
+    allow_volume: bool = False,
 ) -> RasterOptions:
     """Validate public pyramid and chunk options once and own the caller's sequence.
-
-    An integer ``chunks`` value is expanded to the same size for ``c``, ``y``
-    and ``x``, so the result has one representation.
 
     Parameters
     ----------
     scale_factors
         Integer downsampling factors of at least two, one per generated pyramid
-        level, applied equally to images and labels. Empty for a single scale.
+        level, applied equally to images and labels. Use ``"auto"`` to halve
+        spatial axes that exceed 1.5 times the corresponding chunk size, or
+        an empty sequence for a single scale.
     chunks
         One positive size for every axis, or three positive sizes in ``c, y, x``
-        order. Labels use the ``y`` and ``x`` sizes.
+        order. With volume support, a four-tuple gives the ``c, z, y, x`` sizes.
+        Three-tuples use the default depth. With volume support, ``None``
+        selects the defaults for each raster's rank. Labels use the spatial sizes.
+    allow_volume
+        Accept a CZYX tuple, rank-specific defaults and scalar sizes for all axes.
 
     Raises
     ------
     TypeError
-        If the factors are not a sequence of integers, or chunks are neither an
-        integer nor a tuple of integers.
+        If the factors are neither a sequence of integers nor ``"auto"``, or
+        chunks are neither an integer nor a tuple of integers.
     ValueError
         If a factor is below two, or chunks are not positive or a tuple does not
-        have three sizes.
+        match an accepted axis order.
     """
-    if isinstance(scale_factors, str | bytes) or not isinstance(scale_factors, Sequence):
-        message = "scale_factors must be a sequence of integer downsampling factors."
-        raise TypeError(message)
-    factors = tuple(scale_factors)
-    if any(isinstance(factor, bool) or not isinstance(factor, int) for factor in factors):
-        message = "scale_factors must contain integers."
-        raise TypeError(message)
-    if any(factor < _MIN_SCALE_FACTOR for factor in factors):
-        message = "scale_factors must contain factors of at least 2; pass () for a single scale."
-        raise ValueError(message)
+    if isinstance(scale_factors, str) and scale_factors == "auto":
+        factors: tuple[int, ...] | Literal["auto"] = "auto"
+    else:
+        if isinstance(scale_factors, str | bytes) or not isinstance(scale_factors, Sequence):
+            message = 'scale_factors must be a sequence of integer downsampling factors or "auto".'
+            raise TypeError(message)
+        factors = tuple(scale_factors)
+        if any(isinstance(factor, bool) or not isinstance(factor, int) for factor in factors):
+            message = "scale_factors must contain integers."
+            raise TypeError(message)
+        if any(factor < _MIN_SCALE_FACTOR for factor in factors):
+            message = "scale_factors must contain factors of at least 2; pass () for a single scale."
+            raise ValueError(message)
 
-    # A list, None or a nested value is not an integer size and fails here.
+    if chunks is None:
+        if allow_volume:
+            return RasterOptions(factors, None)
+        message = "chunks must be a positive integer or a tuple of positive integers."
+        raise TypeError(message)
+
+    # Lists and nested values fail integer validation.
     sizes = chunks if isinstance(chunks, tuple) else (chunks,)
     integers = [size for size in sizes if isinstance(size, int) and not isinstance(size, bool)]
     if len(integers) != len(sizes):
-        message = "chunks must be a positive integer or a tuple of three positive c, y, x integers."
+        message = "chunks must be a positive integer or a tuple of positive integers."
         raise TypeError(message)
-    if (isinstance(chunks, tuple) and len(integers) != len(_IMAGE_AXES)) or min(integers) <= 0:
-        message = "chunks must be positive, with exactly three c, y, x sizes when a tuple is given."
+    ranks = (len(_IMAGE_AXES), len(_VOLUME_AXES)) if allow_volume else (len(_IMAGE_AXES),)
+    if (isinstance(chunks, tuple) and len(integers) not in ranks) or any(size <= 0 for size in integers):
+        orders = "three c, y, x sizes or four c, z, y, x sizes" if allow_volume else "three c, y, x sizes"
+        message = f"chunks must be positive, with {orders} when a tuple is given."
         raise ValueError(message)
-    return RasterOptions(factors, chunks if isinstance(chunks, tuple) else (chunks, chunks, chunks))
+    if isinstance(chunks, tuple):
+        return RasterOptions(factors, chunks)
+    sizes = (chunks, chunks, chunks, chunks) if allow_volume else (chunks, chunks, chunks)
+    return RasterOptions(factors, sizes)

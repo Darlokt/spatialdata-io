@@ -239,12 +239,12 @@ def read_image(  # noqa: PLR0913, RUF100 - Explicit raster and registration stat
     if physical_frame is not None and x is not None and y is not None:
         frame, transformation = physical_frame, Scale([x, y], axes=("x", "y"))
 
-    raster.validate_image_pyramid(image, element="the stitched image")
+    scale_factors = raster.image_scale_factors(image, element="the stitched image")
     return Image2DModel.parse(
         image,
         dims=_IMAGE_AXES,
         c_coords=channel_names,
-        scale_factors=raster.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=raster.image_chunks(),
         rgb=False,
         transformations={frame: transformation},

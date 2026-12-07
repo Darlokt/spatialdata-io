@@ -52,8 +52,6 @@ _READER_CASES = (
     _ReaderCase("spatialdata_io.readers.visium_hd", "visium_hd", "visium-hd"),
     _ReaderCase("spatialdata_io.readers.xenium", "xenium", "xenium"),
 )
-# Curio returns no raster. Atera and Pyxa preserve their selected base chunks.
-_WITHOUT_CHUNKS = frozenset({"atera", "curio", "pyxa"})
 # Options that a command requires besides the dataset root and output store.
 _REQUIRED_ARGUMENTS = {
     "iss": ("--raw-image-file", "raw.tif", "--labels-file", "labels.tif", "--table-file", "table.h5ad"),
@@ -88,16 +86,14 @@ class TestCliAlignment:
         parameters = inspect.signature(reader).parameters
         command = {parameter.name: parameter for parameter in cli.commands[case.command].params}
 
-        for name, default, supported in (
-            ("scale_factors", DEFAULT_SCALE_FACTORS, case.reader != "curio"),
-            ("chunks", DEFAULT_CHUNKS, case.reader not in _WITHOUT_CHUNKS),
-        ):
-            if supported:
-                assert parameters[name].default == default
-                assert command[name].default == default
-            else:
-                assert name not in parameters
-                assert name not in command
+        if case.reader == "curio":
+            assert {"scale_factors", "chunks"}.isdisjoint(parameters)
+            assert {"scale_factors", "chunks"}.isdisjoint(command)
+        else:
+            assert parameters["scale_factors"].default == DEFAULT_SCALE_FACTORS
+            assert command["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
+            expected_chunks = None if case.reader in ("atera", "pyxa") else DEFAULT_CHUNKS
+            assert parameters["chunks"].default == command["chunks"].default == expected_chunks
 
 
 class TestPathPolicyAlignment:
@@ -317,6 +313,6 @@ class TestGenericCommandContract:
         assert options["chunks"].multiple
         assert options["chunks"].default == ()
         assert options["scale_factors"].multiple
-        assert options["scale_factors"].default == ()
+        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
         assert options["tiff_series"].default is None
         assert options["tiff_level"].default == 0

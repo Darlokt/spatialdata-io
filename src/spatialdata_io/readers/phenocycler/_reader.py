@@ -65,7 +65,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
     regions: Sequence[str] | None = None,
     channel_names: Sequence[str] | None = None,
     read_all_bit_depths: bool = False,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     labels: str | Path | Mapping[str, str | Path] | None = None,
     labels_to_image: Affine | Mapping[str, Affine] | None = None,
@@ -116,6 +116,7 @@ def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository
         Integer downsampling factors of at least two for generated pyramid
         levels. Empty for a single scale. The levels derive from the
         full-resolution image using SpatialData's image model.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         Positive integer chunk size or three sizes in `c, y, x` order.
         Defaults to one channel and 1024 by 1024 pixels per chunk. The

@@ -98,10 +98,12 @@ level with its own translation.
 
 ### Generate a pyramid from a stored level
 
-Select the native grid and its transformation first. Validate the requested
-factors against every spatial axis of that grid, including Z for a volume.
-Pass `RasterOptions.model_scale_factors` to the SpatialData image or labels
-model. SpatialData owns resampling and the generated level coordinates. Test
+Select the native grid and its transformation first. Pass the factors returned
+by `RasterOptions.image_scale_factors()` or `RasterOptions.label_scale_factors()`
+to the SpatialData model. Use the same `RasterOptions` to get image and label
+chunks, including Z for a volume. Readers with a separate axis-aware chunk
+contract, such as Generic, pass their normalized spatial sizes explicitly.
+SpatialData owns resampling and the generated level coordinates. Test
 that `scale0` retains the source channels, values and calibration, and that
 the requested levels survive a Zarr round trip.
 

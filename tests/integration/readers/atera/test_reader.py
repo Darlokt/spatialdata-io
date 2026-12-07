@@ -220,8 +220,8 @@ class TestAtera:
         with Callback(pretask=lambda *args: tasks.append(args)):
             data = atera(tmp_path, morphology_level=1, morphology_3d_level=1, scale_factors=(2,))
         assert not tasks
-        assert data.images["morphology"]["scale0"]["image"].data.chunks == ((1, 1, 1, 1), (16,), (16, 16))
-        assert data.images["morphology_3d"]["scale0"]["image"].data.chunks == ((1,), (1, 1, 1, 1), (16,), (16, 16))
+        assert data.images["morphology"]["scale0"]["image"].data.chunks == ((1, 1, 1, 1), (16,), (32,))
+        assert data.images["morphology_3d"]["scale0"]["image"].data.chunks == ((1,), (4,), (16,), (32,))
         data.write(tmp_path / "out.zarr")
         for result in (data, read_zarr(tmp_path / "out.zarr")):
             focus = result.images["morphology"]
@@ -250,6 +250,30 @@ class TestAtera:
                 transform = get_transformation(element["scale1"]["image"], to_coordinate_system=frame)
                 assert isinstance(transform, BaseTransformation)
                 np.testing.assert_array_equal(transform.to_affine_matrix(axes, axes), np.diag((*spacing, 1.0)))
+
+    def test_auto_pyramids_use_shared_output_chunks(self, tmp_path: Path) -> None:
+        write_manifest(tmp_path)
+        write_images(tmp_path, even_grid=True)
+        write_cells(tmp_path / "cells.zarr.zip")
+
+        data = atera(tmp_path, morphology_level=1, morphology_3d_level=1, scale_factors="auto", chunks=(1, 2, 6, 8))
+
+        focus = data.images["morphology"]
+        volume = data.images["morphology_3d"]
+        mask = data.labels["cell_labels"]
+        assert isinstance(focus, DataTree)
+        assert isinstance(volume, DataTree)
+        assert isinstance(mask, DataArray)
+        assert [node["image"].shape for node in focus.children.values()] == [(4, 16, 32), (4, 8, 16), (4, 8, 8)]
+        assert [node["image"].shape for node in volume.children.values()] == [
+            (1, 4, 16, 32),
+            (1, 2, 8, 16),
+            (1, 2, 8, 8),
+        ]
+        for image in (focus, volume):
+            assert all(node["image"].data.chunksize[-2:] == (6, 8) for node in image.children.values())
+        assert volume["scale0"]["image"].data.chunksize == (1, 2, 6, 8)
+        assert mask.data.chunksize == (6, 8)
 
     def test_drop_filters_only_the_targeted_rows(self, tmp_path: Path) -> None:
         write_manifest(tmp_path)

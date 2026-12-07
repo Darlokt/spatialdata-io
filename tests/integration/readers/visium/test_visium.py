@@ -595,7 +595,7 @@ class TestVisiumSyntheticWorkflow:
         assert restored.attrs == result.attrs
         assert restored.tables["table"].uns["spatial"]["sample"]["metadata"]["software_version"] == "spaceranger-9.9.9"
         assert set(restored.images) == {"sample_full_image", "sample_hires_image", "sample_lowres_image"}
-        # Without explicit scale factors the full-resolution image is single-scale.
+        # The full-resolution fixture fits within the automatic pyramid threshold.
         assert isinstance(restored.images["sample_full_image"], DataArray)
         assert set(restored.shapes) == {"sample"}
         assert restored.tables["table"].shape == (3, 3)

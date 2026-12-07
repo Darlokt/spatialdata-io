@@ -64,6 +64,7 @@ def _read(
         include_table=table,
         include_images=images,
         chunks=(1, 16, 20),
+        scale_factors=(),
     )
 
 
@@ -248,7 +249,7 @@ class TestMerscopeCharacterization:
         full = _read(fixture)
         for path in (fixture.root / "images").glob("mosaic_Cyto_*.tif"):
             path.write_bytes(b"unreadable TIFF")
-        selected = merscope(fixture.root, stains=["DAPI"], z_layers=(2, 0))
+        selected = merscope(fixture.root, stains=["DAPI"], z_layers=(2, 0), scale_factors=())
         assert list(selected.images) == list(full.images)
         for name, image in selected.images.items():
             assert image.coords["c"].to_numpy().tolist() == ["DAPI"]

@@ -303,7 +303,7 @@ class TestCodex:
         result = codex(tmp_path)
         raster = result.images["images"]
 
-        # A single scale by default; 1024-pixel tiles hold one whole channel each.
+        # The small fixture fits within the automatic pyramid threshold.
         assert isinstance(raster, DataArray)
         assert raster.dims == ("c", "y", "x")
         assert raster.shape == (2, 32, 40)
@@ -352,7 +352,7 @@ class TestCodex:
 
         # Chunks equal to the 16-pixel stored tiles; default tiles would merge
         # every tile of a channel into one chunk.
-        result = codex(tmp_path, chunks=(1, 16, 16))
+        result = codex(tmp_path, chunks=(1, 16, 16), scale_factors=())
 
         assert decode.call_count == 0
         raster = result.images["images"]
@@ -405,6 +405,7 @@ class TestCodex:
             image_file=tmp_path / "stack.tif",
             data_axes="CYX",
             chunks=(1, 8, 10),
+            scale_factors=(),
         )
         raster = result.images["images"]
 
@@ -419,9 +420,9 @@ class TestCodex:
             writer.write(np.full((6, 7), 17, dtype=np.uint16), metadata={"axes": "YX"})
 
         with pytest.raises(ReaderFormatError, match="tiff_series"):
-            codex(tmp_path)
+            codex(tmp_path, scale_factors=())
 
-        result = codex(tmp_path, tiff_series=1, chunks=4)
+        result = codex(tmp_path, tiff_series=1, chunks=4, scale_factors=())
         raster = result.images["images"]
 
         assert raster.shape == (1, 6, 7)

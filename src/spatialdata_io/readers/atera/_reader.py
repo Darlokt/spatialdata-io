@@ -122,7 +122,8 @@ def atera(  # noqa: PLR0913
     morphology_level: int | None = 0,
     morphology_3d_level: int | None = None,
     include_aligned_images: bool = False,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
+    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None = None,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
     """Read one native 10x Genomics Atera ROI into SpatialData.
@@ -146,7 +147,7 @@ def atera(  # noqa: PLR0913
         Select cells whose native bounding boxes overlap this XY window with positive area.
         Specify ``(xmin, ymin, xmax, ymax)`` in global micrometres. This selects only table rows.
     include_cell_labels, include_nucleus_labels
-        Include lazy uint32 YX masks with native chunks and zero background.
+        Include lazy uint32 YX masks with zero background.
     include_cell_boundaries, include_nucleus_boundaries
         Include eager full-resolution polygons, their mask ordinals, and segmentation methods.
     cell_boundary_level
@@ -167,7 +168,7 @@ def atera(  # noqa: PLR0913
         Channel names and order come from the linked OME series.
     morphology_3d_level
         Stored XY resolution of the separate 3D stack (CZYX), finest first. All stored Z planes
-        are retained. ``None`` omits the volume. Both images keep native chunks and uint16 intensities.
+        are retained. ``None`` omits the volume. Both images keep their uint16 intensities.
     include_aligned_images
         Include post-run H&E and IF TIFFs found beside the native manifest.
         A paired alignment matrix or keypoints registers the image in global micrometres.
@@ -176,6 +177,12 @@ def atera(  # noqa: PLR0913
         Integer factors of at least two, one per generated pyramid level for each selected raster.
         The base is the selected native image resolution or mask. Factors reduce all spatial axes,
         including Z for generated volume levels. Empty returns a single scale for each raster.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
+    chunks
+        Output chunk size at every scale. Use one size for all axes, three
+        ``(c, y, x)`` sizes with a default depth of eight, or four ``(c, z, y, x)``
+        sizes. ``None`` uses the rank-specific CYX ``(1, 1024, 1024)`` or CZYX
+        ``(1, 8, 256, 256)`` defaults. Labels omit C.
     path_policy
         Strict contains manifest paths within the ROI. Relaxed permits external symlink targets for
         those paths. Linked OME files must resolve alongside their entry TIFF.
@@ -231,5 +238,6 @@ def atera(  # noqa: PLR0913
         morphology_3d_level=morphology_3d_level,
         include_aligned_images=include_aligned_images,
         scale_factors=scale_factors,
+        chunks=chunks,
     )
     return _assemble(discover_layout(path, products, path_policy=path_policy), products)

@@ -189,7 +189,8 @@ def select_products(  # noqa: PLR0913
     transcript_features: Sequence[str] | None,
     morphology_level: int | None,
     morphology_3d_level: int | None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
+    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None = None,
     include_aligned_images: bool = False,
     table_cell_ids: Sequence[int] | None = None,
     table_bbox: tuple[float, float, float, float] | None = None,
@@ -235,8 +236,8 @@ def select_products(  # noqa: PLR0913
 
     validate_tiff_index(morphology_level, parameter="morphology_level", optional=True)
     validate_tiff_index(morphology_3d_level, parameter="morphology_3d_level", optional=True)
-    raster = make_raster_options(scale_factors)
-    if raster.scale_factors and not (
+    raster = make_raster_options(scale_factors, chunks, allow_volume=True)
+    if raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ()) and not (
         include_cell_labels
         or include_nucleus_labels
         or morphology_level is not None

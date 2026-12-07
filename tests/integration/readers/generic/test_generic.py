@@ -476,7 +476,7 @@ class TestImage:
         source = np.arange(2 * 3 * 19 * 23, dtype=np.uint16).reshape(2, 3, 19, 23)
         _write_tiff(path, source, "CZYX", compression="deflate")
 
-        result = generic(path, data_axes="czyx", chunks=(1, 2, 8, 9))
+        result = generic(path, data_axes="czyx", chunks=(1, 2, 8, 9), scale_factors=())
 
         assert isinstance(result, DataArray)
         assert result.chunksizes == {
@@ -487,7 +487,7 @@ class TestImage:
         }
         np.testing.assert_array_equal(result.data.compute(), source)
 
-    def test_default_3d_chunks_hold_one_channel_and_plane(self, tmp_path: Path) -> None:
+    def test_default_3d_chunks_hold_one_channel_and_up_to_eight_planes(self, tmp_path: Path) -> None:
         path = tmp_path / "volume.tif"
         source = np.arange(2 * 19 * 23 * 3, dtype=np.uint16).reshape(2, 19, 23, 3)
         # Interleaved samples store all channels of a plane in each storage chunk.
@@ -498,7 +498,7 @@ class TestImage:
         assert isinstance(result, DataArray)
         assert result.chunksizes == {
             "c": (1, 1, 1),
-            "z": (1, 1),
+            "z": (2,),
             "y": (19,),
             "x": (23,),
         }
@@ -518,6 +518,30 @@ class TestImage:
         assert [level.chunksizes["c"] for level in levels] == [(1, 1, 1)] * 3
         assert [max(level.chunksizes["y"] + level.chunksizes["x"]) for level in levels] == [8, 8, 8]
         np.testing.assert_array_equal(levels[0].data.compute(), source)
+
+    def test_auto_pyramid_uses_per_axis_volume_chunks(self, tmp_path: Path) -> None:
+        path = tmp_path / "volume.tif"
+        source = np.arange(2 * 3 * 8 * 32, dtype=np.uint16).reshape(2, 3, 8, 32)
+        _write_tiff(path, source, "CZYX")
+        executed: list[object] = []
+
+        with Callback(pretask=lambda key, *_: executed.append(key)):
+            result = image(path, "czyx", "global", scale_factors="auto", chunks=(1, 2, 6, 8))
+
+        assert not executed
+        assert isinstance(result, DataTree)
+        assert list(result.children) == ["scale0", "scale1", "scale2"]
+        levels = [level["image"] for level in result.children.values()]
+        assert [level.shape for level in levels] == [(2, 3, 8, 32), (2, 3, 8, 16), (2, 3, 8, 8)]
+        assert levels[-1].chunksizes == {"c": (1, 1), "z": (2, 1), "y": (6, 2), "x": (8,)}
+        np.testing.assert_array_equal(levels[0].data.compute(), source)
+        np.testing.assert_array_equal(levels[-1].data.compute(), source[..., 1::4])
+        transform = get_transformation(levels[-1], to_coordinate_system="global")
+        assert not isinstance(transform, dict)
+        np.testing.assert_array_equal(
+            transform.to_affine_matrix(input_axes=("x", "y", "z"), output_axes=("x", "y", "z")),
+            np.diag([4, 1, 1, 1]),
+        )
 
     def test_selects_tiff_pyramid_level_before_model_pyramid(self, tmp_path: Path) -> None:
         path = tmp_path / "pyramid.btf"
@@ -789,6 +813,23 @@ class TestGenericToZarr:
 class TestReadGenericWrapper:
     """Exercise CLI validation and TIFF selection forwarding."""
 
+    def test_writes_auto_pyramid(self, tmp_path: Path, runner: CliRunner) -> None:
+        path = tmp_path / "slide.tif"
+        output = tmp_path / "output.zarr"
+        source = np.arange(8 * 32, dtype=np.uint16).reshape(8, 32)
+        _write_tiff(path, source, "YX")
+
+        result = runner.invoke(
+            generic_command,
+            ["-i", str(path), "-o", str(output), "--data-axes", "yx", "--scale-factors", "auto", "--chunks", "8"],
+        )
+
+        assert result.exit_code == 0, (result.output, result.exception)
+        stored = SpatialData.read(output).images["slide"]
+        assert isinstance(stored, DataTree)
+        assert [level["image"].shape for level in stored.children.values()] == [(1, 8, 32), (1, 8, 16), (1, 8, 8)]
+        np.testing.assert_array_equal(stored["scale2"]["image"].data.compute(), source[None, :, 1::4])
+
     @pytest.mark.parametrize("coordinate_system", ["", " \t"])
     def test_rejects_blank_frame_without_changing_store(
         self, tmp_path: Path, runner: CliRunner, coordinate_system: str
@@ -839,6 +880,8 @@ class TestReadGenericWrapper:
                 " source pixels ",
                 "--tiff-series",
                 "1",
+                "--scale-factors",
+                "none",
                 "--chunks",
                 "1",
                 "--chunks",

@@ -47,7 +47,8 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     boundaries: Literal["none", "planes", "footprints", "both"] = "none",
     image_level: int | None = None,
     label_level: int | None = None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
+    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None = None,
     mosaic_path: str | Path | None = None,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
     path_policy: Literal["strict", "relaxed"] = "strict",
@@ -77,8 +78,14 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     scale_factors
         Generate coarser scales with the SpatialData models. Each integer
         factor applies to Z, Y and X relative to the preceding scale.
-        Nonempty factors require an image or label level and must leave every
+        Explicit factors require an image or label level and must leave every
         spatial axis nonempty.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
+    chunks
+        Output chunk size at every scale. Use one size for all axes, three
+        ``(c, y, x)`` sizes with a default depth of eight, or four ``(c, z, y, x)``
+        sizes. ``None`` uses ``(1, 8, 256, 256)``. Labels use the same spatial
+        sizes as images.
     mosaic_path
         Directory or stored-member ZIP override for either selected level. Relative
         paths resolve against the input root. Absolute paths can be elsewhere.
@@ -117,7 +124,7 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         A verified Z scale adds plane centres in ``Z_um``.
 
         ``images["mosaic_image"]`` is a CZYX volume in native unsigned dtype
-        and logical chunks, with the source channel names and the selected level's
+        with the source channel names and the selected level's
         registration in global micrometres. ``labels["cell_labels"]`` is uint32
         ZYX on the selected native grid. Positive labels identify cells via
         ``obs["label_id"]``, their one-based ranks in lexicographic cell ID order.
@@ -125,7 +132,7 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         the outer and hole boundaries and the interior of each polygon component.
         The highest label ID wins where multiple cells cover a centre. Zero means
         no eligible cell covers the centre. The table retains every cell.
-        With factors, each raster is a multiscale tree with the selected
+        When coarser levels are generated, the raster is a multiscale tree with the selected
         native grid at ``scale0`` and lazily generated coarser scales.
         Result attributes record the reader, package version and
         the numeric revision suffix of the selected RNA artifacts.
@@ -162,8 +169,8 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     >>> planes = region.shapes["cell_boundaries_z"]
     >>> slice_52 = planes.loc[planes["ZIndex"] == 52]
     """
-    raster = make_raster_options(scale_factors)
-    if raster.scale_factors and image_level is None and label_level is None:
+    raster = make_raster_options(scale_factors, chunks, allow_volume=True)
+    if raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ()) and image_level is None and label_level is None:
         message = "scale_factors require image_level or label_level."
         raise ValueError(message)
     policy = validate_invalid_geometry_policy(invalid_geometries)
@@ -179,10 +186,10 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         path_policy=path_policy,
     )
     grids = inspect_mosaic(layout.mosaic) if layout.mosaic is not None else MosaicGrids(None, None)
-    if grids.image is not None:
-        raster.validate_pyramid_extent(grids.image.shape, element="mosaic_image")
-    if grids.labels is not None:
-        raster.validate_pyramid_extent(grids.labels.shape, element="cell_labels")
+    images = {"mosaic_image": read_image(grids.image, raster=raster)} if grids.image is not None else {}
+    label_factors = (
+        None if grids.labels is None else raster.pyramid_scale_factors(grids.labels.shape, element="cell_labels")
+    )
 
     cells = read_cells(layout.counts, layout.metadata, layout.studio, with_label_ids=grids.labels is not None)
     points = {"cell_centroids": cells.centroids}
@@ -204,14 +211,15 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
             calibration=calibration,
             boundaries=boundaries,
             policy=policy,
-            raster=raster,
+            scale_factors=label_factors,
+            chunks=raster.label_chunks(volume=True),
         )
 
     result = SpatialData(
         tables={"table": cells.table},
         points=points,
         shapes=shapes,
-        images={"mosaic_image": read_image(grids.image, raster=raster)} if grids.image is not None else {},
+        images=images,
         labels=labels,
     )
     set_reader_provenance(result.attrs, reader="pyxa", format_version=layout.format_version)

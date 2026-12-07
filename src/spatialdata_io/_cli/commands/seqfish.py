@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import click
 
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
         shape_geometry: Literal["polygons", "circles", "both"]
         invalid_geometries: Literal["keep", "drop", "raise"]
         rois: tuple[str, ...]
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
 

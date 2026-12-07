@@ -26,7 +26,7 @@ from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.transformations import Affine, BaseTransformation, Identity, Scale, Translation, get_transformation
-from xarray import DataArray
+from xarray import DataArray, DataTree
 
 from spatialdata_io._cli.commands.xenium import xenium_command
 from spatialdata_io.readers.xenium import xenium
@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     from geopandas import GeoDataFrame
     from numpy.typing import NDArray
     from spatialdata import SpatialData
-    from xarray import DataTree
 
 PIXEL_SIZE = 0.2125
 FOUR = ("DAPI", "ATP1A1/CD45/E-Cadherin", "18S", "alphaSMA/Vimentin")
@@ -113,8 +112,10 @@ def _same(actual: sparse.csr_array, expected: sparse.csr_array) -> bool:
     return actual.shape == expected.shape and (actual - expected).count_nonzero() == 0
 
 
-def _array(element: object) -> DataArray:
-    assert isinstance(element, DataArray)
+def _array(element: DataArray | DataTree) -> DataArray:
+    """Return the native raster for comparison with the vendor's pixels."""
+    if isinstance(element, DataTree):
+        return element["scale0"].to_dataset()["image"]
     return element
 
 
@@ -462,4 +463,17 @@ class TestXeniumData:
         assert isinstance(table.X, sparse.csr_array | sparse.csr_matrix)
         assert _same(sparse.csr_array(table.X), _raw_matrix(root).matrix)
         assert get_table_keys(table) == ("cell_labels", "region", "label_id")
-        assert _array(restored.images["morphology_focus"]).coords["c"].to_numpy().tolist() == list(PROTEIN_KIT)
+        image = restored.images["morphology_focus"]
+        labels = restored.labels["cell_labels"]
+        assert isinstance(image, DataTree)
+        assert isinstance(labels, DataTree)
+        assert list(image.children) == list(labels.children)
+        for key in image.children:
+            pixels, mask = image[key]["image"], labels[key]["image"]
+            assert pixels.shape[1:] == mask.shape
+            assert pixels.data.chunks[1:] == mask.data.chunks
+            axes = ("y", "x")
+            np.testing.assert_array_equal(
+                _transform(pixels).to_affine_matrix(axes, axes), _transform(mask).to_affine_matrix(axes, axes)
+            )
+        assert _array(image).coords["c"].to_numpy().tolist() == list(PROTEIN_KIT)

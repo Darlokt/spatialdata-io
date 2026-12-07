@@ -40,7 +40,7 @@ def _write_layer(root: Path, z: int, *, compression: str | None = None) -> tuple
 DEFAULT_OPTIONS = make_raster_options()
 # The default 1024-pixel tiles merge the 16-pixel fixture tiles into one chunk;
 # tests of bounded reads and per-task resources request the stored tiles.
-NATIVE_CHUNKS = make_raster_options(chunks=(1, 16, 16))
+NATIVE_CHUNKS = make_raster_options((), chunks=(1, 16, 16))
 
 
 class TestReadChannel:
@@ -142,7 +142,7 @@ class TestReadImages:
     def test_pyramids_and_output_chunks_are_explicit(self, tmp_path: Path) -> None:
         layer, source = _write_layer(tmp_path, 0)
         plain = read_images(
-            Mosaics((layer,), None), dataset_id="region", options=make_raster_options(chunks=(2, 12, 16))
+            Mosaics((layer,), None), dataset_id="region", options=make_raster_options((), chunks=(2, 12, 16))
         )["region_z0"]
         assert isinstance(plain, DataArray)
         assert plain.data.chunks == ((2,), (12, 12, 12, 12), (16, 16, 16, 16))

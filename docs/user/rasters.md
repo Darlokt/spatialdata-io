@@ -18,13 +18,13 @@ In Python the same options are `scale_factors=(2, 2)` and `chunks=(1, 512, 512)`
 Each factor of two halves the size of the preceding level along the spatial axes.
 
 [Pyxa](../readers/pyxa.md) selects an existing 3D level with
-`image_level`. The image keeps its native chunks, voxel spacing and origin.
+`image_level`. The image keeps the selected level's voxel spacing and origin.
 Use `label_level` to derive cell labels on an independently selected native grid.
 
 Atera selects stored XY resolutions independently for the 2D focus image
 (`morphology_level`) and the 3D stain stack (`morphology_3d_level`). Each
-accepts zero for its finest level or `None` to omit that product. Both keep
-their native chunks. The stack retains every Z plane at each level.
+accepts zero for its finest level or `None` to omit that product. The stack
+retains every Z plane at each stored level.
 [Atera image selections](../readers/atera.md#images-masks-and-coordinates)
 
 For either Atera or Pyxa, add `scale_factors=(2, 2)` to return a pyramid for
@@ -47,13 +47,19 @@ precise overlays on such grids.
 | --- | --- | --- |
 | 2D image | `(1, 1024, 1024)` | channel, y, x |
 | 2D labels | `(1024, 1024)` | y, x |
-| Generic 3D image | `(1, 1, 1024, 1024)` | channel, z, y, x |
+| 3D image | `(1, 8, 256, 256)` | channel, z, y, x |
+| 3D labels | `(8, 256, 256)` | z, y, x |
 
-One positive integer sets the same size on all axes. For dataset readers,
-a tuple gives the sizes in `(c, y, x)` order. Labels take the spatial sizes
-from that tuple. The [generic reader](../readers/generic.md) also accepts sizes
-for each canonical axis of a volume, or a mapping keyed by axis name.
-The same chunk sizes apply at every generated level, up to the level's extent.
+One positive integer sets the same size on all axes. Dataset readers accept
+`(c, y, x)` sizes. Atera and Pyxa also accept `(c, z, y, x)`. With three
+sizes their volumes use the default depth of eight Z planes per chunk. Planar rasters omit Z,
+and labels omit C. The [generic reader](../readers/generic.md) accepts sizes
+in the canonical axis order or a mapping keyed by axis name. The same chunk
+sizes apply at every generated level, up to the level's extent.
+
+On the CLI, repeat `--chunks` to give the sizes in axis order. For example,
+`--chunks 1 --chunks 4 --chunks 512 --chunks 512` uses four-plane 512 × 512
+tiles for Atera or Pyxa volumes.
 
 Smaller spatial chunks can help if you repeatedly read small windows. A single
 channel per chunk lets you read a channel independently. The original file's
@@ -62,18 +68,56 @@ tiles or full-width strips. PNG and JPEG require decoding the whole frame.
 
 ## Choose resolutions
 
-The default `scale_factors=()` returns a single scale. Each generated level takes
-an integer factor of at least two. Images use averaging and labels use nearest
+The default `scale_factors="auto"` sizes the pyramid from the output chunks.
+Use `scale_factors=()` in Python or `--scale-factors none` on the CLI for one
+scale. Pass explicit integer factors of at least two to apply each factor to
+all spatial axes.
+
+In automatic mode, SpatialData halves each
+spatial axis whose length exceeds 1.5 times its corresponding chunk size,
+rounding the new length down. The pyramid stops once all spatial axes fit
+within that threshold. For example, with 512 × 512 chunks, a 4096 × 600 image
+gets levels of 2048 × 600, 1024 × 600 and 512 × 600. Channels keep their
+resolution throughout. If no axis exceeds its threshold, the result is
+single-scale.
+
+The rule uses output chunk sizes along Y and X for 2D rasters and Z, Y and X
+for 3D rasters. Images and labels that support pyramid generation get the same
+level shapes when they share a spatial grid and output chunk sizes. Native
+level selections can give the image and labels different starting grids.
+
+Generated image levels use averaging and label levels use nearest
 neighbour, preserving label IDs.
 
 ```{important}
-Use a single scale for 64-bit labels.
+Automatic sizing keeps 64-bit labels single-scale to preserve their IDs.
+[ISS](../readers/iss.md) and [Steinbock](../readers/steinbock.md) also keep the
+paired image single-scale so the rasters share a grid at every level. Explicit
+factors for 64-bit labels raise an error.
 ```
 
 For classic Visium and Visium HD, the factors apply to the full-resolution
-tissue image. Space Ranger hires and lowres images are separate elements.
+tissue image. Space Ranger hires and lowres images are separate single-scale
+elements.
 For generic TIFF and DBiT inputs, `tiff_level` selects a resolution already
 stored in the TIFF. Any generated levels start from that selection.
 
 Reading a dataset and constructing its pyramids leave the pixels lazy. Keep the
 source files in place until you compute the data or finish writing the store.
+
+### Select the base array
+
+A raster with generated levels returns a `DataTree` whose `scale0` contains
+the selected source resolution. A single-scale raster returns a `DataArray`.
+Use the base array for native pixel or voxel indices. For example, with
+`region` from the Pyxa reader:
+
+```python
+from xarray import DataTree
+
+labels = region.labels["cell_labels"]
+if isinstance(labels, DataTree):
+    labels = labels["scale0"].to_dataset()["image"]
+
+window = labels.isel(z=0, y=slice(0, 128), x=slice(0, 128)).to_numpy()
+```

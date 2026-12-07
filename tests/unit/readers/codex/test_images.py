@@ -258,7 +258,7 @@ class TestReadImage:
 
         assert any("codex" in note and "stitched image" in note for note in caught.value.__notes__)
 
-    def test_large_image_is_not_pyramided_automatically(self, tmp_path: Path) -> None:
+    def test_image_within_automatic_threshold_stays_single_scale(self, tmp_path: Path) -> None:
         path = tmp_path / "image.tif"
         image = write_image(path)
 

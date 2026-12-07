@@ -81,7 +81,7 @@ def dbit(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bou
     data_axes: str | None = None,
     tiff_series: int | None = None,
     tiff_level: int = 0,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -155,6 +155,7 @@ def dbit(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bou
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
         image; empty for a single scale. Nondefault values require an image.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes; by default
         one channel per chunk and square 1024-pixel tiles. Nondefault values
@@ -289,7 +290,7 @@ def dbit(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bou
         data_axes is not None
         or tiff_series is not None
         or tiff_level != 0
-        or raster.scale_factors != DEFAULT_SCALE_FACTORS
+        or raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ())
         or raster.chunks != DEFAULT_CHUNKS
     )
     if layout.image is None and image_options:

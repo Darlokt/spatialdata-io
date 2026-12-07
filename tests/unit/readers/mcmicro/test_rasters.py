@@ -134,7 +134,7 @@ class TestReadLabels:
         values = np.arange(20, dtype=np.uint32).reshape(1, 4, 5)
         path = _write(tmp_path / "cell.ome.tif", values, "CYX")
         decoder = mocker.spy(tifffile.TiffPage, "asarray")
-        element, dtype = read_labels(path, grid=_grid(), options=make_raster_options(chunks=(1, 2, 3)))
+        element, dtype = read_labels(path, grid=_grid(), options=make_raster_options((), chunks=(1, 2, 3)))
         decoder.assert_not_called()
         assert dtype == np.dtype(np.uint32)
         assert element.dims == ("y", "x")

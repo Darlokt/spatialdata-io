@@ -33,7 +33,7 @@ def generic(  # noqa: PLR0913, RUF100
     coordinate_system: str | None = None,
     tiff_series: int | None = None,
     tiff_level: int = 0,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: Chunks | None = None,
     use_feature_ids: bool = False,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
@@ -69,11 +69,12 @@ def generic(  # noqa: PLR0913, RUF100
     scale_factors
         Image only: integer factors of at least two, one per generated pyramid
         level; empty for a single scale.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         Image only: one positive chunk size per canonical axis, as an integer,
         a tuple in canonical ``CYX``/``CZYX`` order or a mapping keyed by the
         canonical axes. ``None`` selects ``(1, 1024, 1024)`` or
-        ``(1, 1, 1024, 1024)``.
+        ``(1, 8, 256, 256)``.
     use_feature_ids
         GeoJSON only: use each feature's top-level ``id`` as its index, as
         described in :func:`geojson`. The default uses positional IDs.
@@ -84,8 +85,7 @@ def generic(  # noqa: PLR0913, RUF100
     Returns
     -------
     xarray.DataArray, xarray.DataTree or geopandas.GeoDataFrame
-        The element described in :func:`image` (multiscale when
-        ``scale_factors`` is not empty) or :func:`geojson`, with one
+        The element described in :func:`image` or :func:`geojson`, with one
         transformation to ``coordinate_system``.
 
     Raises
@@ -114,7 +114,7 @@ def generic(  # noqa: PLR0913, RUF100
         if tiff_series is not None or tiff_level != 0:
             message = "tiff_series and tiff_level cannot be used with GeoJSON inputs."
             raise ValueError(message)
-        if factors or chunks is not None:
+        if factors not in (DEFAULT_SCALE_FACTORS, ()) or chunks is not None:
             message = "scale_factors and chunks cannot be used with GeoJSON inputs."
             raise ValueError(message)
         return geojson(

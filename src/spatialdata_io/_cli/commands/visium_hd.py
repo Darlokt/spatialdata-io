@@ -29,7 +29,7 @@ if TYPE_CHECKING:
         fullres_image_file: Path | None
         data_axes: str | None
         tiff_series: int | None
-        scale_factors: tuple[int, ...]
+        scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
 

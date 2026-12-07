@@ -42,7 +42,8 @@ def _label_array(data: SpatialData) -> DataArray:
     """Check the public label element and return its native scale."""
     assert set(data.labels) == {"cell_labels"}
     labels = data.labels["cell_labels"]
-    assert isinstance(labels, DataArray)
+    if isinstance(labels, DataTree):
+        labels = labels["scale0"].to_dataset()["image"]
     assert labels.dims == _AXES
     assert labels.dtype == np.dtype(np.uint32)
     return labels
@@ -136,12 +137,12 @@ class TestPyxaLabels:
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
         tasks = mocker.Mock()
         with Callback(pretask=tasks):
-            data = pyxa(root, image_level=0, label_level=0, scale_factors=(2,))
+            data = pyxa(root, image_level=0, label_level=0, scale_factors=(2,), chunks=(1, 2, 2, 3))
         tasks.assert_not_called()
         _assert_centroid_mapping(data)
         image = _pyramid_scale(data.images["mosaic_image"], 0)
         labels = _pyramid_scale(data.labels["cell_labels"], 0)
-        assert image.data.chunks == ((1, 1), (2, 2, 2), (2, 2), (2, 2, 2, 2))
+        assert image.data.chunks == ((1, 1), *labels.data.chunks)
         assert labels.data.chunks == ((2, 2, 2), (2, 2), (3, 3, 2))
         assert_array_equal(image.to_numpy(), np.arange(384, dtype=np.uint16).reshape((2, *finest_shape)))
         assert_array_equal(labels.to_numpy(), expected)
@@ -191,6 +192,8 @@ class TestPyxaLabels:
                 root,
                 label_level=0,
                 image_level=1,
+                chunks=(1, 2, 2, 3),
+                scale_factors=(),
                 boundaries="planes",
                 include_transcripts=True,
                 include_studio=True,
@@ -440,7 +443,7 @@ class TestPyxaLabels:
         self, require_test_dataset: Callable[[str], Path], level: int, expected_digest: str
     ) -> None:
         """Compare every voxel to the original-polygon reference without collecting the entire volume."""
-        labels = _label_array(pyxa(require_test_dataset("pyxa_small"), label_level=level))
+        labels = _label_array(pyxa(require_test_dataset("pyxa_small"), label_level=level, chunks=(1, 8, 256, 256)))
         digest = sha256()
         start = 0
         for depth in labels.data.chunks[0]:

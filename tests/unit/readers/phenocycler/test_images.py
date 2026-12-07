@@ -96,7 +96,7 @@ class TestInspectScan:
         assert "band_name" not in scan.channels[3].metadata
         data = read_scan(
             scan,
-            options=make_raster_options(chunks=(1, 16, 16)),
+            options=make_raster_options((), chunks=(1, 16, 16)),
             channel_names=None,
             transformations={"image_pixels": Identity()},
             context=_CONTEXT,

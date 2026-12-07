@@ -174,12 +174,16 @@ dtype. The label path needs neither mosaic pixels nor channel names.
 
 Pass `scale_factors=(2, 2)` to generate two coarser scales from each requested
 raster. Each element becomes a multiscale tree with its selected native level
-at `scale0`, retaining its original coordinates and chunks. SpatialData's
+at `scale0`, retaining its original coordinates. SpatialData's
 models apply each factor to Z, Y and X, averaging intensities and sampling the
 labels with nearest-neighbour interpolation. Nonempty factors
 require an image or label level and must leave at least one voxel on every
-spatial axis. Generated scales are lazy. With the default empty factors each
+spatial axis. Generated scales are lazy. With empty factors each
 selected raster is a single-scale array.
+
+`chunks` sets output chunking for images and labels. Both use the same
+spatial sizes. The mosaic is decoded in its native logical chunks.
+[Raster options](../user/rasters.md)
 
 ```{warning}
 Shapes are eager and a full region can have millions of slices. Request only
@@ -204,14 +208,20 @@ Each volume carries its own transform to global micrometres.
 Three adjacent finest-level voxels in the manufacturer's `xsmall` crop
 illustrate how to look up a cell. In order of increasing X, their labels
 identify `Region_3666`, `Region_3666` and `Region_3641`. Two outlines cover
-the middle centre, where `Region_3666` has the higher label ID.
+the middle centre, where `Region_3666` has the higher label ID. These voxel
+indices refer to the [base array](../user/rasters.md#select-the-base-array).
 
 ```python
+from xarray import DataTree
+
 region = pyxa("region", label_level=0, image_level=0)
 labels = region.labels["cell_labels"]
+if isinstance(labels, DataTree):
+    labels = labels["scale0"].to_dataset()["image"]
+
 cells_by_label = region.tables["table"].obs.set_index("label_id")
 window = {"z": 12, "y": 35, "x": slice(26, 29)}
-values = labels.isel(window).data.compute()
+values = labels.isel(window).to_numpy()
 cell_ids = cells_by_label.loc[values[values > 0], "cell_id"]
 ```
 
@@ -243,8 +253,9 @@ the serialized label graph occupied 6.35 GB at native level 0 and 148 MB at
 level 6 with `invalid_geometries="drop"`. Sampling and writing also require
 working memory.
 
-Voxel sampling starts on compute or write. Reading a viewport samples only the
-chunks it touches, up to 8 × 256 × 256 voxels each on the selected native grid.
+Voxel sampling starts on compute or write. The reader samples the internal
+8 × 256 × 256 voxel tiles needed for the requested output chunks on the
+selected grid.
 To make a self-contained store, call `region.write("region.zarr")`. The stored
 labels reopen independently of the source export.
 
@@ -259,6 +270,7 @@ use the default path policy.
 ```python
 import numpy as np
 import spatialdata as sd
+from xarray import DataTree
 
 from spatialdata_io.experimental import pyxa
 
@@ -271,9 +283,13 @@ table = reopened.tables["table"]
 studio_cells = table.obs["Cluster"].notna().to_numpy()
 studio_expression = table[studio_cells].copy()
 
+labels = reopened.labels["cell_labels"]
+if isinstance(labels, DataTree):
+    labels = labels["scale0"].to_dataset()["image"]
+
 window = {"z": 0, "y": slice(0, 128), "x": slice(0, 128)}
-labels = reopened.labels["cell_labels"].isel(window).data.compute()
-ids = np.unique(labels[labels > 0])
+values = labels.isel(window).to_numpy()
+ids = np.unique(values[values > 0])
 cells_in_window = table.obs.set_index("label_id").loc[ids, ["cell_id", "Cluster"]]
 ```
 

@@ -47,6 +47,14 @@ class TestAteraCommand:
                 "2",
                 "--scale-factors",
                 "3",
+                "--chunks",
+                "1",
+                "--chunks",
+                "2",
+                "--chunks",
+                "64",
+                "--chunks",
+                "128",
                 "--include-transcripts",
                 "--transcript-features",
                 "B",
@@ -76,6 +84,7 @@ class TestAteraCommand:
             morphology_3d_level=3,
             include_aligned_images=True,
             scale_factors=(2, 3),
+            chunks=(1, 2, 64, 128),
             path_policy="strict",
         )
         reader.return_value.write.assert_called_once_with(tmp_path / "out.zarr")

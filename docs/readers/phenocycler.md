@@ -15,7 +15,7 @@ and paired bit-depth scans.
 ```python
 from spatialdata_io import phenocycler
 
-sdata = phenocycler("scans/Tonsil_Scan1.qptiff")
+sdata = phenocycler("scans/Tonsil_Scan1.qptiff", scale_factors=())
 image = sdata.images["Tonsil_image"]
 spot = image.isel(y=slice(1000, 1020), x=slice(400, 420)).compute()
 ```

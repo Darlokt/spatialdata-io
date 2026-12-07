@@ -85,7 +85,7 @@ choose whether and where to call `sdata.write()`.
 | Option | Where it applies | Convention |
 | --- | --- | --- |
 | `path_policy` | Dataset directories | Default to `"strict"`. Explicit absolute file overrides may be external. Discovered artifacts and relative overrides must resolve inside the root unless the caller selects `"relaxed"` for symlinked data. [Path rules](../user/paths.md) |
-| `scale_factors`, `chunks` | Raster outputs | Use the shared defaults and repeatable CLI options for the supported selections. A reader can generate levels from a selected native grid and preserve its base chunks, as Atera and Pyxa do. [Raster options](../user/rasters.md) |
+| `scale_factors`, `chunks` | Raster outputs | Use the shared defaults and repeatable CLI options for the supported selections. Apply output chunk sizes after forming the native read or sampling graph. [Raster options](../user/rasters.md) |
 | `invalid_geometries` | Readers with polygonal shapes | Default to `"keep"`. Define which linked rows or elements `"drop"` removes. `"raise"` identifies invalid geometries. |
 | `include_*` or product selections | Optional format products | Use booleans for independent switches and explicit names for format choices, such as `bin_sizes` or `z_layers`. Discover only the artifacts needed for the selected products and their dependencies. |
 | `data_axes`, `tiff_series`, `tiff_level` | Formats that permit an explicit raster selection | Accept the applicable options directly. Describe source axes as a string and TIFF selections as zero-based indices. |

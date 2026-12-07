@@ -147,7 +147,7 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Validate every public option t
     fullres_image_file: str | Path | None,
     data_axes: str | None,
     tiff_series: int | None,
-    scale_factors: Sequence[int],
+    scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int],
 ) -> _Options:
     """Validate each public option in signature order, then their combinations, before any I/O.
@@ -183,7 +183,7 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Validate every public option t
         fullres_image_file is not None
         or data_axes is not None
         or tiff_series is not None
-        or images.raster.scale_factors
+        or images.raster.scale_factors not in (DEFAULT_SCALE_FACTORS, ())
     ):
         message = "fullres_image_file, data_axes, tiff_series and scale_factors require include_images=True."
         raise ValueError(message)
@@ -343,7 +343,7 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
     fullres_image_file: str | Path | None = None,
     data_axes: str | None = None,
     tiff_series: int | None = None,
-    scale_factors: Sequence[int] = DEFAULT_SCALE_FACTORS,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
@@ -442,6 +442,7 @@ def visium_hd(  # noqa: PLR0913, RUF100 - Explicit supported products and format
         Integer factors of at least two, one per generated pyramid level of the
         full-resolution image; empty for a single scale. Other images stay
         single-scale.
+        The default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One positive size for every axis or three ``c, y, x`` sizes, applied to
         every image; labels use the ``y, x`` sizes.

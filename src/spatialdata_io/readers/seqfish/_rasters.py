@@ -106,13 +106,13 @@ def read_dapi(path: ArtifactFile) -> DapiRaster:
 
 def read_image(dapi: DapiRaster, *, frame: str, options: RasterOptions) -> DataArray | DataTree:
     """Model the prepared CYX graph without rebuilding its source tasks."""
-    options.validate_image_pyramid(dapi.data, element="the seqFISH DAPI image")
+    scale_factors = options.image_scale_factors(dapi.data, element="the seqFISH DAPI image")
     return Image2DModel.parse(
         dapi.data,
         dims=_IMAGE_AXES,
         c_coords=list(dapi.channels),
         rgb=False,
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=options.image_chunks(),
         transformations={frame: raster_transform(dapi.scale)},
     )
@@ -160,11 +160,11 @@ def read_labels(
             expected=f"IDs representable by {labels.dtype}",
         )
 
-    options.validate_label_pyramid(labels, element="the seqFISH segmentation")
+    scale_factors = options.label_scale_factors(labels, element="the seqFISH segmentation")
     return Labels2DModel.parse(
         labels,
         dims=_LABEL_AXES,
-        scale_factors=options.model_scale_factors,
+        scale_factors=scale_factors,
         chunks=options.label_chunks(),
         transformations={frame: raster_transform(reference.scale)},
     )
