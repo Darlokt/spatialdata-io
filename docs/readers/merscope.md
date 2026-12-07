@@ -1,6 +1,6 @@
 # MERSCOPE
 
-{func}`spatialdata_io.merscope` reads Vizgen instrument output and the Cellpose, Cellpose2 or Watershed output layouts of the Vizgen Post-processing Tool (VPT). It returns selected mosaics, transcript points, cell footprints and a linked expression table. Use the directory layout below to identify the export.
+{func}`spatialdata_io.merscope` reads Vizgen instrument output and the Cellpose, Cellpose2 or Watershed output layouts of the Vizgen Post-processing Tool (VPT). It returns mosaics, transcript points, cell footprints, optional plane-specific outlines and a sparse expression table. Use the directory layout below to identify the export.
 
 ## Input
 
@@ -20,9 +20,10 @@ first_gene_counts = table[:, :1].X
 
 ## Output
 
-Images, transcripts, boundaries and the table are enabled by default. Use
+Images, transcripts, footprints and the table are enabled by default. Use
 `include_images`, `include_transcripts`, `include_cell_boundaries` and
-`include_table` to skip individual products.
+`include_table` to skip individual products. Use `polygon_z_layers` to add
+source outlines from selected planes.
 
 Output names start with `<slide>_<region>`, taken from the region directory
 and its parent. Use `slide_name` and `region_name` to override them. Invalid
@@ -32,7 +33,8 @@ characters in a derived name become underscores with a warning.
 | --- | --- |
 | `images["<slide>_<region>_z<index>"]` | Lazy `(c, y, x)` mosaic with source pixel dtype, lexical stain channels and source spatial shape. |
 | `points["<slide>_<region>_transcripts"]` | Lazy projected XY transcript events. |
-| `shapes["<slide>_<region>_polygons"]` | Eager cell boundaries indexed by exact textual EntityID, with a categorical geometry representation. |
+| `shapes["<slide>_<region>_polygons"]` | Eager XY cell footprints indexed by the exact text `EntityID`, with a categorical geometry representation. |
+| `shapes["<slide>_<region>_polygons_z<index>"]` | Eager source outlines from one requested plane, with exact text `EntityID`, uint64 `ZIndex`, and nullable float64 `ZLevel` in micrometres when supplied. |
 | `tables["table"]` | Eager owned sparse expression, sparse control measurements and aligned cell annotations. |
 
 ### AnnData tables
@@ -49,7 +51,8 @@ The table's rows keep the count-file order and original text cell IDs.
   carry categorical `region`, `slide` and `dataset_id`.
 - `obs["EntityID"]` holds the exact text cell ID. With footprints,
   `obs["cells_region"]` names the polygon element and `EntityID` selects the
-  polygon. Otherwise the table is unlinked. Source fields with these reserved
+  footprint. With only plane shapes or with geometry disabled, the table is
+  unlinked and retains every count row. Source fields with these reserved
   names must agree with the returned values.
 - Source `obs` fields include `center_x` and `center_y`, optional morphology
   annotations such as `volume` and `solidity`, and nullable uint64 `fov` and
@@ -149,22 +152,32 @@ nonempty, finite, planar Polygon or MultiPolygon in micrometres.
 [Vizgen geometry schema](https://vizgen.github.io/vizgen-postprocessing/output_data_formats/geometry_file_format.html)
 
 Footprints project **all** slices onto XY, independently of the image layers
-selected. A cell can be absent from z0. The result keeps holes and disconnected
-components. Choose a policy for invalid topology:
+selected. A cell can be absent from z0, and different cells' footprints can
+overlap after projection. Use the source outlines when working with a specific
+mosaic plane or matching transcripts to the slices at their own `z_raw`.
 
-| `invalid_geometries` | What happens to a cell with an invalid slice |
-| --- | --- |
-| `"keep"` (default) | Retain every source component in slice order with its vertices and holes. `geometry_representation` is `source_components` for this cell and `union_footprint` for a cell with valid slices. |
-| `"raise"` | Report the invalid cell IDs. |
-| `"drop"` | Remove all slices for the affected cells and their table rows, including blank measurements. Surviving IDs keep their order. Transcripts retain their original assignments. |
+`polygon_z_layers` accepts a sequence of unique nonnegative uint64 indices in
+output order. The empty sequence requests no planes. Use
+`polygon_z_layers=(2,)` to return the z=2 outlines, with a unique row index and
+original source row order. Several rows can share an `EntityID` on a plane.
+A null `ZIndex` contributes to the footprint but belongs to no plane. When
+present, `ZLevel` supplies the source height in micrometres and can be null.
+An absent requested plane raises an error listing the available indices.
+Set `include_cell_boundaries=False` to read only the requested source planes.
+
+| `invalid_geometries` | Footprints | Plane shapes |
+| --- | --- | --- |
+| `"keep"` (default) | Retain every source component for cells with an invalid slice and mark them `source_components`. Valid cells use `union_footprint`. | Retain every source polygon with its vertices and holes. |
+| `"raise"` | Report affected cell IDs across all planes. | Report invalid slice rows by cell ID on the requested planes. |
+| `"drop"` | Remove each affected cell and its table row, including blank measurements. Transcripts retain their original assignments. | Remove invalid slice rows only. |
 
 ```{warning}
 With `invalid_geometries="keep"`, overlapping source components can double-count area.
 ```
 
-Missing or empty slices, a failed union of valid slices, or dropping every
-requested footprint raises an error. With boundaries disabled, the reader reads
-no polygons and drops no cells.
+Missing or empty geometry in a selected row, a failed union of valid slices,
+or dropping every geometry in a requested element raises an error. Plane-only
+reads select rows before decoding them.
 
 Vectors and table centroids use `global` in micrometres. Mosaics map into
 that frame using the **inverse** of the vendor's micron-to-mosaic affine. The
@@ -216,6 +229,7 @@ sdata = merscope(
     "slide/region",
     vpt_directory="vpt",
     z_layers=(2, 0),
+    polygon_z_layers=(2,),
     scale_factors=(2, 2),
 )
 sdata.write("sample.zarr")
@@ -225,7 +239,7 @@ The CLI mirrors the reader, with repeatable layer, pyramid and chunk options:
 
 ```bash
 python -m spatialdata_io merscope --input slide/region --output sample.zarr \
-  --vpt-directory vpt --z-layers 2 --z-layers 0 \
+  --vpt-directory vpt --z-layers 2 --z-layers 0 --polygon-z-layer 2 \
   --scale-factors 2 --scale-factors 2
 
 python -m spatialdata_io merscope --input slide/region --output counts.zarr \

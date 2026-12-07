@@ -22,6 +22,8 @@ from spatialdata_io.readers.merscope._schemas import (
     metadata_columns,
     metadata_types,
     normalize_boundary_ids,
+    normalize_boundary_levels,
+    normalize_boundary_planes,
     normalize_metadata,
     normalize_transcript_partition,
     require_finite,
@@ -217,28 +219,47 @@ class TestBoundaryColumns:
                 ("Type", pa.dictionary(pa.int32(), pa.string())),
                 ("EntityID", pa.int64()),
                 ("ZIndex", pa.uint64()),
+                ("ZLevel", pa.float64()),
             ]
         )
         path = ArtifactFile(tmp_path / "cells.parquet")
-        assert boundary_columns(schema, path) == ("EntityID", "ZIndex", "Geometry", "Type")
-        assert boundary_columns(schema.remove(2), path) == ("EntityID", "ZIndex", "Geometry")
+        assert boundary_columns(schema, path, include_z_level=False) == ("EntityID", "ZIndex", "Geometry", "Type")
+        assert boundary_columns(schema.remove(2), path, include_z_level=True) == (
+            "EntityID",
+            "ZIndex",
+            "Geometry",
+            "ZLevel",
+        )
 
     @pytest.mark.parametrize("z_type", [pa.int64(), pa.float64(), pa.null(), pa.dictionary(pa.int8(), pa.uint64())])
     def test_accepts_nullable_integer_planes(self, tmp_path: Path, z_type: pa.DataType) -> None:
         schema = pa.schema([("Geometry", pa.large_binary()), ("EntityID", pa.large_string()), ("ZIndex", z_type)])
-        assert boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet")) == ("EntityID", "ZIndex", "Geometry")
+        assert boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet"), include_z_level=True) == (
+            "EntityID",
+            "ZIndex",
+            "Geometry",
+        )
 
     @pytest.mark.parametrize("z_type", [pa.bool_(), pa.string(), pa.dictionary(pa.int8(), pa.string())])
     def test_rejects_unsupported_plane_types(self, tmp_path: Path, z_type: pa.DataType) -> None:
         schema = pa.schema([("Geometry", pa.binary()), ("EntityID", pa.uint64()), ("ZIndex", z_type)])
         with pytest.raises(ReaderFormatError, match="ZIndex dtype"):
-            boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet"))
+            boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet"), include_z_level=False)
+
+    def test_rejects_text_heights_for_plane_shapes(self, tmp_path: Path) -> None:
+        schema = pa.schema(
+            [("EntityID", pa.uint64()), ("Geometry", pa.binary()), ("ZIndex", pa.uint8()), ("ZLevel", pa.string())]
+        )
+        with pytest.raises(ReaderFormatError, match="ZLevel dtype"):
+            boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet"), include_z_level=True)
 
     @pytest.mark.parametrize("names", [["EntityID"], ["EntityID", "ZIndex", "Geometry", "ZIndex"]])
     def test_missing_or_repeated(self, tmp_path: Path, names: list[str]) -> None:
         with pytest.raises(ReaderFormatError):
             boundary_columns(
-                pa.schema([(name, pa.string()) for name in names]), ArtifactFile(tmp_path / "cells.parquet")
+                pa.schema([(name, pa.string()) for name in names]),
+                ArtifactFile(tmp_path / "cells.parquet"),
+                include_z_level=False,
             )
 
 
@@ -253,42 +274,60 @@ class TestValidateOutputAnnotations:
             validate_output_annotations(frame, {column: "expected"}, context=ReaderErrorContext("merscope", "table"))
 
 
-class TestNormalizeBoundaryIds:
-    """Validate source values after the footer establishes their physical types."""
+class TestNormalizeBoundaryPlanes:
+    """Keep exact, nullable source stack indices."""
 
     @pytest.mark.parametrize(
-        "planes",
+        ("planes", "expected"),
         [
-            pa.array([None, 2], type=pa.int64()),
-            pa.array([None, 2.0]),
-            pa.nulls(2),
-            pa.array([0, None]).dictionary_encode(),
+            (pa.array([None, 2], type=pa.int64()), [None, 2]),
+            (pa.array([None, 2.0]), [None, 2]),
+            (pa.nulls(2), [None, None]),
+            (pa.array([0, None]).dictionary_encode(), [0, None]),
+            (pa.array([2**64 - 1], type=pa.uint64()), [2**64 - 1]),
         ],
     )
-    def test_nullable_plane_annotations(self, tmp_path: Path, planes: pa.Array) -> None:
-        table = pa.table({"EntityID": ["a", "a"], "ZIndex": planes, "Type": ["Cell", "Cell"]})
-        assert normalize_boundary_ids(table, ArtifactFile(tmp_path / "cells.parquet")).tolist() == ["a", "a"]
+    def test_nullable_plane_annotations(self, tmp_path: Path, planes: pa.Array, expected: list[int | None]) -> None:
+        result = normalize_boundary_planes(planes, ArtifactFile(tmp_path / "cells.parquet"))
+        assert result.type == pa.uint64()
+        assert result.to_pylist() == expected
+
+    @pytest.mark.parametrize("plane", [-1, 0.5, float(2**64)])
+    def test_rejects_unrepresentable_indices(self, tmp_path: Path, plane: float) -> None:
+        with pytest.raises(ReaderFormatError, match="invalid ZIndex"):
+            normalize_boundary_planes(pa.array([plane]), ArtifactFile(tmp_path / "cells.parquet"))
+
+
+class TestNormalizeBoundaryLevels:
+    def test_keeps_signed_and_nullable_heights(self, tmp_path: Path) -> None:
+        result = normalize_boundary_levels(pa.array([-2.5, None, 4.5]), ArtifactFile(tmp_path / "cells.parquet"))
+        assert result.type == pa.float64()
+        assert result.to_pylist() == [-2.5, None, 4.5]
+
+    @pytest.mark.parametrize("level", [float("inf"), float("nan"), 2**63 - 1])
+    def test_rejects_nonfinite_or_unrepresentable_heights(self, tmp_path: Path, level: float) -> None:
+        with pytest.raises(ReaderFormatError, match="ZLevel"):
+            normalize_boundary_levels(pa.array([level]), ArtifactFile(tmp_path / "cells.parquet"))
+
+
+class TestNormalizeBoundaryIds:
+    """Validate exact cell identities and their optional entity types."""
 
     @pytest.mark.parametrize("batch", [False, True])
-    def test_uint64_planes(self, tmp_path: Path, *, batch: bool) -> None:
-        table = pa.table({"EntityID": ["a"], "ZIndex": pa.array([2**64 - 1], pa.uint64())})
-        source = table.to_batches()[0] if batch else table
-        assert normalize_boundary_ids(source, ArtifactFile(tmp_path / "cells.parquet")).tolist() == ["a"]
-
-    def test_repeated_planes_and_large_ids(self, tmp_path: Path) -> None:
-        table = pa.table({"EntityID": [2**63 - 1, 2**63 - 1], "ZIndex": [0, 0], "Type": ["cell", "Cell"]})
-        result = normalize_boundary_ids(table, ArtifactFile(tmp_path / "cells.parquet"))
+    def test_repeated_large_ids(self, tmp_path: Path, *, batch: bool) -> None:
+        table = pa.table({"EntityID": [2**63 - 1, 2**63 - 1], "Type": ["cell", "Cell"]})
+        result = normalize_boundary_ids(
+            table.to_batches()[0] if batch else table, ArtifactFile(tmp_path / "cells.parquet")
+        )
         assert result.tolist() == [str(2**63 - 1)] * 2
         assert result.name == "EntityID"
 
     @pytest.mark.parametrize(
         "table",
         [
-            pa.table({"EntityID": ["1"], "ZIndex": [-1]}),
-            pa.table({"EntityID": ["1"], "ZIndex": [0.5]}),
-            pa.table({"EntityID": ["1"], "ZIndex": [0], "Type": ["Nucleus"]}),
-            pa.table({"EntityID": ["1"], "ZIndex": [0], "Type": pa.array([None], type=pa.string())}),
-            pa.table({"EntityID": pa.array([], type=pa.string()), "ZIndex": pa.array([], type=pa.int64())}),
+            pa.table({"EntityID": ["1"], "Type": ["Nucleus"]}),
+            pa.table({"EntityID": ["1"], "Type": pa.array([None], type=pa.string())}),
+            pa.table({"EntityID": pa.array([], type=pa.string())}),
         ],
     )
     def test_invalid(self, tmp_path: Path, table: pa.Table) -> None:

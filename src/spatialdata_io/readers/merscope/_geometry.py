@@ -1,18 +1,18 @@
-"""Build one 2D footprint per cell from the per-slice boundary Parquet.
+"""Build XY cell footprints and selected source slices from boundary Parquet.
 
 Instrument ``cell_boundaries.parquet`` and VPT ``*_micron_space.parquet`` list
 one WKB Polygon or MultiPolygon per cell and z slice, in micrometres. A cell's
 footprint is the union of all its slices, so cells absent from z0, holes and
-disconnected components survive; it is an XY projection, not a 3D
-segmentation, and does not depend on the selected image planes.
+disconnected components survive. A requested z plane keeps its source rows,
+including multiple rows for one cell. Both products use the micrometre
+``global`` frame and are independent of the selected image planes.
 
 Invalid slices follow the invalid-geometry policy per cell: ``"keep"`` returns
 the literal components of every slice of that cell as one MultiPolygon
 (``geometry_representation == "source_components"``) instead of a union, which
 could repair or change it; ``"drop"`` removes the cell; ``"raise"`` fails.
-Vertices are never changed. Missing, empty, nonfinite or non-polygonal slices
-fail under every policy. Footprints are in the micrometre ``global`` frame
-(identity).
+For plane shapes, the policy applies to individual slice rows. Missing, empty,
+nonfinite or non-polygonal decoded slices fail under every policy.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
 from shapely.geometry import MultiPolygon
@@ -38,10 +39,14 @@ from spatialdata_io.readers.merscope._schemas import (
     STRING_DTYPE,
     boundary_columns,
     normalize_boundary_ids,
+    normalize_boundary_levels,
+    normalize_boundary_planes,
     schema_error,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
@@ -53,61 +58,129 @@ _CONTEXT = ReaderErrorContext("merscope", BOUNDARIES)
 
 
 @dataclass(frozen=True, slots=True)
-class CellBoundaries:
+class CellFootprints:
     """Returned footprints and the complete source population, including dropped cells."""
 
     shapes: gpd.GeoDataFrame
     source_ids: pd.Index
 
 
-def _read_slices(path: ArtifactFile) -> tuple[pd.Index, NDArray[np.object_]]:
-    """Decode projected batches into the required eager geometry in source row order."""
+@dataclass(frozen=True, slots=True)
+class BoundaryProducts:
+    """Whole-cell footprints for linkage and independent source shapes by plane."""
+
+    footprints: CellFootprints | None
+    planes: dict[int, gpd.GeoDataFrame]
+
+
+def _decode_slices(wkb: pa.Array, path: ArtifactFile) -> NDArray[np.object_]:
+    """Decode finite planar polygons without changing their source topology."""
+    try:
+        slices = shapely.from_wkb(wkb.to_numpy(zero_copy_only=False))
+    except (TypeError, shapely.errors.GEOSException) as error:
+        raise ReaderFormatError(
+            context=_CONTEXT,
+            path=path,
+            found="malformed WKB geometry",
+            expected="finite planar polygonal WKB slices",
+        ) from error
+    types = shapely.get_type_id(slices)
+    if not (
+        (~shapely.is_missing(slices)).all()
+        and (~shapely.is_empty(slices)).all()
+        and (shapely.get_coordinate_dimension(slices) == _SPATIAL_DIMENSIONS).all()
+        and ((types == shapely.GeometryType.POLYGON) | (types == shapely.GeometryType.MULTIPOLYGON)).all()
+        and np.isfinite(shapely.get_coordinates(slices)).all()
+    ):
+        raise ReaderFormatError(
+            context=_CONTEXT,
+            path=path,
+            found="missing, empty, nonfinite or nonplanar geometry",
+            expected="nonempty finite 2D Polygon or MultiPolygon slices",
+        )
+    return slices
+
+
+def _selected_batches(
+    source: pq.ParquetFile,
+    columns: tuple[str, ...],
+    path: ArtifactFile,
+    *,
+    include_footprints: bool,
+    polygon_z_layers: tuple[int, ...],
+) -> Iterator[tuple[pa.RecordBatch, pa.Array]]:
+    """Keep the original rows needed for the requested products, before WKB decoding."""
+    available: set[int] = set()
+    selector = None if include_footprints else pc.SetLookupOptions(pa.array(polygon_z_layers, type=pa.uint64()))
+    for batch in source.iter_batches(batch_size=_BOUNDARY_BATCH_ROWS, columns=list(columns)):
+        planes = normalize_boundary_planes(batch.column("ZIndex"), path)
+        if polygon_z_layers:
+            available.update(planes.unique().drop_null().to_pylist())
+        if selector is None:
+            yield batch, planes
+        else:
+            mask = pc.call_function("is_in", [planes], options=selector)
+            selected = batch.filter(mask)
+            if selected.num_rows:
+                yield selected, planes.filter(mask)
+
+    missing = [plane for plane in polygon_z_layers if plane not in available]
+    if missing:
+        raise schema_error(
+            path,
+            BOUNDARIES,
+            found=f"available polygon z layers {sorted(available)}",
+            expected=f"polygon z layers {missing}",
+        )
+
+
+def _read_slices(
+    path: ArtifactFile, *, include_footprints: bool, polygon_z_layers: tuple[int, ...]
+) -> gpd.GeoDataFrame:
+    """Decode projected batches once into an eager geometry frame in source row order."""
     identifiers: list[pd.Index] = []
+    plane_batches: list[pa.Array] = []
+    level_batches: list[pa.Array] = []
+    geometry_batches: list[NDArray[np.object_]] = []
     try:
         with pq.ParquetFile(path) as source:
-            columns = boundary_columns(source.schema_arrow, path)
+            columns = boundary_columns(source.schema_arrow, path, include_z_level=bool(polygon_z_layers))
             if not source.metadata.num_rows:
                 raise schema_error(
                     path, BOUNDARIES, found="no cell boundaries", expected="a nonempty cell footprint population"
                 )
-            geometry = np.empty(source.metadata.num_rows, dtype=object)
+            # Only the footprint read needs space for every row in the source.
+            geometry = np.empty(source.metadata.num_rows, dtype=object) if include_footprints else None
             start = 0
-            for batch in source.iter_batches(batch_size=_BOUNDARY_BATCH_ROWS, columns=list(columns)):
-                identifiers.append(normalize_boundary_ids(batch, path))
-                try:
-                    slices = shapely.from_wkb(batch.column("Geometry").to_numpy(zero_copy_only=False))
-                except (TypeError, shapely.errors.GEOSException) as error:
-                    raise ReaderFormatError(
-                        context=_CONTEXT,
-                        path=path,
-                        found="malformed WKB geometry",
-                        expected="finite planar polygonal WKB slices",
-                    ) from error
+            for batch, planes in _selected_batches(
+                source, columns, path, include_footprints=include_footprints, polygon_z_layers=polygon_z_layers
+            ):
+                if polygon_z_layers:
+                    plane_batches.append(planes)
+                if "ZLevel" in columns:
+                    level_batches.append(normalize_boundary_levels(batch.column("ZLevel"), path))
 
-                # WKB and coordinate-validation temporaries live for one batch;
-                # final geometry remains eager for the whole-cell policy and union.
-                types = shapely.get_type_id(slices)
-                if not (
-                    (~shapely.is_missing(slices)).all()
-                    and (~shapely.is_empty(slices)).all()
-                    and (shapely.get_coordinate_dimension(slices) == _SPATIAL_DIMENSIONS).all()
-                    and ((types == shapely.GeometryType.POLYGON) | (types == shapely.GeometryType.MULTIPOLYGON)).all()
-                    and np.isfinite(shapely.get_coordinates(slices)).all()
-                ):
-                    raise ReaderFormatError(
-                        context=_CONTEXT,
-                        path=path,
-                        found="missing, empty, nonfinite or nonplanar geometry",
-                        expected="nonempty finite 2D Polygon or MultiPolygon slices",
-                    )
-                stop = start + batch.num_rows
-                geometry[start:stop] = slices
-                start = stop
+                identifiers.append(normalize_boundary_ids(batch, path))
+                slices = _decode_slices(batch.column("Geometry"), path)
+                if geometry is None:
+                    geometry_batches.append(slices)
+                else:
+                    stop = start + batch.num_rows
+                    geometry[start:stop] = slices
+                    start = stop
     except (OSError, pa.ArrowException) as error:
         # Parquet access and decoding failures; ReaderFormatError already names the source.
         add_reader_context(error, context=_CONTEXT, path=path)
         raise
-    return identifiers[0].append(identifiers[1:]), geometry
+    frame = gpd.GeoDataFrame(
+        {"EntityID": pd.Series(identifiers[0].append(identifiers[1:]), dtype=STRING_DTYPE)},
+        geometry=np.concatenate(geometry_batches) if geometry is None else geometry,
+    )
+    if plane_batches:
+        frame["ZIndex"] = pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array(plane_batches)))
+    if level_batches:
+        frame["ZLevel"] = pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array(level_batches)))
+    return frame
 
 
 def _union_footprints(frame: gpd.GeoDataFrame, path: ArtifactFile) -> gpd.GeoDataFrame:
@@ -152,11 +225,12 @@ def _source_components(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     return result
 
 
-def read_boundaries(path: ArtifactFile, *, policy: InvalidGeometryPolicy) -> CellBoundaries:
+def _footprints(
+    slices: gpd.GeoDataFrame, invalid: NDArray[np.bool_], path: ArtifactFile, *, policy: InvalidGeometryPolicy
+) -> CellFootprints:
     """Union valid-cell slices and apply whole-cell invalid-geometry semantics."""
-    identifiers, geometry = _read_slices(path)
+    identifiers = pd.Index(slices["EntityID"])
     source_ids = identifiers.unique()
-    invalid = invalid_geometry_mask(geometry)
     invalid_ids = identifiers[invalid].unique()
     invalid_cells = source_ids.isin(invalid_ids)
     if policy == "raise":
@@ -171,7 +245,6 @@ def read_boundaries(path: ArtifactFile, *, policy: InvalidGeometryPolicy) -> Cel
             expected="at least one retained cell boundary",
         )
 
-    slices = gpd.GeoDataFrame({"EntityID": pd.Series(identifiers, dtype=STRING_DTYPE)}, geometry=geometry)
     if invalid_ids.empty:
         footprints = _union_footprints(slices, path)
     else:
@@ -186,4 +259,37 @@ def read_boundaries(path: ArtifactFile, *, policy: InvalidGeometryPolicy) -> Cel
 
     if not footprints.index.equals(retained_ids):
         footprints = footprints.loc[retained_ids]
-    return CellBoundaries(ShapesModel.parse(footprints, transformations={"global": Identity()}), source_ids)
+    return CellFootprints(ShapesModel.parse(footprints, transformations={"global": Identity()}), source_ids)
+
+
+def read_boundaries(
+    path: ArtifactFile, *, include_footprints: bool, polygon_z_layers: tuple[int, ...], policy: InvalidGeometryPolicy
+) -> BoundaryProducts:
+    """Build the requested products from one geometry decode and validity check per consumed row."""
+    slices = _read_slices(path, include_footprints=include_footprints, polygon_z_layers=polygon_z_layers)
+    invalid = invalid_geometry_mask(slices.geometry.to_numpy())
+    footprints = None
+    if include_footprints:
+        footprint_slices = slices[["EntityID", "geometry"]] if polygon_z_layers else slices
+        footprints = _footprints(footprint_slices, invalid, path, policy=policy)
+    elif policy == "raise":
+        raise_invalid_geometries(invalid, pd.Index(slices["EntityID"]), context=_CONTEXT, path=path)
+
+    planes: dict[int, gpd.GeoDataFrame] = {}
+    if polygon_z_layers:
+        rows_by_plane = slices.groupby("ZIndex", sort=False).indices
+        for plane in polygon_z_layers:
+            rows = np.asarray(rows_by_plane[plane])
+            if policy == "drop":
+                rows = rows[~invalid[rows]]
+                if not len(rows):
+                    raise schema_error(
+                        path,
+                        BOUNDARIES,
+                        found=f"all slices dropped at polygon z layer {plane}",
+                        expected="at least one retained slice on each requested plane",
+                    )
+            frame = slices.iloc[rows].reset_index(drop=True)
+            planes[plane] = ShapesModel.parse(frame, transformations={"global": Identity()})
+
+    return BoundaryProducts(footprints, planes)

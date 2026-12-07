@@ -434,6 +434,37 @@ class TestMerscope:
         assert all(zero_shapes.geometry.geom_equals(two_shapes.geometry))
         assert_array_equal(zero_shapes.geometry.area, [19, 4, 4])
 
+    def test_polygon_planes_use_source_slices_and_leave_whole_cell_linkage(self, tmp_path: Path) -> None:
+        fixture = write_merscope_dataset(tmp_path, incomplete_z0=True)
+        result = merscope(fixture.root, z_layers=(0,), polygon_z_layers=(2, 0))
+        assert list(result.images) == ["slide_region_z0"]
+        assert list(result.shapes) == ["slide_region_polygons", "slide_region_polygons_z2", "slide_region_polygons_z0"]
+        plane = result.shapes["slide_region_polygons_z2"]
+        assert plane["EntityID"].tolist() == ["1001", "2002"]
+        assert plane["ZIndex"].tolist() == [2, 2]
+        assert plane["ZLevel"].tolist() == [4.5, 4.5]
+        assert_array_equal(plane.geometry.area, [12, 4])
+        assert get_transformation(plane, to_coordinate_system="global") == Identity()
+        table = result.tables["table"]
+        assert get_table_keys(table) == ("slide_region_polygons", "cells_region", "EntityID")
+        assert table.obs_names.tolist() == ["1001", "2002", "3003"]
+        assert_array_equal(result.shapes["slide_region_polygons"].geometry.area, [19, 4, 4])
+
+    def test_polygon_only_geometry_keeps_the_unlinked_table(self, tmp_path: Path) -> None:
+        fixture = write_merscope_dataset(tmp_path, profile="cellpose2", incomplete_z0=True, reassigned_transcripts=True)
+        result = merscope(
+            fixture.root,
+            vpt_directory=fixture.analysis,
+            include_images=False,
+            include_cell_boundaries=False,
+            polygon_z_layers=(2,),
+        )
+        assert list(result.shapes) == ["slide_region_polygons_z2"]
+        assert result.shapes["slide_region_polygons_z2"]["EntityID"].tolist() == list(fixture.cell_ids[:2])
+        assert result.tables["table"].obs_names.tolist() == list(fixture.cell_ids)
+        assert "spatialdata_attrs" not in result.tables["table"].uns
+        assert result.points["slide_region_transcripts"].compute()["cell_id"].tolist() == [*fixture.cell_ids, "-1"]
+
     def test_independent_geometry_population_is_validated_before_linkage(self, tmp_path: Path) -> None:
         fixture = write_merscope_dataset(tmp_path)
         source = fixture.root / "cell_boundaries.parquet"

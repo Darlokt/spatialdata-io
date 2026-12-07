@@ -22,8 +22,8 @@ remain exact text. Semantic validation follows typed ingestion.
 ``cell_boundaries.parquet``, ``{cellpose,cellpose2,watershed}_micron_space.parquet``
     One row per cell and z slice: ``EntityID`` (integer or text), ``ZIndex``
     (nullable stack index) and ``Geometry`` (WKB Polygon or MultiPolygon in
-    micrometres), plus an optional ``Type`` that must be ``Cell``. Other
-    columns are not read.
+    micrometres), plus an optional ``Type`` identifying cell boundaries.
+    Plane shapes also preserve the optional nullable ``ZLevel`` in micrometres.
 
 ``detected_transcripts.csv``
     ``gene``, ``global_x`` and ``global_y`` (micrometres) are required;
@@ -221,7 +221,7 @@ def validate_output_annotations(
             )
 
 
-def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
+def boundary_columns(schema: pa.Schema, path: ArtifactFile, *, include_z_level: bool) -> tuple[str, ...]:
     """Validate boundary footer fields and choose the projected physical columns."""
     names = schema.names
     _validate_columns(names, path, BOUNDARIES)
@@ -236,6 +236,8 @@ def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
         )
 
     projection = (*columns, "Type") if "Type" in names else columns
+    if include_z_level and "ZLevel" in names:
+        projection = (*projection, "ZLevel")
     types = {name: _boundary_value_type(schema.field(name).type) for name in projection}
     text = (pa.string(), pa.large_string(), pa.string_view())
     if not (pa.types.is_integer(types["EntityID"]) or types["EntityID"] in text):
@@ -261,6 +263,12 @@ def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
         raise schema_error(path, BOUNDARIES, found=f"Geometry dtype {geometry}", expected="binary WKB geometry")
     if "Type" in types and types["Type"] not in text:
         raise schema_error(path, BOUNDARIES, found=f"Type dtype {types['Type']}", expected="text entity types")
+    if "ZLevel" in types:
+        level = types["ZLevel"]
+        if not (pa.types.is_floating(level) or pa.types.is_integer(level) or pa.types.is_null(level)):
+            raise schema_error(
+                path, BOUNDARIES, found=f"ZLevel dtype {level}", expected="nullable numeric heights in micrometres"
+            )
     return projection
 
 
@@ -273,15 +281,6 @@ def normalize_boundary_ids(table: pa.Table | pa.RecordBatch, path: ArtifactFile)
     """Validate projected values after footer checks, keeping repeated rows for the footprint union."""
     identifiers = pd.Series(table.column("EntityID"), dtype=STRING_DTYPE)
     validate_cell_ids(identifiers, path, BOUNDARIES)
-    # VPT permits absent plane annotations. XY footprint construction uses every
-    # geometry row, independently of this optional 3D stack annotation. The
-    # checked cast preserves nulls and rejects negative, fractional and out-of-range values.
-    try:
-        pc.cast(table.column("ZIndex"), pa.uint64(), safe=True)
-    except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as error:
-        raise schema_error(
-            path, BOUNDARIES, found=f"invalid ZIndex ({error})", expected="nonnegative uint64 plane indexes"
-        ) from error
     if "Type" in table.column_names:
         types = pd.Series(table.column("Type"), dtype=STRING_DTYPE)
         if types.isna().any() or not types.isin(("Cell", "cell")).all():
@@ -291,6 +290,34 @@ def normalize_boundary_ids(table: pa.Table | pa.RecordBatch, path: ArtifactFile)
             path, BOUNDARIES, found="no cell boundaries", expected="a nonempty cell footprint population"
         )
     return pd.Index(identifiers, name="EntityID")
+
+
+def normalize_boundary_planes(planes: pa.Array, path: ArtifactFile) -> pa.Array:
+    """Keep nullable source stack indices as checked uint64 values."""
+    try:
+        return pc.cast(planes, pa.uint64(), safe=True)
+    except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as error:
+        raise schema_error(
+            path, BOUNDARIES, found=f"invalid ZIndex ({error})", expected="nonnegative uint64 plane indexes or nulls"
+        ) from error
+
+
+def normalize_boundary_levels(levels: pa.Array, path: ArtifactFile) -> pa.Array:
+    """Keep finite source heights in micrometres and retain missing heights."""
+    try:
+        heights = pc.cast(levels, pa.float64(), safe=True)
+    except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as error:
+        raise schema_error(
+            path,
+            BOUNDARIES,
+            found=f"invalid ZLevel ({error})",
+            expected="finite float64 heights in micrometres or nulls",
+        ) from error
+    if pc.call_function("all", [pc.call_function("is_finite", [heights])]).as_py() is False:
+        raise schema_error(
+            path, BOUNDARIES, found="nonfinite ZLevel", expected="finite float64 heights in micrometres or nulls"
+        )
+    return heights
 
 
 def validate_transcript_columns(columns: Sequence[str], path: ArtifactFile) -> tuple[str, ...]:

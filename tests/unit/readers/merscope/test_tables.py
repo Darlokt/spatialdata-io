@@ -17,7 +17,7 @@ from spatialdata.models import get_table_keys
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import ArtifactFile
 from spatialdata_io.readers.merscope import _tables as merscope_tables
-from spatialdata_io.readers.merscope._geometry import CellBoundaries
+from spatialdata_io.readers.merscope._geometry import CellFootprints
 from spatialdata_io.readers.merscope._layout import Names, TableFiles
 from spatialdata_io.readers.merscope._schemas import _FLOAT_DTYPE, STRING_DTYPE
 from spatialdata_io.readers.merscope._tables import finalize_table, read_feature_names, read_table
@@ -260,14 +260,14 @@ class TestReadTable:
         assert table.obsm["spatial"][0, 0] == 0.10000000000000002
 
 
-def _boundaries(ids: tuple[str, ...]) -> CellBoundaries:
-    """Create complete normalized boundaries with a separately ordered table population."""
+def _footprints(ids: tuple[str, ...]) -> CellFootprints:
+    """Create footprints with a separately ordered table population."""
     shapes = gpd.GeoDataFrame(
         {"geometry_representation": ["union_footprint"] * len(ids)},
         geometry=[Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])] * len(ids),
         index=pd.Index(ids, dtype=STRING_DTYPE, name="EntityID"),
     )
-    return CellBoundaries(shapes, shapes.index)
+    return CellFootprints(shapes, shapes.index)
 
 
 class TestFinalizeTable:
@@ -285,8 +285,8 @@ class TestFinalizeTable:
             f"b,{b if wide_feature == 'A' else 1},{b if wide_feature == 'Blank-1' else 2}\n"
         )
         table, _ = read_table(_sources(tmp_path, text))
-        boundaries = CellBoundaries(_boundaries(("a",)).shapes, pd.Index(["a", "b"]))
-        result = finalize_table(table, names=Names(region="region", slide="slide"), boundaries=boundaries)
+        footprints = CellFootprints(_footprints(("a",)).shapes, pd.Index(["a", "b"]))
+        result = finalize_table(table, names=Names(region="region", slide="slide"), footprints=footprints)
         assert result.obs_names.tolist() == ["a"]
         assert isinstance(result.X, sparse.csr_array)
         blanks = result.obsm["blank"]
@@ -304,7 +304,7 @@ class TestFinalizeTable:
         result = finalize_table(
             table,
             names=Names(region="region", slide="slide"),
-            boundaries=_boundaries(("a", "b")) if linked else None,
+            footprints=_footprints(("a", "b")) if linked else None,
         )
         assert result is table
         assert result.obsm["spatial"] is native
@@ -331,7 +331,7 @@ class TestFinalizeTable:
             finalize_table(
                 table,
                 names=Names(region="region", slide="slide"),
-                boundaries=_boundaries(("a", "different")),
+                footprints=_footprints(("a", "different")),
             )
 
     def test_conflicting_source_annotations_fail(self, tmp_path: Path) -> None:
@@ -341,7 +341,7 @@ class TestFinalizeTable:
             finalize_table(
                 table,
                 names=Names(region="region", slide="slide"),
-                boundaries=_boundaries(("a", "b")),
+                footprints=_footprints(("a", "b")),
             )
 
     def test_matching_annotations_are_preserved_as_declared_categories(self, tmp_path: Path) -> None:
@@ -359,7 +359,7 @@ class TestFinalizeTable:
         result = finalize_table(
             table,
             names=Names(region="region", slide="slide"),
-            boundaries=_boundaries(("a", "b")),
+            footprints=_footprints(("a", "b")),
         )
         assert result.obsm["spatial"] is native
         assert result.X is expression
@@ -374,5 +374,5 @@ class TestFinalizeTable:
             finalize_table(
                 table,
                 names=Names(region="region", slide="slide"),
-                boundaries=None,
+                footprints=None,
             )

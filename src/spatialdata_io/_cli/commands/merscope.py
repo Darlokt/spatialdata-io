@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
         vpt_directory: Path | None
         z_layers: tuple[int, ...]
+        polygon_z_layers: tuple[int, ...]
         stains: tuple[str, ...]
         region_name: str | None
         slide_name: str | None
@@ -44,6 +45,14 @@ if TYPE_CHECKING:
     multiple=True,
     default=(),
     help="Repeat z indices in desired order; omitted selects all discovered layers.",
+)
+@click.option(
+    "--polygon-z-layer",
+    "polygon_z_layers",
+    type=click.IntRange(min=0),
+    multiple=True,
+    default=(),
+    help="Repeat to return source polygons at selected z indices, independently of mosaic layers.",
 )
 @click.option(
     "--stains", multiple=True, default=(), help="Repeat to select mosaic stains by name. Defaults to all stains."
@@ -85,6 +94,7 @@ def merscope_command(input_path: Path, output_path: Path, **options: Unpack[_Mer
         input_path,
         vpt_directory=options["vpt_directory"],
         z_layers=options["z_layers"] or None,
+        polygon_z_layers=options["polygon_z_layers"],
         stains=options["stains"] or None,
         region_name=options["region_name"],
         slide_name=options["slide_name"],

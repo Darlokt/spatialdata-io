@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from dask.dataframe import DataFrame
     from geopandas import GeoDataFrame
 
-    from spatialdata_io.readers.merscope._geometry import CellBoundaries
+    from spatialdata_io.readers.merscope._geometry import CellFootprints
 
 
 def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public boundary typed.
@@ -39,6 +39,7 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     *,
     vpt_directory: str | Path | None = None,
     z_layers: Sequence[int] | None = None,
+    polygon_z_layers: Sequence[int] = (),
     stains: Sequence[str] | None = None,
     region_name: str | None = None,
     slide_name: str | None = None,
@@ -81,6 +82,10 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     z_layers
         Mosaic z indices in output order: unique nonnegative integers. ``None``
         reads every plane in ascending order. A scalar is not accepted.
+    polygon_z_layers
+        Unique nonnegative z indices for source polygon slices, in output order.
+        The empty sequence returns no slice elements. This selection is
+        independent of the mosaic planes and the cell footprints.
     stains
         Mosaic stain names to include on every selected plane, in lexical
         channel order. The default uses all stains on the selected planes.
@@ -92,8 +97,8 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     include_transcripts
         Return the transcript points.
     include_cell_boundaries
-        Return the cell footprints. The table links to them only when they
-        are returned.
+        Return the all-plane XY cell footprints. The table links to them only
+        when they are returned.
     include_table
         Return the cell table.
     include_images
@@ -102,8 +107,9 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
         Cells with an invalid boundary slice: ``"keep"`` returns all their
         source polygons unchanged as one MultiPolygon; ``"drop"`` removes the
         cell from the footprints and its row from the table (transcript
-        assignments are not rewritten); ``"raise"`` fails. Dropping every
-        cell fails.
+        assignments are retained); ``"raise"`` fails. The policy applies
+        separately to requested plane shapes, where ``"drop"`` removes invalid
+        slice rows. Dropping every geometry of a requested element fails.
     scale_factors
         Integer factors of at least two, one per generated image pyramid
         level; empty for a single scale.
@@ -139,7 +145,11 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
         - ``shapes["<prefix>_polygons"]``: one XY footprint per cell, the
           union of its z slices, indexed by text ``EntityID``, with a
           categorical ``geometry_representation`` (``union_footprint`` or
-          ``source_components``). Not repaired.
+          ``source_components``).
+        - ``shapes["<prefix>_polygons_z<index>"]``: source polygons for
+          the requested plane in source row order, with a unique row index,
+          exact text ``EntityID``, uint64 ``ZIndex``, and nullable float64
+          ``ZLevel`` in micrometres when supplied.
         - ``tables["table"]``: rows in count-file order, features in
           count-header order. ``X`` is a CSR sparse array of gene counts,
           ``obsm["blank"]`` a CSR array of ``Blank-<n>`` controls named by
@@ -151,8 +161,9 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
           ``dataset_id``. Metadata column names that a SpatialData table
           does not accept (``cell type``) are sanitized with a warning
           (``cell_type``; a name that then collides, ignoring letter case,
-          gets a ``_1``, ``_2``, ... suffix). Linked to the polygons through ``cells_region`` and
-          ``EntityID`` when they are returned, otherwise unlinked.
+          gets a ``_1``, ``_2``, ... suffix). The table links to the
+          footprints through ``cells_region`` and ``EntityID`` when they
+          are returned, otherwise it is unlinked.
 
         Points and shapes use ``global`` (micrometres) with identity; table
         centroids are in the same frame.
@@ -168,10 +179,10 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
         If a required artifact is missing or has the wrong kind.
     ReaderFormatError
         If an artifact is ambiguous or malformed, the count, metadata and
-        boundary cell populations disagree, or a value is invalid (for
-        example a count above 2**53). Malformed transcript
-        rows and unknown genes or assigned cells raise when their partition is
-        computed.
+        footprint cell populations disagree, a requested polygon plane is
+        absent, or a value is invalid (for example a count above 2**53).
+        Malformed transcript rows and unknown genes or assigned cells raise
+        when their partition is computed.
 
     Warns
     -----
@@ -185,13 +196,15 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     elements keep reading the source files: keep them available until the
     data are computed or written. Counts, cell metadata and boundaries are
     read eagerly; counts in bounded batches. Current transcript assignments
-    are checked against the boundary population (before ``"drop"``) or,
-    without boundaries, the table. The returned containers are owned by the
-    caller. See the MERSCOPE guide for the complete source schemas.
+    are checked against the complete footprint population (before ``"drop"``)
+    or against the table when footprints are disabled. The returned
+    containers are owned by the caller. See the MERSCOPE guide for the complete
+    source schemas.
     """
     selection = validate_options(
         vpt_directory=vpt_directory,
         z_layers=z_layers,
+        polygon_z_layers=polygon_z_layers,
         stains=stains,
         region_name=region_name,
         slide_name=slide_name,
@@ -217,7 +230,19 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     table_features: tuple[str, ...] = ()
     if layout.tables is not None:
         table, table_features = read_table(layout.tables)
-    boundaries = None if layout.boundaries is None else read_boundaries(layout.boundaries, policy=policy)
+    footprints = None
+    shapes: dict[str, GeoDataFrame] = {}
+    if layout.boundaries is not None:
+        geometry = read_boundaries(
+            layout.boundaries,
+            include_footprints=selection.footprints,
+            polygon_z_layers=selection.polygon_z_layers,
+            policy=policy,
+        )
+        footprints = geometry.footprints
+        if footprints is not None:
+            shapes[f"{prefix}_polygons"] = footprints.shapes
+        shapes.update((f"{prefix}_polygons_z{plane}", slices) for plane, slices in geometry.planes.items())
 
     points: dict[str, DataFrame] = {}
     if layout.transcripts is not None:
@@ -226,21 +251,20 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
         points[f"{prefix}_transcripts"] = read_transcripts(
             source,
             features=table_features if shared_header else read_feature_names(source.vocabulary),
-            cell_population=_current_cells(boundaries, table) if source.assignment == "current" else None,
+            cell_population=_current_cells(footprints, table) if source.assignment == "current" else None,
         )
 
-    shapes: dict[str, GeoDataFrame] = {} if boundaries is None else {f"{prefix}_polygons": boundaries.shapes}
     tables: dict[str, AnnData] = {}
     if table is not None:
-        tables["table"] = finalize_table(table, names=layout.names, boundaries=boundaries)
+        tables["table"] = finalize_table(table, names=layout.names, footprints=footprints)
 
     result = SpatialData(images=images, points=points, shapes=shapes, tables=tables)
     set_reader_provenance(result.attrs, reader="merscope")
     return result
 
 
-def _current_cells(boundaries: CellBoundaries | None, table: AnnData | None) -> pd.Index | None:
+def _current_cells(footprints: CellFootprints | None, table: AnnData | None) -> pd.Index | None:
     """Return the complete current cell population, before geometry filtering, when one is read."""
-    if boundaries is not None:
-        return boundaries.source_ids
+    if footprints is not None:
+        return footprints.source_ids
     return None if table is None else table.obs_names

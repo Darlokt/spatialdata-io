@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+import pandas as pd
 import pytest
 from numpy.testing import assert_array_equal
 from scipy import sparse
@@ -40,6 +41,10 @@ class TestMerscopeCommand:
             "2",
             "--z-layers",
             "0",
+            "--polygon-z-layer",
+            "2",
+            "--polygon-z-layer",
+            "0",
             "--chunks",
             "1",
             "--chunks",
@@ -59,6 +64,14 @@ class TestMerscopeCommand:
         assert_array_equal(table.uns["blank_names"], ["Blank-1"])
         assert get_table_keys(table) == ("slide_region_polygons", "cells_region", "EntityID")
         assert_array_equal(restored.shapes["slide_region_polygons"].geometry.area, [19, 4, 4])
+        plane = restored.shapes["slide_region_polygons_z2"]
+        assert plane["EntityID"].tolist() == (["1001"] if profile == "standard" else ["9001"])
+        assert plane["ZIndex"].tolist() == [2]
+        assert plane["ZLevel"].tolist() == [4.5]
+        assert_array_equal(plane.geometry.area, [12])
+        at_zero = restored.shapes["slide_region_polygons_z0"]
+        assert len(at_zero) == 3
+        assert pd.isna(at_zero["ZLevel"].iloc[-1])
         points = restored.points["slide_region_transcripts"].compute()
         expected = ["1001", "2002", "3003", "-1"] if profile == "standard" else ["9001", "9002", "9003", "-1"]
         assert points["cell_id"].tolist() == expected

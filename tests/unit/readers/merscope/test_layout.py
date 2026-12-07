@@ -23,7 +23,9 @@ if TYPE_CHECKING:
 
 def _selection() -> Selection:
     """Keep valid public defaults together for isolated path tests."""
-    return Selection(images=True, boundaries=True, table=True, transcripts=True, z_layers=None, stains=None)
+    return Selection(
+        images=True, footprints=True, table=True, transcripts=True, z_layers=None, polygon_z_layers=(), stains=None
+    )
 
 
 def _files(root: Path, *names: str) -> None:
@@ -55,6 +57,7 @@ def _options(**overrides: object) -> Selection:
     options: dict[str, object] = {
         "vpt_directory": None,
         "z_layers": None,
+        "polygon_z_layers": (),
         "stains": None,
         "region_name": None,
         "slide_name": None,
@@ -73,11 +76,21 @@ class TestValidateOptions:
     def test_owns_order(self) -> None:
         supplied = [2, 0]
         selection = _options(
-            z_layers=supplied, include_cell_boundaries=False, include_table=False, include_transcripts=False
+            z_layers=supplied,
+            polygon_z_layers=supplied,
+            include_cell_boundaries=False,
+            include_table=False,
+            include_transcripts=False,
         )
         supplied.reverse()
         assert selection == Selection(
-            images=True, boundaries=False, table=False, transcripts=False, z_layers=(2, 0), stains=None
+            images=True,
+            footprints=False,
+            table=False,
+            transcripts=False,
+            z_layers=(2, 0),
+            polygon_z_layers=(2, 0),
+            stains=None,
         )
         assert _selection().z_layers is None
 
@@ -115,6 +128,14 @@ class TestValidateOptions:
         with pytest.raises(ValueError, match="z_layers"):
             _options(z_layers=indexes)
 
+    @pytest.mark.parametrize(
+        ("planes", "error"),
+        [(None, TypeError), ([False], TypeError), ([-1], ValueError), ([1, 1], ValueError), ([2**64], ValueError)],
+    )
+    def test_invalid_polygon_planes(self, planes: object, error: type[Exception]) -> None:
+        with pytest.raises(error, match="polygon_z_layers"):
+            _options(polygon_z_layers=planes)
+
     @pytest.mark.parametrize("stains", ["DAPI", 2, [1]])
     def test_invalid_stain_types(self, stains: object) -> None:
         with pytest.raises(TypeError, match="stains"):
@@ -141,6 +162,7 @@ class TestValidateOptions:
         invalid: list[tuple[str, object, type[Exception]]] = [
             ("vpt_directory", 1, TypeError),
             ("z_layers", [-1], ValueError),
+            ("polygon_z_layers", [-1], ValueError),
             ("region_name", "a b", ValueError),
             ("slide_name", "a b", ValueError),
             ("include_transcripts", 1, TypeError),
@@ -233,7 +255,7 @@ class TestDiscoverLayout:
 
     def test_image_only_selection_uses_the_instrument_root(self, tmp_path: Path) -> None:
         _standard(tmp_path)
-        images = replace(_selection(), table=False, transcripts=False, boundaries=False)
+        images = replace(_selection(), table=False, transcripts=False, footprints=False)
         assert discover_layout(tmp_path, images, vpt_directory="absent") == discover_layout(tmp_path, images)
 
     @pytest.mark.parametrize(
@@ -264,8 +286,21 @@ class TestDiscoverLayout:
         with pytest.raises(FileNotFoundError):
             discover_layout(tmp_path, _selection())
 
+    def test_plane_shapes_need_only_the_selected_boundary_artifact(self, tmp_path: Path) -> None:
+        _files(tmp_path, "analysis/cellpose2_micron_space.parquet")
+        selection = _options(
+            polygon_z_layers=(1,),
+            include_cell_boundaries=False,
+            include_images=False,
+            include_table=False,
+            include_transcripts=False,
+        )
+        layout = discover_layout(tmp_path, selection, vpt_directory="analysis")
+        assert layout.boundaries == tmp_path / "analysis/cellpose2_micron_space.parquet"
+        assert layout.images is layout.tables is layout.transcripts is None
+
     def test_all_excluded_products_need_no_artifacts(self, tmp_path: Path) -> None:
-        selected = replace(_selection(), images=False, boundaries=False, table=False, transcripts=False)
+        selected = replace(_selection(), images=False, footprints=False, table=False, transcripts=False)
         layout = discover_layout(tmp_path, selected)
         assert layout.images is None
         assert layout.boundaries is None
@@ -274,7 +309,7 @@ class TestDiscoverLayout:
 
     def test_images_only_do_not_require_physical_calibration(self, tmp_path: Path) -> None:
         _files(tmp_path, "images/mosaic_DAPI_z0.tif")
-        layout = discover_layout(tmp_path, replace(_selection(), boundaries=False, table=False, transcripts=False))
+        layout = discover_layout(tmp_path, replace(_selection(), footprints=False, table=False, transcripts=False))
         assert layout.images is not None
         assert len(layout.images.layers) == 1
         assert layout.images.transform is None
@@ -283,7 +318,7 @@ class TestDiscoverLayout:
 
     def test_table_only_needs_no_images(self, tmp_path: Path) -> None:
         _files(tmp_path, "cell_by_gene.csv", "cell_metadata.csv")
-        layout = discover_layout(tmp_path, replace(_selection(), images=False, boundaries=False, transcripts=False))
+        layout = discover_layout(tmp_path, replace(_selection(), images=False, footprints=False, transcripts=False))
         assert layout.tables is not None
         assert layout.boundaries is None
         assert layout.transcripts is None
@@ -309,7 +344,7 @@ class TestDiscoverLayout:
         _files(tmp_path, "images/mosaic_DAPI_z0.tif")
         (tmp_path / "images" / "micron_to_mosaic_pixel_transform.csv").mkdir()
         with pytest.raises(IsADirectoryError):
-            discover_layout(tmp_path, replace(_selection(), boundaries=False, table=False, transcripts=False))
+            discover_layout(tmp_path, replace(_selection(), footprints=False, table=False, transcripts=False))
 
     @pytest.mark.parametrize("bad", ["empty", "incomplete", "unknown", "alias", "wrong_kind"])
     def test_invalid_mosaic_grid(self, tmp_path: Path, bad: str) -> None:
@@ -325,7 +360,7 @@ class TestDiscoverLayout:
             (directory / "mosaic_DAPI_z0.tif").unlink()
             (directory / "mosaic_DAPI_z0.tif").mkdir()
         selected = replace(
-            _selection(), boundaries=False, table=False, transcripts=False, z_layers=(3,) if bad == "unknown" else None
+            _selection(), footprints=False, table=False, transcripts=False, z_layers=(3,) if bad == "unknown" else None
         )
         with pytest.raises((ReaderFormatError, IsADirectoryError)):
             discover_layout(tmp_path, selected)
@@ -334,7 +369,7 @@ class TestDiscoverLayout:
         root = tmp_path / "slide.1" / "region-A"
         root.mkdir(parents=True)
         layout = discover_layout(
-            root, replace(_selection(), images=False, boundaries=False, table=False, transcripts=False)
+            root, replace(_selection(), images=False, footprints=False, table=False, transcripts=False)
         )
         assert layout.names == Names(region="region-A", slide="slide.1")
         assert layout.names.dataset_id == "slide.1_region-A"
@@ -342,7 +377,7 @@ class TestDiscoverLayout:
     def test_invalid_directory_names_are_repaired_with_a_warning(self, tmp_path: Path) -> None:
         root = tmp_path / "my slide" / "region:1"
         root.mkdir(parents=True)
-        nothing = replace(_selection(), images=False, boundaries=False, table=False, transcripts=False)
+        nothing = replace(_selection(), images=False, footprints=False, table=False, transcripts=False)
         with pytest.warns(UserWarning, match="is not a usable SpatialData element name") as warnings:
             layout = discover_layout(root, nothing)
         region_warning = (
@@ -359,7 +394,7 @@ class TestDiscoverLayout:
     def test_explicit_names_replace_directory_names_without_warning(self, tmp_path: Path) -> None:
         root = tmp_path / "my slide" / "region:1"
         root.mkdir(parents=True)
-        nothing = replace(_selection(), images=False, boundaries=False, table=False, transcripts=False)
+        nothing = replace(_selection(), images=False, footprints=False, table=False, transcripts=False)
         layout = discover_layout(root, nothing, region_name="ROI", slide_name="S1")
         assert layout.names.dataset_id == "S1_ROI"
 
@@ -369,7 +404,7 @@ class TestDiscoverLayout:
     ) -> None:
         root = tmp_path / "_" / "region"
         root.mkdir(parents=True)
-        nothing = replace(_selection(), images=False, boundaries=False, table=False, transcripts=False)
+        nothing = replace(_selection(), images=False, footprints=False, table=False, transcripts=False)
         with pytest.raises(ValueError, match=r"element-name prefix.*found '__region'"):
             discover_layout(root, nothing, slide_name="_" if explicit else None)
 
@@ -399,7 +434,7 @@ class TestDiscoverLayout:
         _files(tmp_path, "images/mosaic_DAPI_z0.tif")
         mocker.patch.object(Path, "iterdir", side_effect=PermissionError("injected"))
         with pytest.raises(PermissionError, match="injected") as caught:
-            discover_layout(tmp_path, replace(_selection(), boundaries=False, table=False, transcripts=False))
+            discover_layout(tmp_path, replace(_selection(), footprints=False, table=False, transcripts=False))
         assert caught.value.__notes__ == [
             f"While handling reader 'merscope', artifact 'mosaic image grid', path '{tmp_path / 'images'}'."
         ]

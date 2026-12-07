@@ -79,10 +79,11 @@ class Selection:
     """Requested products and the requested image-plane order (``None`` for all planes)."""
 
     images: bool
-    boundaries: bool
+    footprints: bool
     table: bool
     transcripts: bool
     z_layers: tuple[int, ...] | None
+    polygon_z_layers: tuple[int, ...]
     stains: frozenset[str] | None
 
 
@@ -151,30 +152,46 @@ class MerscopeLayout:
     transcripts: TranscriptSource | None
 
 
-def _validate_z_layers(z_layers: Sequence[int] | None) -> tuple[int, ...] | None:
+def _validate_z_layers(z_layers: Sequence[int], *, parameter: str) -> tuple[int, ...]:
     """Return the requested unique nonnegative plane indexes in caller order."""
-    if z_layers is None:
-        return None
     if isinstance(z_layers, str | bytes) or not isinstance(z_layers, Sequence):
-        message = "z_layers must be an ordered sequence of nonnegative integer indexes or None."
+        message = f"{parameter} must be an ordered sequence of nonnegative integer indexes."
         raise TypeError(message)
     planes = tuple(z_layers)
     if any(isinstance(z, bool) or not isinstance(z, int) for z in planes):
-        message = "z_layers must contain integer indexes."
+        message = f"{parameter} must contain integer indexes."
         raise TypeError(message)
-    if not planes or any(z < 0 for z in planes):
-        message = "z_layers must contain nonnegative integer indexes and cannot be empty."
+    if any(z < 0 for z in planes):
+        message = f"{parameter} must contain nonnegative integer indexes."
         raise ValueError(message)
     if len(set(planes)) != len(planes):
-        message = "z_layers cannot contain duplicate indexes."
+        message = f"{parameter} cannot contain duplicate indexes."
         raise ValueError(message)
     return planes
+
+
+def _validate_stains(stains: Sequence[str] | None) -> frozenset[str] | None:
+    """Normalize the requested channels for discovery."""
+    if stains is None:
+        return None
+    if isinstance(stains, str | bytes) or not isinstance(stains, Sequence):
+        message = "stains must be a sequence of stain names or None."
+        raise TypeError(message)
+    if any(not isinstance(stain, str) for stain in stains):
+        message = "stains must contain strings."
+        raise TypeError(message)
+    selected_stains = frozenset(stains)
+    if not selected_stains or "" in selected_stains or len(selected_stains) != len(stains):
+        message = "stains must contain one or more unique, nonempty names."
+        raise ValueError(message)
+    return selected_stains
 
 
 def validate_options(  # noqa: PLR0913, RUF100 - mirrors the public reader options.
     *,
     vpt_directory: str | Path | None,
     z_layers: Sequence[int] | None,
+    polygon_z_layers: Sequence[int],
     stains: Sequence[str] | None,
     region_name: str | None,
     slide_name: str | None,
@@ -188,19 +205,15 @@ def validate_options(  # noqa: PLR0913, RUF100 - mirrors the public reader optio
         message = f"vpt_directory must be a path or None; found {type(vpt_directory).__name__}."
         raise TypeError(message)
 
-    planes = _validate_z_layers(z_layers)
-    selected_stains = None
-    if stains is not None:
-        if isinstance(stains, str | bytes) or not isinstance(stains, Sequence):
-            message = "stains must be a sequence of stain names or None."
-            raise TypeError(message)
-        if any(not isinstance(stain, str) for stain in stains):
-            message = "stains must contain strings."
-            raise TypeError(message)
-        selected_stains = frozenset(stains)
-        if not selected_stains or "" in selected_stains or len(selected_stains) != len(stains):
-            message = "stains must contain one or more unique, nonempty names."
-            raise ValueError(message)
+    planes = None if z_layers is None else _validate_z_layers(z_layers, parameter="z_layers")
+    if planes == ():
+        message = "z_layers cannot be empty."
+        raise ValueError(message)
+    polygon_planes = _validate_z_layers(polygon_z_layers, parameter="polygon_z_layers")
+    if any(z >= 2**64 for z in polygon_planes):
+        message = "polygon_z_layers must contain indexes representable as uint64."
+        raise ValueError(message)
+    selected_stains = _validate_stains(stains)
 
     for name, parameter in ((region_name, "region_name"), (slide_name, "slide_name")):
         if name is not None:
@@ -216,7 +229,13 @@ def validate_options(  # noqa: PLR0913, RUF100 - mirrors the public reader optio
             message = f"{parameter} must be a boolean."
             raise TypeError(message)
     return Selection(
-        include_images, include_cell_boundaries, include_table, include_transcripts, planes, selected_stains
+        include_images,
+        include_cell_boundaries,
+        include_table,
+        include_transcripts,
+        planes,
+        polygon_planes,
+        selected_stains,
     )
 
 
@@ -328,8 +347,9 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
     root = normalize_dataset_root(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     names = _names(root, region_name, slide_name)
 
+    needs_boundaries = selection.footprints or bool(selection.polygon_z_layers)
     analysis = root
-    if vpt_directory is not None and (selection.table or selection.boundaries or selection.transcripts):
+    if vpt_directory is not None and (selection.table or needs_boundaries or selection.transcripts):
         directory = require_caller_directory(root, vpt_directory, context=_VPT_CONTEXT)
         analysis = normalize_dataset_root(directory, context=_VPT_CONTEXT, path_policy=root.path_policy)
 
@@ -338,7 +358,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
         tables = TableFiles(_file(analysis, "cell_by_gene.csv", COUNTS), _file(analysis, "cell_metadata.csv", METADATA))
 
     boundaries = None
-    if selection.boundaries:
+    if needs_boundaries:
         boundaries = (
             _file(root, "cell_boundaries.parquet", BOUNDARIES) if analysis is root else _vpt_boundaries(analysis)
         )

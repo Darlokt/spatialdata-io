@@ -6,6 +6,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- MERSCOPE can return source polygon outlines for selected z planes through
+  `polygon_z_layers` or `--polygon-z-layer`. The whole-cell count table links
+  to the all-plane footprints when they are included. [MERSCOPE reader guide](docs/readers/merscope.md#cell-boundaries-and-coordinates)
+
 - Read a native 10x Atera ROI with lazy morphology, post-run H&E and IF, masks and transcripts,
   full-resolution and gridded cell outlines, and sparse counts selected by feature, cell ID or
   bounding box. Atera and experimental Pyxa

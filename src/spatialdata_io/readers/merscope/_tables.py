@@ -13,9 +13,9 @@ Centroids ``center_x``/``center_y`` become ``obsm["spatial"]`` (float64
 micrometres, ``global`` frame). Metadata column names that a SpatialData table
 does not accept are sanitized with one warning.
 
-With boundaries returned, the table links to them through ``cells_region``
-and ``EntityID``; cells whose boundaries the invalid-geometry policy dropped
-are removed from the table first. Without boundaries the table is unlinked.
+The table links to cell footprints through ``cells_region`` and ``EntityID``
+when they are returned. Cells dropped by the footprint geometry policy are
+removed from the table first. With only plane shapes, the table is unlinked.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ from spatialdata_io.readers.merscope._schemas import (
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths import ArtifactFile
-    from spatialdata_io.readers.merscope._geometry import CellBoundaries
+    from spatialdata_io.readers.merscope._geometry import CellFootprints
     from spatialdata_io.readers.merscope._layout import Names, TableFiles
 
 _COUNTS_CONTEXT = ReaderErrorContext("merscope", COUNTS)
@@ -169,26 +169,26 @@ def read_table(files: TableFiles) -> tuple[ad.AnnData, tuple[str, ...]]:
     return table, features
 
 
-def finalize_table(table: ad.AnnData, *, names: Names, boundaries: CellBoundaries | None) -> ad.AnnData:
+def finalize_table(table: ad.AnnData, *, names: Names, footprints: CellFootprints | None) -> ad.AnnData:
     """Complete owned annotations and link once to an explicitly included cell footprint."""
     # The reader owns eager AnnData annotations; backed Dataset2D is not produced.
     observations = cast("pd.DataFrame", table.obs)
 
     expected = {"region": names.region, "slide": names.slide, "dataset_id": names.dataset_id}
     target = f"{names.dataset_id}_polygons"
-    if boundaries is not None:
+    if footprints is not None:
         expected["cells_region"] = target
     validate_output_annotations(observations, expected, context=_TABLE_CONTEXT)
 
     # Dropping invalid geometry must not conceal a mismatch between the sources.
-    if boundaries is not None and len(boundaries.source_ids) != len(boundaries.shapes):
-        if len(table.obs_names) != len(boundaries.source_ids) or not table.obs_names.isin(boundaries.source_ids).all():
+    if footprints is not None and len(footprints.source_ids) != len(footprints.shapes):
+        if len(table.obs_names) != len(footprints.source_ids) or not table.obs_names.isin(footprints.source_ids).all():
             raise ReaderFormatError(
                 context=_TABLE_CONTEXT,
                 found="different original count and boundary populations",
                 expected="identical count and original boundary IDs before geometry filtering",
             )
-        table = table[table.obs_names.isin(boundaries.shapes.index)].copy()
+        table = table[table.obs_names.isin(footprints.shapes.index)].copy()
         observations = cast("pd.DataFrame", table.obs)
         # Dropped rows may have held the only counts that needed float64.
         table.X, table.obsm["blank"] = finalize_count_arrays(
@@ -217,11 +217,11 @@ def finalize_table(table: ad.AnnData, *, names: Names, boundaries: CellBoundarie
     table.obs = prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT)
     table.var = prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=_TABLE_CONTEXT)
 
-    if boundaries is not None:
+    if footprints is not None:
         return parse_linked_table(
             table,
             TableLinkage((target,), "cells_region", "EntityID"),
-            expected_instance_ids={target: boundaries.shapes.index},
+            expected_instance_ids={target: footprints.shapes.index},
             context=_TABLE_CONTEXT,
         )
 
