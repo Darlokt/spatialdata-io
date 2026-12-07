@@ -120,15 +120,20 @@ handled, and what happens on an edge or where cells overlap. Check those
 choices against the original polygons at known voxel centres. Include a cell
 small enough to disappear at a coarser level. [Pyxa derived labels](../readers/pyxa.md#derived-3d-labels)
 
-## Lazy rasters backed by a spatial index
+## Lazy rasters derived from polygons
 
-Some geometry files offer no bounded lookup for a requested tile. If the
-reader builds a persistent spatial index, document the work and disk space
-needed on first use, where workers must be able to open it, and when users
-can remove it. Include the source identity and all choices affecting indexed
-content in the cache key. Coordinate concurrent builds of the same entry and
-publish it only after successful validation. Each tile task opens the
-completed index and fetches candidate polygons by their bounding boxes.
+Pyxa prepares label tiles during one batch scan of the segmentation. Shapes
+requested in the same call share that scan. Check cell and plane identities
+throughout the source. When dropping invalid cells, defer label eligibility
+until the entire scan has identified affected cells.
+
+Keep the selected grid's candidate geometry in memory at source precision.
+Store immutable candidate groups that tile tasks can share, and ensure each
+task receives only the groups it needs. Test graph serialization, sampling at
+tile boundaries, and store reopening after the original source goes offline.
+Measure graph size and memory during construction and writing so lazy voxel
+computation does not obscure the cost of retaining geometry.
+[Pyxa derived labels](../readers/pyxa.md#derived-3d-labels)
 
 ## Verify a bounded image read
 

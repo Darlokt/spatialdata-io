@@ -14,7 +14,8 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 - Experimental Stellaromics Pyxa v1 reader with centroid-linked RNA counts, optional
   transcript points, native slice polygons, XY footprints and registered mosaic imagery.
-  Select `label_level` to include lazy 3D labels and a voxel ambiguity mask. [Pyxa reader guide](docs/readers/pyxa.md)
+  Select `label_level` to include lazy 3D labels, with the highest label ID winning
+  overlaps at voxel centres. [Pyxa reader guide](docs/readers/pyxa.md)
 
 - PhenoCycler reads processed Akoya QPTIFF scans and inForm component images
   with per-channel metadata and physical coordinates when calibrated. CODEX

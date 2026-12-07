@@ -12,14 +12,19 @@ groups all its slices by literal cell ID and unions them in native XY. Pair
 adjacent slices in source order, retrying in sequential order if GEOS fails
 on an intermediate overlay. If touching boundaries produce a collection,
 retain every areal component and its holes in the projected footprint.
-Footprints follow the cells' first occurrence in the segmentation. For large
-footprint-only selections, group projected WKB in a temporary SQLite store
-so the reader need not hold every source polygon alongside the result.
+Footprints follow the cells' first occurrence in the segmentation. Large
+footprint requests that omit per-plane shapes group WKB in a temporary
+SQLite store so that only one cell's polygons are needed for its union.
 
 Invalidity is evaluated in the native geometry. ``drop`` excludes every
-plane of the affected cell from both shape products. ``keep`` retains the
+plane of the affected cell from the requested segmentation products. ``keep`` retains the
 source planes, and requesting a footprint whose polygonal union fails raises
 with the cell and plane indices. These policies never filter expression.
+
+When labels are requested, the same decoded batches feed the tile builder.
+The scan checks cell/plane uniqueness across row groups, including unsampled
+planes. Any invalid slice requires dropping its whole cell or failing the label
+request before the reader returns.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ import re
 import reprlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import reduce
 from itertools import groupby, islice
@@ -62,7 +67,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from spatialdata.transformations import BaseTransformation
 
-    from spatialdata_io.experimental.pyxa._label_index import LabelIndexBuild
+    from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.paths import ArtifactFile
@@ -70,6 +75,7 @@ if TYPE_CHECKING:
 _BATCH_ROWS = 8192
 _PARQUET_BUFFER_BYTES = 256 * 1024
 _PLANE_DIMENSIONS = 2
+_INVALID_ID_EXAMPLES = 10
 _MAX_GEO_METADATA_BYTES = 1 << 20
 # The small manufacturer crop has 166,453 planes. Keeping that crop in memory
 # saves a second WKB decode, while the full-region export exceeds 17 million.
@@ -187,6 +193,8 @@ def decode_boundary_batch(
 
 @dataclass(frozen=True, slots=True)
 class _NativePlanes:
+    """Native source rows and whole-cell invalidity for eager shape construction."""
+
     codes: NDArray[np.intp]
     z_indices: NDArray[np.int64]
     geometry: NDArray[np.object_]
@@ -224,22 +232,22 @@ def _read_native(
 
 def _check_plane_pairs(
     order: NDArray[np.intp],
-    source: _NativePlanes,
+    codes: NDArray[np.intp] | NDArray[np.uint32],
+    planes: NDArray[np.int64],
     cell_ids: pd.Index,
     path: ArtifactFile,
 ) -> None:
     """Check sorted cell-plane pairs without materializing another region-size index."""
-    codes, planes = source.codes, source.z_indices
     for start in range(1, len(order), _BATCH_ROWS):
         stop = min(start + _BATCH_ROWS, len(order))
         previous, current = order[start - 1 : stop - 1], order[start:stop]
         duplicate = (codes[previous] == codes[current]) & (planes[previous] == planes[current])
         if duplicate.any():
             row = current[int(duplicate.argmax())]
-            raise duplicate_plane(cell_ids[codes[row]], int(planes[row]), path)
+            raise _duplicate_plane(cell_ids[codes[row]], int(planes[row]), path)
 
 
-def duplicate_plane(cell_id: str, plane: int, path: ArtifactFile) -> ReaderFormatError:
+def _duplicate_plane(cell_id: str, plane: int, path: ArtifactFile) -> ReaderFormatError:
     """Describe the repeated cell and plane found by a geometry backend."""
     return ReaderFormatError(
         context=BOUNDARY_CONTEXT,
@@ -247,6 +255,44 @@ def duplicate_plane(cell_id: str, plane: int, path: ArtifactFile) -> ReaderForma
         found=f"duplicate (cell_id, ZIndex) pair ({cell_id!r}, {plane})",
         expected="at most one source geometry for a cell on a plane",
     )
+
+
+def _label_batches(
+    batches: Iterator[BoundaryBatch],
+    label_tiles: LabelTileBuilder,
+    cell_ids: pd.Index,
+    path: ArtifactFile,
+    *,
+    require_valid: bool,
+) -> Iterator[BoundaryBatch]:
+    """Pack original WKB and enforce stricter topology when labels are selected."""
+    for batch in batches:
+        if require_valid and len(batch.invalid_codes):
+            examples = cell_ids.take(batch.invalid_codes[:_INVALID_ID_EXAMPLES]).tolist()
+            raise ReaderFormatError(
+                context=BOUNDARY_CONTEXT,
+                path=path,
+                found=f"{len(batch.invalid_codes)} invalid geometries (not shapely.is_valid), e.g. {examples!r}",
+                expected="valid source polygons or invalid_geometries='drop' to remove affected cells",
+            )
+        label_tiles.add(batch)
+        yield batch
+
+
+def _check_label_pairs(
+    batches: Iterator[BoundaryBatch], row_count: int, cell_ids: pd.Index, path: ArtifactFile
+) -> None:
+    """Consume a label-only scan and validate every source key, including off-grid rows."""
+    codes = np.empty(row_count, dtype=np.uint32)
+    planes = np.empty(row_count, dtype=np.int64)
+    start = 0
+    for batch in batches:
+        stop = start + len(batch.codes)
+        codes[start:stop] = batch.codes
+        planes[start:stop] = batch.planes
+        start = stop
+    codes, planes = codes[:start], planes[:start]
+    _check_plane_pairs(np.lexsort((planes, codes)), codes, planes, cell_ids, path)
 
 
 def _footprints(
@@ -371,8 +417,6 @@ def _staged_footprints(
     cell_ids: pd.Index,
     path: ArtifactFile,
     policy: InvalidGeometryPolicy,
-    *,
-    validated_by_index: bool,
 ) -> gpd.GeoDataFrame:
     """Keep the original WKB and plane index on disk until a complete cell is needed."""
     invalid_cells = np.zeros(len(cell_ids), dtype=bool)
@@ -397,13 +441,12 @@ def _staged_footprints(
 
         store.execute("CREATE INDEX cell_planes ON planes (cell, plane)")
         store.commit()
-        if not validated_by_index:
-            duplicate = store.execute(
-                "SELECT cell, plane FROM planes GROUP BY cell, plane HAVING count(*) > 1 ORDER BY cell, plane LIMIT 1"
-            ).fetchone()
-            if duplicate is not None:
-                code, plane = duplicate
-                raise duplicate_plane(cell_ids[code], plane, path)
+        duplicate = store.execute(
+            "SELECT cell, plane FROM planes GROUP BY cell, plane HAVING count(*) > 1 ORDER BY cell, plane LIMIT 1"
+        ).fetchone()
+        if duplicate is not None:
+            code, plane = duplicate
+            raise _duplicate_plane(cell_ids[code], plane, path)
         if policy == "raise":
             raise_invalid_geometries(invalid_cells, cell_ids, context=BOUNDARY_CONTEXT, path=path)
 
@@ -485,15 +528,12 @@ def _native_shapes(  # noqa: PLR0913 - explicit selection and diagnostic context
     calibration: SegmentationCalibration,
     boundaries: Literal["planes", "footprints", "both"],
     policy: InvalidGeometryPolicy,
-    validated_by_index: bool,
 ) -> dict[str, gpd.GeoDataFrame]:
     """Validate retained eager planes and assemble the selected shape models."""
     # Duplicate source pairs are malformed even if their cells would be
-    # dropped. A cold index already validated these keys in SQLite.
-    order = None
-    if not validated_by_index:
-        order = np.lexsort((source.z_indices, source.codes))
-        _check_plane_pairs(order, source, cell_ids, path)
+    # dropped. Footprints reuse the same cell/plane order.
+    order = np.lexsort((source.z_indices, source.codes))
+    _check_plane_pairs(order, source.codes, source.z_indices, cell_ids, path)
     if policy == "raise":
         raise_invalid_geometries(source.invalid_cells, cell_ids, context=BOUNDARY_CONTEXT, path=path)
     retained = ~source.invalid_cells[source.codes]
@@ -507,8 +547,6 @@ def _native_shapes(  # noqa: PLR0913 - explicit selection and diagnostic context
             _plane_frame(source, retained, calibration, path), transformations=transformations
         )
     if boundaries != "planes":
-        if order is None:
-            order = np.lexsort((source.z_indices, source.codes))
         footprints = _footprints(order[retained[order]], source, cell_ids, path)
         shapes["cell_footprints"] = ShapesModel.parse(footprints, transformations=transformations)
     return shapes
@@ -521,36 +559,29 @@ def read_boundaries(  # noqa: PLR0913 - explicit choices also govern the shared 
     calibration: SegmentationCalibration,
     boundaries: Literal["none", "planes", "footprints", "both"],
     policy: InvalidGeometryPolicy,
-    index_build: LabelIndexBuild | None = None,
+    label_tiles: LabelTileBuilder | None = None,
 ) -> dict[str, gpd.GeoDataFrame]:
-    """Stage a cold label index and build any selected shapes from the same native batches."""
-    if boundaries == "none" and index_build is None:
+    """Pack label candidates and build any selected shapes from the same native batches."""
+    if boundaries == "none" and label_tiles is None:
         return {}
     include_planes = boundaries in ("planes", "both")
-    classify_topology = policy != "keep" or index_build is not None
+    classify_topology = policy != "keep" or label_tiles is not None
 
-    with (
-        open_boundary_batches(path, include_annotations=include_planes) as (row_count, records),
-        ExitStack() as owners,
-    ):
+    with open_boundary_batches(path, include_annotations=include_planes) as (row_count, records):
         batches: Iterator[BoundaryBatch] = (
             decode_boundary_batch(record, cell_ids, path, classify_topology=classify_topology) for record in records
         )
-        if index_build is not None:
-            batches = owners.enter_context(closing(index_build.batches(batches)))
+        if label_tiles is not None:
+            batches = _label_batches(batches, label_tiles, cell_ids, path, require_valid=policy != "drop")
         if boundaries == "none":
-            # A label-only read stages the index without retaining source polygons.
-            for _batch in batches:
-                pass
+            _check_label_pairs(batches, row_count, cell_ids, path)
             return {}
 
         if boundaries == "footprints" and (
             row_count > _IN_MEMORY_FOOTPRINT_ROWS or path.stat().st_size > _IN_MEMORY_FOOTPRINT_BYTES
         ):
             try:
-                footprints = _staged_footprints(
-                    batches, cell_ids, path, policy, validated_by_index=index_build is not None
-                )
+                footprints = _staged_footprints(batches, cell_ids, path, policy)
             except sqlite3.Error as error:
                 add_reader_context(error, context=BOUNDARY_CONTEXT, path=path)
                 raise
@@ -564,5 +595,4 @@ def read_boundaries(  # noqa: PLR0913 - explicit choices also govern the shared 
         calibration=calibration,
         boundaries=boundaries,
         policy=policy,
-        validated_by_index=index_build is not None,
     )

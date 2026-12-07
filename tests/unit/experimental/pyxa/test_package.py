@@ -1,4 +1,4 @@
-"""Experimental Pyxa's expression reader and derived-label writer."""
+"""Public namespace for the experimental Pyxa reader."""
 
 from __future__ import annotations
 

@@ -28,7 +28,7 @@ table = cells.tables["table"]
 | `shapes["cell_boundaries_z"]` | With `boundaries="planes"` or `"both"`. One XY outline per cell and signed `ZIndex`. |
 | `shapes["cell_footprints"]` | With `boundaries="footprints"` or `"both"`. One XY union per represented cell, indexed by `cell_id`. |
 | `images["mosaic_image"]` | With `image_level=0` or another stored level. Lazy integer `(c, z, y, x)` mosaic with source channel names and order. |
-| `labels["cell_labels"]`, `labels["cell_label_ambiguity"]` | With `label_level=0` or another stored level. Lazy 3D labels and ambiguity mask. |
+| `labels["cell_labels"]` | With `label_level=0` or another stored level. Lazy uint32 labels in `(z, y, x)` order. |
 
 ### AnnData tables
 
@@ -45,7 +45,7 @@ metadata-file order. The table keeps this target when you add other elements.
 | `obsm["spatial"]`, `obs["Z_um"]` | XY centroids and depth in `global` micrometres. |
 | `obs["X_pixels"]`, `obs["Y_pixels"]`, `obs["Z_pixels"]`, `obs["Volume_um3"]`, `obs["ROI"]`, `obs["FOV"]` | Native pixel coordinates, vendor cell volume in µm³, ROI and field of view. |
 | `obs["Cluster"]`, `obsm["X_umap"]` | With `include_studio=True`, original cluster names and three UMAP coordinates. Cells filtered by Studio retain their expression and have a missing cluster and three NaNs in the embedding. |
-| `obs["label_id"]` | Positive voxel label for each cell when `label_level` is selected. |
+| `obs["label_id"]` | Stable positive label ID for each cell when `label_level` is selected, including cells with zero sampled voxels. |
 
 ```python
 import spatialdata as sd
@@ -176,7 +176,7 @@ Pass `scale_factors=(2, 2)` to generate two coarser scales from each requested
 raster. Each element becomes a multiscale tree with its selected native level
 at `scale0`, retaining its original coordinates and chunks. SpatialData's
 models apply each factor to Z, Y and X, averaging intensities and sampling the
-labels and ambiguity mask with nearest-neighbour interpolation. Nonempty factors
+labels with nearest-neighbour interpolation. Nonempty factors
 require an image or label level and must leave at least one voxel on every
 spatial axis. Generated scales are lazy. With the default empty factors each
 selected raster is a single-scale array.
@@ -202,63 +202,51 @@ them on the same mosaic level or choose a different level for the image.
 Each volume carries its own transform to global micrometres.
 
 Three adjacent finest-level voxels in the manufacturer's `xsmall` crop
-illustrate how to look up a cell. In order of increasing X, the first belongs
-to `Region_3666`, the middle has competing owners, and the last belongs to
-`Region_3641`.
+illustrate how to look up a cell. In order of increasing X, their labels
+identify `Region_3666`, `Region_3666` and `Region_3641`. Two outlines cover
+the middle centre, where `Region_3666` has the higher label ID.
 
 ```python
-import dask
-
 region = pyxa("region", label_level=0, image_level=0)
 labels = region.labels["cell_labels"]
-ambiguity = region.labels["cell_label_ambiguity"]
 cells_by_label = region.tables["table"].obs.set_index("label_id")
 window = {"z": 12, "y": 35, "x": slice(26, 29)}
-values, contested = dask.compute(labels.isel(window).data, ambiguity.isel(window).data)
+values = labels.isel(window).data.compute()
 cell_ids = cells_by_label.loc[values[values > 0], "cell_id"]
 ```
 
 `cell_labels` holds uint32 values in `z, y, x` order. Each voxel centre
-samples the source plane whose native Z interval is `[k, k+1)`. A single
-polygon interior owns the voxel, even if another polygon's edge touches the
-centre. If only polygon edges touch the centre, a single touching cell owns
-it.
+samples the source plane whose native Z interval is `[k, k+1)`. The reader
+tests coverage against the original XY coordinates of every polygon component.
+The polygon interior, outer boundary and hole boundaries count as covered.
+Hole interiors are empty. When multiple cells cover a centre, the highest
+numeric `label_id` wins regardless of whether the centre falls on a boundary
+or in an interior. Zero means no eligible cell covers the centre.
 
-```{important}
-When multiple cells qualify at the same priority, the label is zero and
-the boolean ambiguity mask is true. At background voxels both are zero. Such
-conflicts occur even on the finest grid. Use the ambiguity mask to identify
-contested voxels when measuring DAPI. Use the exported transcript assignments
-for per-cell RNA counts.
-```
+For per-cell occupancy that includes centres shared with neighbouring cells,
+request `boundaries="planes"` and sample each cell's native outlines. Use the
+exported transcript assignments for per-cell RNA counts.
 
 Positive label IDs are the one-based ranks of the original cell IDs in
 lexicographic order. The mapping is stable across levels. Cropping, coarse
-sampling and exclusion of invalid outlines can leave a cell without voxels.
-Every source cell keeps its expression and its `obs["label_id"]` in the
-centroid-linked table. To rasterize an export containing invalid polygons,
-pass `invalid_geometries="drop"` to exclude all planes of the affected cells.
+sampling, overlap and exclusion of invalid outlines can leave a cell without
+voxels. Every source cell keeps its centroid, expression and `obs["label_id"]`.
+Label sampling requires valid source outlines. With `invalid_geometries="drop"`,
+an invalid outline on any plane excludes the whole cell from segmentation,
+even when the invalid plane lies outside the selected grid.
 
-```{warning}
-The first label request for a grid scans the source geometry and builds a
-spatial index in the user cache. On the published 492,155-cell colon region
-the finest-level index occupies 15.3 GB. To choose a cache volume, set
-`XDG_CACHE_HOME` to an absolute path. If you also request boundary shapes,
-the reader builds the index and reads the shapes in one pass over the source
-polygons. Once the index is cached, a label-only request skips the geometry
-Parquet file's rows. A request that includes shapes reads those rows once.
+Constructing the reader result scans the segmentation once. If you also
+request shapes, they reuse the same decoded batches. The label graph keeps
+original geometry for the selected grid in memory. Its memory use depends on
+the number and size of candidate polygons. On the 492,155-cell colon export,
+the serialized label graph occupied 6.35 GB at native level 0 and 148 MB at
+level 6 with `invalid_geometries="drop"`. Sampling and writing also require
+working memory.
 
-Keep the cache available to every Dask worker at the same path while using
-these lazy labels.
-```
-
-Reading a viewport samples only the chunks it touches (up to 8 × 256 × 256
-voxels each). Reading both arrays together with `dask.compute` shares the
-polygon work for each chunk. To make a self-contained store, call
-`region.write("region.zarr")`. SpatialData writes the elements separately and
-can sample their chunks more than once. Once the store is written and all
-lazy reads have finished, you can remove the `spatialdata-io/pyxa-labels`
-directory from your user cache. The stored labels open independently.
+Voxel sampling starts on compute or write. Reading a viewport samples only the
+chunks it touches, up to 8 × 256 × 256 voxels each on the selected native grid.
+To make a self-contained store, call `region.write("region.zarr")`. The stored
+labels reopen independently of the source export.
 
 ## Open the Stellaromics workshop export
 
@@ -269,7 +257,6 @@ allows those links. An export downloaded directly into a local directory can
 use the default path policy.
 
 ```python
-import dask
 import numpy as np
 import spatialdata as sd
 
@@ -285,11 +272,8 @@ studio_cells = table.obs["Cluster"].notna().to_numpy()
 studio_expression = table[studio_cells].copy()
 
 window = {"z": 0, "y": slice(0, 128), "x": slice(0, 128)}
-labels, ambiguous = dask.compute(
-    reopened.labels["cell_labels"].isel(window).data,
-    reopened.labels["cell_label_ambiguity"].isel(window).data,
-)
-ids = np.unique(labels[(labels > 0) & ~ambiguous])
+labels = reopened.labels["cell_labels"].isel(window).data.compute()
+ids = np.unique(labels[labels > 0])
 cells_in_window = table.obs.set_index("label_id").loc[ids, ["cell_id", "Cluster"]]
 ```
 

@@ -1,32 +1,37 @@
-"""Sample native Pyxa plane polygons lazily on one registered mosaic grid.
+"""Sample Pyxa plane polygons as a lazy uint32 ZYX label volume.
 
-The NGFF centre is ``origin + i * spacing`` in global micrometres. Divide
-by the verified segmentation scale on each axis and select the source slab
-``[k, k+1)`` containing the resulting Z. Interiors take precedence over
-boundaries. Ties at the winning priority give zero label and true ambiguity.
+For each voxel, the NGFF origin plus the voxel index times the level spacing
+gives its centre in global micrometres. Dividing by the segmentation scales
+places the centre in native coordinates. Native plane ``k`` covers the Z
+interval ``[k, k+1)``. Within that plane, test XY centres against the original
+polygon components, including outer and hole boundaries. Hole interiors are
+uncovered unless a different polygon covers them.
 
-The persistent, validated R*Tree index supplies WKB for one tile at a time.
-Each task opens that index read-only. The cache file must remain visible to
-all workers while computing these arrays. Persisted SpatialData raster
-pixels are self-contained after writing.
+A tile decodes its candidate groups, skips excluded cells and keeps the
+highest covering ``obs["label_id"]`` at each centre. Zero denotes background.
+Output planes in the same tile that sample the same native slab share the
+result. Computing a viewport needs only its tiles and their in-memory inputs.
+The selected level supplies the global transform for ``cell_labels``.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from itertools import product
 from typing import TYPE_CHECKING
 
-import dask.array as da
 import numpy as np
+import pyarrow as pa
 import shapely
-from dask.array.core import normalize_chunks
+from dask._task_spec import DataNode, List, Task, TaskRef
+from dask.array.core import Array, blockdims_from_blockshape
 from dask.base import tokenize
 from spatialdata.models import Labels3DModel
 
 from spatialdata_io.experimental.pyxa._geometry import read_boundaries
-from spatialdata_io.experimental.pyxa._label_index import label_candidates, open_label_index, sampling_grid
+from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder, sampling_grid
 
 if TYPE_CHECKING:
-    import sqlite3
     from typing import Literal
 
     import pandas as pd
@@ -34,7 +39,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.experimental.pyxa._label_index import LabelIndex, SamplingGrid
+    from spatialdata_io.experimental.pyxa._label_tiles import SamplingGrid
     from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
@@ -42,23 +47,19 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths import ArtifactFile
 
 _CHUNKS = (8, 256, 256)
-_TILE_DTYPE = np.dtype([("label", np.uint32), ("ambiguity", np.bool_)])
+_LABEL_DTYPE = np.dtype(np.uint32)
 
 
+@dataclass(slots=True)
 class _Tile:
-    """Track only owners at the highest precedence sampled at each centre."""
+    """Native XY centres and the writable view of their output slab."""
 
-    def __init__(self, y: NDArray[np.float64], x: NDArray[np.float64]) -> None:
-        """Allocate owner, precedence and ambiguity state for the requested XY centres."""
-        self.y = y
-        self.x = x
-        shape = (len(y), len(x))
-        self.owners = np.zeros(shape, dtype=np.uint32)
-        self.ambiguity = np.zeros(shape, dtype=bool)
-        self.priority = np.zeros(shape, dtype=np.uint8)
+    y: NDArray[np.float64]
+    x: NDArray[np.float64]
+    owners: NDArray[np.uint32]
 
-    def sample(self, geometry: shapely.Polygon | shapely.MultiPolygon, label: int) -> None:
-        """Update the winning owner at each centre covered by this polygon."""
+    def sample(self, geometry: shapely.Polygon | shapely.MultiPolygon, label: int | np.uint32) -> None:
+        """Update closed-polygon coverage on the bounded window of one candidate."""
         xmin, ymin, xmax, ymax = geometry.bounds
         x0 = int(self.x.searchsorted(xmin))
         x1 = int(self.x.searchsorted(xmax, side="right"))
@@ -67,56 +68,87 @@ class _Tile:
         if x0 == x1 or y0 == y1:
             return
 
-        # Bound the GEOS predicates to centres within this polygon's extent.
-        # Interior hits score above boundary hits.
         xx, yy = self.x[None, x0:x1], self.y[y0:y1, None]
-        inside = shapely.contains_xy(geometry, xx, yy)
-        closed = shapely.intersects_xy(geometry, xx, yy)
-        score = np.maximum(inside.astype(np.uint8) * 2, closed)
-
-        selected = np.s_[y0:y1, x0:x1]
-        scores = self.priority[selected]
-        higher = score > scores
-        tied = (score != 0) & (score == scores)
-        self.ambiguity[selected][higher] = False
-        self.ambiguity[selected][tied] = True
-        self.owners[selected][higher] = label
-        scores[higher] = score[higher]
+        covered = shapely.intersects_xy(geometry, xx, yy)
+        owners = self.owners[y0:y1, x0:x1]
+        np.maximum(owners, label, out=owners, where=covered)
 
 
-def _sample_slab(
-    database: sqlite3.Connection, plane: int, y: NDArray[np.float64], x: NDArray[np.float64]
-) -> tuple[NDArray[np.uint32], NDArray[np.bool_]]:
-    """Resolve labels and ambiguity for one native plane within an XY tile."""
-    tile = _Tile(y, x)
-    for batch in label_candidates(database, plane, y, x):
-        labels, wkb = zip(*batch, strict=True)
-        for label, geometry in zip(labels, shapely.from_wkb(wkb), strict=True):
-            tile.sample(geometry, label)
-    tile.owners[tile.ambiguity] = 0
-    return tile.owners, tile.ambiguity
+def _unpack_block(payload: bytes) -> tuple[pa.RecordBatch, ...]:
+    """Decompress one bounded group of native outlines for all tiles that need it."""
+    with pa.ipc.open_stream(payload) as stream:
+        return tuple(stream)
 
 
 def _read_tile(
-    *, index: LabelIndex, grid: SamplingGrid, tile_chunks: tuple[int, int, int], block_id: tuple[int, int, int]
-) -> NDArray[np.void]:
-    """Sample a ZYX block, reusing adjacent slices that fall in the same source slab."""
-    starts = tuple(size * block for size, block in zip(tile_chunks, block_id, strict=True))
-    stops = tuple(min(start + size, n) for start, size, n in zip(starts, tile_chunks, grid.shape, strict=True))
+    grid: SamplingGrid,
+    starts: tuple[int, int, int],
+    stops: tuple[int, int, int],
+    dropped_mask: bytes,
+    blocks: list[tuple[pa.RecordBatch, ...]],
+) -> NDArray[np.uint32]:
+    """Paint the candidate outlines once per sampled native slab within this tile."""
     z, y, x = (grid.centres(axis, start, stop) for axis, (start, stop) in enumerate(zip(starts, stops, strict=True)))
     planes = np.floor(z).astype(np.int64)
+    owners = np.zeros((len(z), len(y), len(x)), dtype=np.uint32)
+    first = np.r_[True, planes[1:] != planes[:-1]]
+    tiles = {int(planes[i]): _Tile(y, x, owners[i]) for i in np.flatnonzero(first)}
+    dropped = np.frombuffer(dropped_mask, dtype=bool)
 
-    tile = np.empty((len(planes), len(y), len(x)), dtype=_TILE_DTYPE)
-    last_plane = None
-    with index.open() as database:
-        for offset, plane in enumerate(planes):
-            if plane == last_plane:
-                tile[offset] = tile[offset - 1]
-            else:
-                tile["label"][offset], tile["ambiguity"][offset] = _sample_slab(database, int(plane), y, x)
-            last_plane = plane
+    for batches in blocks:
+        for batch in batches:
+            labels = batch.column("label").to_numpy()
+            keep = ~dropped[labels - 1]
+            native_planes = batch.column("plane").to_numpy()[keep]
+            polygons = shapely.from_wkb(batch.column("wkb").to_numpy(zero_copy_only=False)[keep])
+            for plane, polygon, label in zip(native_planes, polygons, labels[keep], strict=True):
+                tiles[int(plane)].sample(polygon, label)
 
-    return tile
+    for i in np.flatnonzero(~first):
+        owners[i] = owners[i - 1]
+    return owners
+
+
+def _label_array(builder: LabelTileBuilder) -> Array:
+    """Build a path-free graph with a shared key for each immutable compressed block."""
+    packed, dropped, digest = builder.finish()
+    grid = builder.grid
+    chunk_shape = builder.chunks
+    name = f"pyxa-cell-labels-{tokenize(grid, chunk_shape, digest)}"
+    chunks = blockdims_from_blockshape(grid.shape, chunk_shape)
+
+    dropped_key = (name, -1)
+    graph: dict[tuple[str, int] | tuple[str, int, int, int], DataNode | Task] = {
+        dropped_key: DataNode(dropped_key, dropped)
+    }
+    references: dict[tuple[int, int, int], list[tuple[str, int]]] = {}
+    number = 0
+
+    for (z0, z1, y0, y1, x0, x1), payloads in packed.items():
+        keys = []
+        for payload in payloads:
+            key = (name, number)
+            # Each selected group is decompressed once per compute, including
+            # when neighbouring tiles share it.
+            graph[key] = Task(key, _unpack_block, payload)
+            keys.append(key)
+            number += 1
+        for position in product(range(z0, z1 + 1), range(y0, y1 + 1), range(x0, x1 + 1)):
+            references.setdefault(position, []).extend(keys)
+
+    for z, y, x in product(*(range(len(axis)) for axis in chunks)):
+        shape = (chunks[0][z], chunks[1][y], chunks[2][x])
+        tile_key = (name, z, y, x)
+        blocks = references.get((z, y, x))
+        if blocks:
+            starts = (z * chunk_shape[0], y * chunk_shape[1], x * chunk_shape[2])
+            stops = (starts[0] + shape[0], starts[1] + shape[1], starts[2] + shape[2])
+            graph[tile_key] = Task(
+                tile_key, _read_tile, grid, starts, stops, TaskRef(dropped_key), List(*(TaskRef(key) for key in blocks))
+            )
+        else:
+            graph[tile_key] = Task(tile_key, np.zeros, shape, _LABEL_DTYPE)
+    return Array(graph, name, chunks=chunks, dtype=_LABEL_DTYPE)
 
 
 def read_segmentation(  # noqa: PLR0913 - independent selections share the same source artifact.
@@ -129,49 +161,27 @@ def read_segmentation(  # noqa: PLR0913 - independent selections share the same 
     policy: InvalidGeometryPolicy,
     raster: RasterOptions,
 ) -> tuple[dict[str, GeoDataFrame], dict[str, DataArray | DataTree]]:
-    """Build selected shapes and lazy label rasters from native plane polygons.
+    """Construct selected shapes and a lazy, maximum-ID label raster from one source pass.
 
-    Source cell IDs are unique and already sorted by the caller, with ranks
-    fitting in uint32 when labels are selected. The shared tile task produces
-    both rasters so a joint compute queries each tile once.
-    Under ``drop``, every plane from a cell with an invalid polygon is
-    excluded. Other policies require valid source polygons for rasterization.
+    With labels, cell IDs supplied by the caller are sorted for the positive
+    uint32 label ranks. The tile graph owns the selected WKB after validation,
+    including when the original Parquet is moved or removed. Under ``drop``,
+    one invalid polygon excludes the entire cell from segmentation.
     """
-    if grid is None:
-        return read_boundaries(
-            path, cell_ids=cell_ids, calibration=calibration, boundaries=boundaries, policy=policy
-        ), {}
-
-    sampling = sampling_grid(grid, calibration, path)
-    with open_label_index(path, cell_ids=cell_ids, grid=sampling, policy=policy) as (index, build):
-        shapes = read_boundaries(
-            path,
-            cell_ids=cell_ids,
-            calibration=calibration,
-            boundaries=boundaries,
-            policy=policy,
-            index_build=build,
-        )
-
-    tiles = da.map_blocks(
-        _read_tile,
-        dtype=_TILE_DTYPE,
-        chunks=normalize_chunks(_CHUNKS, shape=grid.shape, dtype=_TILE_DTYPE),
-        name=f"pyxa-label-tile-{tokenize(index, sampling, _CHUNKS)}",
-        meta=np.empty((0, 0, 0), dtype=_TILE_DTYPE),
-        index=index,
-        grid=sampling,
-        tile_chunks=_CHUNKS,
+    builder = None
+    if grid is not None:
+        builder = LabelTileBuilder(sampling_grid(grid, calibration, path), _CHUNKS, cell_count=len(cell_ids))
+    shapes = read_boundaries(
+        path, cell_ids=cell_ids, calibration=calibration, boundaries=boundaries, policy=policy, label_tiles=builder
     )
+    if grid is None or builder is None:
+        return shapes, {}
 
-    labels = {
-        name: Labels3DModel.parse(
-            tiles[field],
-            dims=("z", "y", "x"),
-            transformations={"global": grid.transformation()},
-            scale_factors=raster.model_scale_factors,
-            chunks=_CHUNKS if raster.scale_factors else None,
-        )
-        for name, field in (("cell_labels", "label"), ("cell_label_ambiguity", "ambiguity"))
-    }
-    return shapes, labels
+    labels = Labels3DModel.parse(
+        _label_array(builder),
+        dims=("z", "y", "x"),
+        transformations={"global": grid.transformation()},
+        scale_factors=raster.model_scale_factors,
+        chunks=_CHUNKS if raster.scale_factors else None,
+    )
+    return shapes, {"cell_labels": labels}

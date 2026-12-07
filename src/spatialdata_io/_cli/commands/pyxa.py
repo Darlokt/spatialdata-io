@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     "--label-level",
     type=click.IntRange(min=0),
     default=None,
-    help="Sample 3D cell labels and their ambiguity mask on this native mosaic level, finest first.",
+    help="Write 3D cell labels on this native mosaic level, finest first. The highest label ID wins overlaps.",
 )
 @scale_factors_option
 @click.option(

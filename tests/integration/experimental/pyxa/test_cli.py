@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 from spatialdata import read_zarr
 from xarray import DataTree
@@ -39,11 +40,11 @@ class TestPyxaCommands:
                 "--boundaries",
                 "planes",
             ],
-            env={"XDG_CACHE_HOME": str(tmp_path / "cache")},
         )
         assert result.exit_code == 0, (result.output, result.exception)
+        source.rename(tmp_path / "source-offline")
         data = read_zarr(output)
-        assert set(data.labels) == {"cell_labels", "cell_label_ambiguity"}
+        assert set(data.labels) == {"cell_labels"}
         assert set(data.shapes) == {"cell_boundaries_z"}
         assert set(data.images) == {"mosaic_image"}
         assert data.tables["table"].obs["label_id"].tolist() == [1, 3, 2]
@@ -55,6 +56,14 @@ class TestPyxaCommands:
         assert isinstance(labels, DataTree)
         assert dict(labels.children["scale0"].sizes) == {"z": 5, "y": 5, "x": 7}
         assert dict(labels.children["scale1"].sizes) == {"z": 2, "y": 2, "x": 3}
+        base = labels.children["scale0"]["image"]
+        expected = np.zeros((5, 5, 7), dtype=np.uint32)
+        expected[0, :, :5] = 1
+        expected[0, :2, 5:] = 1
+        expected[2, :, :5] = 3
+        expected[4, :4, 5:] = 2
+        assert base.dims == ("z", "y", "x")
+        np.testing.assert_array_equal(base.to_numpy(), expected, strict=True)
 
     @pytest.mark.parametrize("option", ["--image-level", "--label-level"])
     def test_requires_nonnegative_levels(self, tmp_path: Path, runner: CliRunner, option: str) -> None:

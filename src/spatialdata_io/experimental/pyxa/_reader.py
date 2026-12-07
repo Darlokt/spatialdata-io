@@ -1,8 +1,16 @@
-"""Read one registered Stellaromics Pyxa region.
+"""Assemble a Stellaromics Pyxa RNA region in global micrometres.
 
-Each count row annotates one independently indexed XYZ centroid. Transcripts,
-Studio annotations, native plane polygons, XY footprints, registered images and
-voxel labels can be selected from the same registered region.
+The cell-by-gene file supplies expression and feature order. Cell metadata
+supplies one XYZ centroid per literal cell ID. The expression table annotates
+these centroids even when a cell falls outside the selected mosaic level.
+Studio annotations, transcript assignments and segmentation resolve against the
+same cell population.
+
+Images and labels can select independent native levels of the OME-NGFF
+mosaic. The image reads its pixels lazily from the chosen array. For labels,
+the mosaic defines the target grid and the cell metadata calibrates the native
+polygons. A single segmentation scan builds the requested shapes and collects
+geometry for lazy voxel sampling.
 """
 
 from __future__ import annotations
@@ -63,9 +71,9 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         Zero-based stored level of the TCZYX unsigned integer mosaic, finest first.
         The default omits the image. Each level carries its own physical origin and spacing.
     label_level
-        Sample native cell outlines on this zero-based mosaic grid (0 is finest).
-        Return lazy voxel labels and an ambiguity mask. Select independently of
-        ``image_level``. By default omit both label volumes.
+        Sample native cell outlines on this zero-based mosaic grid (0 is finest)
+        and return one lazy label volume. Select independently of ``image_level``.
+        The default omits cell labels.
     scale_factors
         Generate coarser scales with the SpatialData models. Each integer
         factor applies to Z, Y and X relative to the preceding scale.
@@ -77,8 +85,10 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     invalid_geometries
         Keep native polygons, drop every plane of a cell with invalid geometry,
         or raise. A requested footprint must have a usable polygonal union.
-        Computing labels requires valid polygons. Choose ``"drop"`` to exclude
-        an affected cell from all requested segmentation products.
+        Labels require valid source polygons. Choose ``"drop"`` to exclude an
+        affected cell from all segmentation products, even if its invalid plane
+        lies outside the selected grid. The cell keeps its centroid and counts,
+        and its label ID when labels are requested.
     path_policy
         Strict discovery requires dataset artifacts to resolve within the root.
         Relaxed discovery also accepts symlinked artifacts stored elsewhere.
@@ -108,12 +118,13 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
 
         ``images["mosaic_image"]`` is a CZYX volume in native unsigned dtype
         and logical chunks, with the source channel names and the selected level's
-        registration in global micrometres. ``labels["cell_labels"]`` (uint32) and
-        ``labels["cell_label_ambiguity"]`` (bool) use ZYX on the selected
-        label grid. Positive labels identify cells via ``obs["label_id"]``,
-        their one-based ranks in lexicographic cell ID order. A zero label
-        means background or a contested voxel, identified by the ambiguity
-        mask. The table retains every cell, including those absent on this grid.
+        registration in global micrometres. ``labels["cell_labels"]`` is uint32
+        ZYX on the selected native grid. Positive labels identify cells via
+        ``obs["label_id"]``, their one-based ranks in lexicographic cell ID order.
+        Each voxel centre samples its half-open native Z slab. Coverage includes
+        the outer and hole boundaries and the interior of each polygon component.
+        The highest label ID wins where multiple cells cover a centre. Zero means
+        no eligible cell covers the centre. The table retains every cell.
         With factors, each raster is a multiscale tree with the selected
         native grid at ``scale0`` and lazily generated coarser scales.
         Result attributes record the reader, package version and
@@ -135,10 +146,11 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     Cell metadata, expression and requested shapes are eager. Image pixels
     and transcript records remain path-backed and are read on compute. Keep
     those original sources available for the lifetime of the lazy elements.
-    A label request indexes the source polygons in the user cache on first
-    use of a grid. Voxel sampling is lazy, in chunks of up to ``(8, 256, 256)``.
-    Keep the cache available at the same path on each worker until the
-    labels have been computed or written. Input files are read-only.
+    A label request scans the segmentation once and retains candidate geometry
+    in memory at source precision. Shapes requested in the same call share the
+    scan. Label tasks sample chunks of up to ``(8, 256, 256)`` using the in-memory
+    geometry. Input files are read-only. Use the vendor transcript assignments
+    for per-cell RNA counts.
 
     Examples
     --------

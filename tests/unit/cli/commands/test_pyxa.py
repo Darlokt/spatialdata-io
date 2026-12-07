@@ -69,3 +69,10 @@ class TestPyxaCommand:
         assert set(options) - {"input_path", "output_path"} == set(parameters) - {"path"}
         for name in set(parameters) - {"path"}:
             assert options[name].default == parameters[name].default
+
+    def test_label_help_explains_the_native_level_and_overlap_rule(self, runner: CliRunner) -> None:
+        result = runner.invoke(cli, ["pyxa", "--help"])
+        assert result.exit_code == 0, result.output
+        help_text = " ".join(result.output.split())
+        assert "Write 3D cell labels on this native mosaic level, finest first." in help_text
+        assert "The highest label ID wins overlaps." in help_text

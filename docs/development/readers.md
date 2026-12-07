@@ -27,7 +27,7 @@ When published exports are the available specification, pin the export and
 any producer script used to interpret it. Identify which facts the files
 establish and which choices the reader makes. For example, two Pyxa outlines
 can contain the same voxel centre. The sample demonstrates the overlap.
-Marking that voxel ambiguous is the reader's policy.
+Assigning the voxel to the highest label ID is the reader's policy.
 [Experimental readers](../contributing_io.md#experimental-readers)
 
 ## Bind format differences at discovery

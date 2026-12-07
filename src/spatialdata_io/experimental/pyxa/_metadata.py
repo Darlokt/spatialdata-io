@@ -78,6 +78,8 @@ class MosaicGrids:
 
 @dataclass(frozen=True, slots=True)
 class _Level:
+    """NGFF array key, ZYX voxel spacing and voxel-zero centre in micrometres."""
+
     key: str
     spacing: tuple[float, float, float]
     origin: tuple[float, float, float]
