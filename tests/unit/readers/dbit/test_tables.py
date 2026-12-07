@@ -18,7 +18,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers._utils.paths import require_file
 from spatialdata_io.readers.dbit._barcodes import read_barcodes
 from spatialdata_io.readers.dbit._tables import grid_order, read_table, sort_rows
-from tests.integration.readers.dbit.test_reader import _write_layout
+from tests._fixtures.dbit import write_layout
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -39,7 +39,7 @@ class TestReadTable:
     """Preserve auxiliary annotations while validating expression and identifiers."""
 
     def test_source_order_positions_and_untouched_expression(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = ad.read_h5ad(tmp_path / "sample.h5ad")
 
         result = _read(tmp_path)
@@ -68,7 +68,7 @@ class TestReadTable:
         assert type(result.layers["counts"]) is type(source.layers["counts"])
 
     def test_positions_metadata_is_not_shared_between_reads(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
 
         first, second = _read(tmp_path), _read(tmp_path)
 
@@ -76,7 +76,7 @@ class TestReadTable:
 
     @pytest.mark.parametrize("destination", ["spatial_source", "spatial_grid", "spatialdata_io_positions"])
     def test_coordinate_destinations_reject_collisions(self, tmp_path: Path, destination: str) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         source.obsm["spatial"] = np.ones((source.n_obs, 3), dtype=np.int16)
@@ -89,7 +89,7 @@ class TestReadTable:
             _read(tmp_path)
 
     def test_imported_embedding_moves_unchanged(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         native = np.arange(source.n_obs * 3, dtype=np.int16).reshape(source.n_obs, 3)
@@ -104,7 +104,7 @@ class TestReadTable:
 
     def test_uns_keys_are_sanitized_with_one_warning(self, tmp_path: Path) -> None:
         """Rename invalid and reader-colliding top-level keys only, keeping values and stored order."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         source.uns["my key"] = {"inner key": "kept"}
@@ -137,7 +137,7 @@ class TestReadTable:
         assert table.uns["experiment"] == {"assay": "DBiT", "replicate": 4}
 
     def test_valid_uns_keys_are_untouched_without_warning(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = ad.read_h5ad(tmp_path / "sample.h5ad")
 
         with warnings.catch_warnings():
@@ -149,7 +149,7 @@ class TestReadTable:
 
     def test_exact_imported_linkage_metadata_keeps_its_key(self, tmp_path: Path) -> None:
         """The reader replaces an exact spatialdata_attrs later, so it is not renamed here."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         source.uns["spatialdata_attrs"] = {"region": "stale"}
@@ -163,7 +163,7 @@ class TestReadTable:
 
     @pytest.mark.parametrize("kind", ["missing", "no_obs", "no_var", "duplicate_obs", "duplicate_var", "empty_var"])
     def test_invalid_table(self, tmp_path: Path, kind: str) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         if kind == "missing":
@@ -194,7 +194,7 @@ class TestReadTable:
         ],
     )
     def test_invalid_barcode_pair(self, tmp_path: Path, names: list[str]) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         source.obs_names = names
@@ -204,7 +204,7 @@ class TestReadTable:
             _read(tmp_path)
 
     def test_h5ad_read_error_has_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         mocker.patch("spatialdata_io.readers.dbit._tables.ad.read_h5ad", side_effect=OSError("injected"))
 
         with pytest.raises(OSError, match="injected") as raised:
@@ -213,7 +213,7 @@ class TestReadTable:
         assert any("sample.h5ad" in note for note in raised.value.__notes__)
 
     def test_real_h5ad_owner_closes_on_parse_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         with h5py.File(path, "a") as handle:
             handle["X"].attrs["encoding-type"] = "invalid"

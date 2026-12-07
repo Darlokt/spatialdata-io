@@ -754,7 +754,6 @@ class TestSeqfish:
         assert restored.points["Roi1_TranscriptList"].compute()["cell"].tolist() == [identifiers[1], identifiers[0], 0]
         assert_array_equal(restored.points["Roi1_TranscriptList"].compute()["z_raw"], [1, 2, 1])
 
-    @pytest.mark.data
     def test_managed_segmentation_reproduces_cell_by_gene_counts(
         self, require_test_dataset: Callable[[str], Path]
     ) -> None:
@@ -787,7 +786,6 @@ class TestSeqfish:
         recounted = sparse.csr_array((np.ones(len(rows), dtype=np.int64), (rows, columns)), shape=table.shape)
         assert (recounted - table.X).nnz == 0
 
-    @pytest.mark.data
     def test_managed_output_roundtrip(self, tmp_path: Path, require_test_dataset: Callable[[str], Path]) -> None:
         result = seqfish(require_test_dataset("seqfish"), shape_geometry="both")
         assert isinstance(result.tables["table_Roi1"].X, sparse.csr_array)

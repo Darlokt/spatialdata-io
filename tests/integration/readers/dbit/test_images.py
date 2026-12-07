@@ -18,7 +18,7 @@ import spatialdata_io.readers._utils.image._encoded as encoded
 import spatialdata_io.readers._utils.image.tiff._dask as tiff_tasks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.dbit import dbit
-from tests.integration.readers.dbit.test_reader import _write_layout
+from tests._fixtures.dbit import write_layout
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,7 +33,7 @@ class TestDbitImages:
     def test_stored_tile_chunks_partial_reads_serialization_and_closure(
         self, tmp_path: Path, mocker: MockerFixture, *, compressed: bool
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = np.arange(2 * 32 * 48, dtype=np.uint16).reshape(2, 32, 48)
         path = tmp_path / "histology.tif"
         tifffile.imwrite(
@@ -78,7 +78,7 @@ class TestDbitImages:
     def test_encoded_rgb_is_lazy_and_closes_whole_frame_decode(
         self, tmp_path: Path, mocker: MockerFixture, suffix: str
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = np.arange(8 * 10 * 3, dtype=np.uint8).reshape(8, 10, 3)
         path = tmp_path / f"histology{suffix}"
         if suffix == ".png":
@@ -116,7 +116,7 @@ class TestDbitImages:
     def test_encoded_channels_follow_the_declared_colour_type(
         self, tmp_path: Path, name: str, samples: int, expected: list[str | int]
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         shape = (8, 10) if samples == 1 else (8, 10, samples)
         source = np.arange(np.prod(shape), dtype=np.uint8).reshape(shape)
         path = tmp_path / name
@@ -129,7 +129,7 @@ class TestDbitImages:
         assert image.shape == (samples, 8, 10)
 
     def test_selected_series_and_level_determine_spatial_scale(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "histology.tif"
         with tifffile.TiffWriter(path) as writer:
             writer.write(np.zeros((12, 16), dtype=np.uint8), metadata={"axes": "YX"})
@@ -162,7 +162,7 @@ class TestDbitImages:
         }
 
     def test_default_chunks_hold_one_channel(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = np.arange(2 * 32 * 48, dtype=np.uint16).reshape(2, 32, 48)
         path = tmp_path / "histology.tif"
         tifffile.imwrite(path, source, tile=(16, 16), photometric="minisblack", metadata={"axes": "CYX"})
@@ -174,7 +174,7 @@ class TestDbitImages:
         np.testing.assert_array_equal(image.data.compute(), source)
 
     def test_pyramid_keeps_full_resolution_grid_scale(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = np.arange(2 * 12 * 16, dtype=np.uint16).reshape(2, 12, 16)
         path = tmp_path / "histology.tif"
         tifffile.imwrite(path, source, photometric="minisblack", metadata={"axes": "CYX"})
@@ -194,7 +194,7 @@ class TestDbitImages:
         }
 
     def test_channel_count_never_sets_grid_scale(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "histology.tif"
         tifffile.imwrite(
             path,
@@ -214,7 +214,7 @@ class TestDbitImages:
     def test_compute_closes_tiff_and_store_on_success_and_failure(
         self, tmp_path: Path, mocker: MockerFixture, *, fail: bool
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "histology.tif"
         # Compressed strips use the Zarr store whose closure is observed.
         tifffile.imwrite(path, np.ones((16, 16), dtype=np.uint8), rowsperstrip=4, compression="zlib")

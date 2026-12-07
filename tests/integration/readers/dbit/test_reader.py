@@ -22,6 +22,7 @@ from spatialdata.transformations import Identity, Scale, get_transformation
 from spatialdata_io import __version__
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.dbit import dbit
+from tests._fixtures.dbit import ORDERED_NAMES, SOURCE_NAMES, write_layout
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -30,32 +31,6 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
-
-
-_SOURCE_NAMES = ["CCCCAAAATTGGCCAA", "GGGGTTTTAACCGGTT"]
-_ORDERED_NAMES = _SOURCE_NAMES[::-1]
-
-
-def _write_layout(path: Path, *, sparse_source: bool = True) -> None:
-    expression = np.asarray([[3, 4], [1, 2]], dtype=np.int32)
-    table = ad.AnnData(
-        X=sparse.csr_matrix(expression) if sparse_source else expression,
-        obs=pd.DataFrame(
-            {"quality": np.asarray([0.2, 0.7], dtype=np.float32), "annotation": ["second", "first"]},
-            index=_SOURCE_NAMES,
-        ),
-        var=pd.DataFrame({"feature_id": ["id-b", "id-a"]}, index=["gene-b", "gene-a"]),
-        uns={"experiment": {"assay": "DBiT", "replicate": 4}},
-        layers={"counts": sparse.csr_matrix(expression * 2), "quality": expression / 10},
-    )
-    table.obsm["embedding"] = np.asarray([[20, 21], [10, 11]], dtype=np.float64)
-    table.varm["weights"] = np.asarray([[0.5], [0.25]], dtype=np.float32)
-    table.write_h5ad(path / "sample.h5ad")
-
-    (path / "barcode_list.txt").write_text(
-        "A2\tTTGGCCAA\nB2\tCCCCAAAA\nA1\tAACCGGTT\nB1\tGGGGTTTT\n",
-        encoding="utf-8",
-    )
 
 
 def _write_image(path: Path) -> NDArray[np.uint8]:
@@ -73,7 +48,7 @@ class TestDbit:
     @pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "zarr"])
     def test_inherited_slots_and_raw_survive_persistence(self, tmp_path: Path, storage: str) -> None:
         """Keep inherited values aligned, including raw's independent feature vocabulary."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         rows, features = source.shape
@@ -146,7 +121,7 @@ class TestDbit:
         unsafe: bool,
     ) -> None:
         """Keep duplicate storage through H5AD and exercise both public expression slots."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         value = 100 if dtype == "int8" else 150
@@ -180,7 +155,7 @@ class TestDbit:
         np.testing.assert_array_equal(actual.data, [7, sum(values[:2])])
         np.testing.assert_array_equal(actual.indices, [1, 0])
         np.testing.assert_array_equal(actual.indptr, [0, 1, 2])
-        assert table.obs_names.tolist() == _ORDERED_NAMES
+        assert table.obs_names.tolist() == ORDERED_NAMES
         assert table.var_names.tolist() == ["gene-b", "gene-a"]
         assert path.read_bytes() == original_bytes
 
@@ -189,7 +164,7 @@ class TestDbit:
     def test_synthetic_layout_preserves_public_contract(
         self, tmp_path: Path, *, sparse_source: bool, policy: Literal["keep", "drop", "raise"]
     ) -> None:
-        _write_layout(tmp_path, sparse_source=sparse_source)
+        write_layout(tmp_path, sparse_source=sparse_source)
 
         result = dbit(tmp_path, dataset_id="sample", include_border=True, border_scale=1.0, invalid_geometries=policy)
 
@@ -217,7 +192,7 @@ class TestDbit:
         np.testing.assert_array_equal(expression, np.asarray([[1, 2], [3, 4]], dtype=np.int32))
         assert expression.dtype == np.int32
 
-        assert table.obs_names.tolist() == _ORDERED_NAMES
+        assert table.obs_names.tolist() == ORDERED_NAMES
         assert table.var_names.tolist() == ["gene-b", "gene-a"]
         assert table.var["feature_id"].tolist() == ["id-b", "id-a"]
         assert table.obs["array_A"].tolist() == [1, 2]
@@ -254,7 +229,7 @@ class TestDbit:
         ("border", "border_scale", "inset"), [(True, 1.0, 0.125), (True, 2.0, 0.25), (False, 2.0, 0)]
     )
     def test_border_geometry(self, tmp_path: Path, *, border: bool, border_scale: float, inset: float) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
 
         result = dbit(tmp_path, include_border=border, border_scale=border_scale)
 
@@ -269,7 +244,7 @@ class TestDbit:
     @pytest.mark.parametrize("image_name", ["tissue_lowres_image.png", "histology.tif"])
     @pytest.mark.parametrize("border", [True, False])
     def test_rgb_image_values_axes_scale_and_transforms(self, tmp_path: Path, image_name: str, *, border: bool) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         image_path = tmp_path / image_name
         pixels = _write_image(image_path)
 
@@ -302,7 +277,7 @@ class TestDbit:
         np.testing.assert_array_equal(result.tables["table"].obsm["spatial_grid"], [[1, 1], [2, 2]])
 
     def test_filename_stem_with_space_is_sanitized_and_persists(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         (tmp_path / "sample.h5ad").rename(tmp_path / "my run.h5ad")
         _write_image(tmp_path / "tissue_lowres_image.png")
 
@@ -318,7 +293,7 @@ class TestDbit:
             assert sdata.tables["table"].obs["sample"].tolist() == ["my_run", "my_run"]
 
     def test_image_auto_discovery(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         _write_image(tmp_path / "tissue_lowres_image.png")
 
         assert list(dbit(tmp_path).images) == ["sample_image"]
@@ -328,7 +303,7 @@ class TestDbit:
         root.mkdir()
         source = tmp_path / "source"
         source.mkdir()
-        _write_layout(source)
+        write_layout(source)
         _write_image(source / "histology.tif")
 
         result = dbit(
@@ -348,7 +323,7 @@ class TestDbit:
     ) -> None:
         source = tmp_path / "source"
         source.mkdir()
-        _write_layout(source)
+        write_layout(source)
         monkeypatch.chdir(tmp_path)
 
         result = dbit(source, table_file="sample.h5ad", barcode_positions_file="barcode_list.txt")
@@ -356,7 +331,7 @@ class TestDbit:
         assert list(result.shapes) == ["sample"]
 
     def test_missing_explicit_optional_image_raises(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
 
         with pytest.raises(FileNotFoundError, match=r"absent\.tif"):
             dbit(tmp_path, image_file="absent.tif")
@@ -369,7 +344,7 @@ class TestDbit:
     def test_expression_normalization_does_not_densify(
         self, tmp_path: Path, mocker: MockerFixture, *, sparse_source: bool
     ) -> None:
-        _write_layout(tmp_path, sparse_source=sparse_source)
+        write_layout(tmp_path, sparse_source=sparse_source)
 
         def reject_densification(*_args: object, **_kwargs: object) -> None:
             pytest.fail("DBiT expression data was densified")
@@ -390,7 +365,7 @@ class TestDbit:
     def test_case_insensitive_barcode_lookup_preserves_observation_identifiers(
         self, tmp_path: Path, *, lower_map: bool, lower_names: bool
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         if lower_map:
             barcode_file = tmp_path / "barcode_list.txt"
             rows = barcode_file.read_text(encoding="utf-8").splitlines()
@@ -402,17 +377,17 @@ class TestDbit:
             )
 
         source = ad.read_h5ad(tmp_path / "sample.h5ad")
-        source.obs_names = [f"{name.lower() if lower_names else name}-sample" for name in _SOURCE_NAMES]
+        source.obs_names = [f"{name.lower() if lower_names else name}-sample" for name in SOURCE_NAMES]
         source.write_h5ad(tmp_path / "sample.h5ad")
 
         result = dbit(tmp_path)
 
-        expected_names = [f"{name.lower() if lower_names else name}-sample" for name in _ORDERED_NAMES]
+        expected_names = [f"{name.lower() if lower_names else name}-sample" for name in ORDERED_NAMES]
         assert result.tables["table"].obs_names.tolist() == expected_names
         np.testing.assert_array_equal(result.tables["table"].obsm["spatial_grid"], [[1, 1], [2, 2]])
 
     def test_case_insensitive_h5ad_suffix_and_multidot_identifier(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         (tmp_path / "sample.h5ad").rename(tmp_path / "assay.rep1.H5AD")
 
         result = dbit(tmp_path)
@@ -421,7 +396,7 @@ class TestDbit:
         assert get_table_keys(result.tables["table"]) == ("assay.rep1", "region", "pixel_id")
 
     def test_reader_does_not_mutate_source_h5ad(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         original_bytes = (tmp_path / "sample.h5ad").read_bytes()
 
         result = dbit(tmp_path)
@@ -430,14 +405,14 @@ class TestDbit:
         assert (tmp_path / "sample.h5ad").read_bytes() == original_bytes
 
         source = ad.read_h5ad(tmp_path / "sample.h5ad")
-        assert source.obs_names.tolist() == _SOURCE_NAMES
+        assert source.obs_names.tolist() == SOURCE_NAMES
         assert "region" not in source.obs
         assert "spatialdata_attrs" not in source.uns
         np.testing.assert_allclose(source.obs["quality"], [0.2, 0.7])
 
     def test_imported_annotation_types_and_missingness_are_preserved(self, tmp_path: Path) -> None:
         """Retain imported extension metadata while enriching the owned table."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         source.obs["nullable_count"] = pd.array([2**53 + 1, None], dtype="Int64")
@@ -485,7 +460,7 @@ class TestDbit:
         pd.testing.assert_frame_equal(restored.var, table.var, check_exact=True)
 
     def test_h5ad_column_names_are_sanitized(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = ad.read_h5ad(tmp_path / "sample.h5ad")
         source.obs["my note"] = ["b", "a"]
         source.obs["Region"] = ["r", "r"]
@@ -516,7 +491,7 @@ class TestDbit:
         assert read_zarr(tmp_path / "output.zarr").tables["table"].obs.columns.tolist() == table.obs.columns.tolist()
 
     def test_invalid_h5ad_uns_key_is_sanitized_and_linked(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = ad.read_h5ad(tmp_path / "sample.h5ad")
         source.uns["my key"] = {"nested key": "kept"}
         source.write_h5ad(tmp_path / "sample.h5ad")
@@ -534,7 +509,7 @@ class TestDbit:
     @pytest.mark.parametrize("kind", ["equal", "conflicting", "null", "categorical"])
     def test_reserved_output_columns_are_overwritten(self, tmp_path: Path, kind: str) -> None:
         """Replace all generated columns and prior linkage while preserving imported state."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         for field in ("array_A", "array_B", "sample", "region", "pixel_id"):
@@ -568,7 +543,7 @@ class TestDbit:
         table = result.tables["table"]
         assert isinstance(table.obs, pd.DataFrame)
         assert isinstance(original.obs, pd.DataFrame)
-        assert table.obs_names.tolist() == _ORDERED_NAMES
+        assert table.obs_names.tolist() == ORDERED_NAMES
         for field in ("array_A", "array_B"):
             np.testing.assert_array_equal(table.obs[field], [1, 2])
             assert table.obs[field].dtype == np.dtype(np.uint16)
@@ -593,7 +568,7 @@ class TestDbit:
 
     def test_default_h5ad_writer_preserves_sample_categories(self, tmp_path: Path) -> None:
         """Check the default writer's exact category normalization separately."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         default_table = dbit(tmp_path).tables["table"]
 
         default_table.write_h5ad(tmp_path / "default.h5ad")
@@ -614,7 +589,7 @@ class TestDbitPathPolicy:
     """Discovered artifacts follow the dataset root's symlink policy."""
 
     def test_in_root_links_preserve_discovered_names_and_formats(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         table = tmp_path / "sample.h5ad"
         image = tmp_path / "tissue_lowres_image.png"
         _write_image(image)
@@ -630,7 +605,7 @@ class TestDbitPathPolicy:
     def test_out_of_root_symlinks_require_the_relaxed_policy(
         self, tmp_path: Path, link_outside_root: Callable[[Path], Path]
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         _write_image(tmp_path / "tissue_lowres_image.png")
         expected = dbit(tmp_path)
         # The dataset ID comes from the table's own name, not from its hash-named target.
@@ -645,7 +620,7 @@ class TestDbitPathPolicy:
     def test_relative_overrides_follow_the_path_policy(
         self, tmp_path: Path, link_outside_root: Callable[[Path], Path]
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         (tmp_path / "sample.h5ad").rename(tmp_path / "selected.h5ad")
         (tmp_path / "barcode_list.txt").rename(tmp_path / "positions.txt")
         _write_image(tmp_path / "histology.png")

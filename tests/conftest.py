@@ -30,6 +30,7 @@ def _load_dataset_manifest() -> ModuleType:
 
 
 _DATASET_MANIFEST = _load_dataset_manifest()
+_TEST_ROOT = Path(__file__).parent
 
 _READER_MARKS = {
     "atera",
@@ -102,19 +103,37 @@ def require_test_dataset(test_data_dir: Path) -> Callable[[str], Path]:
     return _require_test_dataset
 
 
+def _reader_for_test(path: Path) -> str | None:
+    parts = path.parts
+    if len(parts) >= 4 and parts[1] in {"readers", "experimental"}:
+        reader = parts[2]
+    elif parts[:-1] == ("unit", "cli", "commands"):
+        reader = path.stem.removeprefix("test_")
+    else:
+        return None
+    return reader if reader in _READER_MARKS else None
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Apply scope, interface, and reader markers from test directories."""
+    """Apply scope, interface, reader, and dataset markers before selection."""
     for item in items:
-        path = Path(str(item.fspath))
+        if not item.path.is_relative_to(_TEST_ROOT):
+            continue
+        path = item.path.relative_to(_TEST_ROOT)
         parts = path.parts
-        if "unit" in parts:
-            item.add_marker(pytest.mark.unit)
-        if "integration" in parts:
-            item.add_marker(pytest.mark.integration)
-        if "cli" in parts:
-            item.add_marker(pytest.mark.cli)
+        scope = parts[0]
+        if scope not in {"unit", "integration"}:
+            continue
+
+        markers = [scope]
+        if parts[:2] == ("unit", "cli") or (scope == "integration" and path.name == "test_cli.py"):
+            markers.append("cli")
+        reader = _reader_for_test(path)
+        if reader is not None:
+            markers.append(reader)
         if "require_test_dataset" in getattr(item, "fixturenames", ()):
-            item.add_marker(pytest.mark.data)
-        for part in parts:
-            if part in _READER_MARKS:
-                item.add_marker(getattr(pytest.mark, part))
+            markers.append("data")
+        for marker in markers:
+            if item.get_closest_marker(marker) is None:
+                item.add_marker(getattr(pytest.mark, marker))

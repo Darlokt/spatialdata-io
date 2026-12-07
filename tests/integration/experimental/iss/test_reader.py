@@ -22,7 +22,7 @@ from xarray import DataArray, DataTree
 from spatialdata_io import __version__
 from spatialdata_io.experimental.iss import iss
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests.integration.experimental.iss.conftest import write_iss_dataset
+from tests._fixtures.iss import write_iss_dataset
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-    from tests.integration.experimental.iss.conftest import IssDataset
+    from tests._fixtures.iss import IssDataset
 
 
 class TestIss:

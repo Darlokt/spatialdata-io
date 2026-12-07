@@ -400,7 +400,6 @@ class TestPyxaLabels:
         assert_array_equal(result[2, 2], [2, 2, 3, 3, 3, 3, 0])
         assert_array_equal(result, _finest_oracle(path))
 
-    @pytest.mark.data
     def test_manufacturer_crop_conflict_and_coarse_missing_cells(
         self, require_test_dataset: Callable[[str], Path]
     ) -> None:
@@ -431,11 +430,10 @@ class TestPyxaLabels:
             == "176211808fa51ed997e7fb3eb406d801cb60c21c36f2a8b79daf8451bd9b145b"
         )
 
-    @pytest.mark.data
     @pytest.mark.parametrize(
         ("level", "expected_digest"),
         [
-            (0, "0b094a2ec4589c0ce9e44bbee63f778f25fcf71faaca559dd1baa3b4e3abdec3"),
+            pytest.param(0, "0b094a2ec4589c0ce9e44bbee63f778f25fcf71faaca559dd1baa3b4e3abdec3", marks=pytest.mark.slow),
             (4, "d21c7e1a18191601681bb09d7b74ea58ce7fa5639144b8aa1ff496511dea9e6f"),
         ],
     )

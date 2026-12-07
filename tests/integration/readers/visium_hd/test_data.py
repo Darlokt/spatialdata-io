@@ -23,8 +23,6 @@ if TYPE_CHECKING:
     import pandas as pd
     from numpy.typing import NDArray
 
-pytestmark = [pytest.mark.data, pytest.mark.slow]
-
 
 def _source_counts(path: Path) -> tuple[csr_array, list[str]]:
     with h5py.File(path, "r") as source:
@@ -107,6 +105,7 @@ class TestVisiumHDData:
         assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
         assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
 
+    @pytest.mark.slow
     def test_nucleus_counts_and_polygon_vertices(self, require_test_dataset: Callable[[str], Path]) -> None:
         root = require_test_dataset("visium_hd_tiny")
         result = visium_hd(root, bin_sizes=(8,), include_images=False, include_nucleus_table=True)

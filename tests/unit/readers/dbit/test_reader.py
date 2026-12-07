@@ -18,7 +18,7 @@ import spatialdata_io.readers.dbit._reader as dbit_reader
 from spatialdata_io.readers._utils.table import TableLinkage, parse_linked_table
 from spatialdata_io.readers.dbit import dbit
 from spatialdata_io.readers.dbit._reader import _validate_options
-from tests.integration.readers.dbit.test_reader import _write_layout
+from tests._fixtures.dbit import write_layout
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -54,7 +54,7 @@ class TestValidateOptions:
 
     @pytest.mark.parametrize("dataset_id", ["sample_1-2.3", "_x", "...", "tables", "échantillon"])
     def test_valid_dataset_id_is_accepted_by_spatialdata(self, tmp_path: Path, dataset_id: str) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
 
         result = dbit(tmp_path, dataset_id=dataset_id)
         result.write(tmp_path / "out.zarr")
@@ -148,13 +148,13 @@ class TestDbit:
         ids=["data_axes", "tiff_series", "tiff_level", "scale_factors", "chunks", "chunk_tuple"],
     )
     def test_nondefault_image_options_require_image(self, tmp_path: Path, read: Callable[[Path], SpatialData]) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
 
         with pytest.raises(ValueError, match="require an image"):
             read(tmp_path)
 
     def test_explicit_default_image_options_need_no_image(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
 
         result = dbit(tmp_path, tiff_series=None, tiff_level=0, scale_factors=(), chunks=(1, 1024, 1024))
 
@@ -176,7 +176,7 @@ class TestDbit:
     def test_unusable_filename_stem_is_sanitized_with_one_warning(
         self, tmp_path: Path, name: str, expected: str
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         (tmp_path / "sample.h5ad").rename(tmp_path / name)
         stem = name.removesuffix(".h5ad").removesuffix(".H5AD")
 
@@ -194,7 +194,7 @@ class TestDbit:
         assert result.tables["table"].obs["sample"].unique().tolist() == [expected]
 
     def test_explicit_name_overrides_invalid_filename_stem_without_warning(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         (tmp_path / "sample.h5ad").rename(tmp_path / "invalid name.h5ad")
 
         with warnings.catch_warnings():
@@ -220,7 +220,7 @@ class TestDbit:
         self, tmp_path: Path, mocker: MockerFixture, *, linkage: bool | str | dict[str, str | int] | None
     ) -> None:
         """Link exactly once with final independent targets and no inherited declaration."""
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = ad.read_h5ad(tmp_path / "sample.h5ad")
         source.uns["spatialdata_attrs"] = linkage
         source.obs["region"] = pd.Categorical(["old", "old"])
@@ -267,7 +267,7 @@ class TestDbit:
     def test_table_without_counts_layer_has_no_expression_layer_override(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         source = tmp_path / "sample.h5ad"
         original = ad.read_h5ad(source)
         del original.layers["counts"]
@@ -284,7 +284,7 @@ class TestDbit:
         np.testing.assert_allclose(quality, [[0.1, 0.2], [0.3, 0.4]])
 
     def test_linkage_failure_carries_table_context(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         table = ad.read_h5ad(tmp_path / "sample.h5ad")
         table.X = np.full(table.shape, np.nan)
         table.write_h5ad(tmp_path / "sample.h5ad")
@@ -298,7 +298,7 @@ class TestDbit:
     @pytest.mark.parametrize("slot", ["X", "counts"])
     @pytest.mark.parametrize("value", [np.inf, -np.inf, np.nan])
     def test_nonfinite_expression_fails_with_table_context(self, tmp_path: Path, slot: str, value: float) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         expression = sparse.csr_array(np.array([[value, 0], [0, 1]], dtype=np.float64))
@@ -317,7 +317,7 @@ class TestDbit:
     def test_malformed_sparse_storage_fails_before_row_selection(
         self, tmp_path: Path, mocker: MockerFixture, slot: str
     ) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         with h5py.File(path, "r+") as source:
             group = "X" if slot == "X" else "layers/counts"
@@ -331,7 +331,7 @@ class TestDbit:
         assert any("expression table" in note and str(path.resolve()) in note for note in caught.value.__notes__)
 
     def test_dense_expression_is_sparse_before_rows_are_sorted(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        _write_layout(tmp_path, sparse_source=False)
+        write_layout(tmp_path, sparse_source=False)
         original_copy = ad.AnnData.copy
         copied: list[bool] = []
 
@@ -352,7 +352,7 @@ class TestDbit:
         np.testing.assert_array_equal(expression.toarray(), [[1, 2], [3, 4]])
 
     def test_noncanonical_expression_sums_once_with_one_warning(self, tmp_path: Path) -> None:
-        _write_layout(tmp_path)
+        write_layout(tmp_path)
         path = tmp_path / "sample.h5ad"
         source = ad.read_h5ad(path)
         source.X = sparse.csr_array(

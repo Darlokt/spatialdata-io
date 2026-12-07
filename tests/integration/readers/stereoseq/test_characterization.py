@@ -35,8 +35,6 @@ if TYPE_CHECKING:
 
     from tests.integration.readers.stereoseq._fixtures import Product
 
-pytestmark = [pytest.mark.integration, pytest.mark.stereoseq]
-
 
 def _counts(table: ad.AnnData, *, layer: str | None = None) -> csr_array:
     value = table.X if layer is None else table.layers[layer]

@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+_TABLE_SOURCE = Path(__file__).resolve().parents[5] / "src/spatialdata_io/readers/_utils/table"
+
 _FORBIDDEN_ARRAY_IMPORTS = {
     "anndata",
     "dask",
@@ -26,7 +28,7 @@ class TestTableArchitecture:
     """Protect the model-independent, non-densifying package boundary."""
 
     def test_arrays_remain_model_independent(self) -> None:
-        path = Path("src/spatialdata_io/readers/_utils/table/_arrays.py")
+        path = _TABLE_SOURCE / "_arrays.py"
         tree = ast.parse(path.read_text())
         imports = {module.split(".")[0] for node in ast.walk(tree) for module in self._imported_modules(node)}
         assert imports.isdisjoint(_FORBIDDEN_ARRAY_IMPORTS)
@@ -36,7 +38,7 @@ class TestTableArchitecture:
         assert internal == {"spatialdata_io.readers._utils.table._duplicates"}
 
     def test_normalization_has_only_the_anndata_model_dependency(self) -> None:
-        path = Path("src/spatialdata_io/readers/_utils/table/_normalize.py")
+        path = _TABLE_SOURCE / "_normalize.py"
         tree = ast.parse(path.read_text())
         imported_modules = {module for node in ast.walk(tree) for module in self._imported_modules(node)}
         import_roots = {module.split(".")[0] for module in imported_modules}
@@ -45,8 +47,9 @@ class TestTableArchitecture:
         assert internal_imports <= _NORMALIZE_INTERNAL_IMPORTS
 
     def test_has_no_lazy_or_densifying_calls(self) -> None:
-        package = Path("src/spatialdata_io/readers/_utils/table")
-        for path in package.rglob("*.py"):
+        sources = sorted(_TABLE_SOURCE.rglob("*.py"))
+        assert sources, f"No Python source files found in {_TABLE_SOURCE}"
+        for path in sources:
             tree = ast.parse(path.read_text())
             calls = {
                 node.func.attr
@@ -58,7 +61,7 @@ class TestTableArchitecture:
             assert "A" not in attributes, path
 
     def test_linkage_is_model_adapter_without_spatial_element_dependencies(self) -> None:
-        path = Path("src/spatialdata_io/readers/_utils/table/_linkage.py")
+        path = _TABLE_SOURCE / "_linkage.py"
         tree = ast.parse(path.read_text())
         imported_modules = {module for node in ast.walk(tree) for module in self._imported_modules(node)}
         import_roots = {module.split(".")[0] for module in imported_modules}
@@ -66,7 +69,7 @@ class TestTableArchitecture:
 
     def test_annotation_compatibility_has_no_models_or_storage_io(self) -> None:
         """Keep annotation conversion independent of models and file storage."""
-        path = Path("src/spatialdata_io/readers/_utils/table/_compat.py")
+        path = _TABLE_SOURCE / "_compat.py"
         tree = ast.parse(path.read_text())
         imported_modules = {module for node in ast.walk(tree) for module in self._imported_modules(node)}
         import_roots = {module.split(".")[0] for module in imported_modules}

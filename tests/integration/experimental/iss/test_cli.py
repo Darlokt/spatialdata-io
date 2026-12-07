@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pytest
 import zarr
 from scipy import sparse
 from spatialdata import read_zarr
@@ -21,10 +20,9 @@ if TYPE_CHECKING:
 
     from click.testing import CliRunner
 
-    from tests.integration.experimental.iss.conftest import IssDataset
+    from tests._fixtures.iss import IssDataset
 
 
-@pytest.mark.cli
 class TestIssCommandWorkflow:
     """Exercise registered command parsing, reader composition and Zarr writing."""
 

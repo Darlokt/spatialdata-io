@@ -18,8 +18,10 @@ class TestImageArchitecture:
     """Protect the model-independent, lazy centralized boundary."""
 
     def test_has_no_model_or_legacy_loader_dependencies(self) -> None:
-        package = Path("src/spatialdata_io/readers/_utils/image")
-        for path in package.rglob("*.py"):
+        package = Path(__file__).resolve().parents[5] / "src/spatialdata_io/readers/_utils/image"
+        sources = sorted(package.rglob("*.py"))
+        assert sources, f"No Python source files found in {package}"
+        for path in sources:
             tree = ast.parse(path.read_text())
             imports = {module.split(".")[0] for node in ast.walk(tree) for module in self._imported_modules(node)}
             calls = {

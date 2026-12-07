@@ -19,7 +19,7 @@ from spatialdata_io.experimental.iss._rasters import _read_raster, read_rasters
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image import make_raster_options
 from spatialdata_io.readers._utils.paths import ArtifactFile
-from tests.integration.experimental.iss.conftest import write_iss_dataset
+from tests._fixtures.iss import write_iss_dataset
 
 if TYPE_CHECKING:
     from pathlib import Path

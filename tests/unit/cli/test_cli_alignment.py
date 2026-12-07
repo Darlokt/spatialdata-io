@@ -29,28 +29,27 @@ class _ReaderCase:
     command: str
 
 
-_READER_CASES = (
-    pytest.param(_ReaderCase("spatialdata_io.readers.atera", "atera", "atera"), marks=pytest.mark.atera),
-    pytest.param(_ReaderCase("spatialdata_io.readers.codex", "codex", "codex"), marks=pytest.mark.codex),
-    pytest.param(_ReaderCase("spatialdata_io.readers.cosmx", "cosmx", "cosmx"), marks=pytest.mark.cosmx),
-    pytest.param(_ReaderCase("spatialdata_io.readers.curio", "curio", "curio"), marks=pytest.mark.curio),
-    pytest.param(_ReaderCase("spatialdata_io.readers.dbit", "dbit", "dbit"), marks=pytest.mark.dbit),
-    pytest.param(_ReaderCase("spatialdata_io.experimental.iss", "iss", "iss"), marks=pytest.mark.iss),
-    pytest.param(_ReaderCase("spatialdata_io.readers.macsima", "macsima", "macsima"), marks=pytest.mark.macsima),
-    _ReaderCase("spatialdata_io.readers.mcmicro", "mcmicro", "mcmicro"),
-    pytest.param(_ReaderCase("spatialdata_io.readers.merscope", "merscope", "merscope"), marks=pytest.mark.merscope),
-    pytest.param(
-        _ReaderCase("spatialdata_io.readers.phenocycler", "phenocycler", "phenocycler"), marks=pytest.mark.phenocycler
-    ),
-    pytest.param(_ReaderCase("spatialdata_io.experimental.pyxa", "pyxa", "pyxa"), marks=pytest.mark.pyxa),
-    pytest.param(_ReaderCase("spatialdata_io.readers.seqfish", "seqfish", "seqfish"), marks=pytest.mark.seqfish),
-    pytest.param(
-        _ReaderCase("spatialdata_io.readers.steinbock", "steinbock", "steinbock"), marks=pytest.mark.steinbock
-    ),
-    _ReaderCase("spatialdata_io.readers.stereoseq", "stereoseq", "stereoseq"),
-    _ReaderCase("spatialdata_io.readers.visium", "visium", "visium"),
-    _ReaderCase("spatialdata_io.readers.visium_hd", "visium_hd", "visium-hd"),
-    _ReaderCase("spatialdata_io.readers.xenium", "xenium", "xenium"),
+_READER_CASES = tuple(
+    pytest.param(case, marks=getattr(pytest.mark, case.reader), id=case.reader)
+    for case in (
+        _ReaderCase("spatialdata_io.readers.atera", "atera", "atera"),
+        _ReaderCase("spatialdata_io.readers.codex", "codex", "codex"),
+        _ReaderCase("spatialdata_io.readers.cosmx", "cosmx", "cosmx"),
+        _ReaderCase("spatialdata_io.readers.curio", "curio", "curio"),
+        _ReaderCase("spatialdata_io.readers.dbit", "dbit", "dbit"),
+        _ReaderCase("spatialdata_io.experimental.iss", "iss", "iss"),
+        _ReaderCase("spatialdata_io.readers.macsima", "macsima", "macsima"),
+        _ReaderCase("spatialdata_io.readers.mcmicro", "mcmicro", "mcmicro"),
+        _ReaderCase("spatialdata_io.readers.merscope", "merscope", "merscope"),
+        _ReaderCase("spatialdata_io.readers.phenocycler", "phenocycler", "phenocycler"),
+        _ReaderCase("spatialdata_io.experimental.pyxa", "pyxa", "pyxa"),
+        _ReaderCase("spatialdata_io.readers.seqfish", "seqfish", "seqfish"),
+        _ReaderCase("spatialdata_io.readers.steinbock", "steinbock", "steinbock"),
+        _ReaderCase("spatialdata_io.readers.stereoseq", "stereoseq", "stereoseq"),
+        _ReaderCase("spatialdata_io.readers.visium", "visium", "visium"),
+        _ReaderCase("spatialdata_io.readers.visium_hd", "visium_hd", "visium-hd"),
+        _ReaderCase("spatialdata_io.readers.xenium", "xenium", "xenium"),
+    )
 )
 # Options that a command requires besides the dataset root and output store.
 _REQUIRED_ARGUMENTS = {
@@ -90,11 +89,65 @@ def _command_parameters(case: _ReaderCase) -> set[str]:
 class TestCliAlignment:
     """Check stable external command registration and current option coverage."""
 
-    @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
+    @pytest.mark.parametrize(
+        ("reader", "command_test", "workflow_test"),
+        [
+            pytest.param(
+                "mcmicro",
+                "test_default_options",
+                "test_reader.py::TestMcmicro::test_cli_converts_a_run",
+                marks=pytest.mark.mcmicro,
+            ),
+            pytest.param(
+                "visium_hd",
+                "test_defaults",
+                "test_cli.py::TestVisiumHDCommand::test_minimal_cli_to_zarr",
+                marks=pytest.mark.visium_hd,
+            ),
+            pytest.param(
+                "xenium",
+                "test_defaults_match_the_reader",
+                "test_reader.py::TestXenium::test_zarr_round_trip_through_the_cli",
+                marks=pytest.mark.xenium,
+            ),
+        ],
+    )
+    def test_selects_offline_cli_cases(self, reader: str, command_test: str, workflow_test: str) -> None:
+        command = f"tests/unit/cli/commands/test_{reader}.py"
+        integration = f"tests/integration/readers/{reader}"
+        completed = subprocess.run(  # noqa: S603 - Reader names come from fixed test cases.
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "--collect-only",
+                "--no-cov",
+                "-q",
+                "-m",
+                f"{reader} and cli and not data",
+                command,
+                "tests/unit/cli/test_cli_alignment.py",
+                integration,
+            ],
+            cwd=Path(__file__).parents[3],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        assert any(
+            line.startswith(f"{command}::") and line.endswith(f"::{command_test}")
+            for line in completed.stdout.splitlines()
+        )
+        assert f"TestCliAlignment::test_vendor_command_and_reader_parameter_names_agree[{reader}]" in completed.stdout
+        assert f"{integration}/{workflow_test}" in completed.stdout
+        assert f"{integration}/test_data.py::" not in completed.stdout
+
+    @pytest.mark.parametrize("case", _READER_CASES)
     def test_vendor_command_and_reader_parameter_names_agree(self, case: _ReaderCase) -> None:
         assert _reader_parameters(case) == _command_parameters(case) - _WRITER_OPTIONS
 
-    @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
+    @pytest.mark.parametrize("case", _READER_CASES)
     def test_writer_options_match_products_and_reach_the_writer(
         self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture
     ) -> None:
@@ -117,7 +170,7 @@ class TestCliAlignment:
         assert _WRITER_OPTIONS.isdisjoint(reader.call_args.kwargs)
         reader.return_value.write.assert_called_once_with(output, **expected)
 
-    @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
+    @pytest.mark.parametrize("case", _READER_CASES)
     def test_raster_options_use_the_central_defaults(self, case: _ReaderCase) -> None:
         reader = getattr(importlib.import_module(case.module), case.reader)
         parameters = inspect.signature(reader).parameters
@@ -136,7 +189,7 @@ class TestCliAlignment:
 class TestPathPolicyAlignment:
     """Every dataset command exposes the reader's symlink policy with the same default."""
 
-    @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
+    @pytest.mark.parametrize("case", _READER_CASES)
     def test_reader_and_command_default_to_strict(self, case: _ReaderCase) -> None:
         reader = getattr(importlib.import_module(case.module), case.reader)
         parameter = inspect.signature(reader).parameters["path_policy"]
@@ -148,7 +201,7 @@ class TestPathPolicyAlignment:
         assert isinstance(option.type, click.Choice)
         assert list(option.type.choices) == ["strict", "relaxed"]
 
-    @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
+    @pytest.mark.parametrize("case", _READER_CASES)
     def test_path_policy_is_the_last_reader_parameter_and_command_option(self, case: _ReaderCase) -> None:
         reader = getattr(importlib.import_module(case.module), case.reader)
         command = cli.commands[case.command]
@@ -157,7 +210,7 @@ class TestPathPolicyAlignment:
         assert command.params[-1].name == "path_policy"
         assert [parameter.name for parameter in command.params[:2]] == ["input_path", "output_path"]
 
-    @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
+    @pytest.mark.parametrize("case", _READER_CASES)
     def test_relaxed_flag_reaches_the_reader(self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture) -> None:
         reader = mocker.patch(f"{case.module}.{case.reader}")
         arguments = [
@@ -304,8 +357,8 @@ class TestSeqfishCommandContract:
         assert "TestSeqfishCommand::test_defaults_forward_and_write" in completed.stdout
         assert "TestCliAlignment::test_vendor_command_and_reader_parameter_names_agree[seqfish]" in completed.stdout
         assert "TestCliAlignment::test_raster_options_use_the_central_defaults[seqfish]" in completed.stdout
-        assert "test_seqfish.py::TestSeqfishCommand::test_complete_conversion" in completed.stdout
-        assert "test_seqfish.py::TestSeqfishCommand::test_table_only_conversion" in completed.stdout
+        assert "test_cli.py::TestSeqfishCommand::test_complete_conversion" in completed.stdout
+        assert "test_cli.py::TestSeqfishCommand::test_table_only_conversion" in completed.stdout
         assert "test_reader.py::" not in completed.stdout
         assert "test_characterization.py::" not in completed.stdout
 

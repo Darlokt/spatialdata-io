@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-import pytest
 import shapely
 
 from spatialdata_io.experimental import pyxa
@@ -17,7 +16,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-@pytest.mark.data
 def test_footprints_preserve_source_slices_and_exclude_uncovered_holes(
     require_test_dataset: Callable[[str], Path],
 ) -> None:

@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-import pytest
 import tifffile
 from scipy import sparse
 from spatialdata import read_zarr
@@ -15,7 +14,7 @@ from spatialdata.transformations import Identity, Scale, get_transformation
 
 from spatialdata_io import __version__
 from spatialdata_io._cli import cli
-from tests.integration.readers.dbit.test_reader import _ORDERED_NAMES, _write_layout
+from tests._fixtures.dbit import ORDERED_NAMES, write_layout
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,14 +22,13 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
 
 
-@pytest.mark.cli
 class TestDbitCommandWorkflow:
     """Exercise command parsing, actual reader composition and Zarr persistence."""
 
     def test_writes_linked_spatialdata_zarr(self, tmp_path: Path, runner: CliRunner) -> None:
         source = tmp_path / "input"
         source.mkdir()
-        _write_layout(source)
+        write_layout(source)
         pixels = np.arange(3 * 16 * 32, dtype=np.uint16).reshape(3, 16, 32)
         tifffile.imwrite(
             source / "image.tif",
@@ -87,7 +85,7 @@ class TestDbitCommandWorkflow:
         }
         table = restored.tables["table"]
         assert isinstance(table.obs, pd.DataFrame)
-        assert table.obs_names.tolist() == _ORDERED_NAMES
+        assert table.obs_names.tolist() == ORDERED_NAMES
         assert table.var_names.tolist() == ["gene-b", "gene-a"]
         assert table.obs["array_A"].tolist() == [1, 2]
         assert table.obs["array_B"].tolist() == [1, 2]

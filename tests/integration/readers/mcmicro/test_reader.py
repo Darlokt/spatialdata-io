@@ -380,6 +380,7 @@ class TestMcmicro:
             result.labels["core_2_method_a_cells"].data.compute(),
         )
 
+    @pytest.mark.cli
     def test_cli_converts_a_run(self, tmp_path: Path) -> None:
         fixture = write_mcmicro_dataset(tmp_path / "input")
         output = tmp_path / "output.zarr"

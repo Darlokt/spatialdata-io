@@ -8,7 +8,7 @@ import pytest
 
 from spatialdata_io.experimental.iss._layout import discover_layout, validate_artifact_names
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests.integration.experimental.iss.conftest import write_iss_dataset
+from tests._fixtures.iss import write_iss_dataset
 
 if TYPE_CHECKING:
     from pathlib import Path

@@ -11,10 +11,20 @@ uv run --no-sync pytest -m "not data"
 ```
 
 Put isolated tests under `tests/unit/` at paths matching the corresponding
-source modules. Put public workflows, synthetic layouts, CLI workflows and
-data-backed regressions in `tests/integration/`. The test collection hook
-assigns `unit`, `integration`, reader and CLI markers by path, and assigns
-`data` to tests using `require_test_dataset`. Add `slow` to expensive tests.
+source modules. Tests for a single parser or storage boundary can use temporary
+files. Put public workflows, synthetic layouts, CLI workflows and data-backed
+regressions in `tests/integration/`.
+
+The collection hook assigns `unit` and `integration` from the directory
+below `tests/`. It assigns reader markers in `readers/<reader>/`,
+`experimental/<reader>/` and `unit/cli/commands/test_<reader>.py`. It assigns
+`cli` under `unit/cli/` and in integration `test_cli.py` files. Mark CLI
+cases in mixed integration modules explicitly. In shared parametrized tests,
+attach reader marks to individual cases.
+
+The `require_test_dataset` fixture supplies the `data` marker, including
+through other fixtures. Mark individual expensive cases with `slow` so
+`-m "data and not slow"` selects quicker downloaded-data checks.
 Run tests with shared resources or process-global state serially unless the
 runner isolates them.
 

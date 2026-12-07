@@ -6,7 +6,6 @@ import json
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pytest
 import tifffile
 from spatialdata import read_zarr
 from spatialdata.transformations import get_transformation
@@ -20,7 +19,6 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
 
 
-@pytest.mark.cli
 class TestPhenoCyclerCommandWorkflow:
     def test_selected_scan_with_display_names(self, tmp_path: Path, runner: CliRunner) -> None:
         scans = tmp_path / "scans"

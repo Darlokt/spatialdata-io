@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pytest
 from scipy import sparse
 from spatialdata import SpatialData
 from spatialdata.models import get_table_keys
@@ -19,7 +18,6 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
 
 
-@pytest.mark.cli
 class TestCurioCommand:
     def test_writes_complete_export(self, tmp_path: Path, runner: CliRunner) -> None:
         source = tmp_path / "input"

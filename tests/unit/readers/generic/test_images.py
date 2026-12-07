@@ -350,11 +350,13 @@ class TestImageArchitecture:
     """Prevent the generic package from regaining pixel-reader ownership."""
 
     def test_contains_no_legacy_or_eager_raster_calls(self) -> None:
-        package = Path("src/spatialdata_io/readers/generic")
+        package = Path(__file__).resolve().parents[4] / "src/spatialdata_io/readers/generic"
         forbidden_imports = {"dask_image", "imageio", "PIL", "rasterio", "rioxarray", "tifffile"}
         forbidden_calls = {"asarray", "compute", "imread", "load", "memmap", "persist"}
 
-        for path in package.rglob("*.py"):
+        sources = sorted(package.rglob("*.py"))
+        assert sources, f"No Python source files found in {package}"
+        for path in sources:
             tree = ast.parse(path.read_text())
             imported: list[str] = []
             for node in ast.walk(tree):

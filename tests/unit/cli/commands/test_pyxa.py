@@ -6,8 +6,6 @@ from inspect import signature
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pytest
-
 from spatialdata_io._cli import cli
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.experimental import pyxa
@@ -17,7 +15,6 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 
-@pytest.mark.pyxa
 class TestPyxaCommand:
     def test_selected_level_and_flags_are_forwarded(
         self, tmp_path: Path, mocker: MockerFixture, runner: CliRunner

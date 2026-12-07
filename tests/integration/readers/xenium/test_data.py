@@ -451,6 +451,7 @@ class TestXeniumData:
         assert observed.cat.categories.tolist() == [str(value) for value in sorted(clusters["Cluster"].unique())]
         assert table.obsm["pca_gene_expression_10_components"].shape == (table.n_obs, 10)
 
+    @pytest.mark.cli
     def test_cli_round_trip(self, require_test_dataset: Callable[[str], Path], tmp_path: Path) -> None:
         root = require_test_dataset("xenium_protein_kidney")
         output = tmp_path / "kidney.zarr"

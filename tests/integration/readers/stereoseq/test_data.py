@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
     from spatialdata import SpatialData
 
-pytestmark = [pytest.mark.data, pytest.mark.slow]
 _ORACLE_RECORD_BYTES = 2**23
 
 
@@ -338,6 +337,7 @@ class TestStereoseqData:
         np.testing.assert_array_equal(selected, expected.transpose(2, 0, 1))
         assert result.attrs["spatialdata_io_format_version"] == "gef-4"
 
+    @pytest.mark.slow
     def test_vendor_saw7_complete_cells(
         self, require_test_dataset: Callable[[str], Path], mocker: MockerFixture
     ) -> None:
@@ -541,6 +541,7 @@ class TestStereoseqData:
             slice(4750, 5225),
         }
 
+    @pytest.mark.slow
     def test_study_saw6_complete_square_counts_and_exons(
         self, require_test_dataset: Callable[[str], Path], mocker: MockerFixture
     ) -> None:

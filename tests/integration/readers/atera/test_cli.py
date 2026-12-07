@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pytest
 from spatialdata import read_zarr
 
 from spatialdata_io._cli import cli
@@ -17,7 +16,6 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
 
 
-@pytest.mark.cli
 def test_cli_writes_selected_table(tmp_path: Path, runner: CliRunner) -> None:
     write_manifest(tmp_path)
     write_matrices(tmp_path)

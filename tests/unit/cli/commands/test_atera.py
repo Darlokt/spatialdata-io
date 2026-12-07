@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 
-@pytest.mark.atera
 class TestAteraCommand:
     def test_feature_and_level_selections(self, tmp_path: Path, mocker: MockerFixture, runner: CliRunner) -> None:
         reader = mocker.patch("spatialdata_io.readers.atera.atera")

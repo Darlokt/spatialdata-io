@@ -13,7 +13,7 @@ import pytest
 from spatialdata_io.experimental.iss._tables import _set_instance_ids, read_table
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths import ArtifactFile
-from tests.integration.experimental.iss.conftest import write_iss_dataset
+from tests._fixtures.iss import write_iss_dataset
 
 if TYPE_CHECKING:
     from pathlib import Path

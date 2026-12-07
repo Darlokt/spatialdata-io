@@ -19,7 +19,6 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
 
 
-@pytest.mark.cli
 class TestPyxaCommands:
     @pytest.mark.parametrize("scale_option", ["2", "auto"])
     def test_converts_reader_and_labels(self, tmp_path: Path, runner: CliRunner, scale_option: str) -> None:

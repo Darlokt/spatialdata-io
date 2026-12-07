@@ -815,6 +815,7 @@ class TestXenium:
         assert_equal(restored.var, table.var, exact=True)
         assert get_table_keys(restored) == get_table_keys(table)
 
+    @pytest.mark.cli
     def test_zarr_round_trip_through_the_cli(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path / "input", fx.XOA_4_0)
         output = tmp_path / "output.zarr"

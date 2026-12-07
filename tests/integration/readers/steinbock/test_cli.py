@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-import pytest
 from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
@@ -23,7 +22,6 @@ if TYPE_CHECKING:
     from tests.integration.readers.steinbock.conftest import SteinbockDataset
 
 
-@pytest.mark.cli
 class TestSteinbockCommandWorkflow:
     """Exercise registered command parsing, reader composition and Zarr writing."""
 

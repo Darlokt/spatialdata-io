@@ -896,7 +896,6 @@ class TestVisiumImagesAndNames:
 class TestVisiumDownloadedWorkflow:
     """Smoke-test exact versioned vendor artifacts managed by the repository."""
 
-    @pytest.mark.data
     @pytest.mark.parametrize(
         ("dataset_key", "dataset_id", "software_version"),
         [

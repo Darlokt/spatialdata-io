@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pytest
 import tifffile
 from spatialdata import read_zarr
 
@@ -17,7 +16,6 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
 
 
-@pytest.mark.cli
 class TestCodexCommandWorkflow:
     def test_selects_one_native_region(self, tmp_path: Path, runner: CliRunner) -> None:
         root = tmp_path / "processed_2020-01-01"
