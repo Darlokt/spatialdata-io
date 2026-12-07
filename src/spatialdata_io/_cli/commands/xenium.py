@@ -6,13 +6,22 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import TypedDict, Unpack
+    from typing import Unpack
 
-    class _XeniumOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _XeniumOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe the values normalized by Click."""
 
         include_table: bool
@@ -160,6 +169,8 @@ def _feature_types(
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def xenium_command(input_path: Path, output_path: Path, **options: Unpack[_XeniumOptions]) -> None:
     """Read Xenium, then write the requested SpatialData store."""
@@ -186,4 +197,8 @@ def xenium_command(input_path: Path, output_path: Path, **options: Unpack[_Xeniu
         chunks=options["chunks"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

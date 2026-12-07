@@ -10,6 +10,8 @@ from spatialdata import SpatialData
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.names import contains_element_name, validate_element_name
 from spatialdata_io.readers.generic import generic
+from spatialdata_io.readers.generic._images import VALID_IMAGE_TYPES
+from spatialdata_io.readers.generic._shapes import VALID_SHAPE_TYPES
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -18,8 +20,9 @@ if TYPE_CHECKING:
 
 __all__ = ["generic_to_zarr"]
 
+_MAX_COMPRESSION_LEVEL = 9
 
-# Explicit public options mirror the reader and CLI without an opaque options mapping.
+
 def generic_to_zarr(  # noqa: PLR0913, RUF100
     path: str | Path,
     output: str | Path,
@@ -33,6 +36,8 @@ def generic_to_zarr(  # noqa: PLR0913, RUF100
     chunks: Chunks | None = None,
     use_feature_ids: bool = False,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None = None,
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None = None,
 ) -> None:
     """Read a generic element and persist it in a SpatialData Zarr store.
 
@@ -75,12 +80,20 @@ def generic_to_zarr(  # noqa: PLR0913, RUF100
     invalid_geometries
         GeoJSON topology policy, forwarded to :func:`generic`. Defaults to
         preserving source polygons; malformed geometry fails in every mode.
+    raster_compressor
+        Image only. One codec, ``"lz4"`` or ``"zstd"``, mapped to an integer
+        level from 0 to 9. Applies to every stored level of the image.
+        ``None`` uses the SpatialData writer default.
+    shapes_geometry_encoding
+        GeoJSON only. Store the geometry column as ``"WKB"`` or ``"geoarrow"``.
+        ``None`` uses the SpatialData writer default (WKB). GeoArrow can
+        promote polygons to multipolygons in a mixed geometry column.
 
     Raises
     ------
     TypeError
         If an element or frame name is not a string, or image scale factors
-        or chunk sizes are not integers.
+        or chunk sizes are not integers, or the raster compressor is not a dictionary.
     ValueError
         If the input options are invalid or ``name`` already exists, ignoring letter case.
 
@@ -100,6 +113,7 @@ def generic_to_zarr(  # noqa: PLR0913, RUF100
     input_path = Path(path)
     output_path = Path(output)
     element_name = validate_element_name(input_path.stem if name is None else name, parameter="name")
+    _validate_write_options(input_path, raster_compressor, shapes_geometry_encoding)
 
     spatial_data: SpatialData | None = None
     if output_path.exists():
@@ -129,8 +143,50 @@ def generic_to_zarr(  # noqa: PLR0913, RUF100
 
     if spatial_data is not None:
         spatial_data[element_name] = element
-        spatial_data.write_element(element_name=element_name)
+        spatial_data.write_element(
+            element_name=element_name,
+            raster_compressor=raster_compressor,
+            shapes_geometry_encoding=shapes_geometry_encoding,
+        )
         return
 
     spatial_data = SpatialData.init_from_elements(elements={element_name: element})
-    spatial_data.write(output_path)
+    spatial_data.write(
+        output_path, raster_compressor=raster_compressor, shapes_geometry_encoding=shapes_geometry_encoding
+    )
+
+
+def _validate_write_options(
+    path: Path,
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+) -> None:
+    """Apply the same public checks before creating a store or appending an element."""
+    suffix = path.suffix.lower()
+    if raster_compressor is not None:
+        if suffix in VALID_SHAPE_TYPES:
+            message = "raster_compressor is only applicable to image inputs."
+            raise ValueError(message)
+        if not isinstance(raster_compressor, dict):
+            message = "raster_compressor must be a dictionary or None."
+            raise TypeError(message)
+        if len(raster_compressor) != 1:
+            message = "raster_compressor must contain exactly one codec."
+            raise ValueError(message)
+        ((codec, level),) = raster_compressor.items()
+        if (
+            not isinstance(codec, str)
+            or codec not in ("lz4", "zstd")
+            or isinstance(level, bool)
+            or not isinstance(level, int)
+            or not 0 <= level <= _MAX_COMPRESSION_LEVEL
+        ):
+            message = "raster_compressor must pair 'lz4' or 'zstd' with an integer level from 0 to 9."
+            raise ValueError(message)
+    if shapes_geometry_encoding is not None:
+        if suffix in VALID_IMAGE_TYPES:
+            message = "shapes_geometry_encoding is only applicable to GeoJSON inputs."
+            raise ValueError(message)
+        if not isinstance(shapes_geometry_encoding, str) or shapes_geometry_encoding not in ("WKB", "geoarrow"):
+            message = "shapes_geometry_encoding must be 'WKB', 'geoarrow', or None."
+            raise ValueError(message)

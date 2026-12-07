@@ -12,6 +12,14 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import TypedDict
+
+    class RasterWriteOptions(TypedDict):
+        raster_compressor: dict[Literal["lz4", "zstd"], int] | None
+
+    class ShapesWriteOptions(TypedDict):
+        shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None
+
 
 _IMAGE_RANK = 3
 _VOLUME_RANK = 4
@@ -129,4 +137,37 @@ def chunks_option[**P](function: Callable[P, None], *, allow_volume: bool = Fals
         show_default=not allow_volume,
         callback=partial(_chunks, allow_volume=allow_volume),
         help=help_text,
+    )(function)
+
+
+def _raster_compressor(
+    _context: click.Context, _parameter: click.Parameter, value: tuple[Literal["lz4", "zstd"], int] | None
+) -> dict[Literal["lz4", "zstd"], int] | None:
+    if value is None:
+        return None
+    codec, level = value
+    return {codec: level}
+
+
+def raster_compressor_option[**P](function: Callable[P, None]) -> Callable[P, None]:
+    """Add the SpatialData writer's raster compression option."""
+    return click.option(
+        "--raster-compressor",
+        type=(click.Choice(["lz4", "zstd"]), click.IntRange(min=0, max=9)),
+        metavar="CODEC LEVEL",
+        default=None,
+        callback=_raster_compressor,
+        help="Compress every image and label level with lz4 or zstd and a level from 0 to 9. "
+        "Omit to use the SpatialData writer default.",
+    )(function)
+
+
+def shapes_geometry_encoding_option[**P](function: Callable[P, None]) -> Callable[P, None]:
+    """Add the SpatialData writer's GeoParquet geometry encoding option."""
+    return click.option(
+        "--shapes-geometry-encoding",
+        type=click.Choice(["WKB", "geoarrow"], case_sensitive=False),
+        metavar="[wkb|geoarrow]",
+        default=None,
+        help="Encode shapes as WKB or GeoArrow in GeoParquet. Omit to use the SpatialData writer default (WKB).",
     )(function)

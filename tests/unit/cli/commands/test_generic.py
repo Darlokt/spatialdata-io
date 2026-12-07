@@ -85,6 +85,9 @@ class TestGenericCommand:
                 "9",
                 "--coordinate-system",
                 "cells",
+                "--raster-compressor",
+                "zstd",
+                "3",
             ],
         )
 
@@ -101,6 +104,8 @@ class TestGenericCommand:
             chunks=(1, 8, 9),
             use_feature_ids=False,
             invalid_geometries="keep",
+            raster_compressor={"zstd": 3},
+            shapes_geometry_encoding=None,
         )
         assert result.output == f"Data written to {output}\n"
 

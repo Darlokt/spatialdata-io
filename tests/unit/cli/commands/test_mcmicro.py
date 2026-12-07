@@ -30,7 +30,7 @@ class TestMcmicroCommand:
         reader.assert_called_once_with(
             tmp_path, scale_factors=DEFAULT_SCALE_FACTORS, chunks=DEFAULT_CHUNKS, path_policy="strict"
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None)
 
     def test_explicit_options_keep_order(
         self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock

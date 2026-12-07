@@ -8,12 +8,21 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
-    class _DbitOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _DbitOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe Click-converted source, grid, and image options."""
 
         table_file: Path | None
@@ -93,6 +102,8 @@ if TYPE_CHECKING:
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def dbit_command(input_path: Path, output_path: Path, **options: Unpack[_DbitOptions]) -> None:
     """Read one DBiT dataset and write its linked SpatialData store."""
@@ -120,4 +131,8 @@ def dbit_command(input_path: Path, output_path: Path, **options: Unpack[_DbitOpt
         path_policy=options["path_policy"],
     )
 
-    result.write(output_path)
+    result.write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

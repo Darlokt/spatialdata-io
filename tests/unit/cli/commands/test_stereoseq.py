@@ -86,7 +86,7 @@ class TestStereoseqCommand:
             chunks=(1, 64, 32),
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     @pytest.mark.parametrize("sizes", [(), ("128",)])
     def test_all_and_default_options(
@@ -159,4 +159,11 @@ class TestStereoseqCommand:
         reader = list(inspect.signature(stereoseq).parameters)
         command = [parameter.name for parameter in stereoseq_command.params]
 
-        assert command == ["input_path", "output_path", *reader[1:]]
+        assert command == [
+            "input_path",
+            "output_path",
+            *reader[1:-1],
+            "raster_compressor",
+            "shapes_geometry_encoding",
+            "path_policy",
+        ]

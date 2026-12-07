@@ -25,6 +25,27 @@ store. For the expected input layout and interpretation of the output, see the
 [reader guides](readers/index.md). For datasets stored with git-annex or DVC,
 see [dataset paths and symlinks](user/paths.md).
 
+## Output encoding
+
+Commands that can write images or labels accept `--raster-compressor CODEC LEVEL`.
+Choose `lz4` or `zstd` and an integer from `0` to `9`. The setting applies to
+every image and label at every pyramid level. Omit it to use the SpatialData
+writer default.
+
+Commands that can write shapes accept `--shapes-geometry-encoding wkb` or
+`--shapes-geometry-encoding geoarrow`. SpatialData defaults to WKB for
+compatibility with GeoParquet readers. GeoArrow can promote polygons to
+multipolygons within a mixed geometry column. Choose this option when your
+downstream tools support GeoArrow.
+
+```bash
+python -m spatialdata_io xenium -i xenium_run -o xenium.zarr --raster-compressor zstd 3
+python -m spatialdata_io curio -i curio_run -o curio.zarr --shapes-geometry-encoding geoarrow
+```
+
+With `generic`, the compression flag applies to images and the geometry flag
+applies to GeoJSON. When appending, the option applies to the new element.
+
 ```{eval-rst}
 .. click:: spatialdata_io.__main__:cli
     :prog: python -m spatialdata_io

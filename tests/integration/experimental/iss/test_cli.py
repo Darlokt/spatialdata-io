@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+import zarr
 from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.transformations import Identity, get_transformation
+from zarr.codecs import ZstdCodec
 
 from spatialdata_io import __version__
 from spatialdata_io._cli import cli
@@ -50,10 +52,19 @@ class TestIssCommandWorkflow:
                 "none",
                 "--chunks",
                 "16",
+                "--raster-compressor",
+                "zstd",
+                "3",
             ],
         )
 
         assert result.exit_code == 0, result.output
+        for path in ("images/cli_region_raw_image/s0", "labels/cli_region_labels_image/s0"):
+            array = zarr.open_array(output, path=path, mode="r")
+            (compressor,) = array.compressors
+            assert isinstance(compressor, ZstdCodec)
+            assert compressor.level == 3
+
         restored = read_zarr(output)
         assert list(restored.images) == ["cli_region_raw_image"]
         assert list(restored.labels) == ["cli_region_labels_image"]

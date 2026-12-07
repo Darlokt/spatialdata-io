@@ -7,13 +7,22 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import TypedDict, Unpack
+    from typing import Unpack
 
-    class _AteraSwitches(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _AteraOptions(RasterWriteOptions, ShapesWriteOptions):
         include_table: bool
         include_cell_labels: bool
         include_nucleus_labels: bool
@@ -135,6 +144,8 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
 )
 @scale_factors_option
 @partial(chunks_option, allow_volume=True)
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def atera_command(  # noqa: PLR0913
     input_path: Path,
@@ -152,7 +163,7 @@ def atera_command(  # noqa: PLR0913
     morphology_3d_level: int | None,
     scale_factors: tuple[int, ...] | Literal["auto"],
     chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
-    **switches: Unpack[_AteraSwitches],
+    **options: Unpack[_AteraOptions],
 ) -> None:
     """Read one 10x Genomics Atera ROI and write a SpatialData store."""
     from spatialdata_io.readers.atera import atera  # noqa: PLC0415
@@ -171,13 +182,17 @@ def atera_command(  # noqa: PLR0913
         morphology_3d_level=morphology_3d_level,
         scale_factors=scale_factors,
         chunks=chunks,
-        include_table=switches["include_table"],
-        include_cell_labels=switches["include_cell_labels"],
-        include_nucleus_labels=switches["include_nucleus_labels"],
-        include_cell_boundaries=switches["include_cell_boundaries"],
-        include_nucleus_boundaries=switches["include_nucleus_boundaries"],
-        include_transcripts=switches["include_transcripts"],
-        include_aligned_images=switches["include_aligned_images"],
-        invalid_geometries=switches["invalid_geometries"],
-        path_policy=switches["path_policy"],
-    ).write(output_path)
+        include_table=options["include_table"],
+        include_cell_labels=options["include_cell_labels"],
+        include_nucleus_labels=options["include_nucleus_labels"],
+        include_cell_boundaries=options["include_cell_boundaries"],
+        include_nucleus_boundaries=options["include_nucleus_boundaries"],
+        include_transcripts=options["include_transcripts"],
+        include_aligned_images=options["include_aligned_images"],
+        invalid_geometries=options["invalid_geometries"],
+        path_policy=options["path_policy"],
+    ).write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

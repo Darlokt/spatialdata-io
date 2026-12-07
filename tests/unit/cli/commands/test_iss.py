@@ -58,7 +58,7 @@ class TestIssCommand:
             chunks=DEFAULT_CHUNKS,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None)
 
     @pytest.mark.parametrize("chunk_args", [["12"], ["1", "8", "16"]])
     def test_explicit_options(
@@ -116,7 +116,7 @@ class TestIssCommand:
         options = [parameter.name for parameter in iss_command.params]
         reader_parameters = list(inspect.signature(iss).parameters)
 
-        assert options == ["input_path", "output_path", *reader_parameters[1:]]
+        assert options == ["input_path", "output_path", *reader_parameters[1:-1], "raster_compressor", "path_policy"]
         assert reader_parameters == [
             "path",
             "raw_image_file",

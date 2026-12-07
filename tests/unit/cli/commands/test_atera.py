@@ -87,7 +87,9 @@ class TestAteraCommand:
             chunks=(1, 2, 64, 128),
             path_policy="strict",
         )
-        reader.return_value.write.assert_called_once_with(tmp_path / "out.zarr")
+        reader.return_value.write.assert_called_once_with(
+            tmp_path / "out.zarr", raster_compressor=None, shapes_geometry_encoding=None
+        )
 
     @pytest.mark.parametrize("value", ["-1", "2.5", "other"])
     def test_rejects_bad_level(self, tmp_path: Path, runner: CliRunner, value: str) -> None:

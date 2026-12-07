@@ -74,7 +74,7 @@ class TestCodexCommand:
             labels_to_image=None,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     def test_defaults_match_the_reader(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
         reader = mocker.patch("spatialdata_io.readers.codex.codex")
@@ -185,6 +185,8 @@ class TestCodexCommand:
             "chunks",
             "labels",
             "labels_to_image",
+            "raster_compressor",
+            "shapes_geometry_encoding",
             "path_policy",
         ]
         for name in ("cell_table_file", "image_file"):

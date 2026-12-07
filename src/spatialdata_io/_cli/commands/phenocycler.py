@@ -11,15 +11,23 @@ from typing import TYPE_CHECKING, Literal
 import click
 
 from spatialdata_io._cli._akoya import mask_options
-from spatialdata_io._cli._common import chunks_option, path_policy_option, scale_factors_option, scan_io_options
+from spatialdata_io._cli._common import (
+    chunks_option,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    scan_io_options,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
     from spatialdata.transformations import Affine
 
-    class _PhenoCyclerOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions
+
+    class _PhenoCyclerOptions(RasterWriteOptions):
         regions: tuple[str, ...]
         channel_names: tuple[str, ...]
         read_all_bit_depths: bool
@@ -43,6 +51,7 @@ if TYPE_CHECKING:
 @scale_factors_option
 @chunks_option
 @mask_options
+@raster_compressor_option
 @path_policy_option
 def phenocycler_command(input_path: Path, output_path: Path, **options: Unpack[_PhenoCyclerOptions]) -> None:
     """Read PhenoCycler-Fusion, Instrument Manager or quantitative pathology scans."""
@@ -59,4 +68,4 @@ def phenocycler_command(input_path: Path, output_path: Path, **options: Unpack[_
         labels_to_image=options["labels_to_image"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(output_path, raster_compressor=options["raster_compressor"])

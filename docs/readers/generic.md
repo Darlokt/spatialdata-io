@@ -34,6 +34,19 @@ returns a `GeoDataFrame` with the polygon geometry and source properties.
 `generic_to_zarr()` writes that element under `images` or `shapes`, using the
 filename stem as the key unless you set `name`. These readers return no AnnData.
 
+## Write options
+
+Pass `raster_compressor={"zstd": 3}` to `generic_to_zarr()` to set the
+compression for every stored level of an image. Pass
+`shapes_geometry_encoding="geoarrow"` to opt into GeoArrow when writing
+GeoJSON. The SpatialData writer supplies the defaults when these options are
+omitted. Shapes default to WKB, which preserves polygon and multipolygon types
+in a mixed column. GeoArrow can promote polygons to multipolygons. When
+appending, the setting applies to the new element.
+
+The corresponding [CLI flags](../cli.md#output-encoding) are
+`--raster-compressor zstd 3` and `--shapes-geometry-encoding geoarrow`.
+
 ## Input options
 
 Options of the other kind must keep their defaults; for example `data_axes`

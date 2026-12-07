@@ -13,14 +13,23 @@ from typing import TYPE_CHECKING, Literal
 import click
 
 from spatialdata_io._cli._akoya import mask_options, xy_affine
-from spatialdata_io._cli._common import chunks_option, path_policy_option, scale_factors_option, scan_io_options
+from spatialdata_io._cli._common import (
+    chunks_option,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    scan_io_options,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
     from spatialdata.transformations import Affine
 
-    class _CodexOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _CodexOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe the values normalized by Click."""
 
         regions: tuple[str, ...]
@@ -83,6 +92,8 @@ if TYPE_CHECKING:
 @scale_factors_option
 @chunks_option
 @mask_options
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexOptions]) -> None:
     """Read CODEX regional tables, stitched images or Instrument Manager scans."""
@@ -106,4 +117,8 @@ def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexO
         labels_to_image=options["labels_to_image"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

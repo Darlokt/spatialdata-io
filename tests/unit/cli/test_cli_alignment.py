@@ -56,6 +56,20 @@ _READER_CASES = (
 _REQUIRED_ARGUMENTS = {
     "iss": ("--raw-image-file", "raw.tif", "--labels-file", "labels.tif", "--table-file", "table.h5ad"),
 }
+_WRITER_OPTIONS = {"raster_compressor", "shapes_geometry_encoding"}
+_SHAPES_COMMANDS = {
+    "atera",
+    "codex",
+    "curio",
+    "dbit",
+    "merscope",
+    "pyxa",
+    "seqfish",
+    "stereoseq",
+    "visium",
+    "visium-hd",
+    "xenium",
+}
 
 
 def _reader_parameters(case: _ReaderCase) -> set[str]:
@@ -70,7 +84,7 @@ def _reader_parameters(case: _ReaderCase) -> set[str]:
 
 def _command_parameters(case: _ReaderCase) -> set[str]:
     command = cli.commands[case.command]
-    return {parameter.name for parameter in command.params if parameter.name not in {"input_path", "output_path"}}
+    return {parameter.name for parameter in command.params} - {"input_path", "output_path"}
 
 
 class TestCliAlignment:
@@ -78,7 +92,30 @@ class TestCliAlignment:
 
     @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
     def test_vendor_command_and_reader_parameter_names_agree(self, case: _ReaderCase) -> None:
-        assert _reader_parameters(case) == _command_parameters(case)
+        assert _reader_parameters(case) == _command_parameters(case) - _WRITER_OPTIONS
+
+    @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
+    def test_writer_options_match_products_and_reach_the_writer(
+        self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        reader = mocker.patch(f"{case.module}.{case.reader}")
+        output = tmp_path / "output.zarr"
+        arguments = ["--input", str(tmp_path), "--output", str(output), *_REQUIRED_ARGUMENTS.get(case.reader, ())]
+        expected: dict[str, object] = {}
+        if case.command != "curio":
+            arguments.extend(("--raster-compressor", "zstd", "3"))
+            expected["raster_compressor"] = {"zstd": 3}
+        if case.command in _SHAPES_COMMANDS:
+            arguments.extend(("--shapes-geometry-encoding", "geoarrow"))
+            expected["shapes_geometry_encoding"] = "geoarrow"
+
+        assert _command_parameters(case) & _WRITER_OPTIONS == expected.keys()
+        result = CliRunner().invoke(cli.commands[case.command], arguments)
+
+        assert result.exit_code == 0, result.output
+        reader.assert_called_once()
+        assert _WRITER_OPTIONS.isdisjoint(reader.call_args.kwargs)
+        reader.return_value.write.assert_called_once_with(output, **expected)
 
     @pytest.mark.parametrize("case", _READER_CASES, ids=lambda case: case.reader)
     def test_raster_options_use_the_central_defaults(self, case: _ReaderCase) -> None:

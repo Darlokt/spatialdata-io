@@ -6,13 +6,21 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
-    class _CosmxOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions
+
+    class _CosmxOptions(RasterWriteOptions):
         """Describe the values normalized by Click."""
 
         file_prefix: str | None
@@ -54,6 +62,7 @@ if TYPE_CHECKING:
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
 @path_policy_option
 def cosmx_command(input_path: Path, output_path: Path, **options: Unpack[_CosmxOptions]) -> None:
     """Read a CosMx export, then write the SpatialData store."""
@@ -71,4 +80,4 @@ def cosmx_command(input_path: Path, output_path: Path, **options: Unpack[_CosmxO
         chunks=options["chunks"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(output_path, raster_compressor=options["raster_compressor"])

@@ -7,13 +7,15 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import scale_factors_option
+from spatialdata_io._cli._common import raster_compressor_option, scale_factors_option, shapes_geometry_encoding_option
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_VOLUME_CHUNKS
 
 if TYPE_CHECKING:
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
-    class _GenericOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _GenericOptions(RasterWriteOptions, ShapesWriteOptions):
         element_name: str | None
         data_axes: str | None
         coordinate_system: str | None
@@ -91,6 +93,8 @@ if TYPE_CHECKING:
     show_default=True,
     help="GeoJSON: keep invalid topology, drop invalid features, or fail.",
 )
+@raster_compressor_option
+@shapes_geometry_encoding_option
 def generic_command(
     input_path: Path,
     output_path: Path,
@@ -122,6 +126,8 @@ def generic_command(
         chunks=normalized_chunks,
         use_feature_ids=options["use_feature_ids"],
         invalid_geometries=options["invalid_geometries"],
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
     )
 
     element_name = options["element_name"]

@@ -45,7 +45,7 @@ class TestVisiumHdCommand:
             chunks=DEFAULT_CHUNKS,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     @pytest.mark.parametrize("selection", [("8", "2"), ("none",)])
     def test_selection(

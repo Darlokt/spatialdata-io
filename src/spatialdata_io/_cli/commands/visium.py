@@ -7,12 +7,21 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
-    class _VisiumOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _VisiumOptions(RasterWriteOptions, ShapesWriteOptions):
         dataset_id: str | None
         counts_source: Path | None
         fullres_image_file: Path | None
@@ -78,6 +87,8 @@ if TYPE_CHECKING:
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def visium_command(
     input_path: Path,
@@ -103,4 +114,8 @@ def visium_command(
         path_policy=options["path_policy"],
     )
 
-    result.write(output_path)
+    result.write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

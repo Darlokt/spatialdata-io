@@ -44,7 +44,7 @@ class TestCosmxCommand:
             chunks=DEFAULT_CHUNKS,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None)
 
     def test_explicit_options(
         self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
@@ -124,7 +124,7 @@ class TestCosmxCommand:
     def test_option_order_matches_the_reader_signature(self) -> None:
         reader = list(inspect.signature(cosmx).parameters)
         options = [parameter.name for parameter in cosmx_command.params]
-        assert options == ["input_path", "output_path", *reader[1:]]
+        assert options == ["input_path", "output_path", *reader[1:-1], "raster_compressor", "path_policy"]
 
     def test_explicit_pixel_size(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
         reader = mocker.patch("spatialdata_io.readers.cosmx.cosmx")

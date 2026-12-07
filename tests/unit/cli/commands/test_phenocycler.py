@@ -54,7 +54,7 @@ class TestPhenoCyclerCommand:
             labels_to_image=None,
             path_policy="strict",
         )
-        reader.return_value.write.assert_called_once_with(output)
+        reader.return_value.write.assert_called_once_with(output, raster_compressor=None)
 
     def test_directory_defaults(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
         reader = mocker.patch("spatialdata_io.readers.phenocycler.phenocycler")

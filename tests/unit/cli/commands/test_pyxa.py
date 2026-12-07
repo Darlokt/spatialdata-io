@@ -71,12 +71,16 @@ class TestPyxaCommand:
             invalid_geometries="drop",
             path_policy="strict",
         )
-        reader.return_value.write.assert_called_once_with(tmp_path / "out")
+        reader.return_value.write.assert_called_once_with(
+            tmp_path / "out", raster_compressor=None, shapes_geometry_encoding=None
+        )
 
     def test_image_selection_defaults_match_native_reader(self) -> None:
         options = {p.name: p for p in cli.commands["pyxa"].params}
         parameters = signature(pyxa).parameters
-        assert set(options) - {"input_path", "output_path"} == set(parameters) - {"path"}
+        assert set(options) - {"input_path", "output_path", "raster_compressor", "shapes_geometry_encoding"} == set(
+            parameters
+        ) - {"path"}
         assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
         assert parameters["scale_factors"].default == DEFAULT_SCALE_FACTORS
         for name in set(parameters) - {"path", "scale_factors"}:

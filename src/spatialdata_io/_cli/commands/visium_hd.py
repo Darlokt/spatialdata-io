@@ -7,12 +7,21 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
-    from typing import TypedDict, Unpack
+    from typing import Unpack
 
-    class _VisiumHDOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _VisiumHDOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values validated by Click and the reader's option boundary."""
 
         bin_sizes: tuple[int, ...] | Literal["all"]
@@ -140,6 +149,8 @@ def _bin_sizes(
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def visium_hd_command(input_path: Path, output_path: Path, **options: Unpack[_VisiumHDOptions]) -> None:
     """Read Space Ranger HD outputs and write a SpatialData Zarr store."""
@@ -165,4 +176,8 @@ def visium_hd_command(input_path: Path, output_path: Path, **options: Unpack[_Vi
         chunks=options["chunks"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

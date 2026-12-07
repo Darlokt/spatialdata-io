@@ -7,12 +7,21 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
-    from typing import TypedDict, Unpack
+    from typing import Unpack
 
-    class _StereoseqOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _StereoseqOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values produced by the command's explicit option parsers."""
 
         sample_id: str | None
@@ -113,6 +122,8 @@ def _bin_sizes(
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def stereoseq_command(input_path: Path, output_path: Path, **options: Unpack[_StereoseqOptions]) -> None:
     """Select products explicitly, read them, and write the resulting SpatialData."""
@@ -134,4 +145,8 @@ def stereoseq_command(input_path: Path, output_path: Path, **options: Unpack[_St
         chunks=options["chunks"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

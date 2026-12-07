@@ -51,7 +51,7 @@ class TestDbitCommand:
             chunks=DEFAULT_CHUNKS,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     @pytest.mark.parametrize("chunk_values", [["12"], ["1", "8", "16"]])
     @pytest.mark.parametrize("relative", [True, False])
@@ -122,7 +122,7 @@ class TestDbitCommand:
             chunks=12 if len(chunk_values) == 1 else (1, 8, 16),
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     def test_relative_overrides_are_not_validated_against_cwd(
         self,
@@ -228,12 +228,24 @@ class TestDbitCommand:
         options = [parameter.name for parameter in dbit_command.params]
         reader_parameters = list(inspect.signature(dbit).parameters)
 
-        assert options == ["input_path", "output_path", *reader_parameters[1:]]
+        assert options == [
+            "input_path",
+            "output_path",
+            *reader_parameters[1:-1],
+            "raster_compressor",
+            "shapes_geometry_encoding",
+            "path_policy",
+        ]
 
     def test_parameter_names_types_and_defaults(self) -> None:
         options = {parameter.name: parameter for parameter in dbit_command.params}
         reader_parameters = inspect.signature(dbit).parameters
-        assert set(reader_parameters) - {"path"} == set(options) - {"input_path", "output_path"}
+        assert set(reader_parameters) - {"path"} == set(options) - {
+            "input_path",
+            "output_path",
+            "raster_compressor",
+            "shapes_geometry_encoding",
+        }
 
         for name in (
             "table_file",

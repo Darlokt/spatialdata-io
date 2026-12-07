@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, cast
 
 import imagecodecs
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 import tifffile
+import zarr
 from anndata import AnnData
 from dask.callbacks import Callback
-from shapely.geometry import Polygon
+from shapely.geometry import MultiPolygon, Polygon, box
 from spatialdata import SpatialData, match_table_to_element, read_zarr
 from spatialdata.transformations import Identity, get_transformation
 from xarray import DataArray, DataTree
+from zarr.codecs import BloscCodec, ZstdCodec
 
 from spatialdata_io._cli.commands.generic import generic_command
 from spatialdata_io.converters.generic_to_zarr import generic_to_zarr
@@ -25,6 +29,7 @@ from tests.integration.readers.generic._fixtures import write_geojson
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Literal
 
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
@@ -782,6 +787,74 @@ class TestGenericToZarr:
         result = cast("DataArray", spatial_data["image"])
         np.testing.assert_array_equal(result.data.compute(), source.transpose(2, 0, 1))
 
+    def test_writes_explicit_codecs_when_creating_and_appending(self, tmp_path: Path) -> None:
+        path = tmp_path / "image.png"
+        output = tmp_path / "output.zarr"
+        source = np.full((6, 8), 37, dtype=np.uint16)
+        path.write_bytes(imagecodecs.png_encode(source))
+
+        generic_to_zarr(path, output, data_axes="yx", scale_factors=(2,), raster_compressor={"zstd": 3})
+        generic_to_zarr(
+            path,
+            output,
+            name="append",
+            data_axes="yx",
+            coordinate_system="global",
+            scale_factors=(),
+            raster_compressor={"lz4": 5},
+        )
+
+        for level in ("s0", "s1"):
+            array = zarr.open_array(output, path=f"images/image/{level}", mode="r")
+            (compressor,) = array.compressors
+            assert isinstance(compressor, ZstdCodec)
+            assert compressor.level == 3
+        array = zarr.open_array(output, path="images/append/s0", mode="r")
+        (compressor,) = array.compressors
+        assert isinstance(compressor, BloscCodec)
+        assert compressor.cname == "lz4"
+        assert compressor.clevel == 5
+
+        reopened = SpatialData.read(output)
+        pyramid, appended = reopened.images["image"], reopened.images["append"]
+        assert isinstance(pyramid, DataTree)
+        assert isinstance(appended, DataArray)
+        for level in (pyramid["scale0"]["image"], appended):
+            assert level.dtype == source.dtype
+            np.testing.assert_array_equal(level.to_numpy(), source[None])
+
+    @pytest.mark.parametrize("encoding", [None, "WKB", "geoarrow"])
+    def test_writes_geometry_encoding_when_creating_and_appending(
+        self, tmp_path: Path, encoding: Literal["WKB", "geoarrow"] | None
+    ) -> None:
+        geometries = [box(0, 0, 1, 1), MultiPolygon([box(2, 0, 3, 1), box(4, 0, 5, 1)])]
+        source = write_geojson(tmp_path / "shapes.geojson", geometries, feature_ids=["007", "alpha"])
+        output = tmp_path / "output.zarr"
+
+        generic_to_zarr(source, output, use_feature_ids=True, shapes_geometry_encoding=encoding)
+        generic_to_zarr(
+            source,
+            output,
+            name="append",
+            coordinate_system="global",
+            use_feature_ids=True,
+            shapes_geometry_encoding=encoding,
+        )
+
+        reopened = SpatialData.read(output)
+        expected_encoding = "multipolygon" if encoding == "geoarrow" else "WKB"
+        expected_types = ["MultiPolygon" if encoding == "geoarrow" else "Polygon", "MultiPolygon"]
+        for name in ("shapes", "append"):
+            parquet = next((output / "shapes" / name).glob("*.parquet"))
+            metadata = pq.read_metadata(parquet).metadata
+            assert metadata is not None
+            assert json.loads(metadata[b"geo"])["columns"]["geometry"]["encoding"] == expected_encoding
+            shapes = reopened.shapes[name]
+            assert shapes.index.tolist() == ["007", "alpha"]
+            assert shapes.geom_type.tolist() == expected_types
+            assert all(actual.equals(expected) for actual, expected in zip(shapes.geometry, geometries, strict=True))
+            assert get_transformation(shapes, get_all=True) == {"global": Identity()}
+
     @pytest.mark.parametrize("duplicate", ["regions", "REGIONS"])
     def test_appends_geojson_and_rejects_duplicate_before_parsing(
         self,
@@ -941,11 +1014,18 @@ class TestReadGenericWrapper:
                 "--coordinate-system",
                 "global",
                 "--use-feature-ids",
+                "--shapes-geometry-encoding",
+                "geoarrow",
             ],
         )
 
         assert append.exit_code == 0, append.output
         assert f"Element regions written to {output}" in append.output
+
+        parquet = next((output / "shapes" / "regions").glob("*.parquet"))
+        metadata = pq.read_metadata(parquet).metadata
+        assert metadata is not None
+        assert json.loads(metadata[b"geo"])["columns"]["geometry"]["encoding"] == "polygon"
 
         spatial_data = SpatialData.read(output)
         assert set(spatial_data.images) == {"image"}

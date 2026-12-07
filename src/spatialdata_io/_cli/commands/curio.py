@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import click
 
-from spatialdata_io._cli._common import dataset_io_options, path_policy_option
+from spatialdata_io._cli._common import dataset_io_options, path_policy_option, shapes_geometry_encoding_option
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -15,10 +15,16 @@ if TYPE_CHECKING:
 
 @click.command(name="curio")
 @dataset_io_options
+@shapes_geometry_encoding_option
 @path_policy_option
-def curio_command(input_path: Path, output_path: Path, path_policy: Literal["strict", "relaxed"]) -> None:
+def curio_command(
+    input_path: Path,
+    output_path: Path,
+    path_policy: Literal["strict", "relaxed"],
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+) -> None:
     """Read a Curio Seeker sample export and write it to a SpatialData store."""
     # Keep top-level CLI help independent of scientific reader imports.
     from spatialdata_io.readers.curio import curio  # noqa: PLC0415, RUF100
 
-    curio(input_path, path_policy=path_policy).write(output_path)
+    curio(input_path, path_policy=path_policy).write(output_path, shapes_geometry_encoding=shapes_geometry_encoding)

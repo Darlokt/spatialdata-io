@@ -31,4 +31,4 @@ class TestCurioCommand:
 
         assert result.exit_code == 0, result.output
         reader.assert_called_once_with(tmp_path, path_policy="strict")
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, shapes_geometry_encoding=None)

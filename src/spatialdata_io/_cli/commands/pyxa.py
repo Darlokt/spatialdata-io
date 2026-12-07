@@ -8,12 +8,21 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 
 if TYPE_CHECKING:
-    from typing import TypedDict, Unpack
+    from typing import Unpack
 
-    class _PyxaOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+
+    class _PyxaOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values normalized by the Pyxa command options."""
 
         include_transcripts: bool
@@ -70,6 +79,8 @@ if TYPE_CHECKING:
     show_default=True,
     help="Keep invalid outlines, drop affected cells from segmentation, or raise. Labels require valid outlines.",
 )
+@raster_compressor_option
+@shapes_geometry_encoding_option
 @path_policy_option
 def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOptions]) -> None:
     """Read one Stellaromics Pyxa export and write a centroid-linked SpatialData store."""
@@ -87,4 +98,8 @@ def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOpt
         mosaic_path=options["mosaic_path"],
         invalid_geometries=options["invalid_geometries"],
         path_policy=options["path_policy"],
-    ).write(output_path)
+    ).write(
+        output_path,
+        raster_compressor=options["raster_compressor"],
+        shapes_geometry_encoding=options["shapes_geometry_encoding"],
+    )

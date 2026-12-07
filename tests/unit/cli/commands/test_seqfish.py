@@ -45,7 +45,7 @@ class TestSeqfishCommand:
             chunks=DEFAULT_CHUNKS,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     @pytest.mark.parametrize("geometry", ["polygons", "circles", "both"])
     def test_paired_flags_repeated_order_and_geometry_choices(
@@ -138,7 +138,14 @@ class TestSeqfishCommand:
         options = [parameter.name for parameter in seqfish_command.params]
         reader_parameters = list(inspect.signature(seqfish).parameters)
 
-        assert options == ["input_path", "output_path", *reader_parameters[1:]]
+        assert options == [
+            "input_path",
+            "output_path",
+            *reader_parameters[1:-1],
+            "raster_compressor",
+            "shapes_geometry_encoding",
+            "path_policy",
+        ]
 
     def test_help_lists_new_contract(self, runner: CliRunner) -> None:
         result = runner.invoke(seqfish_command, ["--help"])

@@ -49,7 +49,7 @@ class TestMerscopeCommand:
             chunks=DEFAULT_CHUNKS,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     def test_explicit_options_keep_order_and_relative_vpt_path(
         self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
@@ -111,7 +111,7 @@ class TestMerscopeCommand:
             chunks=(1, 16, 32),
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     def test_scalar_chunks(
         self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
@@ -154,7 +154,14 @@ class TestMerscopeCommand:
 
     def test_option_order_matches_the_reader_signature(self) -> None:
         options = [parameter.name for parameter in merscope_command.params]
-        assert options == ["input_path", "output_path", *list(inspect.signature(merscope).parameters)[1:]]
+        assert options == [
+            "input_path",
+            "output_path",
+            *list(inspect.signature(merscope).parameters)[1:-1],
+            "raster_compressor",
+            "shapes_geometry_encoding",
+            "path_policy",
+        ]
 
     def test_help(self, runner: CliRunner) -> None:
         result = runner.invoke(merscope_command, ["--help"])

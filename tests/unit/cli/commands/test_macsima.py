@@ -57,7 +57,7 @@ class TestMacsimaCommand:
             chunks=(1, 256, 512),
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None)
 
     def test_defaults_match_the_reader(
         self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock

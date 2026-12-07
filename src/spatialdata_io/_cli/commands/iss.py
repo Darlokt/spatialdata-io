@@ -7,12 +7,20 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+)
 
 if TYPE_CHECKING:
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
-    class _IssOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions
+
+    class _IssOptions(RasterWriteOptions):
         """Describe the typed values produced by the ISS Click options."""
 
         raw_image_file: Path
@@ -61,6 +69,7 @@ if TYPE_CHECKING:
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
 @path_policy_option
 def iss_command(input_path: Path, output_path: Path, **options: Unpack[_IssOptions]) -> None:
     """Read an experimental ISS raw image, labels and linked h5ad table, then write a SpatialData store."""
@@ -78,4 +87,4 @@ def iss_command(input_path: Path, output_path: Path, **options: Unpack[_IssOptio
         chunks=options["chunks"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(output_path, raster_compressor=options["raster_compressor"])

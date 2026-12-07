@@ -9,7 +9,14 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+    shapes_geometry_encoding_option,
+)
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 
 if TYPE_CHECKING:
@@ -126,3 +133,47 @@ class TestDatasetOptions:
         assert "--path-policy [strict|relaxed]" in help_text
         assert "git-annex or DVC" in help_text
         assert "[default: strict]" in help_text
+
+
+@click.command()
+@raster_compressor_option
+@shapes_geometry_encoding_option
+def _writer_probe(
+    raster_compressor: dict[Literal["lz4", "zstd"], int] | None,
+    shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
+) -> None:
+    click.echo(repr((raster_compressor, shapes_geometry_encoding)))
+
+
+class TestWriterOptions:
+    @pytest.mark.parametrize(
+        ("arguments", "expected"),
+        [
+            ([], (None, None)),
+            (["--raster-compressor", "zstd", "0", "--shapes-geometry-encoding", "wkb"], ({"zstd": 0}, "WKB")),
+            (["--raster-compressor", "lz4", "9", "--shapes-geometry-encoding", "geoarrow"], ({"lz4": 9}, "geoarrow")),
+        ],
+    )
+    def test_normalized_values(self, arguments: list[str], expected: tuple[object, object]) -> None:
+        result = CliRunner().invoke(_writer_probe, arguments)
+
+        assert result.exit_code == 0, result.output
+        assert result.output.strip() == repr(expected)
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["--raster-compressor", "gzip", "3"],
+            ["--raster-compressor", "lz4", "-1"],
+            ["--raster-compressor", "lz4", "10"],
+            ["--raster-compressor", "lz4", "3.5"],
+            ["--raster-compressor", "zstd"],
+            ["--shapes-geometry-encoding", "wkt"],
+        ],
+        ids=["codec", "negative-level", "large-level", "fractional-level", "missing-level", "geometry-encoding"],
+    )
+    def test_rejects_invalid_values(self, arguments: list[str]) -> None:
+        result = CliRunner().invoke(_writer_probe, arguments)
+
+        assert result.exit_code == 2
+        assert f"'{arguments[0]}'" in result.output

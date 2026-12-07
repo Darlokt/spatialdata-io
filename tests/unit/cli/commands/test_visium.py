@@ -78,7 +78,7 @@ class TestVisiumCommand:
             chunks=(1, 256, 256),
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     def test_option_types_and_defaults_match_reader_contract(self) -> None:
         options = {parameter.name: parameter for parameter in visium_command.params}
@@ -96,6 +96,8 @@ class TestVisiumCommand:
             "tiff_series",
             "scale_factors",
             "chunks",
+            "raster_compressor",
+            "shapes_geometry_encoding",
             "path_policy",
         ]
 

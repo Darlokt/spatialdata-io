@@ -27,7 +27,7 @@ def categorize_features(values: pd.Series, vocabulary: pd.Index, /) -> pd.Catego
 
 
 @contextmanager
-def suppress_points_index_warning() -> Generator[None, None, None]:
+def suppress_points_index_warning() -> Generator[None]:
     """Let PointsModel retain intentionally unknown divisions without warning about sorting."""
     with warnings.catch_warnings():
         warnings.filterwarnings(

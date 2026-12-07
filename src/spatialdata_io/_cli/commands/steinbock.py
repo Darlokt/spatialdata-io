@@ -7,12 +7,20 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 
-from spatialdata_io._cli._common import chunks_option, dataset_io_options, path_policy_option, scale_factors_option
+from spatialdata_io._cli._common import (
+    chunks_option,
+    dataset_io_options,
+    path_policy_option,
+    raster_compressor_option,
+    scale_factors_option,
+)
 
 if TYPE_CHECKING:
-    from typing import Literal, TypedDict, Unpack
+    from typing import Literal, Unpack
 
-    class _SteinbockOptions(TypedDict):
+    from spatialdata_io._cli._common import RasterWriteOptions
+
+    class _SteinbockOptions(RasterWriteOptions):
         """Describe Click-converted source choices and image/label options."""
 
         masks_dir: str
@@ -40,6 +48,7 @@ if TYPE_CHECKING:
 )
 @scale_factors_option
 @chunks_option
+@raster_compressor_option
 @path_policy_option
 def steinbock_command(input_path: Path, output_path: Path, **options: Unpack[_SteinbockOptions]) -> None:
     """Read matched Steinbock samples and write their linked SpatialData store."""
@@ -53,4 +62,4 @@ def steinbock_command(input_path: Path, output_path: Path, **options: Unpack[_St
         chunks=options["chunks"],
         path_policy=options["path_policy"],
     )
-    result.write(output_path)
+    result.write(output_path, raster_compressor=options["raster_compressor"])

@@ -41,7 +41,7 @@ class TestSteinbockCommand:
             chunks=DEFAULT_CHUNKS,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None)
 
     @pytest.mark.parametrize("chunk_values", [["12"], ["1", "8", "16"]])
     def test_forwards_explicit_source_and_raster_options(
@@ -83,7 +83,7 @@ class TestSteinbockCommand:
             chunks=expected_chunks,
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None)
 
     @pytest.mark.parametrize(
         "extra",
@@ -121,10 +121,11 @@ class TestSteinbockCommand:
             "table_file",
             "scale_factors",
             "chunks",
+            "raster_compressor",
             "path_policy",
         ]
         reader_parameters = inspect.signature(steinbock).parameters
-        assert set(reader_parameters) - {"path"} == set(options) - {"input_path", "output_path"}
+        assert set(reader_parameters) - {"path"} == set(options) - {"input_path", "output_path", "raster_compressor"}
         assert options["masks_dir"].default == reader_parameters["masks_dir"].default == "masks"
         assert options["masks_dir"].type == click.STRING
         assert options["table_file"].default == reader_parameters["table_file"].default == "cells.h5ad"

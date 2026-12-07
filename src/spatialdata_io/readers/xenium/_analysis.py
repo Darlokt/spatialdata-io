@@ -133,7 +133,7 @@ def _identity(
 
 def _members(
     source: AnalysisSource, context: ReaderErrorContext
-) -> Generator[tuple[int, AnalysisKind, str, IO[bytes], Path], None, None]:
+) -> Generator[tuple[int, AnalysisKind, str, IO[bytes], Path]]:
     """Own selected CSV streams after rejecting repeated semantic identities."""
     seen: set[tuple[AnalysisKind, str]] = set()
     if isinstance(source, AnalysisDirectory):
