@@ -8,15 +8,15 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import RasterFormatError
-from spatialdata_io.readers._utils.image import _jpeg
-from spatialdata_io.readers._utils.image._jpeg import inspect_jpeg_header
+from spatialdata_io.readers._utils.image import jpeg as _jpeg
+from spatialdata_io.readers._utils.image.jpeg import inspect_jpeg_header
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image._types import SampleColor
+    from spatialdata_io.readers._utils.image.raster import SampleColor
 
 
 def _jpeg_segment(marker: int, payload: bytes) -> bytes:

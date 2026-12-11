@@ -19,7 +19,7 @@ import shapely
 from spatialdata.models import PointsModel, ShapesModel
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from spatialdata.transformations import BaseTransformation
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
 
 _PADDING = 32767
 _MIN_VERTICES = 3

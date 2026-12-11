@@ -32,24 +32,21 @@ import numpy as np
 from spatialdata.models import Image2DModel, Image3DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils._alignment import read_global_transformation, read_post_run_image
+from spatialdata_io.readers._explorer.alignment import read_global_transformation
+from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_raster_axes,
-    ome_channel_names,
-    ome_pixel_sizes_um,
-    read_tiff,
-    require_matching_pixel_sizes,
-    select_tiff_series,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._layout import Morphology, PostRunImages
 
 
@@ -99,21 +96,22 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
     """Open one linked series and map a stored XY level to its source grid."""
     context = ReaderErrorContext("atera", "3D morphology" if source.z_step is not None else "2D morphology", version)
     metadata = inspect_tiff(source.path, context=context)
-    series = select_tiff_series(metadata, None, context=context)
-    levels = metadata.series[series].levels
-    if source.level >= len(levels):
-        msg = f"{context.describe(path=source.path)} has {len(levels)} level(s), requested level {source.level}."
-        raise ValueError(msg)
+    try:
+        selection = select_level(metadata, None, source.level, context=context)
+    except IndexError as error:
+        count = len(metadata.series[0].levels)
+        msg = f"{context.describe(path=source.path)} has {count} level(s), requested level {source.level}."
+        raise ValueError(msg) from error
+    levels = metadata.series[selection.series].levels
 
     prefix = levels[: source.level + 1]
     grids = tuple(dict(zip(level.axes, level.shape, strict=True)) for level in prefix)
-    original = grids[0]
     ome = metadata.ome
     if ome is None:
         raise ReaderFormatError(
             context=context, path=source.path, expected="an OME morphology series", found="TIFF without OME metadata"
         )
-    pixels = ome.images[series].pixels
+    pixels = ome.images[selection.series].pixels
     axes = {"Y", "X"}
     if pixels.size_c > 1:
         axes.add("C")
@@ -121,8 +119,6 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
         axes.add("Z")
     if (
         pixels.type.value != np.dtype(np.uint16).name
-        or original.get("X") != pixels.size_x
-        or original.get("Y") != pixels.size_y
         or pixels.size_t != 1
         or any(
             level.dtype != np.uint16
@@ -141,7 +137,7 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
         )
 
     factor = _native_reduction(tuple((sizes["Y"], sizes["X"]) for sizes in grids), context=context, path=source.path)
-    calibration = ome_pixel_sizes_um(metadata, series=series, axes=("x", "y", "z"), context=context)
+    calibration = ome_pixel_sizes_um(metadata, series=selection.series, axes=("x", "y", "z"), context=context)
     require_matching_pixel_sizes(
         calibration,
         (source.pixel_size, source.pixel_size, source.z_step),
@@ -151,8 +147,8 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
         expected="agreement with experiment.spatial",
     )
 
-    channels = ome_channel_names(metadata, series=series, count=pixels.size_c, samples=False, context=context)
-    decoded = read_tiff(metadata, series=series, level=source.level, context=context)
+    channels = ome_channel_names(metadata, series=selection.series, count=pixels.size_c, samples=False, context=context)
+    decoded = read_tiff(selection, context=context)
     xy = source.pixel_size * factor
     if source.z_step is None:
         dims = ("c", "y", "x")

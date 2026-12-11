@@ -9,7 +9,7 @@ import pytest
 
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _PATH = ArtifactFile(Path("measurements"))
 _CONTEXT = ReaderErrorContext("test", "measurements")

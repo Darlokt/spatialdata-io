@@ -25,7 +25,7 @@ from spatialdata.transformations import Affine
 if TYPE_CHECKING:
     from xarray import DataArray
 
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 

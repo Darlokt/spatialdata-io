@@ -56,7 +56,7 @@ from spatialdata_io.readers.steinbock._schemas import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.steinbock._rasters import SampleGrid
 
 # Columns the reader reads by name or generates; imported columns that equal

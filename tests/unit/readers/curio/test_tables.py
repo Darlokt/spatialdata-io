@@ -15,7 +15,7 @@ import pytest
 from scipy import sparse
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.curio import curio
 from spatialdata_io.readers.curio._layout import discover_layout
 from spatialdata_io.readers.curio._tables import (

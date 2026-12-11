@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import numpy as np
 from scipy import sparse
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-
-if TYPE_CHECKING:
-    from anndata import AnnData
 
 CONTEXT = ReaderErrorContext(reader="integration", artifact="10x counts", detected_version="synthetic")
 BARCODES = ("barcode-b", "barcode-a", "barcode-c", "barcode-empty")
@@ -27,10 +22,7 @@ COUNTS = sparse.csr_array(
 )
 
 
-def assert_canonical_sparse(table: AnnData) -> sparse.csr_array:
-    assert not table.isbacked
-    assert not table.is_view
-    expression = table.X
+def assert_canonical_sparse(expression: sparse.csr_array) -> sparse.csr_array:
     assert isinstance(expression, sparse.csr_array)
     assert isinstance(expression, sparse.sparray)
     assert not isinstance(expression, sparse.spmatrix)

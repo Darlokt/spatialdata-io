@@ -15,9 +15,9 @@ from dask.callbacks import Callback
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity, get_transformation
 
-from spatialdata_io.readers._utils.csv import _blocks
+from spatialdata_io.readers._utils.csv import blocks
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _transcripts
 from spatialdata_io.readers.xenium._layout import TabularSource
 from spatialdata_io.readers.xenium._schemas import id_index, transcript_types
@@ -200,7 +200,7 @@ class TestReadTranscripts:
             bundle.root / "transcripts.csv",
         )
         mocker.patch.object(_transcripts, "_BLOCK_BYTES", 256)
-        reads = mocker.spy(_blocks, "_read_block")
+        reads = mocker.spy(blocks, "_read_block")
         tasks: list[object] = []
         with Callback(posttask=lambda *args: tasks.append(args)):
             points = _read(bundle, "csv")

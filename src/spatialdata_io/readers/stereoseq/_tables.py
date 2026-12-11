@@ -17,12 +17,10 @@ import pandas as pd
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    finalize_count_arrays,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 
 if TYPE_CHECKING:
     from pathlib import Path

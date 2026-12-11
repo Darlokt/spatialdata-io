@@ -21,10 +21,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.paths import ArtifactFile, normalize_dataset_root, require_caller_file
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _TIFF_SUFFIXES = frozenset({".tif", ".tiff", ".btf"})
 
@@ -62,9 +62,9 @@ def discover_layout(
     The file names were checked by :func:`validate_artifact_names`; resolved
     caller files keep the name the caller gave, so their suffixes still hold.
     """
-    root = normalize_dataset_root(path, context=ReaderErrorContext("iss", "dataset layout"), path_policy=path_policy)
+    root = DatasetRoot.open(path, context=ReaderErrorContext("iss", "dataset layout"), path_policy=path_policy)
     return IssLayout(
-        require_caller_file(root, raw_image_file, context=ReaderErrorContext("iss", "raw image")),
-        require_caller_file(root, labels_file, context=ReaderErrorContext("iss", "labels")),
-        require_caller_file(root, table_file, context=ReaderErrorContext("iss", "table")),
+        root.caller_file(raw_image_file, context=ReaderErrorContext("iss", "raw image")),
+        root.caller_file(labels_file, context=ReaderErrorContext("iss", "labels")),
+        root.caller_file(table_file, context=ReaderErrorContext("iss", "table")),
     )

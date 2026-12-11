@@ -13,9 +13,8 @@ from zarr.core.buffer import default_buffer_prototype
 from zarr.storage import LocalStore, ZipStore
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource, read_zarr
-from spatialdata_io.readers._utils.image._zarr import _ContainedLocalStore
-from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, _ContainedLocalStore, read_zarr
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,6 +33,14 @@ class TestContainedLocalStore:
         ):
             store.get_sync(key)
 
+    def test_disappearing_store_is_not_an_absent_chunk(self, tmp_path: Path) -> None:
+        root = tmp_path / "store"
+        root.mkdir()
+        with _ContainedLocalStore(root, path_policy="strict", context=CONTEXT) as store:
+            root.rmdir()
+            with pytest.raises(FileNotFoundError):
+                store.get_sync("c/0/0")
+
     def test_partial_values_accept_internal_symlink(self, tmp_path: Path) -> None:
         (tmp_path / "target").write_bytes(b"012345")
         (tmp_path / "chunk").symlink_to(tmp_path / "target")
@@ -50,7 +57,7 @@ class TestReadZarr:
         path = ArtifactFile(tmp_path / "raster.zip")
         with ZipStore(path, mode="w") as store:
             zarr.create_array(store=store, name="level", shape=(3, 5), chunks=(2, 4), dtype=np.uint32, zarr_format=2)
-        source = ZarrArraySource(path, "zip", "level", 2, (3, 5), (2, 4), np.dtype(np.uint32))
+        source = ZarrArraySource(path, "level", 2, (3, 5), (2, 4), np.dtype(np.uint32))
         close = mocker.spy(ZipStore, "close")
         injected_error = ValueError("invalid coded chunk")
         mocker.patch.object(zarr.Array, "__getitem__", side_effect=injected_error)
@@ -68,7 +75,7 @@ class TestReadZarr:
         self, tmp_path: Path, shape: tuple[int, int], dtype: str
     ) -> None:
         path = ArtifactDirectory(tmp_path / "raster.zarr")
-        source = ZarrArraySource(path, "directory", "", 3, (3, 5), (2, 4), np.dtype(np.uint32))
+        source = ZarrArraySource(DatasetRoot(path, "strict"), "", 3, (3, 5), (2, 4), np.dtype(np.uint32))
         with LocalStore(path) as output:
             zarr.create_array(store=output, shape=shape, chunks=(2, 4), dtype=dtype, zarr_format=3)
 
@@ -77,7 +84,7 @@ class TestReadZarr:
 
     def test_empty_array_does_not_open_store(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactDirectory(tmp_path / "empty.zarr")
-        source = ZarrArraySource(path, "directory", "level", 3, (0, 9), (2, 4), np.dtype(np.uint8))
+        source = ZarrArraySource(DatasetRoot(path, "strict"), "level", 3, (0, 9), (2, 4), np.dtype(np.uint8))
         open_array = mocker.spy(zarr, "open_array")
         data = read_zarr(source, context=CONTEXT)
 

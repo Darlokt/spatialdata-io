@@ -16,7 +16,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import sanitize_element_name, validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.cosmx._layout import discover_layout, validate_file_prefix
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from dask.dataframe import DataFrame
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.cosmx._layout import CellLabels, CosmxLayout
     from spatialdata_io.readers.cosmx._tables import CellMetadata
     from spatialdata_io.readers.cosmx._transforms import Placement

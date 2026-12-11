@@ -16,6 +16,7 @@ from spatialdata.transformations import get_transformation
 from xarray import DataArray
 
 from spatialdata_io.experimental import pyxa
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.experimental.pyxa._fixtures import write_export
 
 if TYPE_CHECKING:
@@ -23,6 +24,17 @@ if TYPE_CHECKING:
 
 
 class TestPyxa:
+    def test_missing_shard_target_raises_on_selected_pixels(self, tmp_path: Path) -> None:
+        source = write_export(tmp_path, split=True)
+        shard = source / "Region/mosaic/mosaic_3d.ome.zarr/scale0/image/c/0/0/0/0/0"
+        shard.unlink()
+        shard.symlink_to("missing")
+        data = pyxa(source, image_level=0)
+        image = data.images["mosaic_image"]
+        assert isinstance(image, DataArray)
+        with pytest.raises(ReaderFormatError, match="Zarr member"):
+            image.isel(z=0, y=0, x=1).to_numpy()
+
     def test_minimal_export(self, tmp_path: Path) -> None:
         data = pyxa(write_export(tmp_path, complete=False))
         assert list(data.points) == ["cell_centroids"]

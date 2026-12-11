@@ -12,12 +12,13 @@ from dask.callbacks import Callback
 from spatialdata.transformations import get_transformation
 from xarray import DataArray, DataTree
 
-import spatialdata_io.readers._utils.image.tiff._dask as tiff_dask
+import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 import spatialdata_io.readers.steinbock._rasters as steinbock_rasters
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import inspect_tiff, make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.steinbock._layout import SampleLayout
 from spatialdata_io.readers.steinbock._rasters import _calibration, _read_raster, read_rasters
 from spatialdata_io.readers.steinbock._schemas import ImageMetadata
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image import TiffMetadata
+    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
 
 _CONTEXT = ReaderErrorContext("steinbock", "OME image")
 

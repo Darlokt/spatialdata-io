@@ -11,8 +11,9 @@ import tifffile
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import inspect_tiff, make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.dbit._images import read_image, validate_image_options
 from spatialdata_io.readers.dbit._layout import ImageSource
 

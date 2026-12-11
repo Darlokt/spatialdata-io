@@ -11,9 +11,9 @@ positional roles.
 
 | Source | Storage and parsing |
 | --- | --- |
-| Eager CSV annotations | Read headers through `csv.csv_header()` with duplicate-name rejection. Use `pyarrow.csv.read_csv()` with explicit projection, types and null options. Wrap the read in `csv.csv_errors()`. |
-| Wide CSV expression | Use `pyarrow.csv.open_csv()` with an explicit source block size and the same conversion options. Wrap iteration in `csv.csv_errors()`. Convert each typed batch to sparse storage before reading the next batch. |
-| Lazy point CSV | Use `csv.read_csv_blocks()` with the full validated header and projected schema for uncompressed sources. The physical-record decoder `csv.parse_csv_records()` also accepts independent decompressed partitions. `csv.open_csv_stream()` owns sequential plain or gzip streams. |
+| Eager CSV annotations | Read headers through `csv.header.csv_header()` with duplicate-name rejection. Use `pyarrow.csv.read_csv()` with explicit projection, types and null options. Wrap the read in `csv.header.csv_errors()`. |
+| Wide CSV expression | Use `pyarrow.csv.open_csv()` with an explicit source block size and the same conversion options. Wrap iteration in `csv.header.csv_errors()`. Convert each typed batch to sparse storage before reading the next batch. |
+| Lazy point CSV | Use `csv.blocks.read_csv_blocks()` with the full validated header and projected schema for uncompressed sources. The physical-record decoder `csv.records.parse_csv_records()` also accepts independent decompressed partitions. `csv.streams.open_csv_stream()` owns sequential plain or gzip streams. |
 | Parquet | Inspect the footer and physical types with Arrow, project supported columns and use checked casts or projected batches. |
 | Native numerical inputs | Keep HDF5 numeric data, FCS buffers and expression batches in Arrow or native numerical arrays until numerical or sparse construction. |
 
@@ -23,7 +23,8 @@ and `strings_can_be_null` explicitly. With `null_values=[]` and
 empty strings and strings such as `NA`. Validate required values separately
 from Arrow's schema metadata. Enable `newlines_in_values` for eager formats
 that permit quoted multiline records. Shared lazy CSV partitions use physical
-lines, so multiline records fail on computation. An oversized record may
+lines, so multiline records fail on computation. Generated point row labels depend on partition boundaries and are unique within
+the file. Use source identifiers for stable identity. An oversized record may
 exceed the target size of a lazy CSV block. For eager numerical batches,
 record the source block size, required record bound and declared value width
 when estimating peak allocation.
@@ -53,12 +54,12 @@ SciPy storage.
 
 | Boundary | Contract |
 | --- | --- |
-| `counts` | Use the shared 10x HDF5 and Matrix Market decoders for supported sources. HDF5 rejects duplicate matrix coordinates. Matrix Market duplicate records are summed exactly. Readers own feature selection, library metadata, additional aggregation and identifier semantics. |
-| `table.as_csr_array()` | Establish canonical finite CSR sparse-array storage. Use sparse arrays during numerical work. Keep row and feature order and avoid densifying expression. |
-| `table.count_accumulation_dtype()` and `table.finalize_count_arrays()` | Prove exact nonnegative integer accumulation using a bound on the sum, and choose the final storage after arithmetic and filtering. Pass related count arrays, such as genes and blanks, together. Integer and mixed storage use float32 through 2²⁴ and float64 through 2⁵³, and raise above that range. A family already stored in one floating dtype is validated at source precision and may be narrowed when the values fit. |
-| `table.normalize_owned_anndata()` | Normalize `X` and the specified expression layers of an owned in-memory table. Dense numeric arrays and CSR/CSC storage are accepted. Integer duplicates are additive and must reduce and promote exactly. An optional summary collector allows the reader to report unexpected duplicate normalization after successful assembly. Unrelated layers, aligned mappings and imported `raw` keep their source semantics. |
-| `table.prepare_anndata_dataframe()` | After the final annotation mutations, adapt the owned Arrow-backed `obs` or `var` frame and index once for AnnData. Preserve integer width and signedness, text and missingness. Permit conversion of Arrow floating nulls to NaN only where the schema explicitly equates them. |
-| `table.parse_linked_table()` | After filtering, order, identifiers and targets are final, link each table once using `TableLinkage`. The declared regions must occur and region/instance pairs must be unique and non-null. Supply independently available target indexes to validate exact set membership per region. For lazy labels, use available metadata such as the label dtype and keep pixel reads lazy. |
+| `counts` | `counts.h5.read_10x_h5()` and `counts.mtx.read_10x_mtx()` return the same three components, a canonical CSR array and the observation and feature frames. The reader chooses feature naming and constructs AnnData. HDF5 rejects duplicate matrix coordinates. Matrix Market duplicate records are summed exactly. Readers own feature selection, library metadata, additional aggregation and identifier semantics. |
+| `table.sparse.as_csr_array()` | Establish canonical finite CSR sparse-array storage. Use sparse arrays during numerical work. Keep row and feature order and avoid densifying expression. |
+| `table.counts.count_accumulation_dtype()` and `table.counts.finalize_count_arrays()` | Prove exact nonnegative integer accumulation using a bound on the sum, and choose the final storage after arithmetic and filtering. Pass related count arrays, such as genes and blanks, together. Integer and mixed storage use float32 through 2²⁴ and float64 through 2⁵³, and raise above that range. A family already stored in one floating dtype is validated at source precision and may be narrowed when the values fit. |
+| `table.owned.normalize_owned_anndata()` | Normalize `X` and the specified expression layers of an owned in-memory table. Dense numeric arrays and CSR/CSC storage are accepted. Integer duplicates are additive and must reduce and promote exactly. An optional summary collector allows the reader to report unexpected duplicate normalization after successful assembly. Unrelated layers, aligned mappings and imported `raw` keep their source semantics. |
+| `table.annotations.prepare_anndata_dataframe()` | After the final annotation mutations, adapt the owned Arrow-backed `obs` or `var` frame and index once for AnnData. Preserve integer width and signedness, text and missingness. Permit conversion of Arrow floating nulls to NaN only where the schema explicitly equates them. |
+| `table.linkage.parse_linked_table()` | After filtering, order, identifiers and targets are final, link each table once using `TableLinkage`. The declared regions must occur and region/instance pairs must be unique and non-null. Supply independently available target indexes to validate exact set membership per region. For lazy labels, use available metadata such as the label dtype and keep pixel reads lazy. |
 
 Choose identifier widths from the format. Validate before casting. A table
 with uint64 instance IDs cannot be concatenated directly with an int64

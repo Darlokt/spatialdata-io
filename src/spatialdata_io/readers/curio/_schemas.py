@@ -37,7 +37,7 @@ from spatialdata_io.readers.curio._layout import CLUSTERS, COUNTS, METRICS, MORA
 if TYPE_CHECKING:
     import anndata as ad
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 CLUSTER_TYPES = pa.schema([("bead_id", pa.string()), ("cluster", pa.string())])

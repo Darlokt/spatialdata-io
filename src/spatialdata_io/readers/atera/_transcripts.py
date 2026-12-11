@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from zarr.core.common import JSON
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _AXES = ("x", "y", "z")
 _FEATURE_NAME = "feature_name"

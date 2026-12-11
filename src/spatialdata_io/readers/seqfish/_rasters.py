@@ -28,15 +28,11 @@ import numpy as np
 from spatialdata.models import Image2DModel, Labels2DModel
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_raster_axes,
-    ome_channel_names,
-    ome_pixel_sizes_um,
-    read_tiff,
-    require_matching_pixel_sizes,
-    select_tiff_series,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.seqfish._transforms import pixel_scale, raster_transform
 
 if TYPE_CHECKING:
@@ -44,8 +40,10 @@ if TYPE_CHECKING:
     from spatialdata.transformations import Scale
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions, TiffMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _DAPI_CONTEXT = ReaderErrorContext("seqfish", "DAPI")
 _SEGMENTATION_CONTEXT = ReaderErrorContext("seqfish", "Segmentation")
@@ -53,21 +51,20 @@ _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
 
 
-def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> TiffMetadata:
+def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> TiffLevelSelection:
     """Inspect a TIFF once and require exactly one series, read at full resolution."""
     metadata = inspect_tiff(path, context=context)
-    select_tiff_series(metadata, None, context=context)
-    return metadata
+    return select_level(metadata, None, 0, context=context)
 
 
 def read_calibration(path: ArtifactFile) -> Scale:
     """Inspect DAPI physical XY calibration without constructing a pixel graph."""
-    return pixel_scale(_inspect(path, _DAPI_CONTEXT), context=_DAPI_CONTEXT)
+    return pixel_scale(_inspect(path, _DAPI_CONTEXT).metadata, context=_DAPI_CONTEXT)
 
 
-def _array(metadata: TiffMetadata, target_axes: tuple[str, ...], context: ReaderErrorContext) -> Array:
+def _array(selection: TiffLevelSelection, target_axes: tuple[str, ...], context: ReaderErrorContext) -> Array:
     """Normalize full-resolution named axes without reading pixels."""
-    raster = read_tiff(metadata, series=0, level=0, context=context)
+    raster = read_tiff(selection, context=context)
     try:
         return normalize_raster_axes(
             raster.data,
@@ -78,7 +75,7 @@ def _array(metadata: TiffMetadata, target_axes: tuple[str, ...], context: Reader
     except ValueError as error:
         raise ReaderFormatError(
             context=context,
-            path=metadata.path,
+            path=selection.path,
             found=str(error),
             expected=f"2D spatial axes {target_axes} with only singleton additional axes",
         ) from error
@@ -95,8 +92,9 @@ class DapiRaster:
 
 def read_dapi(path: ArtifactFile) -> DapiRaster:
     """Inspect once and prepare one full-resolution CYX source graph."""
-    metadata = _inspect(path, _DAPI_CONTEXT)
-    image = _array(metadata, _IMAGE_AXES, _DAPI_CONTEXT)
+    selection = _inspect(path, _DAPI_CONTEXT)
+    metadata = selection.metadata
+    image = _array(selection, _IMAGE_AXES, _DAPI_CONTEXT)
     scale = pixel_scale(metadata, context=_DAPI_CONTEXT)
     # Axis normalization already rejected a non-singleton samples axis.
     names = ome_channel_names(metadata, series=0, count=int(image.shape[0]), samples=False, context=_DAPI_CONTEXT)
@@ -134,8 +132,9 @@ def read_labels(
     path: ArtifactFile, *, reference: DapiRaster, frame: str, options: RasterOptions, max_instance_id: int
 ) -> DataArray | DataTree:
     """Return integer YX labels sharing the calibrated full-resolution DAPI grid."""
-    metadata = _inspect(path, _SEGMENTATION_CONTEXT)
-    labels = _array(metadata, _LABEL_AXES, _SEGMENTATION_CONTEXT)
+    selection = _inspect(path, _SEGMENTATION_CONTEXT)
+    metadata = selection.metadata
+    labels = _array(selection, _LABEL_AXES, _SEGMENTATION_CONTEXT)
     reference_shape = reference.data.shape[-2:]
     if labels.shape != reference_shape:
         raise ReaderFormatError(

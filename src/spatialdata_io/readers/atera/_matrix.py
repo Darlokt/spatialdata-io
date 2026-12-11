@@ -27,7 +27,7 @@ import numpy as np
 from scipy.sparse import csc_array, csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table import as_csr_array
+from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.atera._schemas import (
     ARRAY_ENCODING,
     CSC_ENCODING,
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 type _Index = np.int32 | np.int64
 _NNZ_BATCH = 1_048_576

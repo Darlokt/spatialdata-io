@@ -13,7 +13,7 @@ import pytest
 from scipy.sparse import csr_array, csr_matrix
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq._analysis import read_analysis
 from spatialdata_io.readers.stereoseq._cells import CellCounts
 from spatialdata_io.readers.stereoseq._layout import AnalysisSource

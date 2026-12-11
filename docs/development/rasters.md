@@ -1,17 +1,30 @@
 # Implement raster and geometry outputs
 
-Use `image.inspect_tiff()` and `image.read_tiff()` for TIFF-family metadata
-and pixels. The shared loader builds lazy tasks from paths and immutable
-selections. Each task opens and closes its own TIFF. A selection confined
+Inspect the TIFF once, select a series and level, then build the lazy raster.
+
+```python
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
+
+metadata = inspect_tiff(path, context=context)
+selection = select_level(metadata, series, level, context=context)
+raster = read_tiff(selection, context=context)
+```
+
+The raster retains the selection for interpreting its axes and channels.
+Only storage facts and paths enter the pixel graph. Each task opens and closes its own TIFF. A selection confined
 to one tile of a local YX or interleaved YXS plane can use tifffile's segment
 decoder directly. Sparse tiles and more complex layouts use the TIFF Zarr
 store. Native tile or strip
 alignment lets Dask cull unneeded reads. Apply requested rechunking after
-forming the native graph. `image.read_png()` and `image.read_jpeg()` defer
+forming the native graph. `image.png.read_png()` and `image.jpeg.read_jpeg()` defer
 whole-frame decoding. Raster construction runs zero pixel tasks.
 
 For local Zarr arrays, build a `ZarrArraySource` from the selected array's
-metadata while its store is open. Pass it to `image.read_zarr()` to build a
+metadata while its store is open. Supply a directory `DatasetRoot` or a ZIP
+`ArtifactFile`. Missing chunks use fill values. Broken directory links and
+wrong file kinds fail when requested. Pass it to `image.zarr.read_zarr()` to build a
 lazy array in storage order. Each task reopens its directory or ZIP store to
 read one logical chunk. For a sharded array this is an inner chunk. Bounded
 byte-range reads from ZIP shards require uncompressed, unencrypted archive
@@ -19,7 +32,7 @@ members.
 
 The reader selects axes, channel identity, series, level, model options and
 transformations from format evidence or explicit user options. Use
-`image.normalize_raster_axes()` or `image.normalize_cyx_image()` where the
+`image.axes.normalize_raster_axes()` or `image.cyx.normalize_cyx_image()` where the
 layout fits their validated selection and axis contracts. Use named axes
 for singleton removal. Keep open handles out of results and lazy graphs.
 Preserve the native coordinate meaning and provide `global` in micrometres
@@ -52,8 +65,8 @@ A TIFF series groups arrays by storage properties. Some instruments also assign
 individual TIFF image file directories (IFDs) roles such as acquisition band,
 thumbnail, slide label or overview. Request page metadata from `inspect_tiff()`
 only for formats that need it. The vendor reader interprets the page descriptions,
-selects the physical IFDs in the specified order, and passes those selections
-to `read_tiff(metadata, page=index, context=context)`. Equal shape and dtype
+selects each IFD with `select_page(metadata, index, context=context)` from
+`image.tiff.selection` and passes it to `read_tiff(selection, context=context)`. Equal shape and dtype
 alone cannot establish page identity.
 [PhenoCycler example](../readers/phenocycler.md)
 

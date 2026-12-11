@@ -44,14 +44,13 @@ from spatialdata_io.experimental.pyxa._schemas import (
     cell_annotations,
     cell_index,
 )
-from spatialdata_io.readers._utils.csv import csv_errors, open_csv_stream
+from spatialdata_io.readers._utils.csv.header import csv_errors
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    count_batch_to_csr,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 
 if TYPE_CHECKING:
     import dask.dataframe as dd

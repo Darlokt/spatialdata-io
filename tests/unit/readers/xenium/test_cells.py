@@ -11,7 +11,7 @@ import zarr
 from zarr.storage import LocalStore
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _cells
 from spatialdata_io.readers.xenium._cells import read_cells_store, read_masks_store
 from tests.integration.readers.xenium import _fixtures as fx

@@ -46,7 +46,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 if TYPE_CHECKING:
     import anndata as ad
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 BARCODE_TYPES = pa.schema([("position", pa.string()), ("sequence", pa.string())])
 # The supported 50-by-50 grid has at most 2,500 spots; one unsigned type fits both ordinals and row IDs.

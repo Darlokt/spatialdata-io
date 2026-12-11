@@ -66,27 +66,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_directory,
-    optional_metadata_file,
-    optional_unique_path,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
 from spatialdata_io.readers.visium_hd._metadata import reconcile_identities
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import (
-        ArtifactDirectory,
-        ArtifactFile,
-        DatasetRoot,
-        PathPolicy,
-    )
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
     from spatialdata_io.readers.visium_hd._metadata import Identity
 
 _FULLRES_NAME = re.compile(r"(?:.+_)?tissue_image\.(?:btf|tif|tiff)", flags=re.IGNORECASE)
@@ -184,8 +173,8 @@ def _loose_file(
     ]
     candidate = optional_unique_path(candidates, context=context, search_path=root.path)
     if candidate is None:
-        return require_metadata_file(root, names[0], context=context) if required else None
-    return require_metadata_file(root, candidate, context=context)
+        return root.file(names[0], context=context) if required else None
+    return root.file(candidate, context=context)
 
 
 def _boundary(
@@ -197,8 +186,8 @@ def _boundary(
 
     context = _context(artifact)
     if requested:
-        return require_metadata_file(root, directory / name, context=context)
-    return optional_metadata_file(root, directory / name, context=context)
+        return root.file(directory / name, context=context)
+    return root.optional_file(directory / name, context=context)
 
 
 def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entry.
@@ -213,24 +202,24 @@ def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entr
     """Prefer each root image independently, rejecting malformed entries."""
     context = _context(artifact)
     if spatial is not None:
-        image = optional_metadata_file(root, spatial / name, context=context)
+        image = root.optional_file(spatial / name, context=context)
         if image is not None:
             return image
     path = base_spatial / name
     if required:
-        return require_metadata_file(root, path, context=context)
-    return optional_metadata_file(root, path, context=context)
+        return root.file(path, context=context)
+    return root.optional_file(path, context=context)
 
 
 def _fullres(root: DatasetRoot, override: str | Path | None, entries: tuple[Path, ...]) -> FullresImageSource | None:
     """Resolve a caller-supplied microscope image or discover the sole native full-resolution image."""
     context = _context("full-resolution image")
     if override is not None:
-        path = require_caller_file(root, override, context=context)
+        path = root.caller_file(override, context=context)
         return FullresImageSource(path, path.suffix.lower())
 
     candidates = [entry for entry in entries if _FULLRES_NAME.fullmatch(entry.name)]
-    folder = optional_metadata_directory(root, "microscope_image", context=context)
+    folder = root.optional_directory("microscope_image", context=context)
     if folder is not None:
         candidates.extend(
             entry for entry in list_directory(folder, context=context) if entry.suffix.lower() in _FULLRES_SUFFIXES
@@ -239,13 +228,13 @@ def _fullres(root: DatasetRoot, override: str | Path | None, entries: tuple[Path
     candidate = optional_unique_path(candidates, context=context, search_path=root.path)
     if candidate is None:
         return None
-    return FullresImageSource(require_metadata_file(root, candidate, context=context), candidate.suffix.lower())
+    return FullresImageSource(root.file(candidate, context=context), candidate.suffix.lower())
 
 
 def _bin_directories(root: DatasetRoot, selection: tuple[int, ...] | Literal["all"]) -> dict[int, ArtifactDirectory]:
     """Resolve the directly nested selected bins and the native calibration bin."""
     context = _context("bin directories")
-    binned = require_metadata_directory(root, "binned_outputs", context=context)
+    binned = root.directory("binned_outputs", context=context)
     needed = None if selection == "all" else {_BASE_BIN_SIZE, *selection}
     candidates: dict[int, Path] = {}
     available: set[int] = set()
@@ -276,7 +265,7 @@ def _bin_directories(root: DatasetRoot, selection: tuple[int, ...] | Literal["al
             expected=f"available sizes {sorted(available)}",
             path=root.path,
         )
-    return {size: require_metadata_directory(root, entry, context=context) for size, entry in candidates.items()}
+    return {size: root.directory(entry, context=context) for size, entry in candidates.items()}
 
 
 def _nucleus_counts(
@@ -288,11 +277,7 @@ def _nucleus_counts(
     """Resolve the raw 2 µm matrix and the one root or segmented barcode mapping."""
     context = _context("barcode mappings")
     loose = _loose_file(root, ("barcode_mappings.parquet",), entries, artifact="barcode mappings", required=False)
-    nested = (
-        None
-        if segmented is None
-        else optional_metadata_file(root, segmented / "barcode_mappings.parquet", context=context)
-    )
+    nested = None if segmented is None else root.optional_file(segmented / "barcode_mappings.parquet", context=context)
     if loose is not None and nested is not None:
         raise ReaderFormatError(
             context=context,
@@ -301,26 +286,24 @@ def _nucleus_counts(
             path=root.path,
         )
 
-    mappings = loose or nested or require_metadata_file(root, "barcode_mappings.parquet", context=context)
-    raw = require_metadata_file(root, base / "raw_feature_bc_matrix.h5", context=_context("raw 2 micrometre counts"))
+    mappings = loose or nested or root.file("barcode_mappings.parquet", context=context)
+    raw = root.file(base / "raw_feature_bc_matrix.h5", context=_context("raw 2 micrometre counts"))
     return NucleusCountSource(raw, mappings)
 
 
 def discover_layout(path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict") -> VisiumHDLayout:
     """Resolve the selected artifacts and reconcile the identity of every consumed source."""
-    root = normalize_dataset_root(path, context=_context("dataset root"), path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
     entries = list_directory(root.path, context=_context("dataset root"))
     directories = _bin_directories(root, selection.bin_sizes)
     selected = tuple(sorted(directories)) if selection.bin_sizes == "all" else selection.bin_sizes
 
     # Every product shares the physical frame calibrated from the native 2 µm grid.
-    base = directories.get(_BASE_BIN_SIZE) or require_metadata_directory(
-        root, "binned_outputs/square_002um", context=_context("2 micrometre bins")
+    base = directories.get(_BASE_BIN_SIZE) or root.directory(
+        "binned_outputs/square_002um", context=_context("2 micrometre bins")
     )
-    base_positions = require_metadata_file(
-        root, base / "spatial/tissue_positions.parquet", context=_context("tissue positions")
-    )
-    base_scale = require_metadata_file(root, base / "spatial/scalefactors_json.json", context=_context("scale factors"))
+    base_positions = root.file(base / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
+    base_scale = root.file(base / "spatial/scalefactors_json.json", context=_context("scale factors"))
 
     bin_matrix = (
         "raw_probe_bc_matrix.h5"
@@ -330,26 +313,22 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
     bins: list[BinLayout] = []
     for size in selected:
         directory = directories[size]
-        counts = require_metadata_file(root, directory / bin_matrix, context=_context("bin counts"))
+        counts = root.file(directory / bin_matrix, context=_context("bin counts"))
         if size == _BASE_BIN_SIZE:
             bins.append(BinLayout(size, counts, base_positions, base_scale))
             continue
 
-        positions = require_metadata_file(
-            root, directory / "spatial/tissue_positions.parquet", context=_context("tissue positions")
-        )
-        scale = require_metadata_file(
-            root, directory / "spatial/scalefactors_json.json", context=_context("scale factors")
-        )
+        positions = root.file(directory / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
+        scale = root.file(directory / "spatial/scalefactors_json.json", context=_context("scale factors"))
         bins.append(BinLayout(size, counts, positions, scale))
 
     nucleus_requested = True if selection.include_nucleus_table else selection.include_nucleus_boundaries
     segmented_context = _context("segmented outputs")
     segmented = None
     if selection.include_cell_boundaries is True or nucleus_requested is True:
-        segmented = require_metadata_directory(root, "segmented_outputs", context=segmented_context)
+        segmented = root.directory("segmented_outputs", context=segmented_context)
     elif selection.include_cell_boundaries is None or nucleus_requested is None:
-        segmented = optional_metadata_directory(root, "segmented_outputs", context=segmented_context)
+        segmented = root.optional_directory("segmented_outputs", context=segmented_context)
     cell = _boundary(
         root,
         segmented,
@@ -363,8 +342,8 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
 
     cell_counts = None
     if segmented is not None and (cell is not None or selection.include_nucleus_table):
-        cell_counts = require_metadata_file(
-            root, segmented / f"{selection.cell_counts_kind}_feature_cell_matrix.h5", context=_context("cell counts")
+        cell_counts = root.file(
+            segmented / f"{selection.cell_counts_kind}_feature_cell_matrix.h5", context=_context("cell counts")
         )
 
     segmentation = SegmentationLayout(cell_counts, cell, nucleus) if cell is not None or nucleus is not None else None
@@ -380,7 +359,7 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
 
     images = None
     if selection.include_images or selection.include_cytassist_image:
-        spatial = optional_metadata_directory(root, "spatial", context=_context("image directory"))
+        spatial = root.optional_directory("spatial", context=_context("image directory"))
         images = ImageLayout(
             _image_file(root, spatial, base / "spatial", "tissue_hires_image.png", artifact="hires image")
             if selection.include_images

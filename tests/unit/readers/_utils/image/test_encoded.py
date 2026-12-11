@@ -7,10 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from spatialdata_io.readers._utils.errors import RasterFormatError
-from spatialdata_io.readers._utils.image._encoded import encoded_result, validate_decoded_size
-from spatialdata_io.readers._utils.image._types import _EncodedHeader
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
+from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 class TestValidateDecodedSize:
@@ -61,9 +60,16 @@ class TestEncodedResult:
             color="rgb",
         )
 
-        result = encoded_result(ArtifactFile(Path("/not/opened/image.png")), "png", metadata)
+        path = ArtifactFile(Path("/not/opened/image.png"))
+        context = ReaderErrorContext("test", "encoded image")
+        result = encoded_result(path, "png", metadata, context=context)
 
         assert result.axes == ("y", "x", "s")
         assert result.color == "rgb"
         assert result.data.chunks == ((5,), (7,), (3,))
         assert len(result.data.dask) == 1
+
+        with pytest.raises(FileNotFoundError) as caught:
+            result.data.compute(scheduler="synchronous")
+
+        assert f"While handling {context.describe(path=path)}." in caught.value.__notes__

@@ -21,13 +21,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils._alignment import select_he_alignment
-from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy, validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image import make_raster_options, validate_tiff_index
+from spatialdata_io.readers._explorer.alignment import select_he_alignment
+from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy, validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils._alignment import HeAlignment
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._explorer.alignment import HeAlignment
+    from spatialdata_io.readers._utils.image.options import RasterOptions
 
 _BBOX_SIZE = 4
 

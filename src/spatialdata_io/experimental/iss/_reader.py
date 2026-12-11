@@ -12,16 +12,19 @@ from spatialdata_io.experimental.iss._rasters import read_rasters
 from spatialdata_io.experimental.iss._schemas import DEFAULT_INSTANCE_KEY, REGION_KEY
 from spatialdata_io.experimental.iss._tables import read_table
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
-from spatialdata_io.readers._utils.image import make_raster_options, validate_data_axes
+from spatialdata_io.readers._utils.image.axes import validate_data_axes
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table import TableLinkage, normalize_owned_anndata, parse_linked_table
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.table import SparseDuplicateSummary
+    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
 
 
 def iss(  # noqa: PLR0913, RUF100 - explicit format choices keep the public boundary typed.

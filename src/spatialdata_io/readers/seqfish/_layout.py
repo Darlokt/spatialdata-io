@@ -38,22 +38,20 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
     DatasetRoot,
-    list_directory,
-    normalize_dataset_root,
-    require_metadata_file,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _CONTEXT = ReaderErrorContext("seqfish", "ROI layout")
 _TABLE_SUFFIXES = ("_CellxGene.csv", "_CellCoordinates.csv")
@@ -176,7 +174,7 @@ def discover_layout(
     path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict"
 ) -> tuple[RoiLayout, ...]:
     """List the dataset directory once and resolve the selected ROIs' required artifacts."""
-    root = normalize_dataset_root(path, context=_CONTEXT, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
     entries = list_directory(root.path, context=_CONTEXT)
     prefixes = sorted(
         {
@@ -227,7 +225,7 @@ def _roi_layout(root: DatasetRoot, prefix: str, selection: Selection) -> RoiLayo
 
     def artifact(kind: str, extension: str) -> ArtifactFile:
         """Resolve a required file for this ROI using its vendor filename."""
-        return require_metadata_file(root, f"{prefix}_{kind}.{extension}", context=ReaderErrorContext("seqfish", kind))
+        return root.file(f"{prefix}_{kind}.{extension}", context=ReaderErrorContext("seqfish", kind))
 
     def named_artifact(kind: str, extension: str) -> NamedArtifact:
         """Pair an ROI file with the SpatialData element name derived from its role."""

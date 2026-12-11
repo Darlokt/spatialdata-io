@@ -14,9 +14,9 @@ from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq._layout import ImageSource
 from spatialdata_io.readers.stereoseq._rasters import read_image, read_mask
 

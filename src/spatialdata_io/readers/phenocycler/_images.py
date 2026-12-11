@@ -31,13 +31,12 @@ import dask.array as da
 from spatialdata.models import Image2DModel
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_cyx_image,
-    normalize_raster_axes,
-    raster_channel_names,
-    read_tiff,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.channels import raster_channel_names
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_page
 from spatialdata_io.readers.phenocycler._metadata import (
     description_version,
     match_profile,
@@ -58,8 +57,9 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.image import RasterOptions, TiffMetadata, TiffPageMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata, TiffPageMetadata
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CENTIMETRE = 3  # TIFF ResolutionUnit
 _UM_PER_CM = 10_000
@@ -409,9 +409,9 @@ def _read_pixels(scan: QpiScan, context: ReaderErrorContext) -> da.Array:
     """Build a lazy CYX array from the selected physical pages in channel order."""
     # Read the XML-selected IFDs directly. A series read would rebuild the
     # complete QPI series and pyramid index for every requested source tile.
-    rasters = (read_tiff(scan.tiff, page=page, context=context) for page in scan.pages)
+    rasters = (read_tiff(select_page(scan.tiff, page, context=context), context=context) for page in scan.pages)
     if len(scan.pages) == 1:
-        return normalize_cyx_image(next(rasters), None, tiff=None, context=context, path=scan.tiff.path)[0]
+        return normalize_cyx_image(next(rasters), None, context=context)[0]
     planes = [normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x")) for raster in rasters]
     return da.stack(planes, axis=0)
 

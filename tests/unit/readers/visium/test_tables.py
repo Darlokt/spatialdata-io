@@ -9,12 +9,11 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
-from anndata import AnnData
 from scipy import sparse
 from spatialdata.models import get_table_keys
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium._layout import H5Counts, VisiumLayout
 from spatialdata_io.readers.visium._metadata import CountMetadata, ScaleFactors
 from spatialdata_io.readers.visium._schemas import POSITION_COLUMNS
@@ -184,12 +183,12 @@ class TestPrepareTable:
             tmp_path, path, headered=False, metadata=CountMetadata("sample", "chemistry", "spaceranger-2.1.0")
         )
         positions = read_positions(layout)
-        adata = AnnData(
-            X=sparse.csr_array(np.asarray([[1, 0], [0, 2]], dtype=np.float32)),
-            obs=pd.DataFrame(index=pd.Index(["a", "b"], dtype="string", name=index_name)),
-            var=pd.DataFrame(index=pd.Index(["gene-a", "gene-b"], dtype="string")),
+        counts = (
+            sparse.csr_array(np.asarray([[1, 0], [0, 2]], dtype=np.float32)),
+            pd.DataFrame(index=pd.Index(["a", "b"], dtype="string", name=index_name)),
+            pd.DataFrame(index=pd.Index(["gene-a", "gene-b"], dtype="string")),
         )
-        mocker.patch("spatialdata_io.readers.visium._tables._read_counts", return_value=adata)
+        mocker.patch("spatialdata_io.readers.visium._tables.read_10x_h5", return_value=counts)
 
         result = prepare_table(
             layout,
@@ -230,11 +229,12 @@ class TestPrepareTable:
         path.write_text("a,1,0,0,1,2\n", encoding="utf-8")
         layout = _layout(tmp_path, path, headered=False)
         barcodes = ["zeta", "a", "echo", "beta", "theta", "gamma", "delta"]
-        adata = AnnData(
-            X=sparse.csr_array((len(barcodes), 1), dtype=np.float32),
-            obs=pd.DataFrame(index=barcodes),
+        counts = (
+            sparse.csr_array((len(barcodes), 1), dtype=np.float32),
+            pd.DataFrame(index=barcodes),
+            pd.DataFrame(index=["gene"]),
         )
-        mocker.patch("spatialdata_io.readers.visium._tables._read_counts", return_value=adata)
+        mocker.patch("spatialdata_io.readers.visium._tables.read_10x_h5", return_value=counts)
 
         with pytest.raises(ReaderFormatError, match="absent from tissue positions") as caught:
             prepare_table(
@@ -255,9 +255,12 @@ class TestPrepareTable:
         path = tmp_path / "positions.csv"
         path.write_text("b,1,0,0,1,2\n", encoding="utf-8")
         layout = _layout(tmp_path, path, headered=False)
-        with pytest.warns(UserWarning, match="Observation names are not unique"):
-            adata = AnnData(X=sparse.csr_array((2, 1), dtype=np.float32), obs=pd.DataFrame(index=["a", "a"]))
-        mocker.patch("spatialdata_io.readers.visium._tables._read_counts", return_value=adata)
+        counts = (
+            sparse.csr_array((2, 1), dtype=np.float32),
+            pd.DataFrame(index=["a", "a"]),
+            pd.DataFrame(index=["gene"]),
+        )
+        mocker.patch("spatialdata_io.readers.visium._tables.read_10x_h5", return_value=counts)
 
         with pytest.raises(ReaderFormatError, match=r"duplicate observation barcodes \('a',\)") as caught:
             prepare_table(
@@ -280,12 +283,8 @@ class TestLinkTable:
         path = tmp_path / "positions.csv"
         path.write_text("a,1,0,0,1,2\n", encoding="utf-8")
         layout = _layout(tmp_path, path, headered=False)
-        adata = AnnData(
-            X=sparse.csr_array([[1]], dtype=np.float32),
-            obs=pd.DataFrame(index=["a"]),
-            var=pd.DataFrame(index=["gene"]),
-        )
-        mocker.patch("spatialdata_io.readers.visium._tables._read_counts", return_value=adata)
+        counts = (sparse.csr_array([[1]], dtype=np.float32), pd.DataFrame(index=["a"]), pd.DataFrame(index=["gene"]))
+        mocker.patch("spatialdata_io.readers.visium._tables.read_10x_h5", return_value=counts)
         prepared = prepare_table(
             layout,
             read_positions(layout),
@@ -302,15 +301,15 @@ class TestLinkTable:
             layout=layout,
         )
 
-        assert result is adata
+        assert result is prepared.adata
         assert get_table_keys(result) == ("sample", "region", "spot_id")
 
     def test_rejects_mismatched_shape_membership(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "positions.csv"
         path.write_text("a,1,0,0,1,2\n", encoding="utf-8")
         layout = _layout(tmp_path, path, headered=False)
-        adata = AnnData(X=sparse.csr_array([[1]]), obs=pd.DataFrame(index=["a"]), var=pd.DataFrame(index=["g"]))
-        mocker.patch("spatialdata_io.readers.visium._tables._read_counts", return_value=adata)
+        counts = (sparse.csr_array([[1]]), pd.DataFrame(index=["a"]), pd.DataFrame(index=["g"]))
+        mocker.patch("spatialdata_io.readers.visium._tables.read_10x_h5", return_value=counts)
         prepared = prepare_table(
             layout,
             read_positions(layout),

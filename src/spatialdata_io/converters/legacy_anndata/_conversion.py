@@ -22,7 +22,9 @@ from spatialdata_io.converters.legacy_anndata._schemas import (
     validate_in_memory,
 )
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table import TableLinkage, normalize_owned_anndata, parse_linked_table
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 
 if TYPE_CHECKING:
     from anndata import AnnData

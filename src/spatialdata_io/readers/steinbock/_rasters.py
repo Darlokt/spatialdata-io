@@ -46,15 +46,11 @@ from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_raster_axes,
-    ome_channel_names,
-    ome_pixel_sizes_um,
-    read_tiff,
-    require_matching_pixel_sizes,
-    select_tiff_series,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.steinbock._layout import PIXEL_FRAME_SUFFIX
 
 if TYPE_CHECKING:
@@ -64,8 +60,9 @@ if TYPE_CHECKING:
     from dask.array import Array
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions, TiffMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.steinbock._layout import SampleLayout
     from spatialdata_io.readers.steinbock._schemas import ImageMetadata
 
@@ -172,7 +169,7 @@ def _read_raster(
 ) -> tuple[Array, TiffMetadata]:
     """Return the lazy full-resolution pixels of the only series in the target axes, and the metadata."""
     metadata = inspect_tiff(path, context=context)
-    raster = read_tiff(metadata, series=select_tiff_series(metadata, None, context=context), level=0, context=context)
+    raster = read_tiff(select_level(metadata, None, 0, context=context), context=context)
     try:
         array = normalize_raster_axes(
             raster.data,

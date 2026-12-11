@@ -43,7 +43,7 @@ from spatialdata_io.readers._utils.names import validate_element_name
 if TYPE_CHECKING:
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 _CSV_CELL_FIELDS = {"cell_id": pa.uint64(), "region": pa.string(), "x": pa.float64(), "y": pa.float64()}

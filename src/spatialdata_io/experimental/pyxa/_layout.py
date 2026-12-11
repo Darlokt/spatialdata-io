@@ -38,18 +38,14 @@ from spatialdata_io.experimental.pyxa._schemas import (
     bind_transcripts,
 )
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
-    list_directory,
-    normalize_dataset_root,
-    require_caller_directory,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
     from spatialdata_io.experimental.pyxa._schemas import TabularSource
-    from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile, DatasetRoot, PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
 
 _LAYOUT = ReaderErrorContext("pyxa", "region layout")
 _MOSAIC = ReaderErrorContext("pyxa", "mosaic")
@@ -148,8 +144,7 @@ class _Region:
 
         version = versions.pop()
         files = {
-            role: require_metadata_file(
-                self.root,
+            role: self.root.file(
                 selected[role].path
                 if role in selected
                 else self.tables / f"{role}_{version}{_ARTIFACT_SUFFIXES[role]}",
@@ -170,16 +165,16 @@ class _Region:
         """Resolve an override by filesystem kind or find the mosaic for the selected layout."""
         if override is not None:
             try:
-                directory = require_caller_directory(self.root, override, context=_MOSAIC)
+                directory = self.root.caller_directory(override, context=_MOSAIC)
             except NotADirectoryError:
-                return require_caller_file(self.root, override, context=_MOSAIC), "zip"
+                return self.root.caller_file(override, context=_MOSAIC), "zip"
             return directory, "directory"
 
         if self.tables == self.root.path:
             directory, entries = self.tables, self.entries
         else:
             directory = self.root.path / "Region" / "mosaic"
-            entries = list_directory(require_metadata_directory(self.root, directory, context=_MOSAIC), context=_MOSAIC)
+            entries = list_directory(self.root.directory(directory, context=_MOSAIC), context=_MOSAIC)
 
         names = {p.name for p in entries}
         zipped = _MOSAIC_NAME + ".zip"
@@ -191,16 +186,16 @@ class _Region:
                     found="both a directory and ZIP candidate",
                     expected="one mosaic or an explicit mosaic_path",
                 )
-            return require_metadata_file(self.root, directory / zipped, context=_MOSAIC), "zip"
+            return self.root.file(directory / zipped, context=_MOSAIC), "zip"
         return (
-            require_metadata_directory(self.root, directory / _MOSAIC_NAME, context=_MOSAIC),
+            self.root.directory(directory / _MOSAIC_NAME, context=_MOSAIC),
             "directory",
         )
 
 
 def _region(path: str | Path, path_policy: PathPolicy) -> _Region:
     """Choose the flat or instrument table root from evidence of required artifacts."""
-    root = normalize_dataset_root(path, context=_LAYOUT, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
     entries = list_directory(root.path, context=_LAYOUT)
     flat = _versioned_artifacts(entries)
     tables = root.path / "ag_output"
@@ -209,7 +204,7 @@ def _region(path: str | Path, path_policy: PathPolicy) -> _Region:
 
     # Optional backups do not identify a second export. Only a required RNA
     # role is evidence that two table roots compete.
-    instrument_entries = list_directory(require_metadata_directory(root, tables, context=_LAYOUT), context=_LAYOUT)
+    instrument_entries = list_directory(root.directory(tables, context=_LAYOUT), context=_LAYOUT)
     instrument = _versioned_artifacts(instrument_entries)
     if any(source.role in _REQUIRED_ROLES for source in flat):
         if any(source.role in _REQUIRED_ROLES for source in instrument):

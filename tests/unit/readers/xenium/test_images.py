@@ -13,8 +13,8 @@ from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import LazyRaster, make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _images
 from spatialdata_io.readers.xenium._images import read_morphology
 from spatialdata_io.readers.xenium._layout import MorphologyImage
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
 
 DEFAULT_OPTIONS = make_raster_options()
 CONTEXT = ReaderErrorContext("xenium", "morphology focus image", "6.0.0")
@@ -151,12 +151,22 @@ class TestReadMorphology:
         with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series"):
             _read(MorphologyImage(ArtifactFile(path), path.name, frozenset({path.name})))
 
-    def test_declared_axes_that_cannot_become_cyx_are_malformed(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        images, _ = _focus_set(tmp_path, ("DAPI",))
-        mocker.patch.object(_images, "read_tiff", return_value=LazyRaster(da.zeros((2, *fx.SHAPE)), ("Z", "Y", "X")))
+    def test_declared_axes_that_cannot_become_cyx_are_malformed(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "volume.ome.tif")
+        tifffile.imwrite(
+            path,
+            np.zeros((2, *fx.SHAPE), dtype=np.uint16),
+            photometric="minisblack",
+            metadata={
+                "axes": "ZYX",
+                "Channel": {"Name": ["DAPI"]},
+                "PhysicalSizeX": fx.PIXEL_SIZE,
+                "PhysicalSizeY": fx.PIXEL_SIZE,
+            },
+        )
 
         with pytest.raises(ReaderFormatError, match="Axis 'z' has length 2") as caught:
-            _read(images)
+            _read(MorphologyImage(path, path.name, frozenset({path.name})))
 
         assert type(caught.value.__cause__) is ValueError
 

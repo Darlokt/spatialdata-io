@@ -18,7 +18,8 @@ from spatialdata.transformations import Identity, Translation, get_transformatio
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table import TableLinkage, parse_linked_table
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 
 if TYPE_CHECKING:
     from pathlib import Path

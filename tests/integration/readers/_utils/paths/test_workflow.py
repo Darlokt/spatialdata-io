@@ -8,18 +8,17 @@ from typing import TYPE_CHECKING
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
-    normalize_dataset_root,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
-    require_unique_path,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import require_unique_path
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.counts import read_10x_h5
-    from spatialdata_io.readers._utils.image import inspect_tiff, read_jpeg, read_png
-    from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile, DatasetRoot, PathPolicy
+    from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
+    from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+    from spatialdata_io.readers._utils.image.png import read_png
+    from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
 
     def _consumer_type_contract(
         file_path: ArtifactFile,
@@ -58,7 +57,7 @@ class TestPathWorkflow:
         (tmp_path / "notes.txt").touch()
         counts = tmp_path / "counts.csv"
         counts.touch()
-        root = normalize_dataset_root(tmp_path, context=_CONTEXT, path_policy="strict")
+        root = DatasetRoot.open(tmp_path, context=_CONTEXT, path_policy="strict")
 
         selected = require_unique_path(
             (path for path in root.path.iterdir() if path.suffix == ".csv"),
@@ -66,14 +65,14 @@ class TestPathWorkflow:
             search_path=root.path,
         )
 
-        assert require_metadata_file(root, selected, context=_CONTEXT) == counts.resolve()
+        assert root.file(selected, context=_CONTEXT) == counts.resolve()
 
     def test_discovers_and_validates_one_directory(self, tmp_path: Path) -> None:
         context = ReaderErrorContext(reader="example", artifact="analysis outputs")
         analysis = tmp_path / "analysis-v2"
         analysis.mkdir()
         (tmp_path / "analysis-notes.txt").touch()
-        root = normalize_dataset_root(tmp_path, context=context, path_policy="strict")
+        root = DatasetRoot.open(tmp_path, context=context, path_policy="strict")
 
         selected = require_unique_path(
             (path for path in root.path.iterdir() if path.name.startswith("analysis-") and path.suffix == ""),
@@ -81,7 +80,7 @@ class TestPathWorkflow:
             search_path=root.path,
         )
 
-        assert require_metadata_directory(root, selected, context=context) == analysis.resolve()
+        assert root.directory(selected, context=context) == analysis.resolve()
 
     def test_canonical_result_is_stable_after_alias_retarget(self, tmp_path: Path) -> None:
         context = ReaderErrorContext(reader="example", artifact="transcripts")
@@ -91,9 +90,9 @@ class TestPathWorkflow:
         external.write_text("external")
         alias = tmp_path / "transcripts.csv"
         alias.symlink_to(internal)
-        root = normalize_dataset_root(tmp_path, context=context, path_policy="strict")
+        root = DatasetRoot.open(tmp_path, context=context, path_policy="strict")
 
-        validated = require_metadata_file(root, alias, context=context)
+        validated = root.file(alias, context=context)
         alias.unlink()
         alias.symlink_to(external)
 
@@ -105,12 +104,12 @@ class TestAnnexedDatasetWorkflow:
 
     @staticmethod
     def _discover(path: Path, path_policy: PathPolicy) -> ArtifactFile:
-        root = normalize_dataset_root(path, context=_CONTEXT, path_policy=path_policy)
-        outs = require_metadata_directory(root, "outs", context=_CONTEXT)
+        root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
+        outs = root.directory("outs", context=_CONTEXT)
         candidate = require_unique_path(
             (entry for entry in outs.iterdir() if entry.suffix == ".csv"), context=_CONTEXT, search_path=outs
         )
-        return require_metadata_file(root, candidate, context=_CONTEXT)
+        return root.file(candidate, context=_CONTEXT)
 
     def test_strict_rejects_the_annexed_artifact(self, tmp_path: Path) -> None:
         root, target = _annexed_dataset(tmp_path)
@@ -134,28 +133,28 @@ class TestAnnexedDatasetWorkflow:
         self, tmp_path: Path, path_policy: PathPolicy
     ) -> None:
         path, target = _annexed_dataset(tmp_path)
-        root = normalize_dataset_root(path, context=_CONTEXT, path_policy=path_policy)
+        root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
         escapes = (Path("..") / ".git" / "annex" / "objects" / "Xk" / "4m" / target.name, str(target))
 
         for escape in escapes:
             with pytest.raises(ReaderFormatError, match="lexically outside the dataset root"):
-                require_metadata_file(root, escape, context=_CONTEXT)
+                root.file(escape, context=_CONTEXT)
 
     @pytest.mark.parametrize("path_policy", ["strict", "relaxed"])
     def test_caller_overrides_under_both_policies(self, tmp_path: Path, path_policy: PathPolicy) -> None:
         path, target = _annexed_dataset(tmp_path)
-        root = normalize_dataset_root(path, context=_CONTEXT, path_policy=path_policy)
+        root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
 
         # Absolute caller paths are unrestricted and keep the name the caller gave.
-        assert require_caller_file(root, target, context=_CONTEXT) == target
-        assert require_caller_file(root, path / "outs" / "counts.csv", context=_CONTEXT).name == "counts.csv"
+        assert root.caller_file(target, context=_CONTEXT) == target
+        assert root.caller_file(path / "outs" / "counts.csv", context=_CONTEXT).name == "counts.csv"
         with pytest.raises(ReaderFormatError, match="lexically outside the dataset root"):
-            require_caller_file(root, Path("..") / ".git", context=_CONTEXT)
+            root.caller_file(Path("..") / ".git", context=_CONTEXT)
         # Relative caller paths follow the root's policy.
         if path_policy == "strict":
             with pytest.raises(ReaderFormatError, match="resolving outside the dataset root"):
-                require_caller_file(root, "outs/counts.csv", context=_CONTEXT)
+                root.caller_file("outs/counts.csv", context=_CONTEXT)
         else:
-            counts = require_caller_file(root, "outs/counts.csv", context=_CONTEXT)
+            counts = root.caller_file("outs/counts.csv", context=_CONTEXT)
             assert counts == path.resolve() / "outs" / "counts.csv"
             assert counts.read_text() == "a,b\n1,2\n"

@@ -27,8 +27,8 @@ from spatialdata_io.experimental.pyxa._metadata import MosaicGrids, inspect_mosa
 from spatialdata_io.experimental.pyxa._tables import read_cells
 from spatialdata_io.experimental.pyxa._transcripts import read_transcripts
 from spatialdata_io.experimental.pyxa._transforms import calibrate
-from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 
 if TYPE_CHECKING:

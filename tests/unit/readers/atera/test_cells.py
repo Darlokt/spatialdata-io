@@ -14,8 +14,8 @@ from xarray import DataArray, DataTree
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._cells import Cells, read_cells
 from tests.integration.readers.atera import cells_fixture as fx
 

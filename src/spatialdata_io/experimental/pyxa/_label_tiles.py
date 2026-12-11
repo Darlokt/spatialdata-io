@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
     from spatialdata_io.experimental.pyxa._schemas import BoundaryBatch
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 type TileSpan = tuple[int, int, int, int, int, int]
 type _Coordinates = NDArray[np.float64] | NDArray[np.int64]

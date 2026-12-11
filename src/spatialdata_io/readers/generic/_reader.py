@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image import make_raster_options, validate_tiff_index
+from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers.generic._images import VALID_IMAGE_TYPES, image
 from spatialdata_io.readers.generic._shapes import VALID_SHAPE_TYPES, geojson
 

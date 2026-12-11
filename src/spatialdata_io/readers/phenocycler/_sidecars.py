@@ -19,16 +19,17 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context, warn_user
-from spatialdata_io.readers._utils.metadata import parse_json_object
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers.phenocycler._metadata import _marker, fusion_protocol
 from spatialdata_io.readers.phenocycler._schemas import channel_schema, hubmap_annotations
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.phenocycler._layout import RegionFiles
 
 _SIDECAR_BYTES = 4 * 1024 * 1024

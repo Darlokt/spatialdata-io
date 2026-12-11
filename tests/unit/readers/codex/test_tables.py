@@ -13,7 +13,7 @@ from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.codex import _tables, codex
 from spatialdata_io.readers.codex._layout import CellTableSource
 from spatialdata_io.readers.codex._tables import read_cell_table, set_positions

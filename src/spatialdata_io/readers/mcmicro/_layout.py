@@ -52,22 +52,18 @@ from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactDirectory,
     ArtifactFile,
     DatasetRoot,
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_directory,
-    require_metadata_directory,
-    require_metadata_file,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.mcmicro._metadata import read_workflow
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _TIFF_SUFFIXES = (".tif", ".tiff", ".btf")
 _CORE = re.compile(r"(?P<core>[1-9][0-9]*)\.ome\.tif")
@@ -167,12 +163,12 @@ def _listing(directory: ArtifactDirectory, artifact: str) -> tuple[Path, ...]:
 
 def _file(root: DatasetRoot, relative: str, artifact: str) -> ArtifactFile:
     """Resolve a discovered artifact under the root's path policy."""
-    return require_metadata_file(root, relative, context=ReaderErrorContext("mcmicro", artifact))
+    return root.file(relative, context=ReaderErrorContext("mcmicro", artifact))
 
 
 def _optional_output_directory(root: DatasetRoot, name: str) -> ArtifactDirectory | None:
     """Distinguish absent output from malformed or out-of-root output directories."""
-    return optional_metadata_directory(root, name, context=ReaderErrorContext("mcmicro", name))
+    return root.optional_directory(name, context=ReaderErrorContext("mcmicro", name))
 
 
 def _image_id(name: str) -> str:
@@ -183,7 +179,7 @@ def _image_id(name: str) -> str:
 
 def _registered_image(root: DatasetRoot) -> tuple[str, ArtifactFile]:
     """Require exactly one registered TIFF-family image."""
-    directory = require_metadata_directory(root, "registration", context=ReaderErrorContext("mcmicro", "registration"))
+    directory = root.directory("registration", context=ReaderErrorContext("mcmicro", "registration"))
     images = [entry for entry in _listing(directory, "registration") if entry.name.lower().endswith(_TIFF_SUFFIXES)]
     if len(images) != 1:
         raise _error(
@@ -198,8 +194,8 @@ def _registered_image(root: DatasetRoot) -> tuple[str, ArtifactFile]:
 def _cores(root: DatasetRoot) -> tuple[Core, ...]:
     """Pair numbered Coreograph cores with their tissue masks in numeric order."""
     context = ReaderErrorContext("mcmicro", "dearray")
-    directory = require_metadata_directory(root, "dearray", context=context)
-    masks = require_metadata_directory(root, "dearray/masks", context=ReaderErrorContext("mcmicro", "core masks"))
+    directory = root.directory("dearray", context=context)
+    masks = root.directory("dearray/masks", context=ReaderErrorContext("mcmicro", "core masks"))
 
     images: dict[int, str] = {}
     for entry in _listing(directory, "dearray"):
@@ -292,7 +288,7 @@ def _segmentations(  # noqa: C901, RUF100 - one ordered pass resolves both segme
     labels: list[Segmentation] = []
     for directory in () if segmentation_dir is None else _listing(segmentation_dir, "segmentation"):
         source, method = _source_id(directory.name, source_ids, directory)
-        label_dir = require_metadata_directory(root, f"segmentation/{directory.name}", context=context)
+        label_dir = root.directory(f"segmentation/{directory.name}", context=context)
         masks: dict[str, Path] = {}
         for entry in _listing(label_dir, "labels"):
             # Segmentation directories may also hold puncta tables, which are not labels.
@@ -380,7 +376,7 @@ def discover_layout(path: str | Path, *, path_policy: PathPolicy = "strict") -> 
     Raises ``ReaderFormatError`` for an ambiguous, unpaired or colliding
     inventory and the shared path errors for missing or wrong-kind artifacts.
     """
-    root = normalize_dataset_root(path, context=ReaderErrorContext("mcmicro", "dataset root"), path_policy=path_policy)
+    root = DatasetRoot.open(path, context=ReaderErrorContext("mcmicro", "dataset root"), path_policy=path_policy)
     mode = read_workflow(_file(root, "qc/params.yml", "workflow parameters"))
     markers = _file(root, "markers.csv", "markers")
     registered_id, registered = _registered_image(root)

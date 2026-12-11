@@ -27,9 +27,10 @@ import shapely
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity, Translation
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.geometry import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
     CELL_ID,
@@ -49,8 +50,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._cells import CellStore
     from spatialdata_io.readers.xenium._layout import TabularSource
     from spatialdata_io.readers.xenium._tables import Cells

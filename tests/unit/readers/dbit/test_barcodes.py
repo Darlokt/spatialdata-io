@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile, require_file
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, require_file
 from spatialdata_io.readers.dbit._barcodes import read_barcodes
 
 if TYPE_CHECKING:

@@ -14,13 +14,14 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._utils.image import read_zarr
+from spatialdata_io.readers._utils.image.zarr import read_zarr
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.image import RasterOptions, ZarrArraySource
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 
 
 def read_labels(

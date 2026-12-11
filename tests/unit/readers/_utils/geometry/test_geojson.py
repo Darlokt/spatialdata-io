@@ -10,7 +10,7 @@ import shapely
 from shapely.geometry import MultiPolygon, Polygon, mapping
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import geojson_polygons
+from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
 
 CONTEXT = ReaderErrorContext("synthetic", "boundaries")
 PATH = Path("boundaries.geojson")

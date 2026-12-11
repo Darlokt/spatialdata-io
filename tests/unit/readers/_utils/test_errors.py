@@ -207,13 +207,6 @@ class TestWarnUser:
 
 
 class TestErrorPackage:
-    def test_exports_shared_reader_errors(self) -> None:
-        assert errors.__all__ == [
-            "RasterFormatError",
-            "ReaderErrorContext",
-            "ReaderFormatError",
-            "add_reader_context",
-            "warn_user",
-        ]
+    def test_private_errors_stay_in_their_module(self) -> None:
         assert issubclass(RasterFormatError, ValueError)
         assert not hasattr(_utils, "ReaderFormatError")

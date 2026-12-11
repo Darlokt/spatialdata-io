@@ -19,13 +19,16 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import inspect_tiff, normalize_raster_axes, read_tiff, select_tiff_series
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.xenium._layout import MorphologyImage
 
 # Pixel sizes are decimal text in both experiment.xenium and the OME metadata.
@@ -53,11 +56,11 @@ def read_morphology(
         """Identify the morphology entry responsible for an OME contract error."""
         return ReaderFormatError(context=context, path=image.entry, found=found, expected=expected)
 
-    series = select_tiff_series(metadata, None, context=context)
+    selection = select_level(metadata, None, 0, context=context)
     # Inspection pairs every series with one OME image, so only OME's absence remains.
     if metadata.ome is None:
         raise error(found="a TIFF without OME metadata", expected="one OME image series")
-    pixels = metadata.ome.images[series].pixels
+    pixels = metadata.ome.images[selection.series].pixels
 
     names = [channel.name for channel in pixels.channels]
     if any(not name for name in names) or len(set(names)) != len(names):
@@ -86,7 +89,7 @@ def read_morphology(
             expected=f"exactly the OME-TIFF files {sorted(image.members)}",
         )
 
-    lazy = read_tiff(metadata, series=series, level=0, context=context)
+    lazy = read_tiff(selection, context=context)
     try:
         data = normalize_raster_axes(lazy.data, lazy.axes, target_axes=("c", "y", "x"), add_missing=("c",))
     except ValueError as cause:

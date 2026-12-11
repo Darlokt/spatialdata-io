@@ -18,9 +18,10 @@ import pytest
 from scipy import sparse
 from spatialdata.models import get_table_keys
 
-from spatialdata_io.readers._utils.counts import MtxFiles, MtxMember, read_10x_h5
+from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._analysis import Analysis
 from spatialdata_io.readers.xenium._cells import read_cells_store
 from spatialdata_io.readers.xenium._layout import H5Counts, MtxArchive, TabularSource
@@ -95,7 +96,7 @@ class TestReadCounts:
     ) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
         source = read_10x_h5(_h5(bundle).file, context=ReaderErrorContext("xenium", "counts"))
-        source_var = cast("pd.DataFrame", source.var)
+        _, _, source_var = source
         selected = (
             np.ones(len(bundle.features), dtype=bool)
             if feature_types == "all"
@@ -103,7 +104,7 @@ class TestReadCounts:
         )
 
         counts = read_counts(_h5(bundle), feature_types, panel, context=COUNTS)
-        var = cast("pd.DataFrame", counts.table.var)
+        var = counts.var
 
         pd.testing.assert_frame_equal(var[source_var.columns], source_var.loc[selected])
         assert var["probe_annotation"].tolist() == [f"panel-{i}" for i in np.flatnonzero(selected)]
@@ -111,7 +112,7 @@ class TestReadCounts:
         expected = bundle.counts[:, selected].astype(np.float32)
         proteins = np.asarray(bundle.feature_types)[selected] == "Protein Expression"
         expected[:, proteins] /= np.float32(fx.PROTEIN_FACTOR)
-        np.testing.assert_array_equal(_dense(counts.table.X), expected)
+        np.testing.assert_array_equal(_dense(counts.matrix), expected)
         assert list(var.columns[: len(source_var.columns)]) == list(source_var.columns)
 
     def test_preserves_missing_annotations_from_the_count_boundary(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -119,23 +120,23 @@ class TestReadCounts:
         source = read_10x_h5(_h5(bundle).file, context=ReaderErrorContext("xenium", "counts"))
         # The reader preserves the owned decoder result, including missing values;
         # Additional nonboolean HDF5 feature tags have textual annotation storage.
-        source.var["score"] = np.asarray([0.5, np.nan, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
-        expected = cast("pd.DataFrame", source.var).iloc[:3]
+        source[2]["score"] = np.asarray([0.5, np.nan, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+        expected = source[2].iloc[:3]
         mocker.patch("spatialdata_io.readers.xenium._tables.read_10x_h5", return_value=source)
 
-        table = read_counts(_h5(bundle), None, None, context=COUNTS).table
+        table = read_counts(_h5(bundle), None, None, context=COUNTS)
 
-        pd.testing.assert_frame_equal(cast("pd.DataFrame", table.var), expected)
+        pd.testing.assert_frame_equal(table.var, expected)
 
     def test_unusable_feature_annotation_names_are_renamed(self, tmp_path: Path, mocker: MockerFixture) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
         source = read_10x_h5(_h5(bundle).file, context=ReaderErrorContext("xenium", "counts"))
-        source.var["probe set"] = "v1"
-        source.var["Long_Name"] = "x"
+        source[2]["probe set"] = "v1"
+        source[2]["Long_Name"] = "x"
         mocker.patch("spatialdata_io.readers.xenium._tables.read_10x_h5", return_value=source)
 
         with pytest.warns(UserWarning, match=r"using 'probe set' -> 'probe_set', 'Long_Name' -> 'Long_Name_1'"):
-            var = cast("pd.DataFrame", read_counts(_h5(bundle), None, PANEL, context=COUNTS).table.var)
+            var = read_counts(_h5(bundle), None, PANEL, context=COUNTS).var
 
         assert list(var.columns[-5:]) == ["probe_set", "Long_Name_1", "long_name", "clone", "codeword_index"]
         assert var["long_name"].tolist()[3:] == ["PD-1 protein", "VISTA protein"]
@@ -152,9 +153,9 @@ class TestReadCounts:
 
         # These names are source annotations when no panel enrichment takes place.
         np.testing.assert_array_equal(
-            read_counts(_h5(bundle), "all", None, context=COUNTS).table.var[column], values.astype(np.str_)
+            read_counts(_h5(bundle), "all", None, context=COUNTS).var[column], values.astype(np.str_)
         )
-        genes = read_counts(_h5(bundle), ("Gene Expression",), PANEL, context=COUNTS).table
+        genes = read_counts(_h5(bundle), ("Gene Expression",), PANEL, context=COUNTS)
         np.testing.assert_array_equal(genes.var[column], values[:3].astype(np.str_))
 
     def test_gene_coverage_matches_id_and_name_only(self, tmp_path: Path) -> None:
@@ -169,8 +170,8 @@ class TestReadCounts:
             },
         )
 
-        table = read_counts(_h5(bundle), None, None, context=COUNTS, gene_panel=panel).table
-        var = cast("pd.DataFrame", table.var)
+        table = read_counts(_h5(bundle), None, None, context=COUNTS, gene_panel=panel)
+        var = table.var
 
         assert var["gene_coverage_base"].isna().all()
         assert var["gene_coverage_current"].iloc[0] == 2**64 - 1
@@ -188,7 +189,7 @@ class TestReadCounts:
             read_counts(_h5(bundle), None, None, context=COUNTS, gene_panel=panel)
 
         proteins = read_counts(_h5(bundle), ("Protein Expression",), None, context=COUNTS, gene_panel=panel)
-        assert proteins.table.var["gene_coverage_base"].tolist() == ["source", "source"]
+        assert proteins.var["gene_coverage_base"].tolist() == ["source", "source"]
 
     @pytest.mark.parametrize("source_dtype", ["int32", "uint32", "int64", "float64"])
     def test_default_selects_gene_expression_and_protein(
@@ -204,22 +205,21 @@ class TestReadCounts:
         counts = read_counts(_h5(bundle), None, PANEL, context=COUNTS)
         mocker.stopall()
 
-        table = counts.table
         selected = [
             i for i, kind in enumerate(bundle.feature_types) if kind in ("Gene Expression", "Protein Expression")
         ]
-        assert table.var_names.tolist() == [bundle.features[i] for i in selected]
-        assert isinstance(table.X, sparse.csr_array)
-        assert not isinstance(table.X, sparse.spmatrix)
-        assert table.X.dtype == np.float32
+        assert counts.var.index.tolist() == [bundle.features[i] for i in selected]
+        assert isinstance(counts.matrix, sparse.csr_array)
+        assert not isinstance(counts.matrix, sparse.spmatrix)
+        assert counts.matrix.dtype == np.float32
         expected = bundle.counts[:, selected].astype(np.float32)
         protein = np.asarray([bundle.feature_types[i] == "Protein Expression" for i in selected])
         # One float32 division of the exact stored integers.
         expected[:, protein] = bundle.counts[:, selected][:, protein].astype(np.float32) / np.float32(10)
-        np.testing.assert_array_equal(_dense(table.X), expected)
+        np.testing.assert_array_equal(_dense(counts.matrix), expected)
         assert counts.protein == {"scaling_factor": 10, "metric": "MEAN_PER_CELL_STAIN"}
         assert counts.features.tolist() == list(bundle.features)
-        var = cast("pd.DataFrame", table.var)
+        var = counts.var
         assert var["feature_types"].tolist() == [bundle.feature_types[i] for i in selected]
         assert var.loc["VISTA", "long_name"] == "VISTA protein"
         assert var.loc["VISTA", "codeword_index"] == 17
@@ -231,11 +231,11 @@ class TestReadCounts:
         factor = 2**24 + 1
         with h5py.File(source.file, "r+") as handle:
             handle.attrs["protein_scaling_factor"] = factor
-        table = read_counts(source, ("Protein Expression",), PANEL, context=COUNTS).table
-        assert isinstance(table.X, sparse.csr_array)
-        assert table.X.dtype == np.float64
+        table = read_counts(source, ("Protein Expression",), PANEL, context=COUNTS)
+        assert isinstance(table.matrix, sparse.csr_array)
+        assert table.matrix.dtype == np.float64
         protein = np.asarray(bundle.feature_types) == "Protein Expression"
-        np.testing.assert_array_equal(_dense(table.X), bundle.counts[:, protein].astype(np.float64) / factor)
+        np.testing.assert_array_equal(_dense(table.matrix), bundle.counts[:, protein].astype(np.float64) / factor)
         with h5py.File(source.file, "r+") as handle:
             handle.attrs["protein_scaling_factor"] = 2**53 + 1
         with pytest.raises(ReaderFormatError, match="integer divisor exactly representable"):
@@ -244,31 +244,29 @@ class TestReadCounts:
     def test_all_and_explicit_selections(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
 
-        everything = read_counts(_h5(bundle), "all", None, context=COUNTS).table
-        controls = read_counts(_h5(bundle), ("Negative Control Probe", "Genomic Control"), None, context=COUNTS).table
+        everything = read_counts(_h5(bundle), "all", None, context=COUNTS)
+        controls = read_counts(_h5(bundle), ("Negative Control Probe", "Genomic Control"), None, context=COUNTS)
 
-        assert everything.var_names.tolist() == list(bundle.features)
-        np.testing.assert_array_equal(_dense(everything.X), bundle.counts.astype(np.float32))
-        assert controls.var_names.tolist() == ["NegControlProbe_00001", "Intergenic_Region_1"]
+        assert everything.var.index.tolist() == list(bundle.features)
+        np.testing.assert_array_equal(_dense(everything.matrix), bundle.counts.astype(np.float32))
+        assert controls.var.index.tolist() == ["NegControlProbe_00001", "Intergenic_Region_1"]
         with pytest.raises(ReaderFormatError, match=r"feature types \['Protein Expression'\] absent"):
             read_counts(_h5(bundle), ("Protein Expression",), None, context=COUNTS)
 
     def test_matrix_market_twins_equal_the_h5(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("h5", "mtx", "mtx_archive")))
-        reference = read_counts(_h5(bundle), "all", None, context=COUNTS).table
+        reference = read_counts(_h5(bundle), "all", None, context=COUNTS)
 
         for source in (
             _mtx(tmp_path / "cell_feature_matrix"),
             MtxArchive(ArtifactFile(tmp_path / "cell_feature_matrix.tar.gz")),
         ):
-            table = read_counts(source, "all", None, context=COUNTS).table
-            np.testing.assert_array_equal(_dense(table.X), _dense(reference.X))
-            assert table.obs_names.equals(reference.obs_names)
-            assert table.var_names.equals(reference.var_names)
-            common = ["gene_ids", "feature_types"]
-            pd.testing.assert_frame_equal(
-                cast("pd.DataFrame", table.var)[common], cast("pd.DataFrame", reference.var)[common]
-            )
+            table = read_counts(source, "all", None, context=COUNTS)
+            np.testing.assert_array_equal(_dense(table.matrix), _dense(reference.matrix))
+            assert table.barcodes.equals(reference.barcodes)
+            assert table.var.index.equals(reference.var.index)
+            for name in ("gene_ids", "feature_types"):
+                assert table.var[name].tolist() == reference.var[name].tolist()
             assert "genome" not in table.var
 
     def test_protein_needs_the_h5_factor_and_metric(self, tmp_path: Path) -> None:

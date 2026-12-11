@@ -10,7 +10,7 @@ import pytest
 import tifffile
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.macsima import _metadata
 from spatialdata_io.readers.macsima._metadata import read_channel
 from spatialdata_io.readers.macsima._schemas import ChannelMetadata
@@ -391,7 +391,9 @@ class TestReadChannelRejects:
                 id="partial-position",
             ),
             pytest.param(
-                _V1.replace('SizeX="15"', 'SizeX="16"'), "matching the OME SizeY and SizeX", id="size-mismatch"
+                _V1.replace('SizeX="15"', 'SizeX="16"'),
+                "OME X dimension 16 disagrees with its base raster",
+                id="size-mismatch",
             ),
         ],
     )

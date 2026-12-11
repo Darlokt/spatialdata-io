@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx._transforms import (
     AxisSamples,
     FovPosition,

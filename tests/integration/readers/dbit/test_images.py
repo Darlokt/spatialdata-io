@@ -15,7 +15,7 @@ from tifffile.zarr import ZarrTiffStore
 from xarray import DataArray, DataTree
 
 import spatialdata_io.readers._utils.image._encoded as encoded
-import spatialdata_io.readers._utils.image.tiff._dask as tiff_tasks
+import spatialdata_io.readers._utils.image.tiff.read as tiff_tasks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.dbit import dbit
 from tests._fixtures.dbit import write_layout

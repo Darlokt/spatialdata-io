@@ -31,7 +31,8 @@ import pyarrow as pa
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.csv import csv_header, read_csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.points import suppress_points_index_warning
 from spatialdata_io.readers.seqfish._schemas import (
     TRANSCRIPTS_CONTEXT,
@@ -42,7 +43,7 @@ from spatialdata_io.readers.seqfish._schemas import (
 if TYPE_CHECKING:
     import dask.dataframe as dd
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 def read_transcripts(path: ArtifactFile, *, features: tuple[str, ...], frame: str) -> dd.DataFrame:

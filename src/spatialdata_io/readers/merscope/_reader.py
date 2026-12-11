@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.merscope._geometry import read_boundaries
 from spatialdata_io.readers.merscope._images import read_images

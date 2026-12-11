@@ -70,7 +70,8 @@ import h5py
 import numpy as np
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
-from spatialdata_io.readers._utils.metadata import decode_hdf5_text, parse_json_object, read_json_object
+from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
+from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
 from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 @dataclass(frozen=True, slots=True)

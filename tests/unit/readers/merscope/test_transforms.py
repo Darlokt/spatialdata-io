@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._transforms import read_transform
 
 if TYPE_CHECKING:

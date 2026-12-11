@@ -40,24 +40,22 @@ from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_cyx_image,
-    normalize_raster_axes,
-    ome_pixel_sizes_um,
-    read_tiff,
-    require_matching_pixel_sizes,
-    select_tiff_series,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
     import numpy as np
     from xarray import DataArray, DataTree
 
     from spatialdata_io.experimental.iss._layout import IssLayout
-    from spatialdata_io.readers._utils.image import LazyRaster, RasterOptions
-    from spatialdata_io.readers._utils.image.tiff import TiffMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
@@ -83,9 +81,7 @@ def read_rasters(layout: IssLayout, *, data_axes: str | None, raster: RasterOpti
     determines whether the pair can be downsampled safely.
     """
     raw, image_metadata = _read_raster(layout.raw_image, context=_IMAGE_CONTEXT)
-    image, channels = normalize_cyx_image(
-        raw, data_axes, tiff=(image_metadata, 0), context=_IMAGE_CONTEXT, path=layout.raw_image
-    )
+    image, channels = normalize_cyx_image(raw, data_axes, context=_IMAGE_CONTEXT)
 
     mask, label_metadata = _read_raster(layout.labels, context=_LABELS_CONTEXT)
     try:
@@ -139,10 +135,10 @@ def read_rasters(layout: IssLayout, *, data_axes: str | None, raster: RasterOpti
     )
 
 
-def _read_raster(path: ArtifactFile, *, context: ReaderErrorContext) -> tuple[LazyRaster, TiffMetadata]:
+def _read_raster(path: ArtifactFile, *, context: ReaderErrorContext) -> tuple[TiffRaster, TiffMetadata]:
     """Inspect the only series and return its lazy full-resolution raster."""
     metadata = inspect_tiff(path, context=context)
-    raster = read_tiff(metadata, series=select_tiff_series(metadata, None, context=context), level=0, context=context)
+    raster = read_tiff(select_level(metadata, None, 0, context=context), context=context)
     return raster, metadata
 
 

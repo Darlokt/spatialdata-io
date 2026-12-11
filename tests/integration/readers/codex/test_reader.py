@@ -21,7 +21,6 @@ from spatialdata.testing import assert_spatial_data_objects_are_identical
 from spatialdata.transformations import Affine, BaseTransformation, get_transformation
 from xarray import DataArray, DataTree
 
-import spatialdata_io.readers._utils.image.tiff._dask as tiff_tasks
 from spatialdata_io import __version__
 from spatialdata_io import codex as root_codex
 from spatialdata_io._positions import POSITIONS_KEY
@@ -344,21 +343,23 @@ class TestCodex:
         assert source.channels["PnS"].tolist()[9:11] == ["CD45", "DNA"]
         np.testing.assert_array_equal(source.data, cell_frame().to_numpy(dtype=np.float32))
 
-    def test_bounded_partial_tiff_decode(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_bounded_partial_tiff_decode(self, tmp_path: Path) -> None:
         """Decode only the stored tile needed by a small lazy image selection."""
         write_csv(tmp_path / "cells.csv")
         image = write_image(tmp_path / "stitched.tif", compressed=True)
-        decode = mocker.spy(tiff_tasks, "_read_tiff_selection")
+        tasks: list[str] = []
 
         # Chunks equal to the 16-pixel stored tiles; default tiles would merge
         # every tile of a channel into one chunk.
-        result = codex(tmp_path, chunks=(1, 16, 16), scale_factors=())
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(tmp_path, chunks=(1, 16, 16), scale_factors=())
 
-        assert decode.call_count == 0
+        assert not tasks
         raster = result.images["images"]
-        np.testing.assert_array_equal(raster.data[0:1, 1:3, 2:5].compute(scheduler="synchronous"), image[0:1, 1:3, 2:5])
-        assert decode.call_count == 1
-        assert decode.call_args.args[1] == (slice(0, 1), slice(0, 16), slice(0, 16))
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            crop = raster.data[0:1, 1:3, 2:5].compute(scheduler="synchronous")
+        np.testing.assert_array_equal(crop, image[0:1, 1:3, 2:5])
+        assert sum("spatialdata-io-tiff" in key for key in tasks) == 1
 
     def test_multiple_sources_require_explicit_selection(self, tmp_path: Path) -> None:
         """Require a caller selection for unrelated table exports."""
@@ -545,6 +546,38 @@ class TestCodex:
 
 class TestCodexCalibration:
     """Calibrate the proved table frame and explicitly register selected images."""
+
+    @pytest.mark.parametrize("size_x", [4, 5])
+    def test_ome_dimensions_must_describe_the_calibrated_grid(self, tmp_path: Path, size_x: int) -> None:
+        path = tmp_path / "stitched.ome.tif"
+        pixels = np.arange(12, dtype=np.uint8).reshape(3, 4)
+        tifffile.imwrite(
+            path,
+            pixels,
+            photometric="minisblack",
+            metadata={"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 2.0},
+        )
+        if size_x != 4:
+            description = tifffile.tiffcomment(path)
+            assert isinstance(description, str)
+            tifffile.tiffcomment(path, description.replace('SizeX="4"', f'SizeX="{size_x}"'))
+            with pytest.raises(ReaderFormatError, match=r"OME X dimension 5.*base raster") as caught:
+                codex(tmp_path, read_tables=False, scale_factors=())
+            assert caught.value.context.reader == "codex"
+            assert caught.value.path == path
+            return
+
+        executed: list[object] = []
+        with Callback(pretask=lambda key, *_: executed.append(key)):
+            image = codex(tmp_path, read_tables=False, scale_factors=()).images["images"]
+        assert not executed
+        transform = get_transformation(image, to_coordinate_system="global")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_array_equal(
+            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+            np.diag([0.5, 2.0, 1.0]),
+        )
+        np.testing.assert_array_equal(image.data.compute(), pixels[None])
 
     @pytest.mark.parametrize(
         ("pixel_size_um", "native_scale"),

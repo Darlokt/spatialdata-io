@@ -13,7 +13,7 @@ from dask.callbacks import Callback
 from scipy import sparse
 from spatialdata.models import TableModel
 
-import spatialdata_io.readers._utils.image.tiff._dask as tiff_dask
+import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 from spatialdata_io.experimental.iss import _reader as iss_reader
 from spatialdata_io.experimental.iss import iss
 from tests._fixtures.iss import write_iss_dataset

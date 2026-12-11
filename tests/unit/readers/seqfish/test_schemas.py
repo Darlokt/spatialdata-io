@@ -10,7 +10,7 @@ import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.seqfish import _schemas as seqfish_schemas
 from spatialdata_io.readers.seqfish._schemas import (
     boundary_features,

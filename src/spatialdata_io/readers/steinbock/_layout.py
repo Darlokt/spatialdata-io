@@ -63,21 +63,17 @@ from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_element_name
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_file,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.steinbock._schemas import CELL_TABLE_CONTEXT, IMAGE_METADATA_CONTEXT
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 PIXEL_FRAME_SUFFIX = "_pixels"
 NATIVE_FRAME_SUFFIX = "_regionprops_indices"
@@ -141,18 +137,18 @@ def discover_layout(
     path_policy: PathPolicy = "strict",
 ) -> SteinbockLayout:
     """Resolve the table and a nonempty exact pairing of images and masks."""
-    root = normalize_dataset_root(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
-    table = require_caller_file(root, table_file, context=CELL_TABLE_CONTEXT)
-    images_directory = require_metadata_directory(root, "ome", context=_IMAGES_CONTEXT)
-    masks_directory = require_metadata_directory(root, masks_dir, context=_MASKS_CONTEXT)
+    root = DatasetRoot.open(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
+    table = root.caller_file(table_file, context=CELL_TABLE_CONTEXT)
+    images_directory = root.directory("ome", context=_IMAGES_CONTEXT)
+    masks_directory = root.directory(masks_dir, context=_MASKS_CONTEXT)
 
     images = {
-        candidate.name.removesuffix(_IMAGE_SUFFIX): require_metadata_file(root, candidate, context=_IMAGES_CONTEXT)
+        candidate.name.removesuffix(_IMAGE_SUFFIX): root.file(candidate, context=_IMAGES_CONTEXT)
         for candidate in list_directory(images_directory, context=_IMAGES_CONTEXT)
         if candidate.name.endswith(_IMAGE_SUFFIX)
     }
     masks = {
-        candidate.name.removesuffix(_LABEL_SUFFIX): require_metadata_file(root, candidate, context=_MASKS_CONTEXT)
+        candidate.name.removesuffix(_LABEL_SUFFIX): root.file(candidate, context=_MASKS_CONTEXT)
         for candidate in list_directory(masks_directory, context=_MASKS_CONTEXT)
         if candidate.name.endswith(_LABEL_SUFFIX)
     }
@@ -180,7 +176,7 @@ def discover_layout(
             SampleLayout(names[sample], f"{sample}{_LABEL_SUFFIX}", image, masks[sample])
             for sample, image in images.items()
         ),
-        optional_metadata_file(root, "images.csv", context=IMAGE_METADATA_CONTEXT),
+        root.optional_file("images.csv", context=IMAGE_METADATA_CONTEXT),
     )
 
 

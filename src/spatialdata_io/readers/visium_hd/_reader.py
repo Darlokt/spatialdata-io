@@ -20,7 +20,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import (
+from spatialdata_io.readers._utils.geometry.policy import (
     invalid_geometry_mask,
     raise_invalid_geometries,
     validate_invalid_geometry_policy,
@@ -43,8 +43,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium_hd._images import ImageOptions
     from spatialdata_io.readers.visium_hd._layout import VisiumHDLayout
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame

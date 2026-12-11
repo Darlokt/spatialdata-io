@@ -19,7 +19,7 @@ from spatialdata.transformations import Identity, Scale, get_transformation
 import spatialdata_io
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import stereoseq
 from spatialdata_io.readers.stereoseq._reader import (
     _CELL_BINS,

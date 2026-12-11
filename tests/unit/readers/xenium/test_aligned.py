@@ -11,7 +11,7 @@ from dask.callbacks import Callback
 from spatialdata.transformations import Affine, Scale, get_transformation
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import xenium_aligned_image
 
 if TYPE_CHECKING:

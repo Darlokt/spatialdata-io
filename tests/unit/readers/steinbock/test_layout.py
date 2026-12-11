@@ -12,7 +12,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.steinbock._layout import discover_layout, validate_masks_dir, validate_table_file
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 
 def _write_paths(root: Path) -> None:

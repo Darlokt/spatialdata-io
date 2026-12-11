@@ -26,14 +26,14 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.csv import csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 COUNTS_CONTEXT = ReaderErrorContext("pyxa", "count matrix")
 METADATA_CONTEXT = ReaderErrorContext("pyxa", "cell metadata")

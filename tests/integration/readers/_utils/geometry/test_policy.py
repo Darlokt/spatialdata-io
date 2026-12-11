@@ -18,8 +18,8 @@ from shapely.geometry import Polygon
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import invalid_geometry_mask, raise_invalid_geometries
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._geometry import read_boundaries
 from spatialdata_io.readers.stereoseq._geometry import make_polygons
 

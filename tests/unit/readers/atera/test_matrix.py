@@ -9,7 +9,7 @@ import pytest
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.atera import _matrix
 from spatialdata_io.readers.atera._matrix import read_expression, read_matrix_source
 from spatialdata_io.readers.atera._schemas import open_group

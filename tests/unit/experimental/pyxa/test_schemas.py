@@ -22,7 +22,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
     validate_boundary_batch,
 )
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from collections.abc import Callable

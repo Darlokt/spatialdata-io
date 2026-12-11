@@ -11,7 +11,7 @@ from numpy.testing import assert_array_equal
 from scipy.sparse import csr_array, sparray, spmatrix
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import _schemas, _square
 from spatialdata_io.readers.stereoseq._layout import SquareSource
 from spatialdata_io.readers.stereoseq._square import read_square

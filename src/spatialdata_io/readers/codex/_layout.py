@@ -34,16 +34,11 @@ from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import validate_element_name
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
-    list_directory,
-    normalize_dataset_root,
-    optional_unique_path,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
-    require_unique_path,
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
 from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, exclude_mask_files, resolve_mask_files
 from spatialdata_io.readers.phenocycler._layout import ScanFiles, discover_scans, is_qptiff, validate_scan_names
 
@@ -52,7 +47,7 @@ if TYPE_CHECKING:
 
     from spatialdata.transformations import Affine
 
-    from spatialdata_io.readers._utils.paths import DatasetRoot, PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
     from spatialdata_io.readers.phenocycler._layout import ScanCandidate
 
 _CELL_FORMATS: dict[str, Literal["csv", "fcs"]] = {".csv": "csv", ".fcs": "fcs"}
@@ -177,7 +172,7 @@ def _entries(
                     and (name in {"segm", "fcs", "compensated", "uncompensated"} or _SEGMENTATION_RUN.fullmatch(name))
                 )
             ):
-                target = require_metadata_directory(root, path, context=_LAYOUT_CONTEXT).resolve()
+                target = root.directory(path, context=_LAYOUT_CONTEXT).resolve()
                 if target in visited:
                     raise ReaderFormatError(
                         context=_LAYOUT_CONTEXT,
@@ -202,7 +197,7 @@ def _channel_file(root: DatasetRoot, image: Path, names_by_directory: dict[Path,
             names_by_directory.get(directory, ()), context=_CHANNEL_CONTEXT, search_path=directory
         )
         if found is not None:
-            return require_metadata_file(root, found, context=_CHANNEL_CONTEXT)
+            return root.file(found, context=_CHANNEL_CONTEXT)
     return None
 
 
@@ -256,7 +251,7 @@ def _table(
 ) -> CellTableSource | None:
     """Resolve a table override or select one native table for the requested compensation."""
     if override is not None:
-        path = require_caller_file(root, override, context=_CELL_CONTEXT)
+        path = root.caller_file(override, context=_CELL_CONTEXT)
         return _table_source(path, Path(override))
 
     matches = tuple(candidates)
@@ -282,7 +277,7 @@ def _table(
     candidate = optional_unique_path(matches, context=_CELL_CONTEXT, search_path=root.path)
     if candidate is None:
         return None
-    path = require_metadata_file(root, candidate, context=_CELL_CONTEXT)
+    path = root.file(candidate, context=_CELL_CONTEXT)
     return _table_source(path, candidate)
 
 
@@ -290,7 +285,7 @@ def _image_override(
     root: DatasetRoot, override: str | Path, names_by_directory: dict[Path, list[Path]]
 ) -> tuple[str | None, ImageSource]:
     """Classify an explicit image and retain any region or channel sidecar its layout declares."""
-    path = require_caller_file(root, override, context=_IMAGE_CONTEXT)
+    path = root.caller_file(override, context=_IMAGE_CONTEXT)
     logical = root.path / Path(override).expanduser()
     if is_qptiff(logical) and not _MASK.search(logical.name):
         (scan,) = discover_scans((logical,))
@@ -339,7 +334,7 @@ def _marker_set(root: DatasetRoot, region: str, candidates: list[tuple[Path, re.
                 found=f"duplicate cycle {cycle}, channel {channel} also in {planes[key].path.name!r}",
                 expected="one marker plane per cycle and channel",
             )
-        path = require_metadata_file(root, candidate, context=_IMAGE_CONTEXT)
+        path = root.file(candidate, context=_IMAGE_CONTEXT)
         planes[key] = MarkerImage(path, cycle, channel, marker)
     return MarkerSet(tuple(planes[key] for key in sorted(planes)))
 
@@ -372,7 +367,7 @@ def _flat_region(
             search_path=root.path,
         )
         if candidate is not None:
-            image = require_metadata_file(root, candidate, context=_IMAGE_CONTEXT)
+            image = root.file(candidate, context=_IMAGE_CONTEXT)
     if table is None and image is None:
         require_unique_path(
             (), context=ReaderErrorContext("codex", "cell table or stitched image"), search_path=root.path
@@ -431,9 +426,7 @@ def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file se
         return _marker_set(root, region, markers)
     if montages is not None:
         candidate = require_unique_path(montages, context=_IMAGE_CONTEXT, search_path=root.path)
-        return Montage(
-            require_metadata_file(root, candidate, context=_IMAGE_CONTEXT), _channel_file(root, candidate, names)
-        )
+        return Montage(root.file(candidate, context=_IMAGE_CONTEXT), _channel_file(root, candidate, names))
     return None if scan is None else scan.resolve(root, context=_IMAGE_CONTEXT)
 
 
@@ -521,11 +514,9 @@ def discover_layout(  # noqa: PLR0913 - Public format choices select independent
     """Resolve the selected directory or direct input file and its stable region order."""
     supplied = Path(path).expanduser()
     direct = supplied.is_file()
-    root = normalize_dataset_root(supplied.parent if direct else path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
+    root = DatasetRoot.open(supplied.parent if direct else path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
     top_level = list_directory(root.path, context=_LAYOUT_CONTEXT)
-    experiment = (
-        None if experiment_file is None else require_caller_file(root, experiment_file, context=_EXPERIMENT_CONTEXT)
-    )
+    experiment = None if experiment_file is None else root.caller_file(experiment_file, context=_EXPERIMENT_CONTEXT)
 
     if direct:
         selected = supplied if supplied.is_absolute() else Path(supplied.name)

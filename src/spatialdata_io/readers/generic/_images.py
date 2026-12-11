@@ -57,7 +57,6 @@ https://www.openmicroscopy.org/Schemas/OME/2016-06
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
@@ -65,30 +64,29 @@ from spatialdata.models import Image2DModel, Image3DModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_VOLUME_CHUNKS
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
-from spatialdata_io.readers._utils.image import (
-    LazyRaster,
-    channel_source,
-    inspect_tiff,
-    make_raster_options,
-    normalize_raster_axes,
-    ome_channel_names,
-    ome_pixel_sizes_um,
-    raster_channel_names,
-    read_jpeg,
-    read_png,
-    read_tiff,
-    select_tiff_series,
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.channels import channel_names
+from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import (
+    TiffLevelSelection,
+    TiffRaster,
+    select_level,
     validate_tiff_index,
 )
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import TiffMetadata
+    from spatialdata_io.readers._utils.image.raster import LazyRaster
 
 # sphinx-autodoc-typehints currently renders PEP 695 aliases as ``TypeAliasType``.
 Chunks: TypeAlias = int | tuple[int, ...] | Mapping[str, int]  # noqa: UP040
@@ -113,15 +111,6 @@ _CANONICAL_AXES: dict[frozenset[str], tuple[str, ...]] = {
 }
 _SPATIAL_AXES = ("x", "y", "z")
 _CONTEXT = ReaderErrorContext("generic", "image")
-
-
-@dataclass(frozen=True, slots=True)
-class _TiffSelection:
-    """Inspected TIFF metadata with the resolved series and stored level."""
-
-    metadata: TiffMetadata
-    series: int
-    level: int
 
 
 def _image_format(path: Path) -> _ImageFormat:
@@ -189,17 +178,16 @@ def _normalize_chunks(chunks: Chunks | None, *, axes: tuple[str, ...]) -> dict[s
 
 def _read_raster(
     path: Path, image_format: _ImageFormat, *, tiff_series: int | None, tiff_level: int
-) -> tuple[LazyRaster, _TiffSelection | None]:
+) -> LazyRaster | TiffRaster:
     """Build the lazy source raster and retain TIFF metadata for channel names and calibration."""
     file = require_file(path, context=_CONTEXT)
     if image_format == "tiff":
         metadata = inspect_tiff(file, context=_CONTEXT)
-        series = select_tiff_series(metadata, tiff_series, context=_CONTEXT, option="tiff_series")
-        raster = read_tiff(metadata, series=series, level=tiff_level, context=_CONTEXT)
-        return raster, _TiffSelection(metadata, series, tiff_level)
+        selection = select_level(metadata, tiff_series, tiff_level, context=_CONTEXT, option="tiff_series")
+        return read_tiff(selection, context=_CONTEXT)
     if image_format == "png":
-        return read_png(file, context=_CONTEXT), None
-    return read_jpeg(file, context=_CONTEXT), None
+        return read_png(file, context=_CONTEXT)
+    return read_jpeg(file, context=_CONTEXT)
 
 
 def _spatial_positions(axes: tuple[str, ...]) -> tuple[str | None, ...]:
@@ -207,11 +195,15 @@ def _spatial_positions(axes: tuple[str, ...]) -> tuple[str | None, ...]:
     return tuple(axis if axis in _SPATIAL_AXES else None for axis in axes)
 
 
-def _physical_transform(raster: LazyRaster, tiff: _TiffSelection | None, axes: tuple[str, ...]) -> Identity | Scale:
+def _physical_transform(raster: LazyRaster | TiffRaster, axes: tuple[str, ...]) -> Identity | Scale:
     """Calibrate retained spatial axes from complete level-zero OME sizes, otherwise keep pixels."""
-    if tiff is None or tiff.level != 0:
+    if (
+        not isinstance(raster, TiffRaster)
+        or not isinstance(selection := raster.selection, TiffLevelSelection)
+        or selection.level != 0
+    ):
         return Identity()
-    metadata, series = tiff.metadata, tiff.series
+    metadata, series = selection.metadata, selection.series
     if metadata.ome is None:
         return Identity()
     # An explicit reinterpretation of spatial axes breaks their OME association.
@@ -219,39 +211,13 @@ def _physical_transform(raster: LazyRaster, tiff: _TiffSelection | None, axes: t
     if _spatial_positions(declared) != _spatial_positions(axes):
         return Identity()
 
-    pixels = metadata.ome.images[series].pixels
-    dimensions = {"x": pixels.size_x, "y": pixels.size_y, "z": pixels.size_z}
     spatial_axes: tuple[Literal["x", "y", "z"], ...] = tuple(axis for axis in _SPATIAL_AXES if axis in axes)
-    for axis in spatial_axes:
-        if dimensions[axis] != raster.data.shape[declared.index(axis)]:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=metadata.path,
-                found=f"OME {axis.upper()} dimension {dimensions[axis]} disagrees with its base raster",
-                expected="matching source and OME spatial dimensions",
-            )
-
     declared_sizes = ome_pixel_sizes_um(metadata, series=series, axes=spatial_axes, context=_CONTEXT)
     sizes = [size for size in declared_sizes if size is not None]
     # Mixing physical and pixel axes in one frame is not a valid calibration.
     return Scale(sizes, axes=spatial_axes) if len(sizes) == len(spatial_axes) else Identity()
 
 
-def _channel_names(
-    raster: LazyRaster, tiff: _TiffSelection | None, axes: tuple[str, ...], count: int
-) -> list[str] | None:
-    """Return declared colour or OME channel names, or ``None`` for positional indexes."""
-    # The caller names interleaved samples "c" too; a colour declaration
-    # concerns the samples alone, even next to a channel axis.
-    samples, ome_samples = channel_source(tuple(axis.lower() for axis in raster.axes), axes)
-    ome = None
-    if tiff is not None and ome_samples is not None:
-        # Count or identity disagreements on a corresponding axis are corrupt OME and raise.
-        ome = ome_channel_names(tiff.metadata, series=tiff.series, count=count, samples=ome_samples, context=_CONTEXT)
-    return raster_channel_names(raster.color, samples=samples, ome=ome)
-
-
-# Explicit public options keep format and model contracts inspectable.
 def image(  # noqa: PLR0913, RUF100
     path: str | Path,
     data_axes: str,
@@ -361,7 +327,7 @@ def image(  # noqa: PLR0913, RUF100
     options = make_raster_options(scale_factors)
     chunks_by_axis = _normalize_chunks(chunks, axes=target_axes)
 
-    raster, tiff = _read_raster(source, image_format, tiff_series=tiff_series, tiff_level=tiff_level)
+    raster = _read_raster(source, image_format, tiff_series=tiff_series, tiff_level=tiff_level)
     try:
         normalized = normalize_raster_axes(
             raster.data,
@@ -376,14 +342,14 @@ def image(  # noqa: PLR0913, RUF100
     factors = options.image_scale_factors(
         normalized, element="the image", spatial_chunks=tuple(chunks_by_axis[axis] for axis in target_axes[1:])
     )
-    transform = _physical_transform(raster, tiff, source_axes)
-    channel_names = _channel_names(raster, tiff, source_axes, int(normalized.shape[0]))
+    transform = _physical_transform(raster, source_axes)
+    channels = channel_names(raster, source_axes, count=int(normalized.shape[0]), context=_CONTEXT)
 
     model = Image2DModel if target_axes == ("c", "y", "x") else Image3DModel
     return model.parse(
         normalized,
         dims=target_axes,
-        c_coords=channel_names,
+        c_coords=channels,
         transformations={coordinate_system: transform},
         scale_factors=factors,
         chunks=chunks_by_axis,

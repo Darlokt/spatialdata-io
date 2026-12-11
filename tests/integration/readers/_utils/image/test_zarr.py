@@ -13,8 +13,8 @@ from zarr.abc.store import RangeByteRequest, SuffixByteRequest
 from zarr.storage import LocalStore, ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource, read_zarr
-from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, read_zarr
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -41,14 +41,16 @@ class TestReadZarr:
         sharded: bool,
     ) -> None:
         # A ZIP may be reached through a symlink with a different suffix.
-        path: ArtifactDirectory | ArtifactFile
+        location: DatasetRoot | ArtifactFile
         if storage == "zip":
             alias = tmp_path / "mosaic.ome.zarr.zip"
             alias.symlink_to(tmp_path / "mosaic-payload")
             path = ArtifactFile(alias.resolve())
+            location = path
             output = ZipStore(path, mode="w")
         else:
             path = ArtifactDirectory(tmp_path / "mosaic.ome.zarr")
+            location = DatasetRoot(path, "strict")
             output = LocalStore(path)
         if zarr_format == 2:
             values = np.arange(60, dtype=np.uint32).reshape(6, 10) + np.uint32(2**31)
@@ -68,7 +70,7 @@ class TestReadZarr:
                 .create_group("image")
                 .create_array("level", data=values, chunks=chunks, shards=shards)
             )
-            source = ZarrArraySource(path, storage, array.path, zarr_format, array.shape, array.chunks, array.dtype)
+            source = ZarrArraySource(location, array.path, zarr_format, array.shape, array.chunks, array.dtype)
         opened = mocker.spy(zarr, "open_array")
         read = mocker.spy(zarr.Array, "__getitem__")
         closed = mocker.spy(type(output), "close")
@@ -98,7 +100,7 @@ class TestReadZarr:
             zarr.create_group(store=store, zarr_format=3).create_array(
                 "level", data=values, chunks=chunks, shards=(2, 256, 256)
             )
-        source = ZarrArraySource(path, "zip", "level", 3, values.shape, chunks, values.dtype)
+        source = ZarrArraySource(path, "level", 3, values.shape, chunks, values.dtype)
         requests = mocker.spy(ZipStore, "_get")
         data = read_zarr(source, context=CONTEXT)
 
@@ -129,10 +131,8 @@ class TestReadZarr:
         target = tmp_path / "linked-member"
         link.rename(target)
         link.symlink_to(target, target_is_directory=target.is_dir())
-        strict = ZarrArraySource(path, "directory", "level", 3, values.shape, chunks, values.dtype)
-        relaxed = ZarrArraySource(
-            path, "directory", "level", 3, values.shape, chunks, values.dtype, path_policy="relaxed"
-        )
+        strict = ZarrArraySource(DatasetRoot(path, "strict"), "level", 3, values.shape, chunks, values.dtype)
+        relaxed = ZarrArraySource(DatasetRoot(path, "relaxed"), "level", 3, values.shape, chunks, values.dtype)
 
         data = read_zarr(strict, context=CONTEXT)
         if linked_member == "level/c/0/1":
@@ -152,6 +152,37 @@ class TestReadZarr:
             zarr.create_group(store=output, zarr_format=3).create_array(
                 "level", shape=shape, chunks=chunks, dtype=dtype, fill_value=17
             )
-        source = ZarrArraySource(path, "directory", "level", 3, shape, chunks, dtype)
+        source = ZarrArraySource(DatasetRoot(path, "strict"), "level", 3, shape, chunks, dtype)
         observed = read_zarr(source, context=CONTEXT).compute(scheduler="synchronous")
         np.testing.assert_array_equal(observed, np.full(shape, 17, dtype=dtype))
+
+    @pytest.mark.parametrize("policy", ["strict", "relaxed"])
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("damage", ["dangling", "directory", "parent"])
+    def test_broken_members_never_become_fill(
+        self, tmp_path: Path, policy: Literal["strict", "relaxed"], version: Literal[2, 3], damage: str
+    ) -> None:
+        path = ArtifactDirectory(tmp_path / "mosaic.zarr")
+        values = np.full((2, 4), 73, dtype=np.uint16)
+        with LocalStore(path) as output:
+            zarr.create_group(store=output, zarr_format=version).create_array(
+                "level", data=values, chunks=(2, 2), fill_value=17
+            )
+        member = path / ("level/0.1" if version == 2 else "level/c/0/1")
+        if damage == "parent":
+            member.parent.rename(path / "detached")
+            member.parent.symlink_to("missing", target_is_directory=True)
+        else:
+            member.unlink()
+            if damage == "directory":
+                member.mkdir()
+            else:
+                member.symlink_to("missing")
+
+        source = ZarrArraySource(DatasetRoot(path, policy), "level", version, values.shape, (2, 2), values.dtype)
+        data = read_zarr(source, context=CONTEXT)
+        if damage != "parent":
+            np.testing.assert_array_equal(data[:, :2].compute(scheduler="synchronous"), values[:, :2])
+        with pytest.raises(ReaderFormatError, match="Zarr member") as caught:
+            data[:, 2:].compute(scheduler="synchronous")
+        assert caught.value.context == CONTEXT

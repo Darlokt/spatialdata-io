@@ -36,16 +36,16 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.csv as pacsv
+from anndata import AnnData
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.counts import read_10x_h5, read_10x_mtx
-from spatialdata_io.readers._utils.csv import csv_errors
+from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
+from spatialdata_io.readers._utils.counts.mtx import read_10x_mtx
+from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.visium._layout import H5Counts
 from spatialdata_io.readers.visium._schemas import (
     INSTANCE_KEY,
@@ -58,8 +58,6 @@ from spatialdata_io.readers.visium._schemas import (
 )
 
 if TYPE_CHECKING:
-    from anndata import AnnData
-
     from spatialdata_io._positions import PositionsMetadata
     from spatialdata_io.readers.visium._layout import VisiumLayout
     from spatialdata_io.readers.visium._metadata import ScaleFactors
@@ -110,19 +108,6 @@ def read_positions(layout: VisiumLayout) -> pd.DataFrame:
     return normalize_positions(table.to_pandas(types_mapper=pd.ArrowDtype), path=layout.positions, context=context)
 
 
-def _read_counts(layout: VisiumLayout, *, make_var_names_unique: bool) -> AnnData:
-    """Read the selected count source and apply the feature-name policy."""
-    context = ReaderErrorContext("visium", "count matrix", layout.spaceranger_version)
-    counts = layout.counts
-    if isinstance(counts, H5Counts):
-        adata = read_10x_h5(counts.path, context=context)
-        if make_var_names_unique:
-            adata.var_names_make_unique()
-        return adata
-
-    return read_10x_mtx(counts.files, context=context, make_unique=make_var_names_unique)
-
-
 def _spatial_metadata(layout: VisiumLayout) -> dict[str, str]:
     """Return the HDF5 identity text that Scanpy keeps in ``uns["spatial"]``."""
     if not isinstance(layout.counts, H5Counts):
@@ -149,12 +134,18 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
     microns_per_pixel: float | None = None,
 ) -> PreparedTable:
     """Read sparse counts and align position metadata without filtering spots."""
-    adata = _read_counts(layout, make_var_names_unique=make_var_names_unique)
-    barcodes = adata.obs_names
+    context = ReaderErrorContext("visium", "count matrix", layout.spaceranger_version)
+    source = layout.counts
+    counts, obs, var = (
+        read_10x_h5(source.path, context=context)
+        if isinstance(source, H5Counts)
+        else read_10x_mtx(source.files, context=context)
+    )
+    barcodes = obs.index
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
         raise ReaderFormatError(
-            context=ReaderErrorContext("visium", "count matrix", layout.spaceranger_version),
+            context=context,
             found=f"duplicate observation barcodes {duplicates!r}",
             expected="unique count-matrix barcodes",
             path=layout.counts.path,
@@ -173,12 +164,15 @@ def prepare_table(  # noqa: PLR0913 - explicit reader-owned table construction i
 
     aligned = positions.iloc[row_indexer]
     aligned.index = aligned.index.rename(barcodes.name)
-    obs = cast("pd.DataFrame", adata.obs)
     for column in OBS_POSITION_COLUMNS:
         obs[column] = aligned[column].array
 
     obs[INSTANCE_KEY] = pd.Series(barcodes, dtype=SPOT_ID_DTYPE).array
-    obs[REGION_KEY] = pd.Categorical(np.repeat(dataset_id, adata.n_obs), categories=[dataset_id])
+    obs[REGION_KEY] = pd.Categorical(np.repeat(dataset_id, len(obs)), categories=[dataset_id])
+
+    adata = AnnData(counts, obs=obs, var=var)
+    if make_var_names_unique:
+        adata.var_names_make_unique()
 
     # Vendor CSV coordinates are row/column, while SpatialData uses x/y.
     pixel_centres = np.column_stack(

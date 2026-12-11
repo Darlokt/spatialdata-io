@@ -19,13 +19,14 @@ import pandas as pd
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
-from spatialdata_io.readers._utils.table import as_csr_array, finalize_count_arrays
+from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
+from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.stereoseq import _schemas
 
 if TYPE_CHECKING:
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.stereoseq._layout import CellSource
 
 _EXPRESSION_BUFFER_BYTES = 8 * 1024 * 1024

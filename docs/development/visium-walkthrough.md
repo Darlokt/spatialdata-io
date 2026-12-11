@@ -35,7 +35,9 @@ decision belongs.
    projects the six fields declared by `_schemas.POSITION_SOURCE_SCHEMA`
    with Arrow. `_schemas.normalize_positions()` checks values and indexes
    rows by barcode. `_tables.prepare_table()` reads sparse counts through
-   `read_10x_h5()` or `read_10x_mtx()`, then aligns the position rows to the
+   `read_10x_h5()` or `read_10x_mtx()`. Both return counts and the two
+   annotation frames. Visium constructs AnnData and applies its feature naming
+   policy once for either storage format. It then aligns the position rows to the
    count matrix by exact barcode, preserving matrix order. It stores the
    vendor's column and row values as XY in `obsm["spatial_pixels"]` and
    declares their units and frame.

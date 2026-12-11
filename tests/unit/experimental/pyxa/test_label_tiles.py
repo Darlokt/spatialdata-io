@@ -16,8 +16,8 @@ from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder, Samp
 from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource
-from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 from tests.unit.experimental.pyxa.test_geometry import _write
 
 if TYPE_CHECKING:
@@ -46,8 +46,7 @@ class TestSamplingGrid:
     @pytest.fixture
     def array(self, tmp_path: Path) -> ZarrArraySource:
         return ZarrArraySource(
-            path=ArtifactDirectory(tmp_path),
-            storage="directory",
+            store=DatasetRoot(ArtifactDirectory(tmp_path), "strict"),
             key="level",
             zarr_format=3,
             shape=(1, 1, 4, 2, 2),

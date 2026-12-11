@@ -12,7 +12,7 @@ import shapely
 from numpy.testing import assert_allclose, assert_array_equal
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd import _geometry as geometry
 from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 from tests.integration.readers.visium_hd._fixtures import VERSION

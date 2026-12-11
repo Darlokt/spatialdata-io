@@ -9,7 +9,7 @@ import pandas as pd
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.seqfish._geometry import make_circles, read_boundaries
 from spatialdata_io.readers.seqfish._layout import discover_layout, make_selection
@@ -27,8 +27,8 @@ if TYPE_CHECKING:
     from spatialdata.transformations import Scale
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.seqfish._layout import RoiLayout
 
 

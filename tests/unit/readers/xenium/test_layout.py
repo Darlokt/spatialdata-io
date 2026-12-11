@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from spatialdata_io.readers._utils._alignment import AlignmentPair
-from spatialdata_io.readers._utils.counts import MtxFiles
+from spatialdata_io.readers._explorer.alignment import AlignmentPair
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._layout import (
     AnalysisArchive,
     AnalysisDirectory,

@@ -20,22 +20,20 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
+from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_file,
-    require_metadata_file,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.atera._metadata import read_manifest
 from spatialdata_io.readers.atera._schemas import CONTROL_FEATURE_TYPES
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils._alignment import HeAlignment, ImageAlignment
-    from spatialdata_io.readers._utils.paths import ArtifactFile, DatasetRoot, PathPolicy
+    from spatialdata_io.readers._explorer.alignment import HeAlignment, ImageAlignment
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
     from spatialdata_io.readers.atera._metadata import Manifest, ManifestSection
     from spatialdata_io.readers.atera._options import Products
 
@@ -97,7 +95,7 @@ class AteraLayout:
 def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSection, key: str) -> ArtifactFile:
     """Resolve a required manifest reference with its field-specific error context."""
     reference, context = manifest.required_reference(section, key)
-    return require_metadata_file(root, reference, context=context)
+    return root.file(reference, context=context)
 
 
 def _registration(
@@ -105,17 +103,17 @@ def _registration(
 ) -> ImageAlignment | None:
     """Find a stain's alignment and matching H&E landmarks when supplied."""
     stem = image_name.removesuffix(".ome.tif")
-    matrix = optional_metadata_file(root, stem + "alignment.csv", context=context) if mode == "auto" else None
+    matrix = root.optional_file(stem + "alignment.csv", context=context) if mode == "auto" else None
     is_he = suffix == "he_image.ome.tif"
     if matrix is not None and not is_he:
         return matrix
 
     keypoint_context = replace(context, artifact="image alignment keypoints")
     full_name = stem + "_keypoints.csv"
-    points = optional_metadata_file(root, full_name, context=keypoint_context)
+    points = root.optional_file(full_name, context=keypoint_context)
     sample_name = image_name.removesuffix(suffix) + "keypoints.csv"
     if points is None and is_he:
-        points = optional_metadata_file(root, sample_name, context=keypoint_context)
+        points = root.optional_file(sample_name, context=keypoint_context)
     if mode != "auto":
         if points is None:
             raise ReaderFormatError(
@@ -155,7 +153,7 @@ def _post_run_images(root: DatasetRoot, manifest: Manifest, he_alignment: HeAlig
             )
         if matches:
             match = matches[0]
-            image = require_metadata_file(root, match, context=context)
+            image = root.file(match, context=context)
             alignment = _registration(
                 root, match.name, suffix, mode=he_alignment if kind == "he" else "auto", context=context
             )
@@ -166,9 +164,9 @@ def _post_run_images(root: DatasetRoot, manifest: Manifest, he_alignment: HeAlig
 def discover_layout(path: str | Path, products: Products, *, path_policy: PathPolicy) -> AteraLayout:
     """Read the manifest once and resolve only the requested products."""
     context = ReaderErrorContext("atera", "experiment.spatial")
-    root = normalize_dataset_root(path, context=context, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=context, path_policy=path_policy)
     try:
-        file = require_metadata_file(root, "experiment.spatial", context=context)
+        file = root.file("experiment.spatial", context=context)
     except FileNotFoundError as error:
         if (root.path / "experiment.xenium").is_file():
             raise ReaderFormatError(
@@ -193,7 +191,7 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
             and (optional := manifest.csc_reference()) is not None
         ):
             reference, reference_context = optional
-            csc = optional_metadata_file(root, reference, context=reference_context)
+            csc = root.optional_file(reference, context=reference_context)
         counts = CountSource(csr, csc)
 
     cells = image = volume = None

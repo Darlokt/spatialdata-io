@@ -15,10 +15,10 @@ from numpy.testing import assert_array_equal
 from spatialdata.transformations import Identity, get_transformation
 
 import spatialdata_io.readers.merscope._transcripts as transcript_module
-from spatialdata_io.readers._utils.csv import _blocks as csv_blocks
-from spatialdata_io.readers._utils.csv import read_csv_blocks
+from spatialdata_io.readers._utils.csv import blocks as csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._layout import TranscriptSource
 from spatialdata_io.readers.merscope._transcripts import read_transcripts
 
@@ -158,7 +158,7 @@ class TestReadTranscripts:
     def test_malformed_header_fails_before_block_discovery(self, tmp_path: Path, mocker: MockerFixture) -> None:
         source = _write_source(tmp_path / "transcripts.csv")
         source.path.write_bytes(b'"gene,global_x,global_y\n')
-        parser = mocker.spy(csv_blocks, "read_bytes")
+        parser = mocker.spy(transcript_module, "read_csv_blocks")
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
             _ = read_transcripts(source, features=_FEATURES, cell_population=None)
         parser.assert_not_called()
@@ -189,11 +189,9 @@ class TestReadTranscripts:
             "gene,global_x,global_y,ignored\nGeneB,0.10000000000000002,2," + "a" * (128 * 1024) + "\n",
             encoding="utf-8",
         )
-        storage = mocker.spy(csv_blocks, "read_bytes")
         parser = mocker.spy(csv_blocks, "_read_block")
         points = read_transcripts(source, features=_FEATURES, cell_population=None)
         parser.assert_not_called()
-        assert storage.call_args.kwargs["sample"] is False
         result = points.compute()
         assert "ignored" not in result
         assert result["x"].iloc[0] == float("0.10000000000000002")

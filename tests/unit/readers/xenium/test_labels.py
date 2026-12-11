@@ -11,8 +11,9 @@ from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image import ZarrArraySource, make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._labels import read_labels
 from tests.integration.readers.xenium import _fixtures as fx
 
@@ -25,7 +26,7 @@ CONTEXT = ReaderErrorContext("xenium", "cell labels")
 def _source(tmp_path: Path) -> tuple[ZarrArraySource, fx.XeniumFixture]:
     bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
     source = ZarrArraySource(
-        ArtifactFile(tmp_path / "cells.zarr.zip"), "zip", "masks/1", 2, fx.SHAPE, fx.MASK_CHUNKS, np.dtype(np.uint32)
+        ArtifactFile(tmp_path / "cells.zarr.zip"), "masks/1", 2, fx.SHAPE, fx.MASK_CHUNKS, np.dtype(np.uint32)
     )
     return source, bundle
 

@@ -10,7 +10,7 @@ import pytest
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.atera._tables import finalize_table, read_table
 from tests.integration.readers.atera.matrix_fixture import (
     BARCODES,
@@ -28,7 +28,7 @@ from tests.integration.readers.atera.matrix_fixture import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CONTEXT = ReaderErrorContext("atera", "matrix fixture", "1.2")
 

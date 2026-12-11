@@ -22,18 +22,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
-    ArtifactFile,
-    list_directory,
-    normalize_dataset_root,
-    require_metadata_file,
-    require_unique_path,
-)
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
+from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 # Stable artifact names for error contexts; file names vary with the sample.
 COUNTS = "counts"
@@ -57,7 +52,7 @@ class CurioLayout:
 def discover_layout(path: str | Path, *, path_policy: PathPolicy = "strict") -> CurioLayout:
     """Resolve exactly one file per suffix, all sharing one sample prefix."""
     context = ReaderErrorContext("curio", "dataset layout")
-    root = normalize_dataset_root(path, context=context, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=context, path_policy=path_policy)
     candidates = list_directory(root.path, context=context)
 
     prefixes: set[str] = set()
@@ -71,7 +66,7 @@ def discover_layout(path: str | Path, *, path_policy: PathPolicy = "strict") -> 
             search_path=root.path,
         )
         prefixes.add(candidate.name.removesuffix(f"_{suffix}"))
-        return require_metadata_file(root, candidate, context=artifact_context)
+        return root.file(candidate, context=artifact_context)
 
     layout = CurioLayout(
         counts=resolve(COUNTS, "anndata.h5ad"),

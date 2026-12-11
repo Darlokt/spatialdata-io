@@ -58,25 +58,16 @@ from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_element_name
-from spatialdata_io.readers._utils.paths import (
-    list_directory,
-    normalize_dataset_root,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
-    require_unique_path,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import (
-        ArtifactDirectory,
-        ArtifactFile,
-        DatasetRoot,
-        PathPolicy,
-    )
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
 
 type Family = Literal["compact_numbered", "numbered", "outs", "flat"]
 type ImageRole = Literal["registered", "mask", "tissue_cut", "distance_mask", "expression"]
@@ -220,14 +211,14 @@ def _inventory(
 
     base: ArtifactDirectory = root.path
     if "outs" in entries:
-        base = require_metadata_directory(root, "outs", context=ReaderErrorContext("stereoseq", "outs"))
+        base = root.directory("outs", context=ReaderErrorContext("stereoseq", "outs"))
         entries = {entry.name: entry for entry in list_directory(base, context=context)}
 
     count_files: list[Path] = []
     image_files: list[Path] = []
     for name in sorted(entries.keys() & directories):
         directory_context = ReaderErrorContext("stereoseq", name)
-        directory = require_metadata_directory(root, base / name, context=directory_context)
+        directory = root.directory(base / name, context=directory_context)
         # Keep the vendor directory name when an in-root symlink resolves elsewhere.
         files = [base / name / file.name for file in list_directory(directory, context=directory_context)]
         if name in count_dirs:
@@ -266,7 +257,7 @@ def _analysis_source(file: ArtifactFile) -> AnalysisSource:
 def _analysis_sources(root: DatasetRoot, files: tuple[str | Path, ...]) -> tuple[AnalysisSource, ...]:
     """Resolve explicit analysis files and reject repeated products or paths."""
     context = ReaderErrorContext("stereoseq", "dataset layout")
-    sources = tuple(_analysis_source(require_caller_file(root, file, context=context)) for file in files)
+    sources = tuple(_analysis_source(root.caller_file(file, context=context)) for file in files)
 
     # Historical square-cluster names defer the population identity to H5AD metadata.
     identities: set[tuple[str, str | int, str | None]] = set()
@@ -411,7 +402,7 @@ def _count_file(
         raise _error(root.path, f"flat {artifact} without explicit path", f"an explicit {artifact} source override")
 
     selected = require_unique_path(candidates, context=context, search_path=root.path)
-    return require_metadata_file(root, selected, context=context)
+    return root.file(selected, context=context)
 
 
 def _calibration_sources(
@@ -428,9 +419,7 @@ def _calibration_sources(
     context = ReaderErrorContext("stereoseq", "image calibration companion")
     for kind, by_sample in candidates.items():
         if paths := by_sample.get(sample):
-            file = require_metadata_file(
-                root, require_unique_path(paths, context=context, search_path=root.path), context=context
-            )
+            file = root.file(require_unique_path(paths, context=context, search_path=root.path), context=context)
             sources.append(SquareSource(file, "all") if kind == "square" else CellSource(file, kind))
     return sample, tuple(sources)
 
@@ -470,7 +459,7 @@ def _images(
         inferred, stain = _image_identity(stem, family, sample)
         if stem and inferred != sample:
             continue
-        file = require_metadata_file(root, path, context=ReaderErrorContext("stereoseq", role))
+        file = root.file(path, context=ReaderErrorContext("stereoseq", role))
 
         if role == "distance_mask":
             if not stain:
@@ -510,7 +499,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public product selec
 ) -> StereoseqLayout:
     """Resolve selected products once, allowing caller overrides outside the root."""
     context = ReaderErrorContext("stereoseq", "dataset layout")
-    root = normalize_dataset_root(path, context=context, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=context, path_policy=path_policy)
 
     selected_counts: dict[CountPopulation, str | Path | None] = {}
     if bins:
@@ -532,7 +521,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public product selec
     candidates = _count_candidates(count_files, family, count_populations)
     analyses = _analysis_sources(root, analysis_files)
     overrides = {
-        population: require_caller_file(root, file, context=context)
+        population: root.caller_file(file, context=context)
         for population, file in selected_counts.items()
         if file is not None
     }

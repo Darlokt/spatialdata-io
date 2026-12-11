@@ -17,7 +17,7 @@ from spatialdata_io.experimental.iss._schemas import (
     validate_table,
 )
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path

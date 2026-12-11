@@ -14,10 +14,10 @@ from spatialdata.transformations import Sequence as TransformSequence
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
-from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table import normalize_owned_anndata
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 from spatialdata_io.readers.stereoseq._analysis import read_analyses
 from spatialdata_io.readers.stereoseq._cells import read_cells
 from spatialdata_io.readers.stereoseq._geometry import make_points, make_polygons
@@ -35,9 +35,9 @@ if TYPE_CHECKING:
     import dask.dataframe as dd
     from spatialdata.transformations import BaseTransformation
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
-    from spatialdata_io.readers._utils.table import SparseDuplicateSummary
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
     from spatialdata_io.readers.stereoseq._analysis import AnalysisResult
     from spatialdata_io.readers.stereoseq._cells import CellCounts
     from spatialdata_io.readers.stereoseq._layout import AnalysisSource, CellSource, ImageRole

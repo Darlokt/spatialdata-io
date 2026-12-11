@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq._layout import CellSource, SquareSource
 from spatialdata_io.readers.stereoseq._metadata import read_image_pitch
 from tests.integration.readers.stereoseq._fixtures import write_cell_gef, write_square_gef

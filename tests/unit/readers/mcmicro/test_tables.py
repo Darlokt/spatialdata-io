@@ -12,7 +12,7 @@ from scipy import sparse
 from spatialdata.models import get_table_keys
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.mcmicro import _tables as mcmicro_tables
 from spatialdata_io.readers.mcmicro._layout import Quantification, Segmentation
 from spatialdata_io.readers.mcmicro._rasters import ImageGrid

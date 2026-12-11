@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-_SOURCES = tuple(Path("src/spatialdata_io/readers/_utils/counts") / name for name in ("_10x_h5.py", "_10x_mtx.py"))
+_SOURCES = tuple(Path("src/spatialdata_io/readers/_utils/counts") / name for name in ("h5.py", "mtx.py"))
 _FORBIDDEN_IMPORT_ROOTS = {
+    "anndata",
     "dask",
     "geopandas",
     "scanpy",
@@ -38,7 +39,6 @@ class TestCountsArchitecture:
         roots = {module.split(".")[0] for module in imported_modules}
 
         assert roots.isdisjoint(_FORBIDDEN_IMPORT_ROOTS)
-        assert "anndata.io" not in imported_modules
         assert not any("spatialdata_io.readers." in module and "._utils." not in module for module in imported_modules)
         assert "spatialdata_io.readers._utils.table._linkage" not in imported_modules
 

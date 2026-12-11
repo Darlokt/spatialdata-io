@@ -11,7 +11,7 @@ import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx._schemas import (
     _validate_columns,
     count_features,

@@ -25,9 +25,9 @@ from spatialdata.testing import assert_spatial_data_objects_are_identical
 from spatialdata.transformations import Identity, get_transformation
 
 from spatialdata_io import __version__
-from spatialdata_io.readers._utils.csv import read_csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
+from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.merscope import _geometry as merscope_geometry
 from spatialdata_io.readers.merscope import merscope
 from tests.integration.readers.merscope._fixtures import write_merscope_dataset
@@ -41,6 +41,18 @@ if TYPE_CHECKING:
 
 class TestMerscope:
     """Read actual CSV, GeoParquet and TIFF artifacts through the public API."""
+
+    def test_transcripts_use_the_literal_local_dataset_path(self, tmp_path: Path) -> None:
+        fixture = write_merscope_dataset(tmp_path / "run::2026", profile="standard")
+        header = "gene,global_x,global_y\n"
+        (fixture.root / "detected_transcripts.csv").write_text(header + "GeneA,1,2\n")
+        (tmp_path / "run").write_text(header + "GeneB,8,9\n")
+
+        result = merscope(fixture.root, include_images=False, include_cell_boundaries=False)
+        points = result.points["slide_region_transcripts"].compute()
+
+        assert points["gene"].tolist() == ["GeneA"]
+        assert points[["x", "y"]].to_numpy().tolist() == [[1.0, 2.0]]
 
     def test_boundary_batches_preserve_complete_products(self, tmp_path: Path, mocker: MockerFixture) -> None:
         fixture = write_merscope_dataset(

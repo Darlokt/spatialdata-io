@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.transformations import Affine, get_transformation
 
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers.visium_hd import _labels
 from spatialdata_io.readers.visium_hd._labels import make_bin_labels
 from spatialdata_io.readers.visium_hd._transforms import SlideFrame

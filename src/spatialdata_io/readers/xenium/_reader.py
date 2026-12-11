@@ -12,14 +12,14 @@ from spatialdata.transformations import Identity
 from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils._alignment import (
+from spatialdata_io.readers._explorer.alignment import (
     read_global_transformation,
-    read_post_run_image,
     select_he_alignment,
 )
+from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.xenium._analysis import read_analysis
 from spatialdata_io.readers.xenium._cells import read_cells_store, read_masks_store
@@ -49,8 +49,9 @@ if TYPE_CHECKING:
     from xarray import DataArray
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.image import RasterOptions, ZarrArraySource
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
     from spatialdata_io.readers.xenium._cells import CellStore, MaskRole
     from spatialdata_io.readers.xenium._layout import TableTarget, XeniumLayout
     from spatialdata_io.readers.xenium._metadata import Experiment, GenePanel, ProteinPanel
@@ -298,7 +299,7 @@ def _check_grid(rasters: dict[str, DataArray | DataTree], root: Path, context: R
 def _transcripts(inputs: TranscriptInputs, experiment: Experiment, counts: Counts | None) -> dd.DataFrame:
     """Use the count matrix vocabulary and barcodes; without a table, read only their names."""
     if counts is not None:
-        features, barcodes = counts.features, counts.table.obs_names
+        features, barcodes = counts.features, counts.barcodes
     else:
         index = read_feature_index(inputs.vocabulary, context=experiment.context("cell-feature matrix"))
         features, barcodes = index.features, index.barcodes
@@ -322,7 +323,7 @@ def _table(  # noqa: PLR0913, RUF100 - The table combines every table-side produ
     """Build the table, remove dropped entities and link it to its target as the final mutation."""
     analysis = None
     if layout.analysis is not None:
-        analysis = read_analysis(layout.analysis, counts.table.obs_names, context=layout.experiment.context("analysis"))
+        analysis = read_analysis(layout.analysis, counts.barcodes, context=layout.experiment.context("analysis"))
     table = build_table(
         cells, counts, store, analysis, path=layout.root.path, context=layout.experiment.context("cells table")
     )

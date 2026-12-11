@@ -4,7 +4,8 @@ This private package owns one strict JSON-object boundary for small metadata
 used by reader layouts, and one strict text decoder for HDF5 attribute values:
 
 ```python
-from spatialdata_io.readers._utils.metadata import decode_hdf5_text, parse_json_object, read_json_object
+from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
+from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
 ```
 
 `read_json_object()` consumes an `ArtifactFile` already normalized by the
@@ -61,7 +62,3 @@ The package does not open HDF5 or Zarr stores (it only decodes attribute values 
 remote streams or arbitrary JSON arrays. It contains no
 vendor conditions, model construction, raster or tabular work, schema callback,
 cache, or universal size limit.
-
-The package root intentionally exports only `decode_hdf5_text()`,
-`parse_json_object()` and `read_json_object()`. `_hdf5.py` and `_json.py`
-contain the implementations; callers must not import their private helpers.

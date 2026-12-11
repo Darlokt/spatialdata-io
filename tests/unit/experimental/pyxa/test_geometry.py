@@ -19,14 +19,14 @@ from spatialdata.transformations import Identity, Scale, get_transformation
 from spatialdata_io.experimental.pyxa._geometry import read_boundaries
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
 
 _CALIBRATED = SegmentationCalibration(0.25, 0.5, 2.0)
 _BOWTIE = shapely.Polygon([(0, 0), (1, 1), (0, 1), (1, 0), (0, 0)])

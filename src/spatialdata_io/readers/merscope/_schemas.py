@@ -55,7 +55,7 @@ from spatialdata_io.readers._utils.points import categorize_features
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 type Artifact = Literal["count matrix", "cell metadata", "cell boundaries", "transcripts"]
 

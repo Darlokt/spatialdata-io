@@ -27,7 +27,8 @@ import pandas as pd
 import pyarrow.csv as pacsv
 import yaml
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.mcmicro._schemas import (
     MARKERS_CONTEXT,
@@ -37,7 +38,7 @@ from spatialdata_io.readers.mcmicro._schemas import (
 )
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _BOOL_TAG = "tag:yaml.org,2002:bool"
 _WORKFLOW_CONTEXT = ReaderErrorContext("mcmicro", "workflow parameters")

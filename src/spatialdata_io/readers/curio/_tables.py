@@ -36,10 +36,10 @@ import anndata as ad
 import pandas as pd
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, CLUSTERS, COUNTS, METRICS, MORAN_FEATURES
 from spatialdata_io.readers.curio._schemas import (
     CLUSTER_TYPES,
@@ -59,7 +59,7 @@ from spatialdata_io.readers.curio._schemas import (
 if TYPE_CHECKING:
     import pyarrow as pa
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.curio._layout import CurioLayout
 
 

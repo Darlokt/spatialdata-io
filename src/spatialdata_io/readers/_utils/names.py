@@ -63,6 +63,8 @@ if TYPE_CHECKING:
 _RULE = "nonempty, only alphanumeric characters, '_', '-' or '.', not '.' or '..', and not starting with '__'"
 _FALLBACK = "unnamed"
 _INDEX_COLUMN = "_index"
+# Unicode \w accepts str.isalnum() characters and underscore.
+_INVALID_CHARACTER = re.compile(r"[^\w.-]")
 _LEADING_UNDERSCORES = re.compile(r"^_{2,}")
 
 
@@ -92,16 +94,13 @@ def colliding_element_names(names: Iterable[str], /) -> list[str]:
 def _follows_rule(name: str) -> bool:
     """Return whether ``name`` satisfies SpatialData's element-name rule."""
     return (
-        bool(name)
-        and name not in {".", ".."}
-        and not name.startswith("__")
-        and all(character.isalnum() or character in "_-." for character in name)
+        bool(name) and name not in {".", ".."} and not name.startswith("__") and _INVALID_CHARACTER.search(name) is None
     )
 
 
 def _repair(value: str) -> str:
     """Apply the character, leading-underscore and empty-name repairs to ``value``."""
-    name = "".join(character if character.isalnum() or character in "_-." else "_" for character in value)
+    name = _INVALID_CHARACTER.sub("_", value)
     name = _LEADING_UNDERSCORES.sub("_", name)
     return _FALLBACK if name in {"", ".", ".."} else name
 

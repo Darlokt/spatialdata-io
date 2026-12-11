@@ -18,7 +18,7 @@ from xarray import DataArray
 
 from spatialdata_io import stereoseq
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
+from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 
 if TYPE_CHECKING:
     from collections.abc import Callable

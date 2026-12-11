@@ -24,7 +24,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 if TYPE_CHECKING:
     from zarr import Group
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 def native_version(major_value: object, minor_value: object, *, artifact: ArtifactFile) -> str:

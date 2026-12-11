@@ -15,7 +15,7 @@ from spatialdata.transformations import Identity, get_transformation
 
 import spatialdata_io.readers.merscope._geometry as geometry_module
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._geometry import CellFootprints, read_boundaries
 from spatialdata_io.readers.merscope._schemas import STRING_DTYPE
 

@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 type Artifact = Literal[
     "count matrix", "cell metadata", "FOV positions", "transcripts", "composite images", "cell labels"

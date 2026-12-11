@@ -11,7 +11,7 @@ import zarr
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._schemas import array, group_at, open_group, pack_ids, validate_codecs
 
 if TYPE_CHECKING:

@@ -51,20 +51,17 @@ from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactDirectory,
     ArtifactFile,
     DatasetRoot,
-    list_directory,
-    normalize_dataset_root,
-    require_metadata_directory,
-    require_metadata_file,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 type ParsingStyle = Literal["processed_single_folder", "processed_multiple_folders"]
 
@@ -141,9 +138,7 @@ def _candidate_files(root: DatasetRoot, directory: ArtifactDirectory) -> tuple[A
     """Resolve the candidate TIFFs below a folder of ``root`` in discovery order."""
     # Hidden paths are never candidates, so hidden folders are not even entered.
     paths = list_directory(directory, context=_CONTEXT, recursive=True, enter_hidden_directories=False)
-    return tuple(
-        require_metadata_file(root, path, context=_CONTEXT) for path in paths if _is_candidate(path, directory)
-    )
+    return tuple(root.file(path, context=_CONTEXT) for path in paths if _is_candidate(path, directory))
 
 
 def _element_name(folder_name: str) -> str:
@@ -190,7 +185,7 @@ def _multiple_folders(root: DatasetRoot, exclude_folder_names: frozenset[str]) -
     for entry in entries:
         if entry.name in exclude_folder_names:
             continue
-        directory = require_metadata_directory(root, entry, context=_CONTEXT)
+        directory = root.directory(entry, context=_CONTEXT)
         files = _candidate_files(root, directory)
         if not files:
             warn_user(f"macsima: no TIFF files found in {str(entry)!r}; skipping this folder.")
@@ -221,7 +216,7 @@ def discover_layout(
     folders without TIFFs are skipped with a warning. Every folder and file
     follows the root's path policy.
     """
-    root = normalize_dataset_root(path, context=_CONTEXT, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
     if parsing_style == "processed_single_folder":
         return MacsimaLayout(_single_folder(root))
     return MacsimaLayout(_multiple_folders(root, exclude_folder_names))

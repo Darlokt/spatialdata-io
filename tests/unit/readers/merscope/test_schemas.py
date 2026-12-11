@@ -10,7 +10,7 @@ import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._schemas import (
     _FLOAT_DTYPE,
     GEOMETRY_REPRESENTATION_DTYPE,

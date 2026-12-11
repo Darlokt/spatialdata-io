@@ -46,7 +46,7 @@ from spatialdata_io.readers.dbit._schemas import (
 if TYPE_CHECKING:
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.dbit._barcodes import Barcodes
 
 _CONTEXT = ReaderErrorContext("dbit", "expression table")

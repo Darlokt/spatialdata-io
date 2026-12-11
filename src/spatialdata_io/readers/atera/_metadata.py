@@ -16,13 +16,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.metadata import parse_json_object
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers.atera._version import native_version
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 type ManifestSection = Literal["explorer_files", "images"]
 type SpacingField = Literal["pixel_size", "z_step_size"]

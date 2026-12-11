@@ -10,7 +10,7 @@ import pytest
 from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.codex._calibration import read_experiment, resolve_calibration, validate_calibration
 from tests.integration.readers.codex._fixtures import experiment_metadata
 

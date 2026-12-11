@@ -16,10 +16,12 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata.transformations import Scale
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils._alignment import AlignmentKeypoints, read_global_transformation, read_post_run_image
+from spatialdata_io.readers._explorer.alignment import AlignmentKeypoints, read_global_transformation
+from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image import make_raster_options, validate_data_axes
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.image.axes import validate_data_axes
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -27,7 +29,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CONTEXT = ReaderErrorContext("xenium", "aligned image")
 

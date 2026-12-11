@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING, assert_type
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.metadata import read_json_object
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.metadata.json import read_json_object
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
-    normalize_dataset_root,
+    DatasetRoot,
     require_file,
-    require_metadata_file,
 )
 
 if TYPE_CHECKING:
@@ -25,12 +24,12 @@ class TestReadJsonObject:
         tmp_path: Path,
     ) -> None:
         context = ReaderErrorContext(reader="xenium", artifact="experiment.xenium", detected_version="3.0")
-        root = normalize_dataset_root(tmp_path, context=context, path_policy="strict")
+        root = DatasetRoot.open(tmp_path, context=context, path_policy="strict")
         target = tmp_path / "metadata-target.json"
         target.write_text('{"analysis":{"version":"3.0"}}', encoding="utf-8")
         alias = tmp_path / "experiment.xenium"
         alias.symlink_to(target)
-        artifact = require_metadata_file(root, alias, context=context)
+        artifact = root.file(alias, context=context)
         assert_type(artifact, ArtifactFile)
 
         result = read_json_object(artifact, context=context)

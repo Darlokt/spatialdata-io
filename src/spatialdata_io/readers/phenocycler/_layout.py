@@ -29,13 +29,10 @@ from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
-from spatialdata_io.readers._utils.paths import (
-    list_directory,
-    normalize_dataset_root,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, exclude_mask_files, resolve_mask_files
 
 if TYPE_CHECKING:
@@ -43,7 +40,7 @@ if TYPE_CHECKING:
 
     from spatialdata.transformations import Affine
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile, DatasetRoot, PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
 
 _LAYOUT = ReaderErrorContext("phenocycler", "QPI scan layout")
 _IMAGE = ReaderErrorContext("phenocycler", "QPI scan")
@@ -151,7 +148,7 @@ def _resolve_variant(
         )
     if explicit is not None and path == explicit[0]:
         return explicit[1]
-    return require_metadata_file(root, path, context=context)
+    return root.file(path, context=context)
 
 
 def discover_scans(files: Iterable[Path]) -> tuple[ScanCandidate, ...]:
@@ -203,7 +200,7 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
             if is_qptiff(path) or name.endswith((".xpd", "channels.csv")):
                 entries.append(path)
             elif path.is_dir():
-                artifact = require_metadata_directory(root, path, context=_LAYOUT)
+                artifact = root.directory(path, context=_LAYOUT)
                 target = artifact.resolve(strict=True)
                 if target in ancestry:
                     raise ReaderFormatError(
@@ -262,7 +259,7 @@ def _match_sidecar(
                 expected="at most one matching sidecar in the nearest directory",
             )
         if matches:
-            return require_metadata_file(root, matches[0], context=context)
+            return root.file(matches[0], context=context)
     return None
 
 
@@ -286,7 +283,7 @@ def _generic_channels(
             found=f"{len(matches)} generic channels CSV files for {scan_counts[processed]} scans",
             expected="one qptiff.channels.csv corresponding to one scan, or a scan-specific channels CSV",
         )
-    return require_metadata_file(root, matches[0], context=_CHANNELS)
+    return root.file(matches[0], context=_CHANNELS)
 
 
 def _select_regions(scans: tuple[ScanCandidate, ...], regions: tuple[str, ...] | None) -> tuple[ScanCandidate, ...]:
@@ -334,9 +331,9 @@ def _single_source(
     source: Path, *, read_all_bit_depths: bool, path_policy: PathPolicy
 ) -> tuple[DatasetRoot, tuple[Path, ...], tuple[Path, ...], tuple[Path, ArtifactFile]]:
     """Bind an explicit TIFF and discover its requested bit-depth counterpart beside it."""
-    root = normalize_dataset_root(source.parent, context=_LAYOUT, path_policy=path_policy)
+    root = DatasetRoot.open(source.parent, context=_LAYOUT, path_policy=path_policy)
     lexical: Path = root.path / source.name
-    selected = require_caller_file(root, source if source.is_absolute() else source.name, context=_IMAGE)
+    selected = root.caller_file(source if source.is_absolute() else source.name, context=_IMAGE)
     if _EXTENSION.search(source.name) is None or source.name.lower().endswith(".raw.qptiff"):
         raise ReaderFormatError(
             context=_IMAGE, path=source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff"
@@ -364,7 +361,7 @@ def discover_layout(  # noqa: PLR0913 - Scan selection and explicit label regist
     source = Path(path).expanduser()
     explicit = None
     if source.is_dir():
-        root = normalize_dataset_root(source, context=_LAYOUT, path_policy=path_policy)
+        root = DatasetRoot.open(source, context=_LAYOUT, path_policy=path_policy)
         entries = _visible_entries(root)
         candidates = tuple(entry for entry in entries if is_qptiff(entry))
     else:

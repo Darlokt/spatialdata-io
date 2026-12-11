@@ -36,7 +36,8 @@ import pyarrow.parquet as pq
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table import as_csr_array, count_accumulation_dtype, finalize_count_arrays
+from spatialdata_io.readers._utils.table.counts import count_accumulation_dtype, finalize_count_arrays
+from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.visium_hd._schemas import (
     MAPPINGS_SCHEMA,
     NUCLEUS_FEATURE_COLUMNS,
@@ -50,7 +51,7 @@ from spatialdata_io.readers.visium_hd._tables import read_counts
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _BATCH_SIZE = 65_536
 

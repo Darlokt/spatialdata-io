@@ -13,13 +13,13 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image3DModel
 
 from spatialdata_io.experimental.pyxa._metadata import MOSAIC_CONTEXT
-from spatialdata_io.readers._utils.image import read_zarr
+from spatialdata_io.readers._utils.image.zarr import read_zarr
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
 
 
 def read_image(grid: MosaicGrid, *, raster: RasterOptions) -> DataArray | DataTree:

@@ -33,21 +33,18 @@ family to column types.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from io import BytesIO
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils._alignment import KEYPOINT_TYPES, AlignedImage, AlignmentKeypoints, AlignmentPair
-from spatialdata_io.readers._utils.counts import MtxFiles, MtxMember
-from spatialdata_io.readers._utils.csv import csv_header, open_csv_stream
+from spatialdata_io.readers._explorer._schemas import is_keypoint_header
+from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_directory,
-    optional_metadata_file,
-    require_metadata_file,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.xenium._metadata import read_experiment
 from spatialdata_io.readers.xenium._schemas import boundary_types, cell_types, transcript_types
 
@@ -56,12 +53,8 @@ if TYPE_CHECKING:
 
     import pyarrow as pa
 
-    from spatialdata_io.readers._utils._alignment import HeAlignment, ImageAlignment
-    from spatialdata_io.readers._utils.paths import (
-        ArtifactFile,
-        DatasetRoot,
-        PathPolicy,
-    )
+    from spatialdata_io.readers._explorer.alignment import HeAlignment, ImageAlignment
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
     from spatialdata_io.readers.xenium._metadata import Experiment
 
 type TabularKind = Literal["parquet", "csv", "csv_gz"]
@@ -182,15 +175,15 @@ class XeniumLayout:
 def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErrorContext) -> TabularSource:
     """Prefer Parquet, then a single CSV twin or the seekable transcript CSV."""
     parquet_name = f"{stem}.parquet"
-    parquet = optional_metadata_file(root, parquet_name, context=context)
+    parquet = root.optional_file(parquet_name, context=context)
     if parquet is not None:
         return TabularSource(parquet, "parquet", types)
 
-    plain = optional_metadata_file(root, f"{stem}.csv", context=context)
+    plain = root.optional_file(f"{stem}.csv", context=context)
     # A decompressed transcript CSV can sit beside the original gzip archive.
     if stem == "transcripts" and plain is not None:
         return TabularSource(plain, "csv", types)
-    compressed = optional_metadata_file(root, f"{stem}.csv.gz", context=context)
+    compressed = root.optional_file(f"{stem}.csv.gz", context=context)
     if plain is not None and compressed is not None:
         raise ReaderFormatError(
             context=context,
@@ -201,7 +194,7 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
     if plain is not None:
         return TabularSource(plain, "csv", types)
     if compressed is None:
-        return TabularSource(require_metadata_file(root, parquet_name, context=context), "parquet", types)
+        return TabularSource(root.file(parquet_name, context=context), "parquet", types)
     if stem == "transcripts":
         raise ReaderFormatError(
             context=context,
@@ -217,28 +210,22 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
 
 def _counts(root: DatasetRoot, context: ReaderErrorContext) -> CountSource:
     """Resolve counts in HDF5, extracted MEX directory or MEX archive preference order."""
-    h5 = optional_metadata_file(root, "cell_feature_matrix.h5", context=context)
+    h5 = root.optional_file("cell_feature_matrix.h5", context=context)
     if h5 is not None:
         return H5Counts(h5)
 
-    directory = optional_metadata_directory(root, "cell_feature_matrix", context=context)
+    directory = root.optional_directory("cell_feature_matrix", context=context)
     if directory is not None:
         return MtxFiles(
-            matrix=MtxMember(
-                require_metadata_file(root, directory / "matrix.mtx.gz", context=context), compressed=True
-            ),
-            barcodes=MtxMember(
-                require_metadata_file(root, directory / "barcodes.tsv.gz", context=context), compressed=True
-            ),
-            features=MtxMember(
-                require_metadata_file(root, directory / "features.tsv.gz", context=context), compressed=True
-            ),
+            matrix=MtxMember(root.file(directory / "matrix.mtx.gz", context=context), compressed=True),
+            barcodes=MtxMember(root.file(directory / "barcodes.tsv.gz", context=context), compressed=True),
+            features=MtxMember(root.file(directory / "features.tsv.gz", context=context), compressed=True),
         )
 
-    archive = optional_metadata_file(root, "cell_feature_matrix.tar.gz", context=context)
+    archive = root.optional_file("cell_feature_matrix.tar.gz", context=context)
     if archive is not None:
         return MtxArchive(archive)
-    return H5Counts(require_metadata_file(root, "cell_feature_matrix.h5", context=context))
+    return H5Counts(root.file("cell_feature_matrix.h5", context=context))
 
 
 def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: str) -> MorphologyImage:
@@ -254,14 +241,14 @@ def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: st
             if key == "morphology_mip_filepath"
             else f"images.{key} naming the {purpose}",
         )
-    entry = require_metadata_file(root, declared, context=context)
+    entry = root.file(declared, context=context)
     name = PurePosixPath(declared).name
     if PurePosixPath(declared).parent == PurePosixPath():
         return MorphologyImage(entry, name, frozenset({name}))
 
     paths = [path for path in list_directory(entry.parent, context=context) if path.name.endswith(".ome.tif")]
     for path in paths:
-        require_metadata_file(root, path, context=context)
+        root.file(path, context=context)
     return MorphologyImage(entry, name, frozenset(path.name for path in paths))
 
 
@@ -269,14 +256,7 @@ def _is_he_keypoints(path: ArtifactFile, *, context: ReaderErrorContext) -> bool
     """Detect the named landmark header in an Explorer sidecar ordinarily used for a matrix."""
     with open_csv_stream(path, context=context, compressed=False) as source:
         first_record = source.readline(_HE_HEADER_PROBE_BYTES)
-    required = KEYPOINT_TYPES.names
-    # Numeric matrices can repeat coefficients in their first row. Run the
-    # duplicate-checking CSV header parser only for a plausible landmark header.
-    if not all(name.encode() in first_record for name in required):
-        return False
-    with BytesIO(first_record) as source:
-        fields = csv_header(path, context=context, source=source)
-    return all(name in fields for name in required)
+    return is_keypoint_header(first_record, path=path, context=context)
 
 
 def _he_registration(
@@ -286,12 +266,12 @@ def _he_registration(
     sample = image_name.removesuffix(_HE_SUFFIX)
     keypoint_context = replace(context, artifact="image alignment keypoints")
     keypoints_name = f"{sample}keypoints.csv"
-    points = optional_metadata_file(root, keypoints_name, context=keypoint_context)
+    points = root.optional_file(keypoints_name, context=keypoint_context)
     if mode != "auto" and points is not None:
         return AlignmentKeypoints(points, model=mode)
 
     sidecar_name = f"{sample}he_imagealignment.csv"
-    sidecar = optional_metadata_file(root, sidecar_name, context=context)
+    sidecar = root.optional_file(sidecar_name, context=context)
     if sidecar is not None and _is_he_keypoints(sidecar, context=keypoint_context):
         if points is not None:
             raise ReaderFormatError(
@@ -304,7 +284,7 @@ def _he_registration(
 
     if mode == "auto":
         preview_name = f"{sample}he_alignment.csv"
-        preview = optional_metadata_file(root, preview_name, context=context)
+        preview = root.optional_file(preview_name, context=context)
         if sidecar is not None and preview is not None:
             raise ReaderFormatError(
                 context=context,
@@ -350,31 +330,31 @@ def _aligned(root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignmen
             )
         if matches:
             match = matches[0]
-            image = require_metadata_file(root, match, context=context)
+            image = root.file(match, context=context)
             if kind == "he":
                 alignment = _he_registration(root, match.name, he_alignment, context=context)
             else:
                 name = match.name.removesuffix(".ome.tif") + "alignment.csv"
-                alignment = optional_metadata_file(root, name, context=context)
+                alignment = root.optional_file(name, context=context)
             images.append(AlignedImage(image, kind, alignment))
     return tuple(images)
 
 
 def _analysis(root: DatasetRoot, context: ReaderErrorContext) -> AnalysisSource:
     """Resolve the expanded analysis directory or fall back to its gzip archive."""
-    directory = optional_metadata_directory(root, "analysis", context=context)
+    directory = root.optional_directory("analysis", context=context)
     if directory is not None:
         return AnalysisDirectory(
             tuple(
                 (
                     PurePosixPath(file.relative_to(directory).as_posix()),
-                    require_metadata_file(root, file, context=context),
+                    root.file(file, context=context),
                 )
                 for file in sorted(list_directory(directory, context=context, recursive=True))
                 if file.name.endswith(".csv")
             )
         )
-    return AnalysisArchive(require_metadata_file(root, "analysis.tar.gz", context=context))
+    return AnalysisArchive(root.file("analysis.tar.gz", context=context))
 
 
 def _count_inputs(
@@ -399,9 +379,9 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         ambiguous, transcripts exist only as gzip CSV, a requested image entry is
         absent, or post-Xenium images are ambiguous.
     """
-    root = normalize_dataset_root(path, context=ReaderErrorContext("xenium", "dataset root"), path_policy=path_policy)
+    root = DatasetRoot.open(path, context=ReaderErrorContext("xenium", "dataset root"), path_policy=path_policy)
     experiment = read_experiment(
-        require_metadata_file(root, "experiment.xenium", context=ReaderErrorContext("xenium", "experiment.xenium"))
+        root.file("experiment.xenium", context=ReaderErrorContext("xenium", "experiment.xenium"))
     )
 
     context, family = experiment.context, experiment.family
@@ -409,9 +389,9 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
     labels = selection.cell_labels or selection.nucleus_labels
     uses_store = labels or selection.table or selection.cell_polygons or selection.nucleus_polygons
     cells_store = (
-        require_metadata_file(root, "cells.zarr.zip", context=context("cells.zarr.zip (labels and their table link)"))
+        root.file("cells.zarr.zip", context=context("cells.zarr.zip (labels and their table link)"))
         if labels
-        else optional_metadata_file(root, "cells.zarr.zip", context=context("cells.zarr.zip"))
+        else root.optional_file("cells.zarr.zip", context=context("cells.zarr.zip"))
         if uses_store
         else None
     )
@@ -437,7 +417,7 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         else None,
         aligned=_aligned(root, experiment, selection.aligned_images) if selection.aligned_images is not None else (),
         analysis=_analysis(root, context("analysis")) if selection.analysis else None,
-        metrics=optional_metadata_file(root, "metrics_summary.csv", context=context("metrics_summary.csv")),
-        gene_panel=optional_metadata_file(root, "gene_panel.json", context=context("gene_panel.json")),
-        protein_panel=optional_metadata_file(root, "protein_panel.json", context=context("protein_panel.json")),
+        metrics=root.optional_file("metrics_summary.csv", context=context("metrics_summary.csv")),
+        gene_panel=root.optional_file("gene_panel.json", context=context("gene_panel.json")),
+        protein_panel=root.optional_file("protein_panel.json", context=context("protein_panel.json")),
     )

@@ -26,7 +26,8 @@ import pyarrow as pa
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.csv import csv_header, read_csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.points import suppress_points_index_warning
 from spatialdata_io.readers.merscope._schemas import (

@@ -17,16 +17,14 @@ from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
-from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import sanitize_element_name, validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    normalize_owned_anndata,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 from spatialdata_io.readers.dbit._barcodes import read_barcodes
 from spatialdata_io.readers.dbit._geometry import make_grid
 from spatialdata_io.readers.dbit._images import read_image, validate_image_options
@@ -43,7 +41,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray
 
-    from spatialdata_io.readers._utils.table import SparseDuplicateSummary
+    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
 
 _MAX_BORDER_SCALE = 4
 _TABLE_CONTEXT = ReaderErrorContext("dbit", "expression table")

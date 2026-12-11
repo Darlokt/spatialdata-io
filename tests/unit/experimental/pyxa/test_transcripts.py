@@ -16,9 +16,9 @@ from spatialdata.transformations import Identity, get_transformation
 from spatialdata_io.experimental.pyxa import _transcripts as transcripts
 from spatialdata_io.experimental.pyxa._schemas import STRING_DTYPE, TRANSCRIPTS_CONTEXT, bind_transcripts
 from spatialdata_io.experimental.pyxa._transcripts import read_transcripts
-from spatialdata_io.readers._utils.csv import read_csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path

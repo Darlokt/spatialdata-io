@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers.steinbock._schemas import (
     IMAGE_METADATA_CONTEXT,
@@ -22,7 +22,7 @@ from spatialdata_io.readers.steinbock._schemas import (
 )
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.steinbock._schemas import ImageMetadata
 
 

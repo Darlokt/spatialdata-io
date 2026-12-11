@@ -11,16 +11,20 @@ from ome_types import OME
 from ome_types.model import Image, Pixels
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
-from spatialdata_io.readers._utils.image import inspect_tiff, inspect_tiff_if_recognized
-from spatialdata_io.readers._utils.image.tiff._metadata import _level_metadata, _sample_color
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.tiff.metadata import (
+    _level_metadata,
+    _sample_color,
+    inspect_tiff,
+    inspect_tiff_if_recognized,
+)
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image._types import SampleColor
+    from spatialdata_io.readers._utils.image.raster import SampleColor
 
 
 _RASTER_CONTEXT = ReaderErrorContext("test", "raster")
@@ -75,7 +79,7 @@ class TestLevelMetadata:
         level.dtype = np.dtype(np.uint16)
         level.keyframe = mocker.Mock(axes="YX", is_final=False)
         tiff = mocker.Mock(spec=tifffile.TiffFile, is_ome=False)
-        mocker.patch("spatialdata_io.readers._utils.image.tiff._metadata._native_chunks", return_value=(8, 1))
+        mocker.patch("spatialdata_io.readers._utils.image.tiff.metadata._native_chunks", return_value=(8, 1))
         metadata = _level_metadata(tiff, level, series_index=0, level_index=0)
         assert metadata.shape == (8, 1)
         assert metadata.axes == ("Y", "X")
@@ -92,7 +96,7 @@ class TestLevelMetadata:
         level.shape = shape
         level.axes = "YX"[: len(shape)]
         level.dtype = np.dtype(np.uint8)
-        mocker.patch("spatialdata_io.readers._utils.image.tiff._metadata._native_chunks", return_value=chunks)
+        mocker.patch("spatialdata_io.readers._utils.image.tiff.metadata._native_chunks", return_value=chunks)
 
         with pytest.raises(RasterFormatError, match=match):
             _level_metadata(mocker.Mock(spec=tifffile.TiffFile, is_ome=False), level, series_index=0, level_index=0)
@@ -195,7 +199,7 @@ class TestValidateOmeImages:
         tifffile.imwrite(path, np.zeros((2, 3), dtype=np.uint8))
         pixels = Pixels(dimension_order="XYZCT", type="uint8", size_x=3, size_y=2, size_z=1, size_c=1, size_t=1)
         ome = OME(images=[Image(pixels=pixels), Image(pixels=pixels)])
-        mocker.patch("spatialdata_io.readers._utils.image.tiff._metadata._parse_ome_xml", return_value=ome)
+        mocker.patch("spatialdata_io.readers._utils.image.tiff.metadata.parse_ome_xml", return_value=ome)
 
         with pytest.raises(RasterFormatError, match="declares 2 images, but tifffile discovered 1 image series"):
             inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)

@@ -17,7 +17,7 @@ from spatialdata_io.experimental.pyxa import _tables as tables
 from spatialdata_io.experimental.pyxa._schemas import bind_counts, bind_metadata, bind_studio
 from spatialdata_io.experimental.pyxa._tables import _read_cell_metadata, read_cells
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path

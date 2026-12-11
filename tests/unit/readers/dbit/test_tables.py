@@ -15,7 +15,7 @@ from anndata._io.specs.registry import IORegistryError
 from scipy import sparse
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.dbit._barcodes import read_barcodes
 from spatialdata_io.readers.dbit._tables import grid_order, read_table, sort_rows
 from tests._fixtures.dbit import write_layout

@@ -45,6 +45,10 @@ instance column in SpatialData. [Akoya FCS specification](https://help.codex.bio
 
 ### Raster channels
 
+For OME-TIFF, inspection checks the declared spatial dimensions against
+the base raster before using the image or its calibration. Conflicting
+dimensions raise a format error.
+
 For a TIFF with several series, set `tiff_series`. Use `data_axes`, for example
 `"CYX"`, to describe otherwise ambiguous axes. Declared RGB(A) samples get
 colour names. Other channels use unique OME names, OME IDs or positional

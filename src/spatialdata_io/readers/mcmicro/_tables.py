@@ -42,15 +42,14 @@ from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    as_csr_array,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.mcmicro._schemas import (
     CELL_ID,
     CENTROIDS,

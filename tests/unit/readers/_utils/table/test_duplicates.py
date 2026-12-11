@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-from spatialdata_io.readers._utils.table import SparseDuplicateSummary
 from spatialdata_io.readers._utils.table._duplicates import _exact_integer_cast, reduce_duplicates
 
 if TYPE_CHECKING:
@@ -183,13 +182,3 @@ class TestExactIntegerCast:
     def test_inexact_values_in_later_batches(self, mocker: MockerFixture) -> None:
         mocker.patch("spatialdata_io.readers._utils.table._duplicates._BOUND_BATCH_SIZE", 2)
         assert not _exact_integer_cast(np.array([1, 2, 2**53 + 1], dtype=np.int64), np.dtype(np.float64))
-
-
-class TestSparseDuplicateSummary:
-    def test_summary_reports_promotion_and_safe_sums(self) -> None:
-        promoted = SparseDuplicateSummary("X", 1, np.dtype(np.int8), np.dtype(np.float32))
-        assert (
-            str(promoted) == "combined 1 duplicate sparse entry in X; promoted int8 to float32 to preserve exact sums"
-        )
-        safe = SparseDuplicateSummary("layers['counts']", 2, np.dtype(np.int16), np.dtype(np.int16))
-        assert str(safe) == "combined 2 duplicate sparse entries in layers['counts']"

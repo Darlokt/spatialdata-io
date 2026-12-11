@@ -36,7 +36,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 if TYPE_CHECKING:
     import anndata as ad
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 REGION_KEY = "region"
 DEFAULT_INSTANCE_KEY = "instance_id"

@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
-from spatialdata_io.readers._utils.image import read_png
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path

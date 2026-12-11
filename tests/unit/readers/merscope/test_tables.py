@@ -15,7 +15,7 @@ from shapely.geometry import Polygon
 from spatialdata.models import get_table_keys
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope import _tables as merscope_tables
 from spatialdata_io.readers.merscope._geometry import CellFootprints
 from spatialdata_io.readers.merscope._layout import Names, TableFiles

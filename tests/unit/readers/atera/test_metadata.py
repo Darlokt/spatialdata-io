@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._metadata import read_manifest
 from tests.integration.readers.atera.image_fixture import IMAGE_ENTRY, write_manifest
 

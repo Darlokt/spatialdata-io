@@ -2,42 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 from scipy import sparse
 
 _BOUND_BATCH_SIZE = 1_048_576
-
-
-@dataclass(frozen=True, slots=True)
-class SparseDuplicateSummary:
-    """Describe combined storage entries for a reader-owned warning summary.
-
-    Parameters
-    ----------
-    slot
-        Reader-visible expression slot, optionally qualified by table/artifact.
-    combined_entries
-        Number of redundant stored entries combined into existing coordinates.
-    source_dtype
-        Original stored-value dtype.
-    result_dtype
-        Canonical result dtype, promoted only when required for exact sums.
-    """
-
-    slot: str
-    combined_entries: int
-    source_dtype: np.dtype[np.generic]
-    result_dtype: np.dtype[np.generic]
-
-    def __str__(self) -> str:
-        """Describe normalization without exposing expression values or IDs."""
-        noun = "entry" if self.combined_entries == 1 else "entries"
-        message = f"combined {self.combined_entries} duplicate sparse {noun} in {self.slot}"
-        if self.source_dtype != self.result_dtype:
-            message += f"; promoted {self.source_dtype} to {self.result_dtype} to preserve exact sums"
-        return message
 
 
 def _maximum_span(indptr: np.ndarray[tuple[int], np.dtype[np.integer]]) -> int:

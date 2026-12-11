@@ -13,11 +13,12 @@ from ome_types.model import Channel
 from spatialdata.transformations import get_transformation
 from xarray import DataArray, DataTree
 
-import spatialdata_io.readers._utils.image.tiff._dask as tiff_dask
+import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 import spatialdata_io.readers.seqfish._rasters as raster_module
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import inspect_tiff, make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.seqfish._rasters import read_calibration, read_dapi, read_image, read_labels
 
 if TYPE_CHECKING:
@@ -184,7 +185,7 @@ class TestReadDapi:
         ome.images[0].pixels.channels = (
             [] if invalid == "count" else [Channel(id="Channel:0:0"), Channel(id="Channel:0:0")]
         )
-        mocker.patch.object(raster_module, "_inspect", return_value=metadata)
+        mocker.patch.object(raster_module, "inspect_tiff", return_value=metadata)
         with pytest.raises(ReaderFormatError, match="OME"):
             read_dapi(ArtifactFile(path))
 

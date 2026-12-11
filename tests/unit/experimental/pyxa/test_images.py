@@ -10,8 +10,8 @@ from xarray import DataArray
 from spatialdata_io.experimental.pyxa._images import read_image
 from spatialdata_io.experimental.pyxa._layout import MosaicSource
 from spatialdata_io.experimental.pyxa._metadata import inspect_mosaic
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactDirectory
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory
 from tests.integration.experimental.pyxa._fixtures import write_mosaic
 
 if TYPE_CHECKING:

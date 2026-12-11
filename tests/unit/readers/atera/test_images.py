@@ -14,8 +14,8 @@ from spatialdata.transformations import BaseTransformation, get_transformation
 from xarray import DataArray
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._images import read_morphology
 from spatialdata_io.readers.atera._layout import Morphology
 from tests.integration.readers.atera.image_fixture import CHANNELS, IMAGE_ENTRY, VOLUME_ENTRY, write_images

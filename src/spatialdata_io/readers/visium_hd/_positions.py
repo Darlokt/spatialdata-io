@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 MAX_PROJECTIVE_ERROR_PX = 1e-9
 POSITION_BATCH_SIZE = 131_072

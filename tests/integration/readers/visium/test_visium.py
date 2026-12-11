@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import json
 import shutil
-import warnings
 from itertools import combinations
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -852,11 +851,10 @@ class TestVisiumImagesAndNames:
             (mex / "features.tsv").write_text(features, encoding="utf-8")
         _write_spatial(tmp_path, version="v2")
 
-        with warnings.catch_warnings():
-            # AnnData warns about the duplicate names it is asked to keep.
-            warnings.filterwarnings("ignore", "Variable names are not unique", UserWarning)
+        with pytest.warns(UserWarning, match="Variable names are not unique") as captured:
             result = visium(tmp_path, dataset_id="sample", make_var_names_unique=make_unique)
 
+        assert len(captured) == 1
         assert result.tables["table"].var_names.tolist() == expected
         assert result.tables["table"].var["gene_ids"].tolist() == ["gene-id-a", "gene-id-b", "antibody-id"]
 

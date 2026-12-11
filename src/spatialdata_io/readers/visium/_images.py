@@ -51,19 +51,20 @@ from spatialdata.transformations import BaseTransformation, Identity
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    make_raster_options,
-    normalize_cyx_image,
-    ome_pixel_sizes_um,
-    read_jpeg,
-    read_png,
-    read_tiff,
-    select_tiff_series,
-    validate_data_axes,
+from spatialdata_io.readers._utils.image.axes import validate_data_axes
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+from spatialdata_io.readers._utils.image.ome import PIXEL_SIZE_RTOL, ome_pixel_sizes_um
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import (
+    TiffLevelSelection,
+    TiffRaster,
+    select_level,
     validate_tiff_index,
 )
-from spatialdata_io.readers._utils.image._ome import PIXEL_SIZE_RTOL
 from spatialdata_io.readers.visium._geometry import isotropic_scale
 
 if TYPE_CHECKING:
@@ -72,8 +73,8 @@ if TYPE_CHECKING:
     from dask.array import Array
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium._geometry import VisiumFrames
     from spatialdata_io.readers.visium._layout import VisiumLayout
 
@@ -167,19 +168,17 @@ def _read_fullres(
 ) -> tuple[DataArray | DataTree, tuple[int, int], float | None]:
     """Read bounded metadata of the full-resolution image and build it without pixel tasks."""
     context = ReaderErrorContext("visium", "full-resolution image", version)
-    tiff = None
     kind = image_kind(path)
     if kind == "tiff":
         metadata = inspect_tiff(path, context=context)
-        series = select_tiff_series(metadata, options.tiff_series, context=context, option="tiff_series")
-        raster = read_tiff(metadata, series=series, level=0, context=context)
-        tiff = (metadata, series)
+        selection = select_level(metadata, options.tiff_series, 0, context=context, option="tiff_series")
+        raster = read_tiff(selection, context=context)
     elif kind == "png":
         raster = read_png(path, context=context)
     else:
         raster = read_jpeg(path, context=context)
 
-    image, channels = normalize_cyx_image(raster, options.data_axes, tiff=tiff, context=context, path=path)
+    image, channels = normalize_cyx_image(raster, options.data_axes, context=context)
     scale_factors = options.raster.image_scale_factors(image, element="the full-resolution image")
     height, width = (int(size) for size in image.shape[1:])
     microns_per_pixel = None
@@ -187,9 +186,12 @@ def _read_fullres(
     # Reinterpreting the spatial axes invalidates their association with the OME sizes.
     declared = tuple(axis.lower() for axis in raster.axes)
     axes = declared if options.data_axes is None else tuple(options.data_axes)
-    if tiff is not None and all(axis in declared and axes.index(axis) == declared.index(axis) for axis in ("x", "y")):
-        metadata, series = tiff
-        x, y = ome_pixel_sizes_um(metadata, series=series, axes=("x", "y"), context=context)
+    if (
+        isinstance(raster, TiffRaster)
+        and isinstance(selection := raster.selection, TiffLevelSelection)
+        and all(axis in declared and axes.index(axis) == declared.index(axis) for axis in ("x", "y"))
+    ):
+        x, y = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=context)
         if x is not None and y is not None and isclose(x, y, rel_tol=PIXEL_SIZE_RTOL):
             if not isfinite(x * max(height, width)):
                 raise ReaderFormatError(
@@ -270,7 +272,7 @@ def read_images(
             continue
         context = ReaderErrorContext("visium", f"{name} image", version)
         source = read_png(path, context=context)
-        image, channels = normalize_cyx_image(source, None, tiff=None, context=context, path=path)
+        image, channels = normalize_cyx_image(source, None, context=context)
         height, width = (int(size) for size in image.shape[1:])
         reference = fullres_shape if fullres_shape is not None else hires_shape
         if reference is not None:

@@ -41,7 +41,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium._layout import AnalysisDirectory
 from spatialdata_io.readers.xenium._schemas import BARCODE, CLUSTER, analysis_schema, arrow_series

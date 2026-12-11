@@ -50,21 +50,15 @@ from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_element_name, validate_element_name
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
     DatasetRoot,
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_file,
-    require_caller_directory,
-    require_metadata_directory,
-    require_metadata_file,
-    require_unique_path,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 from spatialdata_io.readers.merscope._schemas import BOUNDARIES, COUNTS, METADATA, TRANSCRIPTS
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _MOSAIC_NAME = re.compile(r"mosaic_(?P<stain>.+)_z(?P<z>[0-9]+)\.tif")
 _TRANSFORM_FILE = "images/micron_to_mosaic_pixel_transform.csv"
@@ -260,7 +254,7 @@ def _names(root: DatasetRoot, region_name: str | None, slide_name: str | None) -
 
 def _file(root: DatasetRoot, name: str, artifact: str) -> ArtifactFile:
     """Resolve one required vendor artifact inside its region or VPT root."""
-    return require_metadata_file(root, name, context=ReaderErrorContext("merscope", artifact))
+    return root.file(name, context=ReaderErrorContext("merscope", artifact))
 
 
 def _vpt_boundaries(analysis: DatasetRoot) -> ArtifactFile:
@@ -269,7 +263,7 @@ def _vpt_boundaries(analysis: DatasetRoot) -> ArtifactFile:
     candidates = [
         candidate
         for kind in _SEGMENTATIONS
-        if (candidate := optional_metadata_file(analysis, f"{kind}_micron_space.parquet", context=context)) is not None
+        if (candidate := analysis.optional_file(f"{kind}_micron_space.parquet", context=context)) is not None
     ]
     require_unique_path(candidates, context=context, search_path=analysis.path)
     return candidates[0]
@@ -277,7 +271,7 @@ def _vpt_boundaries(analysis: DatasetRoot) -> ArtifactFile:
 
 def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozenset[str] | None) -> Mosaics:
     """Pair every stain with every selected plane; missing or aliased pairs fail."""
-    directory = require_metadata_directory(root, "images", context=ReaderErrorContext("merscope", "images"))
+    directory = root.directory("images", context=ReaderErrorContext("merscope", "images"))
     files: dict[tuple[str, int], ArtifactFile] = {}
     available_layers: set[int] = set()
     for entry in list_directory(directory, context=_MOSAIC_CONTEXT):
@@ -325,8 +319,8 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
         )
 
     layers = tuple(MosaicLayer(z, tuple(MosaicChannel(stain, files[stain, z]) for stain in channels)) for z in selected)
-    transform = optional_metadata_file(
-        root, _TRANSFORM_FILE, context=ReaderErrorContext("merscope", "micron-to-mosaic transform")
+    transform = root.optional_file(
+        _TRANSFORM_FILE, context=ReaderErrorContext("merscope", "micron-to-mosaic transform")
     )
     return Mosaics(layers, transform)
 
@@ -344,14 +338,14 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
 
     ``region_name`` and ``slide_name`` must already be valid element names.
     """
-    root = normalize_dataset_root(path, context=_ROOT_CONTEXT, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     names = _names(root, region_name, slide_name)
 
     needs_boundaries = selection.footprints or bool(selection.polygon_z_layers)
     analysis = root
     if vpt_directory is not None and (selection.table or needs_boundaries or selection.transcripts):
-        directory = require_caller_directory(root, vpt_directory, context=_VPT_CONTEXT)
-        analysis = normalize_dataset_root(directory, context=_VPT_CONTEXT, path_policy=root.path_policy)
+        directory = root.caller_directory(vpt_directory, context=_VPT_CONTEXT)
+        analysis = DatasetRoot.open(directory, context=_VPT_CONTEXT, path_policy=root.path_policy)
 
     tables = None
     if selection.table:
@@ -369,7 +363,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
         current = (
             _file(root, name, TRANSCRIPTS)
             if analysis is root
-            else optional_metadata_file(analysis, name, context=ReaderErrorContext("merscope", TRANSCRIPTS))
+            else analysis.optional_file(name, context=ReaderErrorContext("merscope", TRANSCRIPTS))
         )
         if current is None:
             transcripts = TranscriptSource(

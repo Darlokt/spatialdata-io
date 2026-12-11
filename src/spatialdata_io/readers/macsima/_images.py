@@ -16,7 +16,9 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image import normalize_raster_axes, read_tiff
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.macsima._channels import NO_PADDING
 
 if TYPE_CHECKING:
@@ -24,7 +26,7 @@ if TYPE_CHECKING:
 
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.macsima._channels import PlannedChannel
 
 _IMAGE_AXES = ("c", "y", "x")
@@ -33,7 +35,7 @@ _IMAGE_AXES = ("c", "y", "x")
 def _channel_array(channel: PlannedChannel) -> da.Array:
     """Read one channel lazily and zero-pad it onto the stack canvas."""
     context = ReaderErrorContext("macsima", "channel image", detected_version=channel.source.format_version)
-    raster = read_tiff(channel.source.tiff, series=0, level=0, context=context)
+    raster = read_tiff(select_level(channel.source.tiff, 0, 0, context=context), context=context)
     plane = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     if channel.padding == NO_PADDING:
         return plane

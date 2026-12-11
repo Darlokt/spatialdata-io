@@ -11,15 +11,3 @@ from plain bytes or decompressed records.
 """
 
 from __future__ import annotations
-
-from spatialdata_io.readers._utils.csv._arrow import csv_errors, csv_header
-from spatialdata_io.readers._utils.csv._blocks import parse_csv_records, read_csv_blocks
-from spatialdata_io.readers._utils.csv._stream import open_csv_stream
-
-__all__ = [
-    "csv_errors",
-    "csv_header",
-    "open_csv_stream",
-    "parse_csv_records",
-    "read_csv_blocks",
-]

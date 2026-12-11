@@ -15,6 +15,8 @@ from spatialdata_io.readers._utils.image.tiff._tiles import read_single_tile
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pytest_mock import MockerFixture
+
 
 class TestReadSingleTile:
     def test_reads_a_predictor_encoded_big_endian_corner_tile(self, tmp_path: Path) -> None:
@@ -103,3 +105,23 @@ class TestReadSingleTile:
             pytest.raises(RasterFormatError, match="TIFF tile 0 of IFD 0 extends past the end of the file"),
         ):
             read_single_tile(tiff, tiff.pages.first, source.shape, (slice(0, 16), slice(0, 16)))
+
+    def test_defers_a_tile_owned_by_another_file(self, tmp_path: Path) -> None:
+        first, second = tmp_path / "first.tif", tmp_path / "second.tif"
+        source = np.ones((19, 23), dtype=np.uint8)
+        tifffile.imwrite(first, source, tile=(16, 16))
+        tifffile.imwrite(second, source + 1, tile=(16, 16))
+
+        with tifffile.TiffFile(first) as tiff, tifffile.TiffFile(second) as external:
+            assert read_single_tile(tiff, external.pages.first, source.shape, (slice(0, 4), slice(0, 4))) is None
+
+    def test_reports_a_payload_that_decodes_no_pixels(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        path = tmp_path / "corrupt-tile.tif"
+        source = np.ones((19, 23), dtype=np.uint8)
+        tifffile.imwrite(path, source, tile=(16, 16), compression="deflate")
+
+        with tifffile.TiffFile(path) as tiff:
+            page = tiff.pages.first
+            mocker.patch.object(page, "decode", return_value=(None, (), ()))
+            with pytest.raises(RasterFormatError, match="TIFF tile 0 of IFD 0 has a payload but decoded no pixels"):
+                read_single_tile(tiff, page, source.shape, (slice(0, 16), slice(0, 16)))

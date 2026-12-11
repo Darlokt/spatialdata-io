@@ -8,6 +8,7 @@ checks the result against the inspected shape and dtype.
 from __future__ import annotations
 
 import mmap
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import imagecodecs
@@ -15,19 +16,38 @@ import numpy as np
 from dask.array.core import Array
 from dask.base import tokenize
 
-from spatialdata_io.readers._utils.errors import RasterFormatError
-from spatialdata_io.readers._utils.image._types import (
-    LazyRaster,
-    _EncodedHeader,
-    _EncodedReadSpec,
-)
+from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
+from spatialdata_io.readers._utils.image.raster import LazyRaster
 
 if TYPE_CHECKING:
     from typing import Literal
 
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.image.raster import SampleColor
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class _EncodedHeader:
+    """Private decoder output facts established by bounded inspection."""
+
+    shape: tuple[int, ...]
+    dtype: np.dtype[np.generic]
+    axes: tuple[str, ...]
+    color: SampleColor | None
+
+
+@dataclass(frozen=True, slots=True)
+class _EncodedReadSpec:
+    """Minimal immutable state embedded in an encoded-image task."""
+
+    path: ArtifactFile
+    codec: Literal["png", "jpeg"]
+    context: ReaderErrorContext
+    shape: tuple[int, ...]
+    dtype: np.dtype[np.generic]
 
 
 def validate_decoded_size(metadata: _EncodedHeader) -> None:
@@ -53,6 +73,7 @@ def _decode_encoded(spec: _EncodedReadSpec) -> NDArray[np.generic]:
             result = imagecodecs.png_decode(encoded) if spec.codec == "png" else imagecodecs.jpeg8_decode(encoded)
     except Exception as error:
         error.add_note(f"Failed to decode {spec.codec.upper()} source {spec.path}.")
+        add_reader_context(error, context=spec.context, path=spec.path)
         raise
 
     if result.shape != spec.shape or result.dtype != spec.dtype:
@@ -62,15 +83,20 @@ def _decode_encoded(spec: _EncodedReadSpec) -> NDArray[np.generic]:
             f"expected shape={spec.shape}, dtype={spec.dtype}; "
             f"got shape={result.shape}, dtype={result.dtype}."
         )
-        raise RasterFormatError(message)
+        error = RasterFormatError(message)
+        add_reader_context(error, context=spec.context, path=spec.path)
+        raise error
     return result
 
 
-def encoded_result(path: ArtifactFile, codec: Literal["png", "jpeg"], metadata: _EncodedHeader) -> LazyRaster:
+def encoded_result(
+    path: ArtifactFile, codec: Literal["png", "jpeg"], metadata: _EncodedHeader, *, context: ReaderErrorContext
+) -> LazyRaster:
     """Construct a one-task lazy array for a previously inspected encoded image."""
     spec = _EncodedReadSpec(
         path=path,
         codec=codec,
+        context=context,
         shape=metadata.shape,
         dtype=metadata.dtype,
     )
@@ -80,4 +106,4 @@ def encoded_result(path: ArtifactFile, codec: Literal["png", "jpeg"], metadata: 
     chunks = tuple((size,) for size in metadata.shape)
     meta = np.empty((0,) * len(metadata.shape), dtype=metadata.dtype)
     data = Array(graph, name, chunks, dtype=metadata.dtype, meta=meta)
-    return LazyRaster(data=data, axes=metadata.axes, color=metadata.color)
+    return LazyRaster(data=data, axes=metadata.axes, path=path, color=metadata.color)

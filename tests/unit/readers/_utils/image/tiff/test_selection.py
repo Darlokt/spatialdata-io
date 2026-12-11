@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import TiffMetadata, select_tiff_series, validate_tiff_index
-from spatialdata_io.readers._utils.image.tiff._types import TiffLevelMetadata, TiffSeriesMetadata
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.tiff.metadata import TiffLevelMetadata, TiffMetadata, TiffSeriesMetadata
+from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CONTEXT = ReaderErrorContext("test", "image", "1.0")
 _PATH = Path("image.tif")
@@ -53,16 +53,28 @@ class TestValidateTiffIndex:
             validate_tiff_index(-1, parameter="tiff_level", optional=optional)
 
 
-class TestSelectTiffSeries:
+class TestSelectLevel:
     """Read the only series or an explicit one; never pick the first of several."""
 
     @pytest.mark.parametrize("option", [None, "tiff_series"])
     def test_only_series(self, option: str | None) -> None:
-        assert select_tiff_series(_metadata(1), None, context=_CONTEXT, option=option) == 0
+        metadata = _metadata(1)
+        selection = select_level(metadata, None, 0, context=_CONTEXT, option=option)
+        assert selection.index == (0, 0)
+        assert selection.path == _PATH
+        assert selection.storage is metadata.series[0].levels[0]
 
-    @pytest.mark.parametrize(("series", "count"), [(0, 1), (1, 3), (5, 2)])
-    def test_explicit_selection_is_returned_for_read_tiff_to_range_check(self, series: int, count: int) -> None:
-        assert select_tiff_series(_metadata(count), series, context=_CONTEXT, option="tiff_series") == series
+    def test_explicit_series_and_level_use_their_own_storage_record(self) -> None:
+        metadata = _metadata(3)
+        base = metadata.series[1].levels[0]
+        reduced = TiffLevelMetadata((2, 2), base.dtype, base.axes, (2, 2), None)
+        series = TiffSeriesMetadata((base, reduced))
+        metadata = TiffMetadata(metadata.path, (metadata.series[0], series, metadata.series[2]), None)
+
+        selection = select_level(metadata, 1, 1, context=_CONTEXT, option="tiff_series")
+
+        assert selection.index == (1, 1)
+        assert selection.storage is reduced
 
     @pytest.mark.parametrize(
         ("option", "expected"),
@@ -71,7 +83,7 @@ class TestSelectTiffSeries:
     @pytest.mark.parametrize("count", [0, 2])
     def test_rejects_ambiguous_files_without_a_selection(self, option: str | None, expected: str, count: int) -> None:
         with pytest.raises(ReaderFormatError) as caught:
-            select_tiff_series(_metadata(count), None, context=_CONTEXT, option=option)
+            select_level(_metadata(count), None, 0, context=_CONTEXT, option=option)
 
         assert caught.value.context == _CONTEXT
         assert caught.value.path == _PATH

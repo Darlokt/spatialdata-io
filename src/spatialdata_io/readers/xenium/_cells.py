@@ -31,7 +31,7 @@ import zarr
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers.xenium._cell_ids import decode_cell_ids
 from spatialdata_io.readers.xenium._schemas import cast_column, summary_columns
 
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from zarr.core.metadata import ArrayMetadata
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._version import Family
 
 type MaskRole = Literal["nucleus", "cell"]
@@ -235,8 +235,7 @@ def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
         if not isinstance(node, zarr.Array) or node.ndim != _MASK_RANK or np.dtype(node.dtype) != np.uint32:
             raise store.error(found=f"{key} {node!r}", expected="a 2-D uint32 label mask")
         masks[role] = ZarrArraySource(
-            path=store.path,
-            storage="zip",
+            store=store.path,
             key=node.path,
             zarr_format=2,
             shape=node.shape,

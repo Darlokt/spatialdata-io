@@ -24,20 +24,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
-    list_directory,
-    normalize_dataset_root,
-    optional_unique_path,
-    require_caller_file,
-    require_metadata_file,
-    require_unique_path,
+    DatasetRoot,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _IMAGE_FORMATS: dict[str, Literal["tiff", "png", "jpeg"]] = {
     ".tif": "tiff",
@@ -87,7 +83,7 @@ def discover_layout(
     path_policy: PathPolicy = "strict",
 ) -> DbitLayout:
     """Resolve one expression table, one barcode map and zero or one image."""
-    root = normalize_dataset_root(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
     candidates = list_directory(root.path, context=_LAYOUT_CONTEXT)
 
     if table_file is None:
@@ -96,10 +92,10 @@ def discover_layout(
             context=_TABLE_CONTEXT,
             search_path=root.path,
         )
-        table = require_metadata_file(root, table_candidate, context=_TABLE_CONTEXT)
+        table = root.file(table_candidate, context=_TABLE_CONTEXT)
         table_stem = table_candidate.stem
     else:
-        table = require_caller_file(root, table_file, context=_TABLE_CONTEXT)
+        table = root.caller_file(table_file, context=_TABLE_CONTEXT)
         if table.suffix.lower() != ".h5ad":
             raise ReaderFormatError(
                 context=_TABLE_CONTEXT, path=table, found=table.suffix, expected="an .h5ad expression table"
@@ -112,9 +108,9 @@ def discover_layout(
             context=_BARCODE_CONTEXT,
             search_path=root.path,
         )
-        barcode_positions = require_metadata_file(root, barcode_candidate, context=_BARCODE_CONTEXT)
+        barcode_positions = root.file(barcode_candidate, context=_BARCODE_CONTEXT)
     else:
-        barcode_positions = require_caller_file(root, barcode_positions_file, context=_BARCODE_CONTEXT)
+        barcode_positions = root.caller_file(barcode_positions_file, context=_BARCODE_CONTEXT)
 
     if image_file is None:
         image_candidate = optional_unique_path(
@@ -123,12 +119,10 @@ def discover_layout(
             search_path=root.path,
         )
         image = (
-            None
-            if image_candidate is None
-            else ImageSource(require_metadata_file(root, image_candidate, context=_IMAGE_CONTEXT), "png")
+            None if image_candidate is None else ImageSource(root.file(image_candidate, context=_IMAGE_CONTEXT), "png")
         )
     else:
-        image_path = require_caller_file(root, image_file, context=_IMAGE_CONTEXT)
+        image_path = root.caller_file(image_file, context=_IMAGE_CONTEXT)
         kind = _IMAGE_FORMATS.get(image_path.suffix.lower())
         if kind is None:
             raise ReaderFormatError(

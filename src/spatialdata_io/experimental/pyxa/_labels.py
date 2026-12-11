@@ -42,8 +42,8 @@ if TYPE_CHECKING:
     from spatialdata_io.experimental.pyxa._label_tiles import SamplingGrid
     from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CHUNKS = (8, 256, 256)
 _LABEL_DTYPE = np.dtype(np.uint32)

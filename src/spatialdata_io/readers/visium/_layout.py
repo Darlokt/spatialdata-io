@@ -55,30 +55,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.counts import MtxFiles, MtxMember
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
-from spatialdata_io.readers._utils.paths import (
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_directory,
-    optional_metadata_file,
-    optional_unique_path,
-    require_caller_directory,
-    require_caller_file,
+from spatialdata_io.readers._utils.paths.artifacts import (
+    DatasetRoot,
     require_file,
-    require_metadata_directory,
-    require_metadata_file,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
 from spatialdata_io.readers.visium._metadata import read_count_metadata
 from spatialdata_io.readers.visium._schemas import classify_position_row
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import (
-        ArtifactDirectory,
-        ArtifactFile,
-        DatasetRoot,
-        PathPolicy,
-    )
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
     from spatialdata_io.readers.visium._metadata import CountMetadata
     from spatialdata_io.readers.visium._schemas import PositionFormat
 
@@ -194,11 +182,7 @@ def _inspect_mtx_directory(
 
         compressed = gzip_name in names
         candidate = path / (gzip_name if compressed else plain)
-        file = (
-            require_file(candidate, context=context)
-            if root is None
-            else require_metadata_file(root, candidate, context=context)
-        )
+        file = require_file(candidate, context=context) if root is None else root.file(candidate, context=context)
         return MtxMember(file, compressed=compressed)
 
     files = MtxFiles(member("matrix.mtx"), member("barcodes.tsv"), member("features.tsv"))
@@ -213,8 +197,8 @@ def _h5_counts(path: ArtifactFile, *, filename_prefix: str | None = None) -> H5C
 def _explicit_counts(root: DatasetRoot, source: str | Path, *, context: ReaderErrorContext) -> CountsLayout:
     """Read the caller's count source as HDF5 by suffix, otherwise as a MEX directory."""
     if Path(source).suffix.lower() in _H5_SUFFIXES:
-        return _h5_counts(require_caller_file(root, source, context=context))
-    directory = require_caller_directory(root, source, context=context)
+        return _h5_counts(root.caller_file(source, context=context))
+    directory = root.caller_directory(source, context=context)
     # Relative overrides in strict mode also constrain the targets of member symlinks.
     contained = root.path_policy == "strict" and not Path(source).expanduser().is_absolute()
     return _inspect_mtx_directory(directory, root=root if contained else None, filename_prefix=None)
@@ -226,11 +210,11 @@ def _discover_counts(root: DatasetRoot, source: str | Path | None) -> CountsLayo
     if source is not None:
         return _explicit_counts(root, source, context=context)
 
-    standard_h5 = optional_metadata_file(root, FILTERED_H5, context=context)
+    standard_h5 = root.optional_file(FILTERED_H5, context=context)
     if standard_h5 is not None:
         return _h5_counts(standard_h5)
 
-    standard_mtx = optional_metadata_directory(root, FILTERED_MTX, context=context)
+    standard_mtx = root.optional_directory(FILTERED_MTX, context=context)
     if standard_mtx is not None:
         return _inspect_mtx_directory(standard_mtx, root=root, filename_prefix=None)
 
@@ -255,15 +239,15 @@ def _discover_counts(root: DatasetRoot, source: str | Path | None) -> CountsLayo
 
     if h5_candidate is not None:
         prefix = h5_candidate.name.removesuffix(f"_{FILTERED_H5}")
-        return _h5_counts(require_metadata_file(root, h5_candidate, context=context), filename_prefix=prefix)
+        return _h5_counts(root.file(h5_candidate, context=context), filename_prefix=prefix)
 
     if mtx_candidate is not None:
         prefix = mtx_candidate.name.removesuffix(f"_{FILTERED_MTX}")
-        directory = require_metadata_directory(root, mtx_candidate, context=context)
+        directory = root.directory(mtx_candidate, context=context)
         return _inspect_mtx_directory(directory, root=root, filename_prefix=prefix)
 
     # Report the missing standard artifact with a precise FileNotFoundError.
-    return _h5_counts(require_metadata_file(root, FILTERED_H5, context=context))
+    return _h5_counts(root.file(FILTERED_H5, context=context))
 
 
 def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> PositionFormat:
@@ -295,10 +279,10 @@ def _discover_positions(
     """Resolve the position artifact and classify its named or positional layout."""
     context = _context("tissue positions", version)
     if override is not None:
-        path = require_caller_file(root, override, context=context)
+        path = root.caller_file(override, context=context)
     else:
-        current = optional_metadata_file(root, f"spatial/{POSITIONS_V2}", context=context)
-        path = current or require_metadata_file(root, f"spatial/{POSITIONS_V1}", context=context)
+        current = root.optional_file(f"spatial/{POSITIONS_V2}", context=context)
+        path = current or root.file(f"spatial/{POSITIONS_V1}", context=context)
 
     return path, _position_format(path, context=context)
 
@@ -313,7 +297,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
     path_policy: PathPolicy = "strict",
 ) -> VisiumLayout:
     """Discover exactly one supported single-library Visium layout."""
-    root = normalize_dataset_root(path, context=_context("dataset root"), path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
     counts = _discover_counts(root, counts_source)
     version = counts.metadata.spaceranger_version if isinstance(counts, H5Counts) else None
 
@@ -321,20 +305,20 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
     positions, position_format = _discover_positions(root, positions_file, version=version)
     scale_context = _context("scale factors", version)
     scale_factors = (
-        require_caller_file(root, scale_factors_file, context=scale_context)
+        root.caller_file(scale_factors_file, context=scale_context)
         if scale_factors_file is not None
-        else require_metadata_file(root, f"spatial/{SCALE_FACTORS}", context=scale_context)
+        else root.file(f"spatial/{SCALE_FACTORS}", context=scale_context)
     )
 
     fullres = (
         None
         if fullres_image_file is None
-        else require_caller_file(root, fullres_image_file, context=_context("full-resolution image", version))
+        else root.caller_file(fullres_image_file, context=_context("full-resolution image", version))
     )
 
-    spatial = optional_metadata_directory(root, "spatial", context=_context("spatial output", version))
+    spatial = root.optional_directory("spatial", context=_context("spatial output", version))
     hires, lowres = (
-        None if spatial is None else optional_metadata_file(root, spatial / name, context=_context(artifact, version))
+        None if spatial is None else root.optional_file(spatial / name, context=_context(artifact, version))
         for name, artifact in ((HIRES_IMAGE, "hires image"), (LOWRES_IMAGE, "lowres image"))
     )
 

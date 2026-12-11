@@ -8,8 +8,7 @@ from typing import TYPE_CHECKING, Literal
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile, DatasetRoot
-from spatialdata_io.readers.stereoseq import _layout
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 from spatialdata_io.readers.stereoseq._layout import (
     AnalysisSource,
     _analysis_source,
@@ -470,7 +469,7 @@ class TestDiscoverLayout:
         root.mkdir()
         file = _file((root if relative else tmp_path) / "sample.raw.gef")
 
-        spy = mocker.spy(_layout, "require_caller_file")
+        spy = mocker.spy(DatasetRoot, "caller_file")
         result = _discover(root, bins=(1,), square_counts_file=file.name if relative else file)
 
         assert result.square is not None

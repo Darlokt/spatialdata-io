@@ -13,7 +13,7 @@ import pytest
 from spatialdata_io.experimental.pyxa._layout import MosaicSource
 from spatialdata_io.experimental.pyxa._metadata import inspect_mosaic
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
 from tests.integration.experimental.pyxa._fixtures import write_mosaic
 
 if TYPE_CHECKING:

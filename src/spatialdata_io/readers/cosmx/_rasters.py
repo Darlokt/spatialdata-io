@@ -29,15 +29,13 @@ from spatialdata.transformations import Scale
 from spatialdata.transformations import Sequence as TransformSequence
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_raster_axes,
-    raster_channel_names,
-    read_jpeg,
-    read_png,
-    read_tiff,
-    select_tiff_series,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.channels import raster_channel_names
+from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.cosmx._schemas import IMAGES, LABELS
 from spatialdata_io.readers.cosmx._transforms import fov_frame, global_frame, raster_to_local
 
@@ -46,8 +44,10 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import LazyRaster, RasterOptions
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.raster import LazyRaster
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.cosmx._layout import RasterEncoding
     from spatialdata_io.readers.cosmx._transforms import Placement
 
@@ -58,14 +58,14 @@ _LABEL_CONTEXT = ReaderErrorContext("cosmx", LABELS)
 _PLACEMENT_CONTEXT = ReaderErrorContext("cosmx", "FOV raster placement")
 
 
-def _source(path: ArtifactFile, encoding: RasterEncoding, context: ReaderErrorContext) -> LazyRaster:
+def _source(path: ArtifactFile, encoding: RasterEncoding, context: ReaderErrorContext) -> LazyRaster | TiffRaster:
     """Read one full-resolution raster through the shared suffix-specific boundary."""
     if encoding == "jpeg":
         return read_jpeg(path, context=context)
     if encoding == "png":
         return read_png(path, context=context)
     metadata = inspect_tiff(path, context=context)
-    return read_tiff(metadata, series=select_tiff_series(metadata, None, context=context), level=0, context=context)
+    return read_tiff(select_level(metadata, None, 0, context=context), context=context)
 
 
 def _normalize(

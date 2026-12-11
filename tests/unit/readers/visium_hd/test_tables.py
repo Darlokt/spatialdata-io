@@ -11,7 +11,7 @@ import pytest
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd import _tables as tables
 
 if TYPE_CHECKING:
@@ -30,7 +30,7 @@ class TestReadCounts:
         counts = csr_array([[1], [3]], dtype=np.float32)
         obs = pd.DataFrame(index=pd.Index(barcodes))
         var = pd.DataFrame(index=["Gene"])
-        mocker.patch.object(tables, "read_10x_h5_components", return_value=(counts, obs, var))
+        mocker.patch.object(tables, "read_10x_h5", return_value=(counts, obs, var))
 
         result, rows, features = tables.read_counts(ArtifactFile(tmp_path / "counts.h5"), version="4.1.0")
 
@@ -52,7 +52,7 @@ class TestReadCounts:
     ) -> None:
         path = ArtifactFile(tmp_path / "counts.h5")
         components = csr_array((len(names), len(features))), pd.DataFrame(index=names), pd.DataFrame(index=features)
-        mocker.patch.object(tables, "read_10x_h5_components", return_value=components)
+        mocker.patch.object(tables, "read_10x_h5", return_value=components)
         with pytest.raises(ReaderFormatError, match=reason) as error:
             tables.read_counts(path, version="4.1.0")
         assert error.value.path == path

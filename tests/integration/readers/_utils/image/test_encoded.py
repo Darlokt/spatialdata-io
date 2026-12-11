@@ -11,8 +11,9 @@ import pytest
 
 import spatialdata_io.readers._utils.image._encoded as encoded
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
-from spatialdata_io.readers._utils.image import read_jpeg, read_png
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image import LazyRaster
+    from spatialdata_io.readers._utils.image.raster import LazyRaster
 
     type EncodedReader = Callable[..., LazyRaster]
 

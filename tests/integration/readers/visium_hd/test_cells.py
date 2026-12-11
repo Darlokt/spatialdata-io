@@ -13,7 +13,7 @@ import pytest
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._cells import read_cell_table, read_nucleus_table
 from tests.integration.readers.visium_hd._fixtures import VERSION, write_counts
 

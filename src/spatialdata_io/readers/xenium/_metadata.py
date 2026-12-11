@@ -8,15 +8,15 @@ from typing import TYPE_CHECKING, cast
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.metadata import read_json_object
+from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.xenium._version import detect_version
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._version import Family
 
 # Path blocks name files inside the bundle and are not dataset metadata. The Xenium

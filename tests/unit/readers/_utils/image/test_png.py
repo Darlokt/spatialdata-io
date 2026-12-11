@@ -9,15 +9,15 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import RasterFormatError
-from spatialdata_io.readers._utils.image import _png
-from spatialdata_io.readers._utils.image._png import inspect_png_header
+from spatialdata_io.readers._utils.image import png as _png
+from spatialdata_io.readers._utils.image.png import inspect_png_header
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image._types import SampleColor
+    from spatialdata_io.readers._utils.image.raster import SampleColor
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 

@@ -72,6 +72,11 @@ strips; PNG and JPEG computations decode the whole encoded frame. Chunking and
 generated pyramids follow the [raster options](../user/rasters.md); generated
 levels must retain at least one sample on every spatial axis, including Z.
 
+During inspection, the OME spatial dimensions must agree with the stored
+base grid, including linked TIFF files. This check also applies when you
+override the axes or select a smaller pyramid level. The smaller level
+itself can have different dimensions.
+
 For the selected level-zero OME series, complete positive physical sizes in
 µm, nm or mm calibrate all retained spatial axes into micrometres. Anisotropy
 is preserved as a transformation; pixels are never resampled. The existing

@@ -8,7 +8,7 @@ import pytest
 from dask import delayed
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS, DEFAULT_TILE_SIZE
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_raster_options
 
 
 class TestMakeRasterOptions:

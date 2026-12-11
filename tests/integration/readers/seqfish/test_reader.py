@@ -27,9 +27,9 @@ from xarray import DataArray
 
 import spatialdata_io.readers.seqfish._rasters as raster_module
 import spatialdata_io.readers.seqfish._reader as reader_module
-from spatialdata_io.readers._utils.csv import read_csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
+from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.seqfish import seqfish
 from tests.integration.readers.seqfish._fixtures import write_seqfish_dataset
 

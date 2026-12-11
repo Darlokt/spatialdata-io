@@ -6,12 +6,12 @@ containment, artifact-kind validation, deterministic candidate ordering, and
 ambiguity handling without interpreting any vendor format.
 
 Generic reader errors live in `spatialdata_io.readers._utils.errors`. The image,
-table, and path packages share that error boundary without depending on one
-another.
+table, and path packages share that error boundary.
 
 ## Responsibilities
 
-The package owns:
+Use `paths.artifacts` to validate inputs and `paths.discovery` to list and
+select candidates. These modules own
 
 - canonical existing dataset roots and their path policy;
 - required and optional regular-file and directory validation;
@@ -85,7 +85,7 @@ after the reader selects and validates one candidate.
 ## Path policy
 
 A public reader exposes `path_policy: Literal["strict", "relaxed"] = "strict"`
-and passes it once to `normalize_dataset_root()`, which validates it before any
+and passes it once to `DatasetRoot.open()`, which validates it before any
 filesystem access (`TypeError` for a non-string, `ValueError` for another
 value) and stores it in the returned `DatasetRoot`. Every artifact that a reader
 resolves from, or discovers under, that root obeys it:
@@ -108,22 +108,20 @@ there and rejects a scattered set instead of reading zero-filled data.
 ## Dataset, caller, and root-free paths
 
 Every path under a dataset root, whether a reader-owned name, a discovered
-entry, or a value read from metadata, uses `require_metadata_file()`,
-`require_metadata_directory()`, `optional_metadata_file()`, or
-`optional_metadata_directory()`:
+entry, or a value read from metadata, uses `root.file()`,
+`root.directory()`, `root.optional_file()`, or
+`root.optional_directory()`:
 
 ```python
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
     DatasetRoot,
-    normalize_dataset_root,
-    require_metadata_file,
 )
 
 context = ReaderErrorContext(reader="example", artifact="counts")
-root: DatasetRoot = normalize_dataset_root("dataset", context=context, path_policy="strict")
-counts: ArtifactFile = require_metadata_file(root, "counts.h5", context=context)
+root: DatasetRoot = DatasetRoot.open("dataset", context=context, path_policy="strict")
+counts: ArtifactFile = root.file("counts.h5", context=context)
 ```
 
 `require_file()` and `require_directory()` remain for paths without a dataset
@@ -152,20 +150,13 @@ outside target is missing or inaccessible.
 Origin and kind validation are atomic:
 
 ```python
-from spatialdata_io.readers._utils.paths import (
-    require_caller_directory,
-    require_caller_file,
-    require_metadata_directory,
-    require_metadata_file,
-)
-
-microscopy = require_caller_file(root, image_override, context=image_context)
-analysis = require_caller_directory(root, output_override, context=output_context)
-counts = require_metadata_file(root, manifest.counts, context=counts_context)
-store = require_metadata_directory(root, manifest.store, context=store_context)
+microscopy = root.caller_file(image_override, context=image_context)
+analysis = root.caller_directory(output_override, context=output_context)
+counts = root.file(manifest.counts, context=counts_context)
+store = root.directory(manifest.store, context=store_context)
 ```
 
-These functions resolve, contain, and kind-check once. Downstream private
+These methods resolve, contain, and kind-check once. Downstream private
 parsers receive a canonical `ArtifactFile` or `ArtifactDirectory` and do not
 repeat origin or kind validation.
 
@@ -176,7 +167,7 @@ Reader-owned frozen layouts should retain the most precise returned type:
 ```python
 from dataclasses import dataclass
 
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactDirectory,
     ArtifactFile,
     DatasetRoot,
@@ -195,12 +186,15 @@ The values are directly consumable by APIs that accept `Path` or
 `os.PathLike[str]`; callers do not unwrap or reconstruct them:
 
 ```python
-from spatialdata_io.readers._utils.counts import read_10x_h5
-from spatialdata_io.readers._utils.image import inspect_tiff, read_tiff
+from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
-adata = read_10x_h5(layout.counts_h5, context=context)
+counts, obs, var = read_10x_h5(layout.counts_h5, context=context)
 metadata = inspect_tiff(layout.morphology, context=context)
-image = read_tiff(metadata, series=0, level=0)
+selection = select_level(metadata, 0, 0, context=context)
+image = read_tiff(selection, context=context)
 ```
 
 The markers do not change execution semantics. TIFF metadata inspection remains
@@ -231,9 +225,8 @@ Discovery is intentionally kind-agnostic. Readers may find files, directories,
 or both, then apply their format meaning after deterministic selection:
 
 ```python
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.discovery import (
     list_directory,
-    require_metadata_directory,
     require_unique_path,
 )
 
@@ -242,7 +235,7 @@ candidate = require_unique_path(
     context=layout_context,
     search_path=root.path,
 )
-analysis_directory = require_metadata_directory(root, candidate, context=layout_context)
+analysis_directory = root.directory(candidate, context=layout_context)
 ```
 
 `list_directory()` is the only way readers list a directory. It lists inside

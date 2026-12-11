@@ -8,14 +8,12 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    normalize_owned_anndata,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 from spatialdata_io.readers.steinbock._layout import discover_layout, validate_masks_dir, validate_table_file
 from spatialdata_io.readers.steinbock._metadata import read_image_metadata
 from spatialdata_io.readers.steinbock._rasters import read_rasters
@@ -27,7 +25,7 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
-    from spatialdata_io.readers._utils.table import SparseDuplicateSummary
+    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
 
 _LINKAGE_CONTEXT = ReaderErrorContext("steinbock", "linked cell table")
 

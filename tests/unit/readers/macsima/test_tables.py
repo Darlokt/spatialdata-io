@@ -10,8 +10,8 @@ import pandas as pd
 import pytest
 from spatialdata.models import TableModel
 
-from spatialdata_io.readers._utils.image import TiffMetadata
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.macsima._channels import NO_PADDING, PlannedChannel
 from spatialdata_io.readers.macsima._metadata import ChannelSource
 from spatialdata_io.readers.macsima._schemas import ChannelMetadata

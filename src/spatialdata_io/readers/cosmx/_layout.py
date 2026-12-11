@@ -39,21 +39,18 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import (
+from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactDirectory,
     ArtifactFile,
     DatasetRoot,
-    list_directory,
-    normalize_dataset_root,
-    optional_metadata_directory,
-    require_metadata_file,
 )
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.cosmx._schemas import COUNTS, IMAGES, LABELS, METADATA, POSITIONS, TRANSCRIPTS
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths import PathPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
     from spatialdata_io.readers.cosmx._schemas import Artifact
 
 _SUFFIXES: dict[Artifact, str] = {
@@ -144,9 +141,7 @@ def _present(root: DatasetRoot, names: tuple[str, ...], prefix: str, artifact: A
 
 def _require_csv(root: DatasetRoot, name: str, artifact: Artifact) -> CsvFile:
     """Retain the discovered CSV encoding independently of symlink resolution."""
-    return CsvFile(
-        require_metadata_file(root, name, context=ReaderErrorContext("cosmx", artifact)), name.endswith(".gz")
-    )
+    return CsvFile(root.file(name, context=ReaderErrorContext("cosmx", artifact)), name.endswith(".gz"))
 
 
 def _required(root: DatasetRoot, names: tuple[str, ...], prefix: str, artifact: Artifact) -> CsvFile:
@@ -166,7 +161,7 @@ def _fov_files(
 ) -> tuple[ArtifactDirectory, tuple[FovFile, ...]] | None:
     """Return a present raster directory with one raster per FOV in numeric order."""
     context = ReaderErrorContext("cosmx", artifact)
-    directory = optional_metadata_directory(root, name, context=context)
+    directory = root.optional_directory(name, context=context)
     if directory is None:
         return None
 
@@ -193,7 +188,7 @@ def _fov_files(
             )
         if fov in files:
             raise _error(entry, artifact, found=f"two files for FOV {fov}", expected="one raster per FOV")
-        path = require_metadata_file(root, f"{name}/{entry.name}", context=context)
+        path = root.file(f"{name}/{entry.name}", context=context)
         files[fov] = FovFile(fov, path, _IMAGE_ENCODINGS[match["suffix"].lower()])
 
     return directory, tuple(files[fov] for fov in sorted(files))
@@ -223,7 +218,7 @@ def discover_layout(  # noqa: PLR0913 - Independent product selections.
 
     ``file_prefix`` must already have passed :func:`validate_file_prefix`.
     """
-    root = normalize_dataset_root(path, context=_ROOT_CONTEXT, path_policy=path_policy)
+    root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     names = tuple(entry.name for entry in list_directory(root.path, context=_ROOT_CONTEXT))
     products = [match for name in names if (match := _FLAT_NAME.fullmatch(name))]
     if file_prefix is None:

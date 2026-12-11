@@ -10,7 +10,7 @@ import shapely
 from shapely.geometry import LineString, MultiPolygon, Polygon
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import (
+from spatialdata_io.readers._utils.geometry.policy import (
     invalid_geometry_mask,
     raise_invalid_geometries,
     validate_invalid_geometry_policy,

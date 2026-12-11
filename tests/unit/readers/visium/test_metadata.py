@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium._metadata import CountMetadata, read_count_metadata, read_scale_factors
 
 if TYPE_CHECKING:

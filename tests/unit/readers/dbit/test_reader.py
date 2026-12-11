@@ -15,7 +15,7 @@ from scipy import sparse
 from spatialdata.models import get_table_keys
 
 import spatialdata_io.readers.dbit._reader as dbit_reader
-from spatialdata_io.readers._utils.table import TableLinkage, parse_linked_table
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers.dbit import dbit
 from spatialdata_io.readers.dbit._reader import _validate_options
 from tests._fixtures.dbit import write_layout
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from spatialdata import SpatialData
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.table.membership import TableLinkage
 
 
 class TestValidateOptions:

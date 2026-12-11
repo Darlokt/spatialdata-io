@@ -25,15 +25,11 @@ from spatialdata.transformations import Affine, get_transformation
 from xarray import DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_raster_axes,
-    ome_pixel_sizes_um,
-    read_tiff,
-    require_matching_pixel_sizes,
-    select_tiff_series,
-)
-from spatialdata_io.readers._utils.paths import require_caller_file
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.phenocycler._transforms import validate_xy_affine
 
 if TYPE_CHECKING:
@@ -44,8 +40,8 @@ if TYPE_CHECKING:
     from xarray import DataArray
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.image import RasterOptions
-    from spatialdata_io.readers._utils.paths import ArtifactFile, DatasetRoot
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 
 _XY = ("x", "y")
 
@@ -65,14 +61,14 @@ def resolve_mask_files(
     if labels is None:
         return {}
     if isinstance(labels, (str, Path)):
-        return {None: require_caller_file(root, labels, context=context)}
+        return {None: root.caller_file(labels, context=context)}
     if not isinstance(labels, Mapping):
         message = "labels must be a file path or a mapping from region names to paths."
         raise TypeError(message)
     if not labels or any(not isinstance(region, str) or not region.strip() for region in labels):
         message = "labels requires at least one nonempty region name."
         raise ValueError(message)
-    return {region: require_caller_file(root, path, context=context) for region, path in labels.items()}
+    return {region: root.caller_file(path, context=context) for region, path in labels.items()}
 
 
 def exclude_mask_files(candidates: Iterable[Path], mask_targets: AbstractSet[Path]) -> Iterator[Path]:
@@ -136,8 +132,8 @@ def read_mask(
 ) -> DataArray | DataTree:
     """Construct the full-resolution YX label grid and any requested nearest-neighbour pyramid."""
     metadata = inspect_tiff(source.path, context=context, include_pages=True)
-    series = select_tiff_series(metadata, None, context=context)
-    raster = read_tiff(metadata, series=series, level=0, context=context)
+    selection = select_level(metadata, None, 0, context=context)
+    raster = read_tiff(selection, context=context)
     try:
         pixels = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     except ValueError as error:
@@ -165,7 +161,7 @@ def read_mask(
     # SpatialData returns a mapping for get_all=True; its annotation combines both overloads.
     inherited = cast("dict[str, BaseTransformation]", get_transformation(image, get_all=True))
     transformations: dict[str, BaseTransformation] = {}
-    declared = ome_pixel_sizes_um(metadata, series=series, axes=_XY, context=context)
+    declared = ome_pixel_sizes_um(metadata, series=selection.series, axes=_XY, context=context)
     for frame, transform in inherited.items():
         composed = transform
         if source.to_image is not None:

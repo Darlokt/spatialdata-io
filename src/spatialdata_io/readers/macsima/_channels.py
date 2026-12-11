@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
-from spatialdata_io.readers._utils.image import require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.ome import require_matching_pixel_sizes
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet

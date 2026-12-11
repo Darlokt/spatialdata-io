@@ -49,7 +49,7 @@ from spatialdata_io.readers.visium_hd._transforms import grid_to_global, image_t
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 

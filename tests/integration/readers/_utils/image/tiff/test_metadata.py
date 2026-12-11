@@ -9,9 +9,11 @@ import pytest
 import tifffile
 from tifffile.zarr import ZarrTiffStore
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
-from spatialdata_io.readers._utils.image import inspect_tiff, read_tiff
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from tests.integration.readers._utils.image.conftest import TiffOptions
 
 if TYPE_CHECKING:
@@ -113,7 +115,7 @@ class TestInspectTiff:
             imagej=True,
             metadata={"Labels": ["one"], "Overlays": [b"." * 64]},
         )
-        mocker.patch("spatialdata_io.readers._utils.image.tiff._metadata._MAX_IMAGEJ_METADATA_BYTES", 48)
+        mocker.patch("spatialdata_io.readers._utils.image.tiff._pages._MAX_IMAGEJ_METADATA_BYTES", 48)
 
         assert inspect_tiff(path, context=_RASTER_CONTEXT).imagej_labels is None
         with pytest.raises(RasterFormatError, match=r"ImageJ Labels.*IJMetadata.*48 bytes") as caught:
@@ -124,7 +126,7 @@ class TestInspectTiff:
     def test_rejects_oversized_description_only_for_opt_in_pages(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactFile(tmp_path / "large-description.tif")
         tifffile.imwrite(path, np.ones((6, 8), dtype=np.uint8), description="some text longer than sixteen bytes")
-        mocker.patch("spatialdata_io.readers._utils.image.tiff._metadata._MAX_PAGE_TEXT_BYTES", 16)
+        mocker.patch("spatialdata_io.readers._utils.image.tiff._pages._MAX_PAGE_TEXT_BYTES", 16)
 
         assert inspect_tiff(path, context=_RASTER_CONTEXT).pages is None
         with pytest.raises(RasterFormatError, match=r"IFD 0.*ImageDescription.*16 bytes") as caught:
@@ -235,7 +237,7 @@ class TestInspectTiff:
         )
 
     def test_inspects_subifd_pyramid_levels_in_order(self, tmp_path: Path) -> None:
-        path = tmp_path / "pyramid.tif"
+        path = tmp_path / "pyramid.ome.tif"
         base = np.arange(32 * 32, dtype=np.uint16).reshape(32, 32)
         reduced = base[::2, ::2]
         with tifffile.TiffWriter(path) as writer:
@@ -257,6 +259,23 @@ class TestInspectTiff:
         assert metadata.pages is not None
         assert len(metadata.pages) == 1
 
+    @pytest.mark.parametrize(("axis", "size"), [("X", 6), ("Y", 3)])
+    def test_rejects_ome_spatial_grid_contradicting_storage(self, tmp_path: Path, axis: str, size: int) -> None:
+        path = tmp_path / "grid.ome.tif"
+        tifffile.imwrite(path, np.zeros((1, 5, 3), dtype=np.uint8), photometric="rgb", metadata={"axes": "YXS"})
+        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True)
+        assert metadata.series[0].levels[0].axes == ("Y", "X", "S")
+        assert metadata.series[0].levels[0].shape == (1, 5, 3)
+        assert metadata.pages is not None
+        assert metadata.pages[0].shape == (1, 5, 3)
+
+        description = tifffile.tiffcomment(path)
+        assert isinstance(description, str)
+        actual = {"X": 5, "Y": 1}[axis]
+        tifffile.tiffcomment(path, description.replace(f'Size{axis}="{actual}"', f'Size{axis}="{size}"'))
+        with pytest.raises(ReaderFormatError, match=rf"OME {axis} dimension {size}.*base raster"):
+            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+
     def test_discovers_linked_ome_paths(self, linked_ome_tiff: tuple[Path, NDArray[np.uint16]]) -> None:
         path, data = linked_ome_tiff
 
@@ -265,6 +284,18 @@ class TestInspectTiff:
         assert metadata.ome is not None
         assert metadata.series[0].levels[0].shape == data.shape
         assert metadata.series[0].levels[0].axes == ("T", "Y", "X")
+
+    def test_rejects_a_linked_ome_plane_on_another_grid(self, linked_ome_tiff: tuple[Path, NDArray[np.uint16]]) -> None:
+        path, data = linked_ome_tiff
+        member = path.with_name("second.ome.tif")
+        description = tifffile.tiffcomment(member)
+        assert isinstance(description, str)
+        tifffile.imwrite(member, data[1, :, :-1], description=description, metadata=None)
+
+        with pytest.raises(ReaderFormatError, match=r"linked OME TIFF .*second\.ome\.tif.*grid \(4, 4\)") as caught:
+            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+
+        assert caught.value.path == path
 
     def test_rejects_missing_linked_ome_source(
         self,
@@ -309,7 +340,8 @@ class TestInspectTiff:
 
         assert metadata.series[0].levels[0].shape == (4, 5)
         np.testing.assert_array_equal(
-            read_tiff(metadata, series=0, level=0, context=_RASTER_CONTEXT).data.compute(), data
+            read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data.compute(),
+            data,
         )
 
     def test_preserves_missing_duplicate_channels_and_anisotropic_units(
@@ -459,7 +491,7 @@ class TestInspectTiff:
         else:
             metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
             assert len(metadata.series) == 2
-            raster = read_tiff(metadata, series=1, level=0, context=_RASTER_CONTEXT)
+            raster = read_tiff(select_level(metadata, 1, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
             np.testing.assert_array_equal(raster.data.compute(), np.full((3, 4), second_ifd))
 
     def test_omitted_count_stops_at_remaining_logical_rgb_planes(self, tmp_path: Path) -> None:
@@ -484,9 +516,9 @@ class TestInspectTiff:
                     metadata=None,
                 )
         metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
-        first = read_tiff(metadata, series=0, level=0, context=_RASTER_CONTEXT)
+        first = read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
         np.testing.assert_array_equal(first.data[:, 0, 0, 0].compute(), [3, 0])
-        second = read_tiff(metadata, series=1, level=0, context=_RASTER_CONTEXT)
+        second = read_tiff(select_level(metadata, 1, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
         np.testing.assert_array_equal(second.data.compute(), np.ones((3, 4, 3), dtype=np.uint8))
 
     def test_conflicting_declared_range_cannot_be_overwritten(self, tmp_path: Path) -> None:
@@ -540,7 +572,10 @@ class TestInspectTiff:
             with pytest.raises(RasterFormatError, match=error):
                 inspect_tiff(path, context=_RASTER_CONTEXT)
         else:
-            raster = read_tiff(inspect_tiff(path, context=_RASTER_CONTEXT), series=0, level=0, context=_RASTER_CONTEXT)
+            raster = read_tiff(
+                select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
+                context=_RASTER_CONTEXT,
+            )
             np.testing.assert_array_equal(raster.data[:, 0, 0].compute(), [0, 1])
 
     @pytest.mark.parametrize(
@@ -580,7 +615,7 @@ class TestInspectTiff:
         else:
             metadata = inspect_tiff(root, context=_RASTER_CONTEXT)
             for series, value in enumerate((11, 12)):
-                raster = read_tiff(metadata, series=series, level=0, context=_RASTER_CONTEXT)
+                raster = read_tiff(select_level(metadata, series, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
                 np.testing.assert_array_equal(raster.data.compute(), np.full((3, 4), value))
 
     def test_explicit_zero_plane_count_cannot_decode_an_entire_file(self, tmp_path: Path) -> None:
@@ -611,7 +646,7 @@ class TestInspectTiff:
 
         metadata = inspect_tiff(ArtifactFile(first), context=_RASTER_CONTEXT)
         for index in range(2):
-            raster = read_tiff(metadata, series=index, level=0, context=_RASTER_CONTEXT)
+            raster = read_tiff(select_level(metadata, index, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
             np.testing.assert_array_equal(raster.data.compute(), np.full((3, 4), index))
 
     def test_rejects_inconsistent_ome_image_mapping(self, tmp_path: Path) -> None:

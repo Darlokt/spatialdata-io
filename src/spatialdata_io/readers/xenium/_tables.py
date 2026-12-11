@@ -35,24 +35,17 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.counts import (
-    MtxFiles,
-    MtxMember,
-    read_10x_h5,
-    read_10x_h5_axes,
-    read_10x_mtx,
-    read_10x_mtx_fields,
-)
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header, open_csv_stream
+from spatialdata_io.readers._utils.counts.h5 import read_10x_h5, read_10x_h5_axes
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember, read_10x_mtx, read_10x_mtx_fields
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.metadata import decode_hdf5_text
+from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.names import sanitize_column_names
-from spatialdata_io.readers._utils.paths import require_directory, require_file
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.paths.artifacts import require_directory, require_file
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.xenium._layout import H5Counts
 from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
@@ -73,7 +66,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io._positions import PositionsMetadata
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
     from spatialdata_io.readers.xenium._analysis import Analysis
     from spatialdata_io.readers.xenium._cells import CellStore
     from spatialdata_io.readers.xenium._layout import CountSource, TableTarget, TabularSource
@@ -107,7 +100,9 @@ class Counts:
     records the applied protein scaling when protein is selected.
     """
 
-    table: ad.AnnData
+    matrix: sparse.csr_array
+    barcodes: pd.Index
+    var: pd.DataFrame
     features: pd.Index
     protein: dict[str, object] | None
 
@@ -153,13 +148,14 @@ def _extract_archive(
     return require_directory(destination / "cell_feature_matrix", context=context)
 
 
-def _read_matrix(source: CountSource, context: ReaderErrorContext) -> ad.AnnData:
-    """Read every feature of a count source into an owned canonical CSR table."""
+def _read_matrix(
+    source: CountSource, context: ReaderErrorContext
+) -> tuple[sparse.csr_array, pd.DataFrame, pd.DataFrame]:
+    """Read the count matrix and aligned frames into owned memory."""
     if isinstance(source, H5Counts):
         return read_10x_h5(source.file, context=context)
     if isinstance(source, MtxFiles):
-        return read_10x_mtx(source, context=context, make_unique=False)
-    # The returned table holds only in-memory copies; the directory is removed.
+        return read_10x_mtx(source, context=context)
     with TemporaryDirectory(prefix="xenium-mtx-") as temporary:
         directory = _extract_archive(source.file, Path(temporary), context=context)
         return read_10x_mtx(
@@ -169,7 +165,6 @@ def _read_matrix(source: CountSource, context: ReaderErrorContext) -> ad.AnnData
                 MtxMember(require_file(directory / "features.tsv.gz", context=context), compressed=True),
             ),
             context=context,
-            make_unique=False,
         )
 
 
@@ -292,18 +287,15 @@ def read_counts(
         without a valid HDF5 factor and metric, a protein lacks a panel entry,
         or source columns conflict with the added panel annotations.
     """
-    source_table = _read_matrix(source, context)
+    matrix, source_obs, source_var = _read_matrix(source, context)
     path = _source_path(source)
-    source_var = cast("pd.DataFrame", source_table.var)
-    if not source_table.var_names.is_unique or not source_table.obs_names.is_unique:
+    if not source_var.index.is_unique or not source_obs.index.is_unique:
         raise ReaderFormatError(
             context=context,
             path=path,
             found="repeated feature names or barcodes",
             expected="unique names and barcodes",
         )
-
-    matrix = cast("sparse.csr_array", source_table.X)
 
     types = source_var["feature_types"].to_numpy(dtype=np.str_)
     selected = np.isin(types, _selected_types(tuple(dict.fromkeys(types)), feature_types, path, context))
@@ -344,8 +336,7 @@ def read_counts(
         if panel is not None:
             _protein_annotations(var, is_protein, panel, path, context)
 
-    table = ad.AnnData(X=matrix, obs=pd.DataFrame(index=source_table.obs_names), var=var)
-    return Counts(table, source_table.var_names, protein)
+    return Counts(matrix, source_obs.index, var, source_var.index, protein)
 
 
 def _mtx_feature_index(features: MtxMember, barcodes: MtxMember, context: ReaderErrorContext) -> FeatureIndex:
@@ -443,7 +434,7 @@ def build_table(  # noqa: PLR0913, RUF100 - Every table source and the error ori
         """Tie count and annotation disagreements to the cells-table artifact."""
         return ReaderFormatError(context=context, path=path, found=found, expected=expected)
 
-    barcodes = counts.table.obs_names
+    barcodes = counts.barcodes
     # Integer IDs (XOA 1.0-1.2) are written as canonical decimal barcodes.
     if not cells.ids.astype("str").equals(barcodes.astype("str")):
         raise error(found="cell IDs differing from the count barcodes", expected="identical IDs in order")
@@ -475,7 +466,7 @@ def build_table(  # noqa: PLR0913, RUF100 - Every table source and the error ori
                 raise error(found="segmentation_method differing from cells.zarr.zip", expected="equal methods")
             obs["segmentation_method"] = pd.Series(store.cell_methods, index=obs.index, dtype=STRING_DTYPE)
 
-    table = ad.AnnData(X=counts.table.X, obs=obs, var=cast("pd.DataFrame", counts.table.var))
+    table = ad.AnnData(X=counts.matrix, obs=obs, var=counts.var)
     table.obsm["spatial"] = obs[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)
     positions: PositionsMetadata = {
         "schema_version": 1,

@@ -10,7 +10,7 @@ import pytest
 
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration, calibrate
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path

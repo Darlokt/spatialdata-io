@@ -58,8 +58,8 @@ from spatialdata_io.experimental.pyxa._schemas import (
     validate_boundary_batch,
 )
 from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
-from spatialdata_io.readers._utils.geometry import invalid_geometry_mask, raise_invalid_geometries
-from spatialdata_io.readers._utils.metadata import parse_json_object
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
@@ -69,8 +69,8 @@ if TYPE_CHECKING:
 
     from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _BATCH_ROWS = 8192
 _PARQUET_BUFFER_BYTES = 256 * 1024

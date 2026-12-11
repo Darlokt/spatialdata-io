@@ -13,7 +13,8 @@ import pytest
 import tifffile
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import LazyRaster
+from spatialdata_io.readers._utils.image.raster import LazyRaster
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.generic import image
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ class TestImage:
         assert error.value.context.reader == "generic"
         assert error.value.context.artifact == "image"
         assert error.value.path == path
-        assert error.value.found == "OME X dimension 25 disagrees with its base raster"
+        assert error.value.found == "OME X dimension 25 disagrees with its base raster (storage size 24)"
         assert error.value.expected == "matching source and OME spatial dimensions"
 
     @pytest.mark.parametrize(
@@ -78,7 +79,7 @@ class TestImage:
         data = da.zeros(shape, chunks=shape, dtype=np.uint16)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
-            return_value=(LazyRaster(data=data, axes=tuple(source_axes)), None),
+            return_value=LazyRaster(data=data, axes=tuple(source_axes), path=ArtifactFile(Path("image.tif"))),
         )
 
         result = image("image.tif", source_axes.upper(), "global")
@@ -90,7 +91,7 @@ class TestImage:
         data = da.zeros((7, 5, 3), chunks=(7, 5, 3), dtype=np.uint8)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
-            return_value=(LazyRaster(data=data, axes=("y", "x", "c")), None),
+            return_value=LazyRaster(data=data, axes=("y", "x", "c"), path=ArtifactFile(Path("image.tif"))),
         )
         parse = mocker.patch(
             "spatialdata_io.readers.generic._images.Image2DModel.parse",
@@ -108,7 +109,7 @@ class TestImage:
         data = da.zeros((3, 2, 11, 13), chunks=(3, 2, 11, 13), dtype=np.uint8)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
-            return_value=(LazyRaster(data=data, axes=("c", "z", "y", "x")), None),
+            return_value=LazyRaster(data=data, axes=("c", "z", "y", "x"), path=ArtifactFile(Path("image.tif"))),
         )
         parse = mocker.patch(
             "spatialdata_io.readers.generic._images.Image3DModel.parse",
@@ -137,7 +138,7 @@ class TestImage:
         data = da.zeros((2, 11, 13, 3), chunks=(2, 11, 13, 3), dtype=np.uint8)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
-            return_value=(LazyRaster(data=data, axes=("z", "y", "x", "c")), None),
+            return_value=LazyRaster(data=data, axes=("z", "y", "x", "c"), path=ArtifactFile(Path("image.tif"))),
         )
         parse = mocker.patch(
             "spatialdata_io.readers.generic._images.Image3DModel.parse",
@@ -154,7 +155,7 @@ class TestImage:
         data = da.zeros((8, 9), chunks=(8, 9), dtype=np.uint8)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
-            return_value=(LazyRaster(data=data, axes=("y", "x")), None),
+            return_value=LazyRaster(data=data, axes=("y", "x"), path=ArtifactFile(Path("image.tif"))),
         )
         parse = mocker.patch(
             "spatialdata_io.readers.generic._images.Image2DModel.parse",
@@ -178,7 +179,7 @@ class TestImage:
         data = da.zeros((5, 8, 9), chunks=(5, 8, 9), dtype=np.uint8)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
-            return_value=(LazyRaster(data=data, axes=("z", "y", "x")), None),
+            return_value=LazyRaster(data=data, axes=("z", "y", "x"), path=ArtifactFile(Path("image.tif"))),
         )
         parse = mocker.patch(
             "spatialdata_io.readers.generic._images.Image3DModel.parse",
@@ -191,25 +192,6 @@ class TestImage:
         with pytest.raises(ValueError, match=r"exceed the spatial extent of the image \(5 x 8 x 9 pixels\)"):
             image("image.tif", "zyx", "global", scale_factors=scale_factors)
         parse.assert_not_called()
-
-    def test_forwards_tiff_selection_once(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        path = tmp_path / "image.btf"
-        path.touch()
-        metadata = mocker.Mock(ome=None)
-        data = da.zeros((3, 5, 7), chunks=(1, 5, 7), dtype=np.uint8)
-        inspect = mocker.patch(
-            "spatialdata_io.readers.generic._images.inspect_tiff",
-            return_value=metadata,
-        )
-        read = mocker.patch(
-            "spatialdata_io.readers.generic._images.read_tiff",
-            return_value=LazyRaster(data=data, axes=("c", "y", "x")),
-        )
-
-        image(path, "cyx", "global", tiff_series=2, tiff_level=1)
-
-        inspect.assert_called_once_with(path.resolve(), context=ReaderErrorContext("generic", "image"))
-        read.assert_called_once_with(metadata, series=2, level=1, context=ReaderErrorContext("generic", "image"))
 
     def test_rejects_missing_and_directory_sources(self, tmp_path: Path) -> None:
         directory = tmp_path / "image.png"
@@ -335,7 +317,7 @@ class TestImage:
         data = da.zeros((3, 5, 7), chunks=(3, 5, 7), dtype=np.uint8)
         mocker.patch(
             "spatialdata_io.readers.generic._images._read_raster",
-            return_value=(LazyRaster(data=data, axes=("c", "y", "x")), None),
+            return_value=LazyRaster(data=data, axes=("c", "y", "x"), path=ArtifactFile(Path("image.tif"))),
         )
 
         with pytest.raises(ValueError, match="chunks keys must match canonical axes"):

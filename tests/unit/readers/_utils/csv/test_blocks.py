@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import errno
+import io
+from functools import partial
 from typing import TYPE_CHECKING
 
 import cloudpickle
 import dask
 import pandas as pd
 import pyarrow as pa
-import pyarrow.csv as pacsv
 import pytest
 
-from spatialdata_io.readers._utils.csv import _blocks, csv_header, read_csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -172,13 +175,13 @@ class TestReadCsvBlocks:
 
     def test_construction_reads_no_record_and_serializes(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = _file(tmp_path, b"id,gene,x\n1,A,0.5\n")
-        parser = mocker.spy(_blocks, "_read_block")
+        opened = mocker.spy(type(path), "open")
 
         frame = read_csv_blocks(
             path, header=_HEADER, schema=pa.schema({"gene": pa.string(), "x": pa.string()}), context=_CONTEXT
         )
 
-        parser.assert_not_called()
+        assert all(call.args[0] != path for call in opened.call_args_list)
         cloudpickle.dumps(frame)
         assert list(frame.columns) == ["gene", "x"]
         assert frame.dtypes.tolist() == [pd.ArrowDtype(pa.string())] * 2
@@ -226,6 +229,37 @@ class TestReadCsvBlocks:
         assert any(partition.empty for partition in partitions)
         assert pd.concat(partitions)["id"].tolist() == ["1", "2", "3"]
 
+    def test_exact_record_boundaries_and_last_record_without_lf(self, tmp_path: Path) -> None:
+        path = _file(tmp_path, b"id,x\r\n1,1\r\n2,2\r\n3,3\r\n4,4")
+        frame = read_csv_blocks(
+            path, header=("id", "x"), schema=pa.schema({"id": pa.uint64()}), context=_CONTEXT, block_bytes=6
+        )
+
+        assert frame.get_partition(3).compute()["id"].tolist() == [4]
+        assert frame.get_partition(0).compute()["id"].tolist() == [1]
+        assert [part["id"].tolist() for part in _partitions(frame)] == [[1], [2], [3], [4]]
+        assert frame.compute().index.tolist() == [0, 1, 2, 3]
+
+    def test_wide_header_spans_partitions_and_preserves_typed_projection(self, tmp_path: Path) -> None:
+        columns = tuple(f"ENSG{index:011d}_transcript_feature" for index in range(32_000))
+        header_bytes = ",".join(columns).encode() + b"\r\n"
+        values = ",".join(map(str, range(len(columns)))).encode()
+        path = _file(tmp_path, header_bytes + values)
+        header = csv_header(path, context=_CONTEXT)
+        projected = tuple(range(31_999, 0, -31))
+        schema = pa.schema([(columns[index], pa.uint16()) for index in projected])
+
+        frame = read_csv_blocks(path, header=header, schema=schema, context=_CONTEXT, block_bytes=64 * 1024)
+        parts = _partitions(frame)
+
+        assert len(header_bytes) > 1024 * 1024
+        assert header == columns
+        assert parts[0].empty
+        [result] = [part for part in parts if not part.empty]
+        assert list(result.columns) == schema.names
+        assert result.dtypes.tolist() == [pd.ArrowDtype(pa.uint16())] * len(projected)
+        assert result.iloc[0].tolist() == list(projected)
+
     @pytest.mark.parametrize("block_bytes", [1024 * 1024, 8 * 1024 * 1024])
     @pytest.mark.parametrize("ending", [b"\n", b"\r\n", b""])
     def test_long_record_keeps_its_projected_identity(self, tmp_path: Path, block_bytes: int, ending: bytes) -> None:
@@ -262,96 +296,56 @@ class TestReadCsvBlocks:
 
         assert result["gene"].tolist() == ["A"]
 
-
-class TestPairedQuotes:
-    @pytest.mark.parametrize(
-        "block",
-        [
-            b"",
-            b"a,b\n",
-            b'"a",b\n"c"\n',
-            b'"a\nb"\n',
-            b'x\n\n"y""z",1\r\n',
-            b'"\n"\n',
-            b'a"b"c"\nd"',
-            b'"x"\n"y',
-            b'\n"""\n"\n',
-        ],
-    )
-    @pytest.mark.parametrize("slice_bytes", [1, 2, 3, 5, 1024 * 1024])
-    def test_matches_per_line_quote_parity_across_slices(
-        self, mocker: MockerFixture, block: bytes, slice_bytes: int
-    ) -> None:
-        mocker.patch.object(_blocks, "_QUOTE_SLICE_BYTES", slice_bytes)
-
-        expected = all(line.count(b'"') % 2 == 0 for line in block.split(b"\n"))
-
-        assert _blocks._paired_quotes(block) is expected
-
-
-class TestCsvDataBuffer:
-    def test_borrows_unmodified_record_buffer(self, tmp_path: Path) -> None:
-        path = ArtifactFile(tmp_path / "records")
-        payload = bytearray(b'"a",0\r\n"b""c",1\n')
-        assert _blocks._csv_data_buffer(payload, context=_CONTEXT, path=path) is payload
-
-    def test_preserves_initial_literal_bom_in_decoded_records(self, tmp_path: Path) -> None:
-        path = ArtifactFile(tmp_path / "records")
-        payload = bytearray("\ufeffA,42\n".encode())
-        records = _blocks._csv_data_buffer(payload, context=_CONTEXT, path=path)
-        table = pacsv.read_csv(pa.py_buffer(records), read_options=pacsv.ReadOptions(column_names=["target", "id"]))
-        assert table["target"].to_pylist() == ["\ufeffA"]
-        assert payload.decode() == "\ufeffA,42\n"
-
-    @pytest.mark.parametrize(
-        ("payload", "found"),
-        [(b'"a"\n"b\nc"\n', "odd number of double quotes"), (b"1\r2\n", "bare carriage return")],
-    )
-    def test_malformed_encoded_payload_names_the_source(self, tmp_path: Path, payload: bytes, found: str) -> None:
-        path = ArtifactFile(tmp_path / "transcripts.csv.gz")
-        with pytest.raises(ReaderFormatError, match=found) as caught:
-            _blocks._csv_data_buffer(bytearray(payload), context=_CONTEXT, path=path)
-        assert caught.value.context == _CONTEXT
-        assert caught.value.path == path
-
-
-class TestReadBlock:
-    @pytest.mark.parametrize("record", [b"1,A,0\n", b"1,A\n", b"1,\xff,0\n"])
-    def test_owned_buffer_closes_on_success_and_parse_failure(
-        self, tmp_path: Path, mocker: MockerFixture, record: bytes
-    ) -> None:
-        owner = pa.BufferReader(record)
-        mocker.patch.object(_blocks.pa, "BufferReader", return_value=owner)
-        schema = pa.schema([(name, pa.string()) for name in _HEADER])
-        spec = _blocks._BlockSpec(ArtifactFile(tmp_path / "transcripts.csv"), _HEADER, schema, _CONTEXT)
-
-        if record == b"1,A,0\n":
-            assert _blocks._read_block(record, spec, ordinal=1, block_count=2)["gene"].tolist() == ["A"]
+    @pytest.mark.parametrize("sibling", [False, True])
+    @pytest.mark.parametrize("filename", [False, True])
+    def test_literal_double_colons_in_local_paths(self, tmp_path: Path, *, sibling: bool, filename: bool) -> None:
+        if sibling:
+            (tmp_path / "run").write_bytes(b"id,gene,x\n8,B,9\n")
+        if filename:
+            path = _file(tmp_path, b"id,gene,x\n1,A,2\n", name="run::2026.csv")
         else:
-            with pytest.raises(ReaderFormatError):
-                _blocks._read_block(record, spec, ordinal=1, block_count=2)
+            directory = tmp_path / "run::2026" / "slide" / "region"
+            directory.mkdir(parents=True)
+            path = _file(directory, b"id,gene,x\n1,A,2\n")
 
-        assert owner.closed
+        result = read_csv_blocks(
+            path, header=csv_header(path, context=_CONTEXT), schema=pa.schema({"gene": pa.string()}), context=_CONTEXT
+        ).compute()
 
+        assert result["gene"].tolist() == ["A"]
 
-class TestParserBlockSize:
-    @pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n"])
-    def test_longest_record_or_default(self, ending: bytes, mocker: MockerFixture) -> None:
-        mocker.patch.object(_blocks, "_ARROW_BLOCK_BYTES", 8)
-        for length in range(25):
-            rows = [b"1", b"A" * length, b"", b"B" * (24 - length), b"CC"]
-            records = b"\n".join(rows) + ending
-            assert _blocks._parser_block_size(records) == max(
-                8, *(len(row) for row in records.splitlines(keepends=True))
-            )
+    @pytest.mark.parametrize("delayed", [False, True])
+    def test_unavailable_source_retains_os_error_and_context(self, tmp_path: Path, *, delayed: bool) -> None:
+        path = _file(tmp_path, b"id,gene,x\n1,A,2\n")
+        schema = pa.schema({"gene": pa.string()})
+        construct = partial(read_csv_blocks, path, header=_HEADER, schema=schema, context=_CONTEXT)
+        read = construct().compute if delayed else construct
+        path.unlink()
 
+        with pytest.raises(FileNotFoundError) as caught:
+            _ = read()
 
-class TestParseCsvRecords:
-    def test_unrepresentable_parser_block_has_source_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        mocker.patch.object(_blocks, "_parser_block_size", return_value=2**31)
-        path = ArtifactFile(tmp_path / "points.csv")
-        with pytest.raises(ReaderFormatError, match="Arrow parser block") as caught:
-            _blocks.parse_csv_records(
-                b"0,A,0", header=_HEADER, schema=pa.schema({"id": pa.string()}), context=_CONTEXT, path=path
-            )
-        assert caught.value.path == path
+        assert caught.value.errno == errno.ENOENT
+        assert caught.value.filename == str(path)
+        assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
+
+    @pytest.mark.parametrize("method", ["seek", "read", "readline"])
+    def test_delayed_io_error_preserves_context_and_closes_source(
+        self, tmp_path: Path, mocker: MockerFixture, method: str
+    ) -> None:
+        payload = b"id,gene,x\n" + b"1,A,2\n" * 8
+        path = _file(tmp_path, payload)
+        frame = read_csv_blocks(
+            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), context=_CONTEXT, block_bytes=16
+        )
+        source = io.BytesIO(payload)
+        failure = OSError(errno.EIO, "injected read failure", str(path))
+        mocker.patch.object(type(path), "open", return_value=source)
+        mocker.patch.object(source, method, side_effect=failure)
+
+        with pytest.raises(OSError, match="injected read failure") as caught:
+            frame.get_partition(0).compute()
+
+        assert caught.value is failure
+        assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
+        assert source.closed

@@ -46,26 +46,21 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_cyx_image,
-    normalize_raster_axes,
-    ome_pixel_sizes_um,
-    read_tiff,
-    require_matching_pixel_sizes,
-    select_tiff_series,
-    validate_data_axes,
-    validate_tiff_index,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes, validate_data_axes
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
 from spatialdata_io.readers.codex._layout import MarkerSet, Montage
 
 if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
-    from spatialdata_io.readers._utils.image.tiff import TiffMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _IMAGE_AXES = ("c", "y", "x")
 _IMAGE_CONTEXT = ReaderErrorContext("codex", "stitched image")
@@ -138,8 +133,8 @@ def _read_montage(
     """Flatten the lazy montage in cycle-major order and align its channel names and scale."""
     path = source.path
     metadata = inspect_tiff(path, context=_IMAGE_CONTEXT, include_imagej_labels=True)
-    series = select_tiff_series(metadata, tiff_series, context=_IMAGE_CONTEXT, option="tiff_series")
-    raster = read_tiff(metadata, series=series, level=0, context=_IMAGE_CONTEXT)
+    selection = select_level(metadata, tiff_series, 0, context=_IMAGE_CONTEXT, option="tiff_series")
+    raster = read_tiff(selection, context=_IMAGE_CONTEXT)
 
     axes = tuple(axis.lower() for axis in raster.axes) if data_axes is None else tuple(data_axes.lower())
     # MakeMontage writes frames as cycles and interleaves channels within each frame.
@@ -160,7 +155,7 @@ def _read_montage(
             f"cyc{cycle:03d}_ch{channel:03d}" for cycle in range(1, cycles + 1) for channel in range(1, channels + 1)
         ]
 
-    sizes = _pixel_sizes(metadata, series, raster.axes, data_axes)
+    sizes = _pixel_sizes(selection, data_axes)
     return da.reshape(stack, (count, height, width)), make_index_unique(pd.Index(names)).tolist(), sizes
 
 
@@ -169,20 +164,19 @@ def _read_tiff_image(
 ) -> tuple[da.Array, list[str] | None, tuple[float | None, ...]]:
     """Select one TIFF series and return its lazy CYX data, channel names and XY scale."""
     metadata = inspect_tiff(path, context=_IMAGE_CONTEXT)
-    series = select_tiff_series(metadata, tiff_series, context=_IMAGE_CONTEXT, option="tiff_series")
-    lazy = read_tiff(metadata, series=series, level=0, context=_IMAGE_CONTEXT)
-    image, names = normalize_cyx_image(lazy, data_axes, tiff=(metadata, series), context=_IMAGE_CONTEXT, path=path)
-    return image, names, _pixel_sizes(metadata, series, lazy.axes, data_axes)
+    selection = select_level(metadata, tiff_series, 0, context=_IMAGE_CONTEXT, option="tiff_series")
+    lazy = read_tiff(selection, context=_IMAGE_CONTEXT)
+    image, names = normalize_cyx_image(lazy, data_axes, context=_IMAGE_CONTEXT)
+    return image, names, _pixel_sizes(selection, data_axes)
 
 
-def _pixel_sizes(
-    metadata: TiffMetadata, series: int, source: tuple[str, ...], override: str | None
-) -> tuple[float | None, ...]:
+def _pixel_sizes(selection: TiffLevelSelection, override: str | None) -> tuple[float | None, ...]:
     """Read physical XY sizes only when the original spatial axes retain their meaning."""
+    source = selection.storage.axes
     # An override moving Y or X changes the association of metadata to axes.
     if override is not None and any(source[override.lower().index(axis)].lower() != axis for axis in ("x", "y")):
         return None, None
-    return ome_pixel_sizes_um(metadata, series=series, axes=("x", "y"), context=_IMAGE_CONTEXT)
+    return ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=_IMAGE_CONTEXT)
 
 
 def _read_marker_set(

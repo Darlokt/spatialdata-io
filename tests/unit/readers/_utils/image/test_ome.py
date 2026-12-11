@@ -10,14 +10,14 @@ from ome_types import OME
 from ome_types.model import Channel, Image, Pixels, UnitsLength
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    TiffMetadata,
+from spatialdata_io.readers._utils.image.ome import (
+    PIXEL_SIZE_RTOL,
     ome_channel_names,
     ome_pixel_sizes_um,
     require_matching_pixel_sizes,
 )
-from spatialdata_io.readers._utils.image._ome import PIXEL_SIZE_RTOL
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CONTEXT = ReaderErrorContext("test", "OME calibration")
 _PATH = Path("source.tif")

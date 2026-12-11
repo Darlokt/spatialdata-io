@@ -24,9 +24,11 @@ from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table import TableLinkage, parse_linked_table, prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.codex._calibration import image_transformation, resolve_calibration, validate_calibration
 from spatialdata_io.readers.codex._geometry import make_shapes
 from spatialdata_io.readers.codex._images import read_image, validate_image_options
@@ -47,7 +49,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import Affine
     from xarray import DataArray
 
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.codex._calibration import Calibration
     from spatialdata_io.readers.codex._layout import CellTableSource, CodexLayout
 

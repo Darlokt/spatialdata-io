@@ -27,13 +27,11 @@ import pandas as pd
 from anndata import AnnData
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.counts import read_10x_h5_components
+from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.visium_hd._positions import read_positions
 from spatialdata_io.readers.visium_hd._schemas import validate_probe_annotations
 from spatialdata_io.readers.visium_hd._transforms import bin_centers
@@ -43,7 +41,7 @@ if TYPE_CHECKING:
     from scipy.sparse import csr_array
 
     from spatialdata_io._positions import PositionsMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium_hd._layout import BinLayout
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
@@ -53,7 +51,7 @@ def read_counts(
 ) -> tuple[csr_array, pd.DataFrame, pd.DataFrame]:
     """Read shared sparse counts and validate the selected HD population."""
     context = ReaderErrorContext("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
-    counts, obs, var = read_10x_h5_components(path, context=context)
+    counts, obs, var = read_10x_h5(path, context=context)
     if not len(obs) or not len(var):
         raise ReaderFormatError(
             context=context,

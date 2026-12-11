@@ -13,11 +13,11 @@ from typing import TYPE_CHECKING
 from spatialdata.transformations import Scale, Sequence, Translation
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import ome_pixel_sizes_um
+from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.image import TiffMetadata
+    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
 
 
 def pixel_scale(metadata: TiffMetadata, *, context: ReaderErrorContext) -> Scale:

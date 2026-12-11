@@ -52,13 +52,13 @@ import pyarrow as pa
 from scipy.sparse import csc_array, csc_matrix, csr_array, csr_matrix
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.metadata import decode_hdf5_text
+from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 
 if TYPE_CHECKING:
     import numpy.typing as npt
     from anndata import AnnData
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 EXPRESSION_LAYERS = ("exon", "counts", "log1p")
 

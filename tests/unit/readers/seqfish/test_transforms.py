@@ -9,8 +9,8 @@ import pytest
 from ome_types.model import OME, Image, Pixels, Pixels_DimensionOrder, PixelType, UnitsLength
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import TiffMetadata
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.seqfish._transforms import pixel_scale
 
 if TYPE_CHECKING:

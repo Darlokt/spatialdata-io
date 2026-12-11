@@ -20,7 +20,10 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import inspect_tiff, normalize_raster_axes, read_tiff, select_tiff_series
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.merscope._transforms import read_transform
 
 if TYPE_CHECKING:
@@ -29,8 +32,8 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.merscope._layout import Mosaics
 
 _IMAGE_AXES = ("c", "y", "x")
@@ -41,8 +44,8 @@ _GRID_CONTEXT = ReaderErrorContext("merscope", "mosaic image grid")
 def _read_channel(path: ArtifactFile) -> Array:
     """Create one source graph from one inspected full-resolution grayscale plane."""
     metadata = inspect_tiff(path, context=_CHANNEL_CONTEXT)
-    series = select_tiff_series(metadata, None, context=_CHANNEL_CONTEXT)
-    raster = read_tiff(metadata, series=series, level=0, context=_CHANNEL_CONTEXT)
+    selection = select_level(metadata, None, 0, context=_CHANNEL_CONTEXT)
+    raster = read_tiff(selection, context=_CHANNEL_CONTEXT)
     try:
         array = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     except ValueError as error:

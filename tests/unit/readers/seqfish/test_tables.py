@@ -12,7 +12,7 @@ import pytest
 from scipy import sparse
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.seqfish import _tables as seqfish_tables
 from spatialdata_io.readers.seqfish._tables import finalize_table, read_table, select_cells
 

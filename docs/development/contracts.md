@@ -10,7 +10,7 @@ and registration, semantic identifiers, and the returned element names.
 
 - For HDF5 or Matrix Market counts using a supported 10x encoding, start in
   [`counts`](tables.md#expression-annotation-storage-and-linkage). For an imported
-  H5AD, load an owned table and use `table.normalize_owned_anndata()`.
+  H5AD, load an owned table and use `table.owned.normalize_owned_anndata()`.
   For a format with its own numerical layout, decode its sparse records in
   the reader and use `table` for canonical storage and linkage.
 - For tabular text, use [`csv`](tables.md#tabular-sources-and-execution) for common
@@ -19,7 +19,7 @@ and registration, semantic identifiers, and the returned element names.
 - For TIFF, PNG or JPEG, use [`image`](rasters.md) for codecs,
   metadata inspection and lazy I/O. The reader decides where the image
   belongs and what its axes, channels and calibration mean.
-- For local Zarr v2 or v3 raster arrays, use [`image.read_zarr()`](rasters.md)
+- For local Zarr v2 or v3 raster arrays, use [`image.zarr.read_zarr()`](rasters.md)
   after inspecting the selected array's metadata in the reader.
 
 The shared boundary gives formats the same validation and resource behavior.
@@ -28,7 +28,9 @@ index. The reader knows what the IDs denote, which shapes they refer to and
 whether a geometry drop removes table rows.
 [Visium walkthrough](visium-walkthrough.md)
 
-Use the intentional exports of each utility package. For exact input,
+Import each operation from its implementation module, for example
+`from spatialdata_io.readers._utils.table.sparse import as_csr_array`.
+This keeps sparse arithmetic independent of model imports. For exact input,
 exception and ownership details, consult the function docstrings and the
 README files in `src/spatialdata_io/readers/_utils/`. The corresponding tests
 live under `tests/unit/readers/_utils/` and
@@ -49,14 +51,26 @@ implementation with validated paths and normalized raster options. TIFF IFD
 access and resource lifetimes belong in `image`. The meanings of
 `FullResolution`, `Biomarker` and vendor intensity units belong with QPI.
 
+Atera and Xenium share the 10x Explorer registration format. The private
+`readers._explorer` package checks the landmark schema, reads the registration
+files, fits image pixels to morphology pixels, scales the result into
+micrometres and builds the registered image. The numerical fit takes paired
+XY arrays and has no file or reader parameters.
+
 ## Artifact paths, errors and provenance
 
 | Boundary | Contract |
 | --- | --- |
-| `paths` | Use `normalize_dataset_root()` once and carry validated `DatasetRoot`, `ArtifactFile` and `ArtifactDirectory` values. Use caller-path helpers for explicit overrides, metadata-path helpers for discovered artifacts and dataset-provided paths, and sorted listing or unique-match helpers for discovery. Carry a logical filename separately when format, sample or channel identity depends on it. |
-| `metadata` | Use `read_json_object()` for small JSON metadata files and `parse_json_object()` for bounded embedded text. Both require a top-level object, unique keys and finite numbers. Use `decode_hdf5_text()` for strict UTF-8 HDF5 metadata. Validate vendor keys and values in the reader. Use a safe loader for YAML and own the open source with a context manager. |
+| `paths` | Use `paths.artifacts.DatasetRoot.open()` once and carry validated `DatasetRoot`, `ArtifactFile` and `ArtifactDirectory` values. Use `root.caller_file()` or `root.caller_directory()` for explicit overrides. Use `root.file()`, `root.directory()` and their optional variants for dataset artifacts. List and select candidates with `paths.discovery`. Carry a logical filename separately when format, sample or channel identity depends on it. |
+| `metadata` | Use `read_json_object()` for small JSON metadata files and `parse_json_object()` for small embedded text. Both parse eagerly without a size limit. They require a top-level object, unique keys and finite numbers. Use `decode_hdf5_text()` for strict UTF-8 HDF5 metadata. Validate vendor keys and values in the reader. Use a safe loader for YAML and own the open source with a context manager. |
 | `errors` | At external boundaries, bind the reader, artifact and known version with `ReaderErrorContext`. `ReaderFormatError` reports violated layout, format or schema requirements with the observed and expected state. Use an exception note via `add_reader_context()` when preserving the original exception type, or explicit chaining when translating a parser error. |
 | `provenance` | `set_reader_provenance()` writes the reader, package version and reliably detected optional on-disk format version to the result's `attrs`. Record producer releases and individual artifact encodings under reader-owned keys that name their source. Keep local paths, credentials and eager artifact hashes out of provenance. |
+
+Call `set_reader_provenance(sdata.attrs, reader="xenium", format_version="3.0.1")`
+on a newly assembled result. It updates `spatialdata_io_software_version`,
+`spatialdata_io_reader` and `spatialdata_io_format_version` in place. Omitting
+the format version clears a stale value. Unrelated attributes survive, and
+mapping errors propagate without rollback. This operation reads no source data.
 
 During discovery, interpret the selected filename and carry its meaning alongside
 the validated path. For example, a CODEX link named `reg001_compensated.csv`

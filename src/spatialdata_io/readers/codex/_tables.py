@@ -36,10 +36,10 @@ import readfcs
 from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names
-from spatialdata_io.readers._utils.table import as_csr_array
+from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.codex._schemas import (
     CELL_TABLE_CONTEXT,
     REQUIRED_COLUMNS,
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.codex._layout import CellTableSource
 
 # A native batch may join the previous partial record to one source block.

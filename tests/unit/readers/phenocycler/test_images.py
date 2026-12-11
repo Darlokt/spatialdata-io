@@ -14,8 +14,8 @@ from spatialdata.transformations import Identity
 from xarray import DataArray
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.phenocycler._images import inspect_scan, read_scan, scan_attributes
 from tests.integration.readers.phenocycler._fixtures import QpiPage, write_pages, write_qptiff
 

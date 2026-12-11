@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.phenocycler._images import inspect_scan
 from spatialdata_io.readers.phenocycler._transforms import validate_companion
 from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, write_qptiff

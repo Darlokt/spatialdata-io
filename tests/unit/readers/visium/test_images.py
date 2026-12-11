@@ -17,9 +17,8 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import LazyRaster
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.raster import LazyRaster
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium._geometry import VisiumFrames, make_frames
 from spatialdata_io.readers.visium._images import (
     ImageOptions,
@@ -89,7 +88,9 @@ def _fake_tiff(root: Path, mocker: MockerFixture, shape: tuple[int, ...], axes: 
     """Return a real non-OME TIFF whose pixel reader yields a raster with ``axes``."""
     path = root / "full.tif"
     tifffile.imwrite(path, np.zeros((2, 2), dtype=np.uint8))
-    raster = LazyRaster(da.from_array(np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)), axes)
+    raster = LazyRaster(
+        da.from_array(np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)), axes, ArtifactFile(path)
+    )
     mocker.patch("spatialdata_io.readers.visium._images.read_tiff", return_value=raster)
     return path
 
@@ -495,9 +496,7 @@ class TestReadImages:
         assert any("full-resolution image" in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("compression", [None, "deflate"])
-    def test_btf_is_lazy_serializable_and_partially_read(
-        self, tmp_path: Path, mocker: MockerFixture, compression: str | None
-    ) -> None:
+    def test_btf_is_lazy_serializable_and_partially_read(self, tmp_path: Path, compression: str | None) -> None:
         path = tmp_path / "full.btf"
         expected = np.arange(1_100 * 1_100, dtype=np.uint16).reshape(1_100, 1_100)
         tifffile.imwrite(
@@ -510,7 +509,6 @@ class TestReadImages:
             bigtiff=True,
         )
         executed: list[object] = []
-        selection_spy = mocker.spy(tiff_dask, "_read_tiff_selection")
 
         with Callback(pretask=lambda key, *_: executed.append(key)):
             base = _read(tmp_path, path)
@@ -521,5 +519,8 @@ class TestReadImages:
         pickle.dumps(base.data.__dask_graph__())
 
         # Default 1024-pixel chunks span four native tiles along each spatial axis.
-        np.testing.assert_array_equal(base.data[0, :8, :8].compute(scheduler="synchronous"), expected[:8, :8])
-        assert selection_spy.call_count == 16
+        source_tasks: list[str] = []
+        with Callback(pretask=lambda key, *_: source_tasks.append(str(key))):
+            crop = base.data[0, :8, :8].compute(scheduler="synchronous")
+        np.testing.assert_array_equal(crop, expected[:8, :8])
+        assert sum("spatialdata-io-tiff" in key for key in source_tasks) == 16

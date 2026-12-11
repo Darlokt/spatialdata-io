@@ -11,8 +11,8 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Affine, Scale, get_transformation
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.paths import normalize_dataset_root, require_file
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot, require_file
 from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, read_mask, resolve_mask_files
 
 if TYPE_CHECKING:
@@ -26,7 +26,7 @@ _XY = ("x", "y")
 
 class TestResolveMaskFiles:
     def test_relative_region_paths(self, tmp_path: Path) -> None:
-        root = normalize_dataset_root(tmp_path, path_policy="strict", context=_CONTEXT)
+        root = DatasetRoot.open(tmp_path, path_policy="strict", context=_CONTEXT)
         path = tmp_path / "cells.tif"
         path.touch()
         assert resolve_mask_files(root, {"A": "cells.tif"}, context=_CONTEXT) == {"A": path}
@@ -34,7 +34,7 @@ class TestResolveMaskFiles:
 
     @pytest.mark.parametrize("labels", [[], {}, {"": "mask"}])
     def test_invalid_associations(self, tmp_path: Path, labels: object) -> None:
-        root = normalize_dataset_root(tmp_path, path_policy="strict", context=_CONTEXT)
+        root = DatasetRoot.open(tmp_path, path_policy="strict", context=_CONTEXT)
         with pytest.raises((ValueError, TypeError), match="labels"):
             resolve_mask_files(root, cast("dict[str, str]", labels), context=_CONTEXT)
 

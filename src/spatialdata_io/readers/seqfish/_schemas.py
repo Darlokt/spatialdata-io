@@ -45,7 +45,7 @@ from spatialdata_io.readers._utils.points import categorize_features
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 COUNTS_CONTEXT = ReaderErrorContext("seqfish", "CellxGene")
 CELLS_CONTEXT = ReaderErrorContext("seqfish", "CellCoordinates")

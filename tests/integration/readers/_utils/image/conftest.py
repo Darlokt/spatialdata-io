@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import tifffile
 
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path

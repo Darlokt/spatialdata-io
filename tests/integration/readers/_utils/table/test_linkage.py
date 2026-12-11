@@ -15,7 +15,9 @@ from spatialdata import SpatialData
 from spatialdata.models import ShapesModel, TableModel
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table import TableLinkage, normalize_owned_anndata, parse_linked_table
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 
 _CONTEXT = ReaderErrorContext(reader="integration", artifact="linked table")
 

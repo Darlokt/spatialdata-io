@@ -11,7 +11,7 @@ import pytest
 from numpy.testing import assert_array_equal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._schemas import (
     MAPPINGS_SCHEMA,
     POSITIONS_SCHEMA,

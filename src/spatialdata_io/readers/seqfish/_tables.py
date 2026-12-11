@@ -29,15 +29,12 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    count_batch_to_csr,
-    finalize_count_arrays,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.counts import count_batch_to_csr, finalize_count_arrays
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.seqfish._schemas import (
     CELL_TYPES,
     CELLS_CONTEXT,
@@ -49,7 +46,7 @@ from spatialdata_io.readers.seqfish._schemas import (
 )
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _TABLE_CONTEXT = ReaderErrorContext("seqfish", "table")
 # A native batch can span the current block and the preceding partial record.

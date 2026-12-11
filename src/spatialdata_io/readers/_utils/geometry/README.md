@@ -5,9 +5,9 @@ source polygons that are not valid geometries. It also owns the construction
 of decoded GeoJSON Polygon and MultiPolygon geometry objects.
 
 ```python
-from spatialdata_io.readers._utils.geometry import (
+from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
+from spatialdata_io.readers._utils.geometry.policy import (
     InvalidGeometryPolicy,
-    geojson_polygons,
     invalid_geometry_mask,
     raise_invalid_geometries,
     validate_invalid_geometry_policy,

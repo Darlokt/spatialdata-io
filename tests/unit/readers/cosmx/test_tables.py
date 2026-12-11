@@ -13,7 +13,7 @@ from spatialdata.models import get_table_keys
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx import _tables
 from spatialdata_io.readers.cosmx._layout import CsvFile
 from spatialdata_io.readers.cosmx._tables import (

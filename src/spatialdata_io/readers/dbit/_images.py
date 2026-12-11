@@ -40,22 +40,19 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_cyx_image,
-    read_jpeg,
-    read_png,
-    read_tiff,
-    select_tiff_series,
-    validate_data_axes,
-    validate_tiff_index,
-)
+from spatialdata_io.readers._utils.image.axes import validate_data_axes
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
 from spatialdata_io.readers.dbit._schemas import IMAGE_FRAME
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.dbit._layout import ImageSource
 
 _IMAGE_AXES = ("c", "y", "x")
@@ -87,18 +84,16 @@ def read_image(
         message = "data_axes, tiff_series and tiff_level require a TIFF-family image."
         raise ValueError(message)
 
-    tiff = None
     if source.kind == "tiff":
         metadata = inspect_tiff(path, context=_CONTEXT)
-        series = select_tiff_series(metadata, tiff_series, context=_CONTEXT, option="tiff_series")
-        lazy = read_tiff(metadata, series=series, level=tiff_level, context=_CONTEXT)
-        tiff = (metadata, series)
+        selection = select_level(metadata, tiff_series, tiff_level, context=_CONTEXT, option="tiff_series")
+        lazy = read_tiff(selection, context=_CONTEXT)
     elif source.kind == "png":
         lazy = read_png(path, context=_CONTEXT)
     else:
         lazy = read_jpeg(path, context=_CONTEXT)
 
-    image, channels = normalize_cyx_image(lazy, data_axes, tiff=tiff, context=_CONTEXT, path=path)
+    image, channels = normalize_cyx_image(lazy, data_axes, context=_CONTEXT)
     scale_factors = raster.image_scale_factors(image, element="the histology image")
     return Image2DModel.parse(
         image,

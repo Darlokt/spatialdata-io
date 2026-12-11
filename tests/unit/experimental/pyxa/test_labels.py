@@ -25,8 +25,8 @@ from spatialdata_io.experimental.pyxa._labels import _Tile, read_segmentation
 from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource
-from spatialdata_io.readers._utils.paths import ArtifactDirectory
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, DatasetRoot
 from tests.unit.experimental.pyxa.test_geometry import _write
 
 if TYPE_CHECKING:
@@ -34,8 +34,8 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CELL_IDS = pd.Index(["Region_10", "Region_2", "private-unrepresented-cell-sentinel"])
 _CALIBRATION = SegmentationCalibration(1.0, 1.0, 1.0)
@@ -101,8 +101,7 @@ class TestReadSegmentation:
     @pytest.fixture
     def grid(self, tmp_path: Path) -> MosaicGrid:
         source = ZarrArraySource(
-            path=ArtifactDirectory(tmp_path / "metadata-only-mosaic"),
-            storage="directory",
+            store=DatasetRoot(ArtifactDirectory(tmp_path / "metadata-only-mosaic"), "strict"),
             key="level",
             zarr_format=3,
             shape=(1, 1, 5, 5, 7),

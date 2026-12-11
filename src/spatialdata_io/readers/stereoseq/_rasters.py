@@ -29,13 +29,11 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_raster_axes,
-    raster_channel_names,
-    read_tiff,
-    select_tiff_series,
-)
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.channels import raster_channel_names
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -44,19 +42,21 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import LazyRaster, RasterOptions
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.raster import LazyRaster
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
     from spatialdata_io.readers.stereoseq._layout import ImageSource
 
 
-def _read(source: ImageSource) -> LazyRaster:
+def _read(source: ImageSource) -> LazyRaster | TiffRaster:
     """Read the single full-resolution series of one registered TIFF."""
     context = ReaderErrorContext("stereoseq", source.name)
     metadata = inspect_tiff(source.file, context=context)
-    return read_tiff(metadata, series=select_tiff_series(metadata, None, context=context), level=0, context=context)
+    return read_tiff(select_level(metadata, None, 0, context=context), context=context)
 
 
 def _normalize(
-    lazy: LazyRaster, source: ImageSource, axes: tuple[str, ...], *, target: tuple[str, ...], expected: str
+    lazy: LazyRaster | TiffRaster, source: ImageSource, axes: tuple[str, ...], *, target: tuple[str, ...], expected: str
 ) -> Array:
     """Normalize declared axes to ``target``; a failure is malformed content of the file."""
     try:

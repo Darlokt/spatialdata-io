@@ -34,7 +34,9 @@ from zarr.core.sync import sync
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, sanitize_column_names
-from spatialdata_io.readers._utils.table import TableLinkage, parse_linked_table, prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.atera._matrix import matrix_error, read_expression, read_matrix_source
 from spatialdata_io.readers.atera._schemas import (
     ANNDATA_ENCODING,
@@ -65,7 +67,7 @@ if TYPE_CHECKING:
     from zarr.core.metadata import ArrayMetadata
 
     from spatialdata_io._positions import PositionsMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _GENE = "Gene Expression"
 _CONTEXT = ReaderErrorContext("atera", "cell feature matrix")

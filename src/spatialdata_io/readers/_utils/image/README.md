@@ -9,7 +9,7 @@ The package owns:
 
 - metadata inspection without pixel decoding before graph construction;
 - TIFF series, pyramid-level, axes, shape, dtype, and native-chunk discovery;
-- complete typed OME metadata parsing;
+- complete typed OME metadata parsing and base spatial-grid validation;
 - path-based, serializable Dask graphs;
 - task-local file and store ownership;
 - Zarr v2 and v3 reads aligned to logical chunks in local directories or ZIP stores;
@@ -81,7 +81,13 @@ Inspection checks the declared Z/C/T starting coordinates and overlapping
 ranges in both directions. Overlapping declarations of the same assignment are
 accepted. These checks run on mapping intervals before any pixel tasks are
 constructed. An explicit zero plane count raises because the TIFF decoder would
-otherwise read planes the block does not declare.
+otherwise read planes the block does not declare. Inspection also compares
+OME X, Y and Z dimensions to the level-zero storage axes. Singleton X and Y
+stay present, and an omitted Z represents one plane. Packed samples do not
+count as spatial dimensions. This check applies to the base grid even when
+the reader selects a reduced level or reinterprets the axes. A fallback
+series without a verified OME association cannot supply OME calibration.
+Each linked file's plane geometry must also match the declared base XY grid.
 
 TIFF inspection and reading are separate because readers may need metadata to
 choose a series or level:
@@ -89,17 +95,15 @@ choose a series or level:
 ```python
 from spatialdata.models import Image2DModel
 
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    normalize_cyx_image,
-    read_tiff,
-    select_tiff_series,
-)
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 metadata = inspect_tiff(path, context=context)
-series = select_tiff_series(metadata, None, context=context)
-raster = read_tiff(metadata, series=series, level=0, context=context)
-data, names = normalize_cyx_image(raster, data_axes, tiff=(metadata, series), context=context, path=path)
+selection = select_level(metadata, None, 0, context=context)
+raster = read_tiff(selection, context=context)
+data, names = normalize_cyx_image(raster, data_axes, context=context)
 image = Image2DModel.parse(
     data,
     dims=("c", "y", "x"),
@@ -110,28 +114,28 @@ image = Image2DModel.parse(
 )
 ```
 
-`normalize_cyx_image(raster, data_axes, tiff=..., context=..., path=...)`
+`normalize_cyx_image(raster, data_axes, context=...)`
 is the shared 2D image contract of CODEX, DBiT, Visium, Visium HD and the
 Xenium aligned image. It reads the file's declared axes, or the caller's
 `data_axes` validated by `validate_data_axes`; maps the samples axis `S` to
 `C`; drops named singletons and adds a missing `C` (`normalize_raster_axes`);
 attributes a failure by its origin (below); and returns the lazy `c, y, x`
-array with the names of `raster_channel_names`, consulting the OME records of
-`tiff` (`None` for PNG and JPEG) only when `channel_source` says they describe
-the channel axis. Readers keep file and series selection, contexts, pyramid
-validation, transformations and element names. Readers with other axis
-semantics compose the lower-level helpers themselves: the generic image reader
-(caller permutations, 3D), ISS (`S` is not a channel), and readers whose
-channel names come from panels, plans or stains.
+array with the names from `channel_names`. The selection attached to a TIFF
+series raster supplies its OME channel records when they describe the output
+channel axis. Encoded sources and physical TIFF pages use their own declared
+colour or positional names. Readers choose files, context, levels, pyramid
+settings, transformations and element names. Readers with a different output
+axis contract can compose the lower-level helpers, as the Generic reader does
+for caller-declared 3D images.
 
-`read_tiff()` requires an explicit series and level or an explicit physical
-page. `select_tiff_series(metadata, series, context=..., option=...)`
-returns a caller's selection unchanged, or `0` for a file with exactly one
-series; several series without a selection raise `ReaderFormatError`
-(found `"<n> TIFF series"`, expected `"one TIFF series"`, followed by
-`" or an explicit <option> selection"` when the reader names its option). An
-out-of-range series or level raises `IndexError` from `read_tiff` with a note
-naming the reader context and the TIFF path. Readers validate caller indexes
+`select_level(metadata, series, level, context=..., option=...)` returns a
+selection that keeps the source, indices and exact level storage together.
+Without a series index the file must have exactly one series. An ambiguous
+selection raises `ReaderFormatError` with the number of series and the
+reader's option name when supplied. An out-of-range index raises `IndexError`
+with a note naming the reader context and source path. `read_tiff` accepts
+this selection or a physical page returned by `select_page`.
+Readers validate caller indexes
 before any I/O with `validate_tiff_index(value, parameter=..., optional=...)`:
 `TypeError` naming the type found for a non-integer or boolean (and for `None`
 unless the selection is optional), `ValueError` for a negative index.
@@ -141,15 +145,16 @@ header inspection with lazy graph construction. Ancillary PNG and JPEG payloads
 are skipped without materialization; no total header-size ceiling is imposed:
 
 ```python
-from spatialdata_io.readers._utils.image import read_jpeg, read_png
+from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+from spatialdata_io.readers._utils.image.png import read_png
 
 png = read_png(png_path, context=context)
 jpeg = read_jpeg(jpeg_path, context=context)
 ```
 
-All three readers return `LazyRaster(data, axes, color)`. Shape and dtype are
-available from `data.shape` and `data.dtype`; the result does not duplicate
-them. Interleaved samples are the axis `s` for every format: TIFF `S`, and the
+Each raster exposes `data`, `path`, `axes` and `color`. TIFF returns a
+`TiffRaster` with its exact selection, while PNG and JPEG return a
+`LazyRaster`. Shape and dtype are available from the Dask array. Interleaved samples are the axis `s` for every format: TIFF `S`, and the
 gray+alpha, RGB or RGBA components of PNG and JPEG. `color` is the colour model
 the source declares for that axis (see below).
 
@@ -184,7 +189,8 @@ raster description, its index, and standard tags for description, software,
 resolution, position, orientation, photometric interpretation, and sample
 counts and bounds. Descriptions and software tags are limited to 1 MiB each.
 Resolutions and positions retain their source numerators and denominators.
-`read_tiff(metadata, page=index, context=...)` selects the physical page.
+`select_page(metadata, index, context=...)` selects the physical page. Pass
+that selection to `read_tiff` to build its graph.
 Readers interpret the tags and assign page roles.
 `inspect_tiff(..., include_imagej_labels=True)` exposes ImageJ Labels in storage
 order when present and accepts IJMetadata tags up to 16 MiB. Tifffile can read
@@ -237,9 +243,9 @@ contract establishes their scientific meaning.
 ## Laziness and resource ownership
 
 `read_zarr(source, context=...)` builds a Dask array in storage order from a
-`ZarrArraySource`. The reader records the canonical path, explicit store kind,
-exact array key, format version, shape, dtype and logical chunks while the
-selected array's metadata is open. This leaves NGFF axes and level selection,
+`ZarrArraySource`. The reader records a validated directory root or ZIP
+artifact, exact array key, format version, shape, dtype and logical chunks
+while the selected array's metadata is open. This leaves NGFF axes and level selection,
 label semantics and transformations with the calling reader. Sharded arrays
 use the inner chunk geometry from `array.chunks`.
 
@@ -254,8 +260,10 @@ source's Zarr codecs.
 
 Directory tasks check the keys they actually read. Strict path policy requires
 metadata, chunks and shard members to resolve inside the canonical store.
-Relaxed policy permits symlinks to external targets. Missing internal chunks
-retain their usual Zarr fill semantics.
+Relaxed policy permits symlinks to external targets. Absent chunks and
+absent directory prefixes retain Zarr fill semantics. A dangling symlink or
+a present entry of the wrong kind raises with the affected key and source
+context.
 
 TIFF tiles are native chunks. Strips, and tiles as wide as the image, store
 whole rows; consecutive ones are grouped into row bands of at most
@@ -274,8 +282,8 @@ single-strip planes and contiguous ImageJ stacks where a single IFD describes
 several planes. The graph stores paths and immutable selection metadata.
 
 PNG and JPEG do not provide equivalent random tile access here. Their headers
-are inspected eagerly with a fixed byte bound, but pixels are decoded in one
-delayed whole-frame task. Computing even a small selection therefore decodes the
+are scanned eagerly using bounded individual reads while seeking over
+ancillary payloads. Pixels are decoded in one delayed whole-frame task. Computing even a small selection therefore decodes the
 whole frame.
 
 Axis normalization performs only lazy singleton removal, singleton insertion,
@@ -380,29 +388,24 @@ unique whenever the channel identifiers are. A channel or sample count that
 differs from the raster raises instead of falling back to positions. It returns
 `None` without OME metadata.
 
-`channel_source(declared, source)` decides whether the OME records apply. Its
-arguments are the lowercase axes the file declares and the reader's reading of
-them (the declared axes or a caller's `data_axes`), in which `c` and `s` both
-mark the channel axis. It returns `(samples, ome_samples)`: whether the channel
-axis is the declared samples axis, and the `samples` argument of
-`ome_channel_names`, or `None` when the records do not describe the channel
-axis:
+`channel_source(declared, source)` matches the file's lowercase storage axes
+to the reader's interpretation of the same dimensions. Both `c` and `s` in
+`source` identify the output channel.
 
-| Channel axis | `samples` | `ome_samples` |
-| --- | --- | --- |
-| declared `c` | `False` | `False` |
-| declared `s`, no declared `c` | `True` | `True` |
-| declared `s` beside a declared `c` | `True` | `None` |
-| any other declared axis (a `data_axes` reinterpretation) | `False` | `None` |
-| added singleton, file declares no `c` or `s` | `False` | `False` |
-| added singleton, file declares `c` or `s` | `False` | `None` |
+| Output channel axis | Correspondence |
+| --- | --- |
+| Declared `c` | `ome_channels` |
+| Declared `s` without `c` | `ome_samples` |
+| Declared `s` beside `c` | `samples_beside_channels` |
+| A reinterpreted axis other than `c` or `s` | `positional` |
+| Added singleton with neither declared `c` nor `s` | `ome_channels` |
+| Added singleton with declared `c` or `s` | `positional` |
 
-With `None` the reader skips `ome_channel_names`, so a reinterpreted axis gets
-positional names instead of the names of another axis, and is not rejected for
-a channel count that describes another axis. `normalize_cyx_image` applies
-both helpers for CODEX, DBiT, Visium, Visium HD and the Xenium aligned image;
-the generic image reader and ISS call them directly; seqFISH and Steinbock read
-their channel axis as declared and call `ome_channel_names` directly.
+`channel_names(raster, source, count=..., context=...)` uses that correspondence
+and the selected raster's OME metadata and colour declaration. It checks OME
+records for `ome_channels` and `ome_samples`. A reinterpreted axis gets
+positional names without looking up OME records for another axis. Generic and
+`normalize_cyx_image` both call this operation.
 
 ## Channel labels from declared colour
 
@@ -428,7 +431,7 @@ count or dtype, or pass `rgb=None` to SpatialData:
 1. `samples` (the raster's channel axis is the source's `s` axis) and a declared
    `color`: `["r", "g", "b"]` or `["r", "g", "b", "a"]`;
 2. otherwise `ome`, the result of `ome_channel_names` when `channel_source`
-   reports that the channel axis corresponds to the OME channels;
+   reports `ome_channels` or `ome_samples`;
 3. otherwise `None`, which gives positional coordinates `0..n-1`.
 
 OME identifiers are computed and validated before the rule is applied, so

@@ -10,7 +10,7 @@ from numpy.testing import assert_array_equal
 from scipy.sparse import csr_array, spmatrix
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd import _tables as tables
 from spatialdata_io.readers.visium_hd._layout import BinLayout
 from spatialdata_io.readers.visium_hd._transforms import SlideFrame

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd import _metadata as metadata
 from tests.integration.readers.visium_hd._fixtures import HOMOGRAPHY, VERSION, write_bundle
 

@@ -32,14 +32,14 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import (
-    geojson_polygons,
+from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
+from spatialdata_io.readers._utils.geometry.policy import (
     invalid_geometry_mask,
     raise_invalid_geometries,
     validate_invalid_geometry_policy,
 )
-from spatialdata_io.readers._utils.metadata import read_json_object
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.metadata.json import read_json_object
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 
 if TYPE_CHECKING:
     from geopandas import GeoDataFrame

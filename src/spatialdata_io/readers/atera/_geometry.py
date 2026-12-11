@@ -34,7 +34,7 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Translation
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.atera._schemas import array, group_at
 
 if TYPE_CHECKING:
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from zarr import Array, Group
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _MIN_RING_VERTICES = 4
 _VERTEX_RANK = 2

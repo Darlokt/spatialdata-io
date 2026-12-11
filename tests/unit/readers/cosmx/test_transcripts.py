@@ -14,9 +14,10 @@ import pytest
 from dask.callbacks import Callback
 from spatialdata.transformations import BaseTransformation, Identity, get_transformation
 
-from spatialdata_io.readers._utils.csv import _stream, read_csv_blocks
+from spatialdata_io.readers._utils.csv import streams
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx import _transcripts
 from spatialdata_io.readers.cosmx._layout import CsvFile
 from spatialdata_io.readers.cosmx._transcripts import read_transcripts
@@ -289,7 +290,7 @@ class TestGzipLayout:
         path.write_bytes(gzip.compress(first_member.encode(), mtime=0) + gzip.compress(_ROWS[1].encode(), mtime=0))
         decoder = mocker.spy(_transcripts, "_decode_member")
         # Measure decompressed bytes produced during the eager header read.
-        header_reader = mocker.spy(_stream._GzipStream, "readinto")
+        header_reader = mocker.spy(streams._GzipStream, "readinto")
         points = read_transcripts(
             CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS
         )

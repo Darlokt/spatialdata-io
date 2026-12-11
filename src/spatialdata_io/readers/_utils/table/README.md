@@ -37,18 +37,18 @@ A vendor reader owns:
 
 ## Package layout
 
-- `_arrays.py` constructs canonical CSR sparse arrays without vendor or model
-  dependencies.
-- `_normalize.py` mutates explicitly reader-owned, in-memory `AnnData` objects
-  to normalize expression without copying the complete table.
-- `_compat.py` prepares explicitly selected owned annotation frames for AnnData
-  storage without inspecting expression or recursively walking annotations.
-- `_linkage.py` validates reader-created linkage and optional exact target
-  membership and calls the public
-  `TableModel.parse()` API exactly once.
+- `sparse.py` constructs canonical CSR sparse arrays with checked duplicate
+  reduction in `_duplicates.py`.
+- `counts.py` selects exact count storage and constructs sparse count batches.
+- `owned.py` normalizes expression in explicitly reader-owned, in-memory
+  `AnnData` objects and summarizes duplicate reductions.
+- `annotations.py` prepares explicitly selected owned annotation frames for
+  AnnData storage.
+- `membership.py` validates reader-created linkage and optional exact target
+  membership.
+- `linkage.py` applies validated linkage through one `TableModel.parse()` call.
 
-Only intentional reader-facing functions are re-exported from `table.__init__`.
-Private modules should not become parallel reader APIs.
+Readers import each operation from the module that owns its contract.
 
 ## Dense expression columns
 
@@ -56,7 +56,7 @@ Readers first select and validate the columns that semantically represent
 expression, then make conversion to an in-memory NumPy array explicit:
 
 ```python
-from spatialdata_io.readers._utils.table import as_csr_array
+from spatialdata_io.readers._utils.table.sparse import as_csr_array
 
 expression = counts.loc[observation_order, feature_order].to_numpy(copy=False)
 x = as_csr_array(expression)
@@ -90,7 +90,7 @@ normalized without densification:
 ```python
 from scipy import sparse
 
-from spatialdata_io.readers._utils.table import as_csr_array
+from spatialdata_io.readers._utils.table.sparse import as_csr_array
 
 legacy = sparse.csc_matrix([[1, 0], [0, 2]], dtype="int32")
 x = as_csr_array(legacy)
@@ -121,7 +121,7 @@ owns that table, normalize its primary expression and any explicitly documented
 count layers in place:
 
 ```python
-from spatialdata_io.readers._utils.table import normalize_owned_anndata
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 
 adata = normalize_owned_anndata(adata, expression_layers=("counts",))
 ```
@@ -148,7 +148,7 @@ before constructing or linking the table:
 
 ```python
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 
 obs = prepare_anndata_dataframe(
     obs,
@@ -212,7 +212,8 @@ then call `parse_linked_table()` once:
 
 ```python
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table import TableLinkage, parse_linked_table
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 
 table = parse_linked_table(
     table,
@@ -349,7 +350,7 @@ must:
 
 1. keep vendor names, coordinate meaning, schema interpretation, identifier
    construction, and geometry policy outside this package;
-2. expose one narrow, precisely typed API from `table.__init__`;
+2. expose one narrow, precisely typed API from the module that owns it;
 3. document mutation, copying, resource, eager/lazy, and failure behavior;
 4. include deterministic unit tests for successful, empty, malformed,
    non-mutation, and no-densification paths;

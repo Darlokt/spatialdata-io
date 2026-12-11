@@ -29,9 +29,9 @@ from spatialdata.transformations import Scale, Sequence, Translation
 from zarr.core.metadata import ArrayV3Metadata
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource
-from spatialdata_io.readers._utils.metadata import parse_json_object
-from spatialdata_io.readers._utils.paths import normalize_dataset_root, require_file, require_metadata_file
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot, require_file
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from zarr.core.common import JSON
 
     from spatialdata_io.experimental.pyxa._layout import MosaicSource
-    from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 MOSAIC_CONTEXT = ReaderErrorContext("pyxa", "mosaic")
 _ARRAY_AXES = "tczyx"
@@ -244,17 +244,17 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFil
 
 def _directory_grids(selected: MosaicSource) -> dict[int, MosaicGrid]:
     """Inspect selected grids in an unpacked store, validating each metadata path."""
-    root = normalize_dataset_root(selected.path, context=MOSAIC_CONTEXT, path_policy=selected.path_policy)
+    root = DatasetRoot.open(selected.path, context=MOSAIC_CONTEXT, path_policy=selected.path_policy)
 
     def header_at(key: str) -> dict[str, object]:
         """Open and read one contained metadata file up to the inspection limit."""
-        file = require_metadata_file(root, key, context=MOSAIC_CONTEXT)
+        file = root.file(key, context=MOSAIC_CONTEXT)
         with file.open("rb") as stream:
             return _json(stream.read(_MAX_JSON + 1), file)
 
     levels, channels = _select(header_at("zarr.json"), selected)
     arrays = {
-        key: _array_source(selected, root.path, key, header_at(f"{key}/zarr.json"))
+        key: _array_source(selected, root, key, header_at(f"{key}/zarr.json"))
         for key in dict.fromkeys(level.key for level in levels.values())
     }
 
@@ -265,7 +265,7 @@ def _directory_grids(selected: MosaicSource) -> dict[int, MosaicGrid]:
 
 
 def _array_source(
-    selected: MosaicSource, store_path: ArtifactDirectory | ArtifactFile, key: str, header: dict[str, object]
+    selected: MosaicSource, store_path: DatasetRoot | ArtifactFile, key: str, header: dict[str, object]
 ) -> ZarrArraySource:
     """Record inspected storage metadata for a nonempty TCZYX array with singleton time."""
     if header.get("dimension_names") != list(_ARRAY_AXES):
@@ -283,13 +283,11 @@ def _array_source(
 
     return ZarrArraySource(
         store_path,
-        selected.storage,
         key,
         _ZARR_FORMAT,
         array.shape,
         chunks,
         dtype,
-        path_policy=selected.path_policy,
     )
 
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
+from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers.atera._layout import discover_layout
 from spatialdata_io.readers.atera._options import Products
 from tests.integration.readers.atera.image_fixture import write_manifest

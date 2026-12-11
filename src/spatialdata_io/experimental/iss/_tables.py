@@ -48,10 +48,10 @@ from spatialdata_io.experimental.iss._schemas import (
 )
 from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 # uns keys reserved for positions and linkage; imported case variants are renamed.
 _RESERVED_UNS = (POSITIONS_KEY, TableModel.ATTRS_KEY)

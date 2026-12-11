@@ -21,21 +21,21 @@ import shapely
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Affine, BaseTransformation, Identity
 
-from spatialdata_io.readers._utils.csv import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry import (
-    geojson_polygons,
+from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
+from spatialdata_io.readers._utils.geometry.policy import (
     invalid_geometry_mask,
     raise_invalid_geometries,
     validate_invalid_geometry_policy,
 )
-from spatialdata_io.readers._utils.metadata import read_json_object
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.metadata.json import read_json_object
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.xenium._schemas import SELECTION_TYPES, STRING_DTYPE
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _NAME_PREFIX = "#Selection name:"
 _MIN_VERTICES = 3

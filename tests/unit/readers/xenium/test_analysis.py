@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile, normalize_dataset_root
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers.xenium import _analysis
 from spatialdata_io.readers.xenium._analysis import read_analysis
 from spatialdata_io.readers.xenium._layout import AnalysisArchive, AnalysisDirectory
@@ -38,7 +38,7 @@ def _directory(root: Path, members: dict[str, str]) -> AnalysisDirectory:
 
 
 def _directory_source(root: Path) -> AnalysisDirectory:
-    source = _discover_analysis(normalize_dataset_root(root, context=CONTEXT, path_policy="strict"), CONTEXT)
+    source = _discover_analysis(DatasetRoot.open(root, context=CONTEXT, path_policy="strict"), CONTEXT)
     assert isinstance(source, AnalysisDirectory)
     return source
 

@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import TiffMetadata
-from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
 from spatialdata_io.readers.macsima._channels import (
     NO_PADDING,
     ChannelOptions,

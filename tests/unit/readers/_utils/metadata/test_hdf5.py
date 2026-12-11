@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.metadata import decode_hdf5_text
+from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 
 _CONTEXT = ReaderErrorContext("test_reader", "count metadata", "2.0")
 _PATH = Path("counts.h5")

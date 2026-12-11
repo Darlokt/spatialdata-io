@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._parquet import open_parquet
 
 if TYPE_CHECKING:

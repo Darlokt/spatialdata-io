@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     import numpy.typing as npt
     from anndata import AnnData
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.stereoseq._cells import CellCounts
     from spatialdata_io.readers.stereoseq._layout import AnalysisSource
     from spatialdata_io.readers.stereoseq._square import SquareCounts

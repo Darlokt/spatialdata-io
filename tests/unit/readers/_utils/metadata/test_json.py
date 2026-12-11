@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING, Self, cast, override
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.metadata import _json, parse_json_object, read_json_object
-from spatialdata_io.readers._utils.paths import require_file
+from spatialdata_io.readers._utils.metadata import json
+from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
+from spatialdata_io.readers._utils.paths.artifacts import require_file
 
 if TYPE_CHECKING:
     from collections.abc import Buffer
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CONTEXT = ReaderErrorContext(reader="test_reader", artifact="experiment metadata", detected_version="2.0")
 
@@ -243,7 +244,7 @@ class TestReadJsonObject:
         expected_message: str,
     ) -> None:
         path = _artifact(tmp_path, b"{}")
-        mocker.patch.object(_json.json, "loads", side_effect=parser_error)
+        mocker.patch.object(json.json, "loads", side_effect=parser_error)
 
         with pytest.raises(ReaderFormatError, match=expected_message) as raised:
             read_json_object(path, context=_CONTEXT)
@@ -253,7 +254,7 @@ class TestReadJsonObject:
     def test_does_not_hide_memory_error(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = _artifact(tmp_path, b"{}")
         error = MemoryError("allocation failed")
-        mocker.patch.object(_json.json, "loads", side_effect=error)
+        mocker.patch.object(json.json, "loads", side_effect=error)
 
         with pytest.raises(MemoryError) as raised:
             read_json_object(path, context=_CONTEXT)

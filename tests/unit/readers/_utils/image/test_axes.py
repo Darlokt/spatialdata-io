@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from dask import delayed
 
-from spatialdata_io.readers._utils.image import normalize_raster_axes, validate_data_axes
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes, validate_data_axes
 
 
 class TestValidateDataAxes:

@@ -14,10 +14,9 @@ import pytest
 from dask.callbacks import Callback
 
 import spatialdata_io.readers.seqfish._transcripts as transcript_module
-from spatialdata_io.readers._utils.csv import _blocks as csv_blocks
-from spatialdata_io.readers._utils.csv import read_csv_blocks
+from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.seqfish._transcripts import read_transcripts
 
 if TYPE_CHECKING:
@@ -159,7 +158,7 @@ class TestReadTranscripts:
     ) -> None:
         path = ArtifactFile(tmp_path / "transcripts.csv")
         path.write_bytes(content)
-        parser = mocker.spy(csv_blocks, "read_bytes")
+        parser = mocker.spy(transcript_module, "read_csv_blocks")
         with pytest.raises(ReaderFormatError, match=message):
             _ = read_transcripts(path, features=_FEATURES, frame="Roi1")
         parser.assert_not_called()

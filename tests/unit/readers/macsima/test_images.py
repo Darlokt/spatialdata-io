@@ -14,9 +14,9 @@ from spatialdata.models import get_channel_names
 from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
-import spatialdata_io.readers._utils.image.tiff._dask as tiff_dask
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactDirectory, ArtifactFile
+import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
 from spatialdata_io.readers.macsima._channels import ChannelOptions, StackPlan, plan_stack
 from spatialdata_io.readers.macsima._images import make_image
 from spatialdata_io.readers.macsima._layout import StackFiles
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers._utils.image.tiff._dask import _TiffArray
+    from spatialdata_io.readers._utils.image.tiff.read import _TiffArray
 
 _DEFAULT = make_raster_options()
 

@@ -9,66 +9,64 @@ import pytest
 import tifffile
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image import (
-    channel_source,
-    inspect_tiff,
-    ome_channel_names,
-    raster_channel_names,
-)
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.channels import channel_source, raster_channel_names
+from spatialdata_io.readers._utils.image.ome import ome_channel_names
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.image._types import SampleColor
+    from spatialdata_io.readers._utils.image.channels import ChannelSource
+    from spatialdata_io.readers._utils.image.raster import SampleColor
 
 _CONTEXT = ReaderErrorContext("test", "raster channels")
 
 # Every (declared, source) pair a 2D reader can accept after axis normalization:
 # inspection keeps only non-singleton C, S, Z and T axes, and a CYX target keeps
-# only c, y and x, with S read as c. Values: (samples, ome_samples).
+# only c, y and x, with S read as c. The expected value names the source correspondence.
 _2D_CASES = [
-    ("yx", "yx", False, False),
-    ("yx", "xy", False, False),
-    ("cyx", "cyx", False, False),
-    ("cyx", "cxy", False, False),
-    ("cyx", "syx", False, False),
-    ("cyx", "sxy", False, False),
-    ("cyx", "ycx", False, None),
-    ("cyx", "yxc", False, None),
-    ("cyx", "yxs", False, None),
-    ("cyx", "ysx", False, None),
-    ("cyx", "xcy", False, None),
-    ("cyx", "xyc", False, None),
-    ("cyx", "xys", False, None),
-    ("cyx", "xsy", False, None),
-    ("yxs", "yxc", True, True),
-    ("yxs", "yxs", True, True),
-    ("yxs", "xyc", True, True),
-    ("yxs", "xys", True, True),
-    ("yxs", "cyx", False, None),
-    ("yxs", "cxy", False, None),
-    ("yxs", "ycx", False, None),
-    ("yxs", "ysx", False, None),
-    ("yxs", "xcy", False, None),
-    ("yxs", "xsy", False, None),
-    ("yxs", "syx", False, None),
-    ("yxs", "sxy", False, None),
-    ("syx", "cyx", True, True),
-    ("syx", "cxy", True, True),
-    ("syx", "syx", True, True),
-    ("syx", "sxy", True, True),
-    ("syx", "ycx", False, None),
-    ("syx", "yxc", False, None),
-    ("syx", "yxs", False, None),
-    ("syx", "ysx", False, None),
-    ("syx", "xcy", False, None),
-    ("syx", "xyc", False, None),
-    ("syx", "xys", False, None),
-    ("syx", "xsy", False, None),
+    ("yx", "yx", "ome_channels"),
+    ("yx", "xy", "ome_channels"),
+    ("cyx", "cyx", "ome_channels"),
+    ("cyx", "cxy", "ome_channels"),
+    ("cyx", "syx", "ome_channels"),
+    ("cyx", "sxy", "ome_channels"),
+    ("cyx", "ycx", "positional"),
+    ("cyx", "yxc", "positional"),
+    ("cyx", "yxs", "positional"),
+    ("cyx", "ysx", "positional"),
+    ("cyx", "xcy", "positional"),
+    ("cyx", "xyc", "positional"),
+    ("cyx", "xys", "positional"),
+    ("cyx", "xsy", "positional"),
+    ("yxs", "yxc", "ome_samples"),
+    ("yxs", "yxs", "ome_samples"),
+    ("yxs", "xyc", "ome_samples"),
+    ("yxs", "xys", "ome_samples"),
+    ("yxs", "cyx", "positional"),
+    ("yxs", "cxy", "positional"),
+    ("yxs", "ycx", "positional"),
+    ("yxs", "ysx", "positional"),
+    ("yxs", "xcy", "positional"),
+    ("yxs", "xsy", "positional"),
+    ("yxs", "syx", "positional"),
+    ("yxs", "sxy", "positional"),
+    ("syx", "cyx", "ome_samples"),
+    ("syx", "cxy", "ome_samples"),
+    ("syx", "syx", "ome_samples"),
+    ("syx", "sxy", "ome_samples"),
+    ("syx", "ycx", "positional"),
+    ("syx", "yxc", "positional"),
+    ("syx", "yxs", "positional"),
+    ("syx", "ysx", "positional"),
+    ("syx", "xcy", "positional"),
+    ("syx", "xyc", "positional"),
+    ("syx", "xys", "positional"),
+    ("syx", "xsy", "positional"),
     # A Z or T axis read as channels never corresponds to OME channel records.
     *(
-        (declared, source, False, None)
+        (declared, source, "positional")
         for declared in ("zyx", "tyx")
         for source in ("cyx", "cxy", "ycx", "yxc", "yxs", "ysx", "xcy", "xyc", "xys", "xsy", "syx", "sxy")
     ),
@@ -137,29 +135,27 @@ class TestChannelSource:
 
     def test_covers_every_reachable_2d_case(self) -> None:
         assert len(_2D_CASES) == 62
-        assert len({(declared, source) for declared, source, _, _ in _2D_CASES}) == 62
+        assert len({(declared, source) for declared, source, _ in _2D_CASES}) == 62
 
-    @pytest.mark.parametrize(("declared", "source", "samples", "ome_samples"), _2D_CASES)
-    def test_2d_cases(self, declared: str, source: str, *, samples: bool, ome_samples: bool | None) -> None:
-        assert channel_source(tuple(declared), tuple(source)) == (samples, ome_samples)
+    @pytest.mark.parametrize(("declared", "source", "expected"), _2D_CASES)
+    def test_2d_cases(self, declared: str, source: str, expected: ChannelSource) -> None:
+        assert channel_source(tuple(declared), tuple(source)) == expected
 
     @pytest.mark.parametrize(
         ("declared", "source", "expected"),
         [
             # Samples beside a channel axis: colour may apply, OME records describe C instead.
-            ("cyxs", "zyxc", (True, None)),
-            ("cyxs", "cyxz", (False, False)),
-            ("zyxs", "zyxc", (True, True)),
-            ("czyx", "czyx", (False, False)),
-            ("czyx", "zcyx", (False, None)),
-            ("zyx", "zyx", (False, False)),
-            ("cyx", "zyx", (False, None)),
-            ("yxs", "yxz", (False, None)),
+            ("cyxs", "zyxc", "samples_beside_channels"),
+            ("cyxs", "cyxz", "ome_channels"),
+            ("zyxs", "zyxc", "ome_samples"),
+            ("czyx", "czyx", "ome_channels"),
+            ("czyx", "zcyx", "positional"),
+            ("zyx", "zyx", "ome_channels"),
+            ("cyx", "zyx", "positional"),
+            ("yxs", "yxz", "positional"),
         ],
     )
-    def test_volumes_and_channels_beside_samples(
-        self, declared: str, source: str, expected: tuple[bool, bool | None]
-    ) -> None:
+    def test_volumes_and_channels_beside_samples(self, declared: str, source: str, expected: ChannelSource) -> None:
         assert channel_source(tuple(declared), tuple(source)) == expected
 
     def test_rejects_axes_of_different_lengths(self) -> None:

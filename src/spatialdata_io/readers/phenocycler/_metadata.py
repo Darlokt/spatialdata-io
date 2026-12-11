@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.metadata import parse_json_object
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

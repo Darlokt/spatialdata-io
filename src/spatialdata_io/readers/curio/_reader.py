@@ -9,12 +9,10 @@ from spatialdata import SpatialData
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table import (
-    TableLinkage,
-    normalize_owned_anndata,
-    parse_linked_table,
-    prepare_anndata_dataframe,
-)
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 from spatialdata_io.readers.curio._geometry import make_shapes
 from spatialdata_io.readers.curio._layout import COUNTS, discover_layout
 from spatialdata_io.readers.curio._positions import prepare_positions
@@ -24,7 +22,7 @@ from spatialdata_io.readers.curio._tables import read_table
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.table import SparseDuplicateSummary
+    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
 
 
 def curio(path: str | Path, *, path_policy: Literal["strict", "relaxed"] = "strict") -> SpatialData:

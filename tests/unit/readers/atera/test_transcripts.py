@@ -17,7 +17,7 @@ from spatialdata.transformations import Identity, get_transformation
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera import _transcripts
 from spatialdata_io.readers.atera._transcripts import read_transcripts
 from tests.integration.readers.atera.transcripts_fixture import EXPECTED_TRANSCRIPTS, FEATURE_NAMES, write_transcripts

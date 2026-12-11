@@ -23,16 +23,17 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.geometry import geojson_polygons, invalid_geometry_mask, raise_invalid_geometries
-from spatialdata_io.readers._utils.metadata import read_json_object
+from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.seqfish._schemas import BOUNDARIES_CONTEXT, CELLS_CONTEXT, boundary_features
 
 if TYPE_CHECKING:
     from anndata import AnnData
     from spatialdata.transformations import Scale
 
-    from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 def read_boundaries(

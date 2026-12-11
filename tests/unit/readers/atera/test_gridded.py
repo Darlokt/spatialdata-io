@@ -10,7 +10,7 @@ import pytest
 from numpy.testing import assert_array_equal
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._geometry import BoundarySource
 from spatialdata_io.readers.atera._gridded import read_gridded_cells
 from spatialdata_io.readers.atera._options import GriddedCellSelection

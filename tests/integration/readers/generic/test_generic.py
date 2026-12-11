@@ -22,8 +22,8 @@ from zarr.codecs import BloscCodec, ZstdCodec
 from spatialdata_io._cli.commands.generic import generic_command
 from spatialdata_io.converters.generic_to_zarr import generic_to_zarr
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
-from spatialdata_io.readers._utils.table import TableLinkage, parse_linked_table
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.generic import generic, image
 from tests.integration.readers.generic._fixtures import write_geojson
 
@@ -63,6 +63,23 @@ def _write_geojson(path: Path) -> None:
 
 class TestImage:
     """Exercise exact lazy image-model composition."""
+
+    def test_rejects_contradictory_ome_grid_when_axes_are_reinterpreted(self, tmp_path: Path) -> None:
+        path = tmp_path / "contradictory.ome.tif"
+        tifffile.imwrite(
+            path,
+            np.zeros((3, 4), dtype=np.uint8),
+            photometric="minisblack",
+            metadata={"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 2.0},
+        )
+        description = tifffile.tiffcomment(path)
+        assert isinstance(description, str)
+        tifffile.tiffcomment(path, description.replace('SizeX="4"', 'SizeX="5"'))
+
+        with pytest.raises(ReaderFormatError, match=r"OME X dimension 5.*base raster") as caught:
+            image(path, "xy", "sample")
+        assert caught.value.context.reader == "generic"
+        assert caught.value.path == path
 
     @pytest.mark.parametrize(("unit", "factor"), [("µm", 1.0), ("nm", 0.001), ("mm", 1000.0)])
     def test_base_ome_calibration_preserves_pixels_and_maps_landmarks(
@@ -304,11 +321,7 @@ class TestImage:
         assert not executed
         assert result.chunksizes == {"c": (1, 1, 1), "y": (19,), "x": (23,)}
 
-    def test_small_selection_does_not_decode_complete_large_tiff(
-        self,
-        tmp_path: Path,
-        mocker: MockerFixture,
-    ) -> None:
+    def test_small_selection_does_not_decode_complete_large_tiff(self, tmp_path: Path) -> None:
         path = tmp_path / "bounded.tif"
         source = np.arange(1100 * 1100, dtype=np.uint16).reshape(1100, 1100)
         tifffile.imwrite(
@@ -319,14 +332,15 @@ class TestImage:
             metadata={"axes": "YX"},
             tile=(256, 256),
         )
-        selection_spy = mocker.spy(tiff_dask, "_read_tiff_selection")
         result = image(path, "yx", "global")
 
-        computed = result.data[0, :8, :8].compute(scheduler="synchronous")
+        tasks: list[str] = []
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            computed = result.data[0, :8, :8].compute(scheduler="synchronous")
 
         np.testing.assert_array_equal(computed, source[:8, :8])
         # The requested region belongs to one 1024-pixel chunk spanning 4x4 tiles.
-        assert selection_spy.call_count == 16
+        assert sum("spatialdata-io-tiff" in key for key in tasks) == 16
 
     @pytest.mark.parametrize(
         "case",

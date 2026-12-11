@@ -9,8 +9,8 @@ import pytest
 
 import spatialdata_io
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.counts import MtxFiles, MtxMember
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium import visium
 from spatialdata_io.readers.visium._layout import H5Counts, MtxCounts
 from spatialdata_io.readers.visium._metadata import CountMetadata

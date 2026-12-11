@@ -66,18 +66,14 @@ from spatialdata.transformations import Affine
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    inspect_tiff_if_recognized,
-    make_raster_options,
-    normalize_cyx_image,
-    read_jpeg,
-    read_png,
-    read_tiff,
-    select_tiff_series,
-    validate_data_axes,
-    validate_tiff_index,
-)
+from spatialdata_io.readers._utils.image.axes import validate_data_axes
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.jpeg import read_jpeg
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff, inspect_tiff_if_recognized
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
 from spatialdata_io.readers.visium._images import validate_preview_grid
 from spatialdata_io.readers.visium_hd._transforms import apply_projective
 
@@ -87,8 +83,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.image import RasterOptions
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium_hd._layout import FullresImageSource, ImageLayout
     from spatialdata_io.readers.visium_hd._metadata import ScaleFactors, SourceMetadata
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
@@ -137,11 +133,9 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
     context = ReaderErrorContext("visium_hd", "full-resolution image", version)
     path = source.path
     if (metadata := inspect_tiff_if_recognized(path, context=context)) is not None:
-        series = select_tiff_series(metadata, options.tiff_series, context=context, option="tiff_series")
-        raster = read_tiff(metadata, series=series, level=0, context=context)
-        pixels, channels = normalize_cyx_image(
-            raster, options.data_axes, tiff=(metadata, series), context=context, path=path
-        )
+        selection = select_level(metadata, options.tiff_series, 0, context=context, option="tiff_series")
+        raster = read_tiff(selection, context=context)
+        pixels, channels = normalize_cyx_image(raster, options.data_axes, context=context)
     else:
         if options.data_axes is not None or options.tiff_series is not None:
             message = "data_axes and tiff_series apply only to TIFF-family full-resolution images."
@@ -159,7 +153,7 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
                 found=f"no TIFF signature and suffix {suffix!r}",
                 expected="TIFF-family content, or a .png, .jpg or .jpeg file",
             )
-        pixels, channels = normalize_cyx_image(raster, None, tiff=None, context=context, path=path)
+        pixels, channels = normalize_cyx_image(raster, None, context=context)
 
     factors = options.raster.image_scale_factors(pixels, element="the full-resolution image")
     return _Image(pixels, channels, factors)
@@ -228,9 +222,7 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
             continue
 
         context = ReaderErrorContext("visium_hd", artifact, version)
-        image = _Image(
-            *normalize_cyx_image(read_png(path, context=context), None, tiff=None, context=context, path=path)
-        )
+        image = _Image(*normalize_cyx_image(read_png(path, context=context), None, context=context))
 
         height, width = (int(size) for size in image.pixels.shape[1:])
         reference = fullres_shape if fullres_shape is not None else hires_shape
@@ -281,9 +273,9 @@ def _cytassist_image(
 
     context = ReaderErrorContext("visium_hd", "CytAssist image", version)
     metadata = inspect_tiff(path, context=context)
-    series = select_tiff_series(metadata, None, context=context)
-    raster = read_tiff(metadata, series=series, level=0, context=context)
-    pixels, channels = normalize_cyx_image(raster, None, tiff=(metadata, series), context=context, path=path)
+    selection = select_level(metadata, None, 0, context=context)
+    raster = read_tiff(selection, context=context)
+    pixels, channels = normalize_cyx_image(raster, None, context=context)
 
     warped, matrix = warp_cytassist(pixels, frame, source.cytassist, options, context=registration)
     parsed = _parse(_Image(warped, channels), matrix, options)

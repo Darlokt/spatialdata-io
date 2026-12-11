@@ -36,7 +36,7 @@ from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import ZarrArraySource, read_zarr
+from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, read_zarr
 from spatialdata_io.readers.atera._geometry import BoundarySource, box_overlap, read_boundaries
 from spatialdata_io.readers.atera._gridded import read_gridded_cells
 from spatialdata_io.readers.atera._schemas import array, cell_boxes, open_group, pack_ids
@@ -47,8 +47,8 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
     from zarr import Group
 
-    from spatialdata_io.readers._utils.image import RasterOptions
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._options import GriddedCellSelection
 
 _TRANSFORM_SHAPE = (4, 4)
@@ -190,7 +190,7 @@ def _mask_source(group: Group, artifact: ArtifactFile, context: ReaderErrorConte
             expected=f"a nonempty YX uint32 label array at {key}",
             found=f"shape {node.shape} and dtype {dtype}",
         )
-    return ZarrArraySource(artifact, "zip", key, 2, node.shape, node.chunks, dtype)
+    return ZarrArraySource(artifact, key, 2, node.shape, node.chunks, dtype)
 
 
 def _labels(

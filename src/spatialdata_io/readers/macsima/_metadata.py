@@ -53,7 +53,8 @@ from typing import TYPE_CHECKING
 from ome_types.model import UnitsLength
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import inspect_tiff, ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers.macsima._schemas import (
     EXPOSURE_UNIT,
     AcquisitionProfile,
@@ -69,8 +70,8 @@ if TYPE_CHECKING:
     from ome_types import OME
     from ome_types.model import Pixels
 
-    from spatialdata_io.readers._utils.image import TiffMetadata
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _ARTIFACT = "channel image"
 _SOFTWARE_VERSION_KEYS = ("SoftwareVersion", "Software version")
@@ -292,7 +293,7 @@ def _channel_metadata(
 
 
 def _shape_yx(tiff: TiffMetadata, pixels: Pixels, origin: _Origin) -> tuple[int, int]:
-    """Require one two-dimensional plane whose TIFF and OME sizes agree."""
+    """Require one two-dimensional acquisition plane."""
     if (pixels.size_c, pixels.size_z, pixels.size_t) != (1, 1, 1):
         raise origin.error(
             found=f"SizeC/Z/T {(pixels.size_c, pixels.size_z, pixels.size_t)}", expected="one plane per channel file"
@@ -300,10 +301,10 @@ def _shape_yx(tiff: TiffMetadata, pixels: Pixels, origin: _Origin) -> tuple[int,
 
     level = tiff.series[0].levels[0]
     sizes = dict(zip(level.axes, level.shape, strict=True))
-    if set(sizes) - {"Y", "X"} or (sizes.get("Y"), sizes.get("X")) != (pixels.size_y, pixels.size_x):
+    if set(sizes) != {"Y", "X"}:
         raise origin.error(
-            found=f"TIFF axes {level.axes} with shape {level.shape} for OME size {(pixels.size_y, pixels.size_x)}",
-            expected="one YX plane matching the OME SizeY and SizeX",
+            found=f"TIFF axes {level.axes} with shape {level.shape}",
+            expected="one YX plane",
         )
     return sizes["Y"], sizes["X"]
 

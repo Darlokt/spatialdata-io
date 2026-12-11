@@ -13,7 +13,7 @@ from scipy.sparse import csr_array
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table import _linkage
+from spatialdata_io.readers._utils.table import linkage
 from spatialdata_io.readers.stereoseq._tables import finalize_positions, link_table, select_cells
 
 if TYPE_CHECKING:
@@ -118,7 +118,7 @@ class TestLinkTable:
     def test_exact_membership_and_single_linkage(self, mocker: MockerFixture) -> None:
         table = ad.AnnData(csr_array([[1, 0], [0, 2]]), obs=pd.DataFrame(index=["a", "b"]))
         target = pd.Index([200, 100], dtype=np.uint64)
-        parse = mocker.spy(_linkage.TableModel, "parse")
+        parse = mocker.spy(linkage.TableModel, "parse")
         result = link_table(table, "cells_centroids", target, context=CONTEXT, path=PATH)
 
         assert result is table

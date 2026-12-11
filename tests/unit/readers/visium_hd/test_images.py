@@ -18,14 +18,13 @@ from spatialdata.transformations import Affine, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image import (
-    inspect_tiff,
-    make_raster_options,
-    normalize_cyx_image,
-    read_tiff,
-)
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._images import (
     ImageOptions,
     _read_fullres,
@@ -574,11 +573,9 @@ class TestWarpCytassist:
         tifffile.imwrite(path, source, tile=(16, 16), compression="deflate")
         spy = mocker.spy(tiff_dask, "_read_tiff_selection")
         raster, _ = normalize_cyx_image(
-            read_tiff(inspect_tiff(path, context=_CONTEXT), series=0, level=0, context=_CONTEXT),
+            read_tiff(select_level(inspect_tiff(path, context=_CONTEXT), 0, 0, context=_CONTEXT), context=_CONTEXT),
             None,
-            tiff=None,
             context=_CONTEXT,
-            path=path,
         )
         # This registration makes CytAssist pixels equal global micrometres.
         h = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=float)

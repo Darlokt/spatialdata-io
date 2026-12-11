@@ -26,14 +26,14 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv import csv_errors
+from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers.dbit._schemas import BARCODE_CONTEXT, BARCODE_TYPES, normalize_barcodes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from spatialdata_io.readers._utils.paths import ArtifactFile
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 @dataclass(frozen=True, slots=True)

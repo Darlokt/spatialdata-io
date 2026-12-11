@@ -14,7 +14,7 @@ from spatialdata.transformations import BaseTransformation, get_transformation
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._geometry import BoundarySource, read_boundaries
 from spatialdata_io.readers.atera._schemas import open_group
 from spatialdata_io.readers.atera._version import store_version

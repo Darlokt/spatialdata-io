@@ -16,7 +16,7 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io import phenocycler
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.tiff import _dask as tiff_dask
+from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from tests.integration.readers.phenocycler._fixtures import (
     CIM_PROFILE,
     FUSION_PROFILE,

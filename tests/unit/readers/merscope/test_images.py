@@ -12,10 +12,10 @@ from dask.callbacks import Callback
 from spatialdata.transformations import Identity, get_transformation
 from xarray import DataArray, DataTree
 
-import spatialdata_io.readers._utils.image.tiff._dask as tiff_dask
+import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image import make_raster_options
-from spatialdata_io.readers._utils.paths import ArtifactFile
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._images import _read_channel, read_images
 from spatialdata_io.readers.merscope._layout import MosaicChannel, MosaicLayer, Mosaics
 
