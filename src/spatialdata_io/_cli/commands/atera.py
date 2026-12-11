@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         include_nucleus_boundaries: bool
         include_transcripts: bool
         include_aligned_images: bool
+        he_alignment: Literal["auto", "similarity", "affine"]
         invalid_geometries: Literal["keep", "drop", "raise"]
         path_policy: Literal["strict", "relaxed"]
 
@@ -142,6 +143,14 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     show_default=True,
     help="Include post-run H&E and IF images.",
 )
+@click.option(
+    "--he-alignment",
+    type=click.Choice(("auto", "similarity", "affine")),
+    default="auto",
+    show_default=True,
+    help="Use the H&E matrix or fall back to affine in auto mode. Explicit fits use matching keypoints "
+    "and require --include-aligned-images.",
+)
 @scale_factors_option
 @partial(chunks_option, allow_volume=True)
 @raster_compressor_option
@@ -189,6 +198,7 @@ def atera_command(  # noqa: PLR0913
         include_nucleus_boundaries=options["include_nucleus_boundaries"],
         include_transcripts=options["include_transcripts"],
         include_aligned_images=options["include_aligned_images"],
+        he_alignment=options["he_alignment"],
         invalid_geometries=options["invalid_geometries"],
         path_policy=options["path_policy"],
     ).write(

@@ -122,6 +122,7 @@ def atera(  # noqa: PLR0913
     morphology_level: int | None = 0,
     morphology_3d_level: int | None = None,
     include_aligned_images: bool = False,
+    he_alignment: Literal["auto", "similarity", "affine"] = "auto",
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None = None,
     path_policy: Literal["strict", "relaxed"] = "strict",
@@ -172,9 +173,12 @@ def atera(  # noqa: PLR0913
         are retained. ``None`` omits the volume. Both images keep their uint16 intensities.
     include_aligned_images
         Include post-run H&E and IF TIFFs found beside the native manifest.
-        A supplied alignment matrix registers the image in global micrometres.
-        Matching keypoints supply the registration when the matrix is absent.
-        Images without sidecars have their own pixel frames.
+        Registration maps to global micrometres. Unregistered images use their own pixel frames.
+    he_alignment
+        ``"auto"`` uses the H&E matrix when present and fits a general affine when only
+        keypoints are available. Choose ``"similarity"`` for a 10x Explorer-style fit or
+        ``"affine"`` for a general fit from matching keypoints, even if a matrix exists.
+        An explicit fit requires ``include_aligned_images=True``, an H&E TIFF and usable keypoints.
     scale_factors
         Integer factors of at least two, one per generated pyramid level for each selected raster.
         The base is the selected native image resolution or mask. Factors reduce all spatial axes,
@@ -246,6 +250,7 @@ def atera(  # noqa: PLR0913
         morphology_level=morphology_level,
         morphology_3d_level=morphology_3d_level,
         include_aligned_images=include_aligned_images,
+        he_alignment=he_alignment,
         scale_factors=scale_factors,
         chunks=chunks,
     )

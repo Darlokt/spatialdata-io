@@ -37,7 +37,7 @@ NOTHING = Selection(
     transcripts=False,
     morphology_focus=False,
     morphology_mip=False,
-    aligned_images=False,
+    aligned_images=None,
     analysis=False,
 )
 EVERYTHING = Selection(
@@ -51,7 +51,7 @@ EVERYTHING = Selection(
     transcripts=True,
     morphology_focus=True,
     morphology_mip=False,
-    aligned_images=True,
+    aligned_images="auto",
     analysis=False,
 )
 
@@ -240,7 +240,7 @@ class TestDiscoverLayout:
 
     def test_aligned_images(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if")))
-        selection = replace(NOTHING, aligned_images=True)
+        selection = replace(NOTHING, aligned_images="auto")
 
         layout = discover_layout(tmp_path, selection)
 
@@ -261,11 +261,20 @@ class TestDiscoverLayout:
         for name in ("._synthetic_he_image.ome.tif", "._synthetic_keypoints.csv", "other_keypoints.csv"):
             (tmp_path / name).touch()
 
-        layout = discover_layout(tmp_path, replace(NOTHING, aligned_images=True))
+        layout = discover_layout(tmp_path, replace(NOTHING, aligned_images="auto"))
 
         assert [(image.file.name, image.alignment) for image in layout.aligned] == [
             ("synthetic_he_image.ome.tif", None)
         ]
+
+    @pytest.mark.parametrize("with_he", [False, True])
+    def test_explicit_he_fit_requires_image_and_matching_keypoints(self, tmp_path: Path, *, with_he: bool) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if") if with_he else ("if",)))
+        (tmp_path / "other_keypoints.csv").touch()
+        message = "no matching H&E keypoints" if with_he else "no H&E image"
+
+        with pytest.raises(ReaderFormatError, match=message):
+            discover_layout(tmp_path, replace(NOTHING, aligned_images="affine"))
 
     def test_analysis_sources(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(analysis="archive"))

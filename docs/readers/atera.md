@@ -145,8 +145,10 @@ Set `include_aligned_images=True` to read `*he_image.ome.tif` and
 Keep the matching `*imagealignment.csv` beside its TIFF. If the matrix is
 absent, `<image stem>_keypoints.csv` (for example `sample_he_image_keypoints.csv`)
 can supply the registration. H&E also accepts the vendor's shorter
-`<sample>_keypoints.csv` name. When both H&E sidecars are present, the supplied
-matrix determines the transform and the reader checks it against the landmarks.
+`<sample>_keypoints.csv` name. With `he_alignment="auto"` (the default), H&E
+uses the supplied matrix when present and fits a general affine when only
+keypoints are available. When both H&E sidecars are present in `"auto"`, the
+reader checks the matrix against the landmarks.
 A median residual above 10 full-resolution morphology pixels warns with the
 median and maximum distances in pixels and micrometres and the landmark count.
 Unreadable or malformed paired keypoints also warn. These checks use only the CSVs.
@@ -155,6 +157,38 @@ micrometres, independently of `morphology_level`. An image without a sidecar
 has its own `he_image_pixels` or `if_image_pixels` coordinate system. TIFF
 pixels stay lazy and channel names follow the TIFF's colour model or OME
 metadata. [10x Explorer alignment](https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment)
+
+Set `he_alignment="similarity"` to use the 10x Explorer model with a single
+scale, rotation or reflection, and translation. Set `he_alignment="affine"`
+for a general fit that allows unequal scales and shear. Either choice fits
+matching keypoints even when a matrix exists, and requires
+`include_aligned_images=True`, an H&E TIFF, and usable keypoints.
+
+```bash
+python -m spatialdata_io atera -i ROI -o roi.zarr --include-aligned-images --he-alignment similarity
+```
+
+Use the standalone {func}`spatialdata_io.xenium_aligned_image` reader to fit
+an Atera H&E image from an explicit set of landmarks. Supply the `pixel_size`
+from `experiment.spatial` so the result uses the ROI's `global` coordinates.
+The standalone default is a general affine. Select `keypoint_model="similarity"`
+for the 10x Explorer model.
+
+```python
+import json
+from pathlib import Path
+
+from spatialdata_io import xenium_aligned_image
+
+roi = Path("ROI")
+pixel_size = json.loads((roi / "experiment.spatial").read_text())["pixel_size"]
+sdata["he_image"] = xenium_aligned_image(
+    roi / "sample_he_image.ome.tif",
+    keypoints_file=roi / "sample_keypoints.csv",
+    keypoint_model="similarity",
+    pixel_size=pixel_size,
+)
+```
 
 ## Decoded transcripts
 

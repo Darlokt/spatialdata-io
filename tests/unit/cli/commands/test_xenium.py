@@ -30,6 +30,7 @@ DEFAULTS: dict[str, object] = {
     "include_morphology_focus": True,
     "include_morphology_mip": False,
     "include_aligned_images": True,
+    "he_alignment": "auto",
     "include_analysis": False,
     "scale_factors": DEFAULT_SCALE_FACTORS,
     "chunks": DEFAULT_CHUNKS,
@@ -111,6 +112,7 @@ class TestXeniumCommand:
             include_morphology_focus=False,
             include_morphology_mip=True,
             include_aligned_images=False,
+            he_alignment="auto",
             include_analysis=True,
             scale_factors=(2, 4),
             chunks=(1, 512, 256),
@@ -121,10 +123,11 @@ class TestXeniumCommand:
         ("arguments", "expected"),
         [
             (["--feature-types", "all"], {"feature_types": "all"}),
+            (["--he-alignment", "similarity"], {"he_alignment": "similarity"}),
             (["--chunks", "128"], {"chunks": 128}),
             (["--table-target", "cell_circles", "--cell-geometry", "circles"], {"table_target": "cell_circles"}),
         ],
-        ids=["all-feature-types", "isotropic-chunks", "circles"],
+        ids=["all-feature-types", "he-similarity", "isotropic-chunks", "circles"],
     )
     def test_normalized_values(
         self,

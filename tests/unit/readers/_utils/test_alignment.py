@@ -13,6 +13,7 @@ from spatialdata_io.readers._utils._alignment import (
     read_alignment,
     read_global_transformation,
     read_keypoint_alignment,
+    select_he_alignment,
 )
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import ArtifactFile
@@ -68,7 +69,7 @@ class TestReadAlignment:
 
 
 class TestReadKeypointAlignment:
-    """Keypoint pairs determine one similarity transform."""
+    """Fit keypoints using the selected least-squares model."""
 
     def test_projected_fields_and_least_squares_fit(self, tmp_path: Path) -> None:
         path = _csv(
@@ -77,11 +78,40 @@ class TestReadKeypointAlignment:
             "-1,first,-3,-1,5\n-1,second,1,1,3\n1,third,-3,-1,-1\n1,fourth,1,1,1\n",
         )
 
-        matrix = read_keypoint_alignment(path, context=CONTEXT)
+        matrix = read_keypoint_alignment(path, context=CONTEXT, model="similarity")
 
         # The points use x/y scales of 2 with an extra x residual of ±1.
         # Isotropic least squares projects the residual out of the similarity.
         np.testing.assert_allclose(matrix, [[0, -2, 2], [2, 0, -1], [0, 0, 1]], atol=1e-14)
+
+    def test_affine_least_squares_fit(self, tmp_path: Path) -> None:
+        path = _csv(
+            tmp_path / "sample_keypoints.csv", KEYPOINT_HEADER + "8,22,-1,-1\n10,24,1,-1\n8,16,-1,1\n14,18,1,1\n"
+        )
+
+        matrix = read_keypoint_alignment(path, context=CONTEXT, model="affine")
+
+        # The source square has an x residual of ±1 orthogonal to the affine design.
+        np.testing.assert_allclose(matrix, [[2, 1, 10], [1, -3, 20], [0, 0, 1]], atol=1e-14, rtol=0)
+
+    @pytest.mark.parametrize(
+        ("rows", "match"),
+        [
+            ("0,0,0,0\n0,1,0,1\n1,0,0,2\n", "degenerate source keypoints"),
+            ("0,0,0,0\n1,2,1,0\n2,4,0,1\n", "singular affine fit"),
+            ("1e308,0,0,0\n1e308,1,1,0\n1e308,0,0,1\n", "keypoint fit overflow"),
+            ("0,0,0,0\n1e155,0,1e-155,0\n0,1e155,0,1e-155\n", "unrepresentable keypoint fit"),
+        ],
+        ids=["source-line", "fixed-line", "overflow-centering", "overflow-solution"],
+    )
+    def test_invalid_affine_fit(self, tmp_path: Path, rows: str, match: str) -> None:
+        path = _csv(tmp_path / "sample_keypoints.csv", KEYPOINT_HEADER + rows)
+
+        with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match=match) as caught:
+            read_keypoint_alignment(path, context=CONTEXT, model="affine")
+
+        assert caught.value.path == path
+        assert caught.value.context == CONTEXT
 
     @pytest.mark.parametrize(
         ("text", "match"),
@@ -100,7 +130,7 @@ class TestReadKeypointAlignment:
         path = _csv(tmp_path / "sample_keypoints.csv", text)
 
         with pytest.raises(ReaderFormatError, match=match) as caught:
-            read_keypoint_alignment(path, context=CONTEXT)
+            read_keypoint_alignment(path, context=CONTEXT, model="similarity")
 
         assert caught.value.path == path
         assert caught.value.context == CONTEXT
@@ -159,3 +189,19 @@ class TestReadGlobalTransformation:
 
         with pytest.raises(ReaderFormatError, match="invertible matrix"):
             read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
+
+
+class TestSelectHeAlignment:
+    @pytest.mark.parametrize("mode", ["auto", "similarity", "affine"])
+    def test_selects_he_alignment(self, mode: str) -> None:
+        assert select_he_alignment(mode, include_aligned_images=True) == mode
+
+    def test_deselected_images(self) -> None:
+        assert select_he_alignment("auto", include_aligned_images=False) is None
+        with pytest.raises(ValueError, match="requires include_aligned_images=True"):
+            select_he_alignment("affine", include_aligned_images=False)
+
+    @pytest.mark.parametrize(("mode", "error"), [(None, TypeError), ("other", ValueError)])
+    def test_rejects_invalid_modes(self, mode: object, error: type[Exception]) -> None:
+        with pytest.raises(error, match="he_alignment must be"):
+            select_he_alignment(mode, include_aligned_images=True)

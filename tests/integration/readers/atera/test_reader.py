@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from zipfile import ZipFile
 
 import numpy as np
@@ -102,6 +102,34 @@ class TestAtera:
             (tmp_path / f"{sample}_he_image.ome.tif").touch()
         with pytest.raises(ReaderFormatError, match="at most one"):
             atera(tmp_path, include_aligned_images=True, include_cell_labels=False, morphology_level=None)
+
+    @pytest.mark.parametrize("mode", ["auto", "affine", "similarity"])
+    def test_he_fit_model(self, tmp_path: Path, mode: Literal["auto", "affine", "similarity"]) -> None:
+        write_manifest(tmp_path)
+        tifffile.imwrite(tmp_path / "sample_he_image.ome.tif", np.zeros((16, 16), dtype=np.uint8))
+        (tmp_path / "sample_he_image_keypoints.csv").write_text(
+            "fixedX,fixedY,alignmentX,alignmentY\n10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n"
+        )
+        if mode != "auto":
+            (tmp_path / "sample_he_imagealignment.csv").mkdir()
+        tasks: list[object] = []
+
+        with Callback(pretask=lambda *args: tasks.append(args)):
+            data = atera(
+                tmp_path,
+                include_cell_labels=False,
+                morphology_level=None,
+                include_aligned_images=True,
+                he_alignment=mode,
+            )
+
+        assert not tasks
+        transform = get_transformation(data.images["he_image"], to_coordinate_system="global")
+        assert isinstance(transform, BaseTransformation)
+        expected = [[3, 0, 9], [0, 3, 21], [0, 0, 1]] if mode == "similarity" else [[2, 0, 10], [0, 4, 20], [0, 0, 1]]
+        np.testing.assert_allclose(
+            transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.25, 0.25, 1]) @ expected, atol=1e-14
+        )
 
     @pytest.mark.parametrize("bbox", [False, True])
     def test_count_row_selection_preserves_source_order_and_mask_ordinals(self, tmp_path: Path, *, bbox: bool) -> None:

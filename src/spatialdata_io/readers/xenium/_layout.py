@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
     import pyarrow as pa
 
-    from spatialdata_io.readers._utils._alignment import ImageAlignment
+    from spatialdata_io.readers._utils._alignment import HeAlignment, ImageAlignment
     from spatialdata_io.readers._utils.paths import (
         ArtifactFile,
         DatasetRoot,
@@ -85,7 +85,7 @@ class Selection:
     transcripts: bool
     morphology_focus: bool
     morphology_mip: bool
-    aligned_images: bool
+    aligned_images: HeAlignment | None
     analysis: bool
 
 
@@ -261,7 +261,7 @@ def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: st
     return MorphologyImage(entry, name, frozenset(path.name for path in paths))
 
 
-def _aligned(root: DatasetRoot, experiment: Experiment) -> tuple[AlignedImage, ...]:
+def _aligned(root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignment) -> tuple[AlignedImage, ...]:
     """Discover post-Xenium images and their optional registration artifacts."""
     context = experiment.context("post-Xenium images")
     entries = list_directory(root.path, context=context)
@@ -275,16 +275,35 @@ def _aligned(root: DatasetRoot, experiment: Experiment) -> tuple[AlignedImage, .
                 found=f"{len(matches)} {kind.upper()} images {[path.name for path in matches]}",
                 expected=f"at most one *{suffix}; read others with xenium_aligned_image",
             )
+        if not matches and kind == "he" and he_alignment != "auto":
+            raise ReaderFormatError(
+                context=context,
+                path=root.path,
+                found="no H&E image",
+                expected=f"one *{suffix} for he_alignment={he_alignment!r}",
+            )
         if matches:
             image = require_metadata_file(root, matches[0], context=context)
             name = matches[0].name.removesuffix(".ome.tif") + "alignment.csv"
-            matrix = optional_metadata_file(root, name, context=context)
+            mode = he_alignment if kind == "he" else "auto"
+            matrix = optional_metadata_file(root, name, context=context) if mode == "auto" else None
             alignment: ImageAlignment | None = matrix
             if kind == "he":
                 name = matches[0].name.removesuffix(suffix) + "keypoints.csv"
-                points = optional_metadata_file(root, name, context=experiment.context("image alignment keypoints"))
+                keypoint_context = experiment.context("image alignment keypoints")
+                points = optional_metadata_file(root, name, context=keypoint_context)
                 if points is not None:
-                    alignment = AlignmentPair(matrix, points) if matrix is not None else AlignmentKeypoints(points)
+                    model = "affine" if mode == "auto" else mode
+                    alignment = (
+                        AlignmentPair(matrix, points) if matrix is not None else AlignmentKeypoints(points, model=model)
+                    )
+                elif mode != "auto":
+                    raise ReaderFormatError(
+                        context=keypoint_context,
+                        path=image,
+                        found="no matching H&E keypoints",
+                        expected=f"{name!r} for he_alignment={mode!r}",
+                    )
             images.append(AlignedImage(image, kind, alignment))
     return tuple(images)
 
@@ -364,7 +383,7 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         mip=_morphology(root, experiment, "morphology_mip_filepath", "maximum-intensity projection")
         if selection.morphology_mip
         else None,
-        aligned=_aligned(root, experiment) if selection.aligned_images else (),
+        aligned=_aligned(root, experiment, selection.aligned_images) if selection.aligned_images is not None else (),
         analysis=_analysis(root, context("analysis")) if selection.analysis else None,
         metrics=optional_metadata_file(root, "metrics_summary.csv", context=context("metrics_summary.csv")),
         gene_panel=optional_metadata_file(root, "gene_panel.json", context=context("gene_panel.json")),

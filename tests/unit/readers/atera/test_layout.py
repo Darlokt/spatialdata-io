@@ -36,6 +36,19 @@ _TABLE = Products(
 
 
 class TestDiscoverLayout:
+    @pytest.mark.parametrize("with_he", [False, True])
+    def test_explicit_he_fit_requires_image_and_matching_keypoints(self, tmp_path: Path, *, with_he: bool) -> None:
+        write_manifest(tmp_path)
+        (tmp_path / "sample_if_image.ome.tif").touch()
+        (tmp_path / "other_keypoints.csv").touch()
+        if with_he:
+            (tmp_path / "sample_he_image.ome.tif").touch()
+            (tmp_path / "sample_he_imagealignment.csv").touch()
+        message = "no matching H&E keypoints" if with_he else "no H&E image"
+
+        with pytest.raises(ReaderFormatError, match=message):
+            discover_layout(tmp_path, replace(_TABLE, table=False, aligned_images="similarity"), path_policy="strict")
+
     def test_only_selected_products_resolve_references_and_spacing(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
         data = json.loads(path.read_text())

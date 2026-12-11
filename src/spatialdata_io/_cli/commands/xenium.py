@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         include_morphology_focus: bool
         include_morphology_mip: bool
         include_aligned_images: bool
+        he_alignment: Literal["auto", "similarity", "affine"]
         include_analysis: bool
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
@@ -162,6 +163,14 @@ def _feature_types(
     "otherwise use separate pixel frames.",
 )
 @click.option(
+    "--he-alignment",
+    type=click.Choice(("auto", "similarity", "affine")),
+    default="auto",
+    show_default=True,
+    help="Use the H&E matrix or fall back to affine in auto mode. Explicit fits use matching keypoints "
+    "and require --include-aligned-images.",
+)
+@click.option(
     "--include-analysis/--no-include-analysis",
     default=False,
     show_default=True,
@@ -192,6 +201,7 @@ def xenium_command(input_path: Path, output_path: Path, **options: Unpack[_Xeniu
         include_morphology_focus=options["include_morphology_focus"],
         include_morphology_mip=options["include_morphology_mip"],
         include_aligned_images=options["include_aligned_images"],
+        he_alignment=options["he_alignment"],
         include_analysis=options["include_analysis"],
         scale_factors=options["scale_factors"],
         chunks=options["chunks"],

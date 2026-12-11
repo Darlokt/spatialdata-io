@@ -21,10 +21,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils._alignment import select_he_alignment
 from spatialdata_io.readers._utils.geometry import InvalidGeometryPolicy, validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image import make_raster_options, validate_tiff_index
 
 if TYPE_CHECKING:
+    from spatialdata_io.readers._utils._alignment import HeAlignment
     from spatialdata_io.readers._utils.image import RasterOptions
 
 _BBOX_SIZE = 4
@@ -159,7 +161,7 @@ class Products:
     raster: RasterOptions
     table_cell_ids: tuple[int, ...] | None = None
     table_bbox: tuple[float, float, float, float] | None = None
-    aligned_images: bool = False
+    aligned_images: HeAlignment | None = None
     cell_boundary_grid: GriddedCellSelection | None = None
 
     @property
@@ -192,6 +194,7 @@ def select_products(  # noqa: PLR0913
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None = None,
     include_aligned_images: bool = False,
+    he_alignment: Literal["auto", "similarity", "affine"] = "auto",
     table_cell_ids: Sequence[int] | None = None,
     table_bbox: tuple[float, float, float, float] | None = None,
     cell_boundary_level: int | None = None,
@@ -210,6 +213,7 @@ def select_products(  # noqa: PLR0913
     if any(not isinstance(flag, bool) for flag in flags):
         message = "Atera include_* switches must be booleans."
         raise TypeError(message)
+    aligned_images = select_he_alignment(he_alignment, include_aligned_images=include_aligned_images)
 
     if table_target is not None and not isinstance(table_target, str):
         message = "table_target requires a target name or None."
@@ -269,7 +273,7 @@ def select_products(  # noqa: PLR0913
         transcript_features=_names(transcript_features, "transcript_features"),
         morphology=morphology_level,
         volume=morphology_3d_level,
-        aligned_images=include_aligned_images,
+        aligned_images=aligned_images,
         cell_boundary_grid=_cell_boundary_grid(
             cell_boundary_level, cell_boundary_bbox, include=include_cell_boundaries
         ),

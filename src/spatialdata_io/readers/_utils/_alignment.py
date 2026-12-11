@@ -4,8 +4,8 @@ A headerless, row-major 3 x 3 alignment matrix maps image pixels into the
 full-resolution DAPI morphology grid, with X right and Y down. Compose it
 with the morphology pixel size to express the result in ROI micrometres.
 Check a supplied matrix against paired H&E landmarks when available.
-When matching keypoints are the only registration, fit one least-squares
-similarity with rotation or reflection from ``alignmentX/Y`` to ``fixedX/Y``.
+When matching keypoints are the only registration, fit the chosen model from
+``alignmentX/Y`` to ``fixedX/Y``. A full affine is the default H&E fit.
 Readers choose the coordinate system for images with no registration.
 
 See the `10x Explorer alignment specification and landmark algorithm
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
 _AXES = ("c", "y", "x")
 _MATRIX_SHAPE = (3, 3)
+_XY_DIMENSIONS = 2
 _MIN_KEYPOINTS = 3
 _MAX_MEDIAN_RESIDUAL_PX = 10.0
 _ALIGNMENT_TYPES = pa.schema([(str(index), pa.float64()) for index in range(3)])
@@ -56,9 +57,10 @@ _KEYPOINT_TYPES = pa.schema([(name, pa.float64()) for name in ("fixedX", "fixedY
 
 @dataclass(frozen=True, slots=True)
 class AlignmentKeypoints:
-    """10x Explorer keypoints paired with an H&E image by sample name."""
+    """10x Explorer keypoints and their registration model."""
 
     file: ArtifactFile
+    model: Literal["similarity", "affine"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +72,21 @@ class AlignmentPair:
 
 
 type ImageAlignment = ArtifactFile | AlignmentKeypoints | AlignmentPair
+type HeAlignment = Literal["auto", "similarity", "affine"]
+
+
+def select_he_alignment(value: object, *, include_aligned_images: bool) -> HeAlignment | None:
+    """Normalize the H&E registration mode for a bundle's aligned image selection."""
+    if not isinstance(value, str):
+        message = "he_alignment must be a string."
+        raise TypeError(message)
+    if value not in ("auto", "similarity", "affine"):
+        message = "he_alignment must be 'auto', 'similarity' or 'affine'."
+        raise ValueError(message)
+    if not include_aligned_images and value != "auto":
+        message = "An explicit he_alignment requires include_aligned_images=True."
+        raise ValueError(message)
+    return value if include_aligned_images else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,33 +186,56 @@ def _read_keypoints(
     return xy[:, :2], xy[:, 2:]
 
 
-def read_keypoint_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
-    """Fit the documented 10x Explorer similarity from image to morphology pixels.
+def read_keypoint_alignment(
+    path: ArtifactFile, *, context: ReaderErrorContext, model: Literal["similarity", "affine"]
+) -> NDArray[np.float64]:
+    """Fit a least-squares similarity or general affine from image to morphology pixels.
 
-    At least three finite, noncollinear pairs must constrain the fit. The
-    orthogonal part may include a reflection. Invalid data raise ReaderFormatError.
+    At least three finite, noncollinear pairs must constrain an invertible fit.
+    Both models allow reflection. Invalid data raise ReaderFormatError.
     """
     fixed, moving = _read_keypoints(path, context=context)
-    expected = "at least three finite noncollinear keypoint pairs constraining an invertible similarity transform"
-    with np.errstate(over="ignore", invalid="ignore"):
+    expected = f"at least three finite noncollinear keypoint pairs constraining an invertible {model} transform"
+    # Extreme finite coordinates can overflow intermediate float64 arithmetic.
+    # Report invalid fits with the keypoint artifact's context.
+    with np.errstate(over="ignore", invalid="ignore", under="ignore", divide="ignore"):
         fixed_center, moving_center = fixed.mean(axis=0), moving.mean(axis=0)
         source = moving - moving_center
-        cross = (fixed - fixed_center).T @ source
-        squared_radius = np.sum(source**2)
-    if not np.isfinite(cross).all() or not np.isfinite(squared_radius):
-        raise ReaderFormatError(context=context, path=path, found="keypoint fit overflow", expected=expected)
+        target = fixed - fixed_center
+        if not np.isfinite(source).all() or not np.isfinite(target).all():
+            raise ReaderFormatError(context=context, path=path, found="keypoint fit overflow", expected=expected)
 
-    # Orthogonal Procrustes allows both rotations and reflections. The common
-    # scale minimizes squared distances after applying that orthogonal map.
-    left, singular, right = np.linalg.svd(cross)
-    if singular[1] <= np.finfo(np.float64).eps * 2 * singular[0]:
-        raise ReaderFormatError(context=context, path=path, found="degenerate keypoint fit", expected=expected)
-    with np.errstate(over="ignore", invalid="ignore", under="ignore", divide="ignore"):
-        scale = singular.sum() / squared_radius
-        linear = scale * (left @ right)
+        if model == "affine":
+            coefficients, _, rank, _ = np.linalg.lstsq(source, target, rcond=None)
+            if rank != _XY_DIMENSIONS:
+                raise ReaderFormatError(
+                    context=context, path=path, found="degenerate source keypoints", expected=expected
+                )
+            linear = coefficients.T
+        else:
+            cross = target.T @ source
+            squared_radius = np.sum(source**2)
+            if not np.isfinite(cross).all() or not np.isfinite(squared_radius):
+                raise ReaderFormatError(context=context, path=path, found="keypoint fit overflow", expected=expected)
+
+            # Orthogonal Procrustes allows both rotations and reflections. The common
+            # scale minimizes squared distances after applying that orthogonal map.
+            left, singular, right = np.linalg.svd(cross)
+            if singular[1] <= np.finfo(np.float64).eps * _XY_DIMENSIONS * singular[0]:
+                raise ReaderFormatError(context=context, path=path, found="degenerate keypoint fit", expected=expected)
+            scale = singular.sum() / squared_radius
+            linear = scale * (left @ right)
+            if scale <= 0:
+                raise ReaderFormatError(
+                    context=context, path=path, found="unrepresentable keypoint fit", expected=expected
+                )
         translation = fixed_center - linear @ moving_center
-    if scale <= 0 or not np.isfinite(linear).all() or not np.isfinite(translation).all():
-        raise ReaderFormatError(context=context, path=path, found="unrepresentable keypoint fit", expected=expected)
+        if not np.isfinite(linear).all() or not np.isfinite(translation).all():
+            raise ReaderFormatError(context=context, path=path, found="unrepresentable keypoint fit", expected=expected)
+        if model == "affine" and np.linalg.matrix_rank(linear) != _XY_DIMENSIONS:
+            raise ReaderFormatError(
+                context=context, path=path, found="singular affine fit from keypoints", expected=expected
+            )
 
     matrix = np.eye(3)
     matrix[:2, :2] = linear
@@ -242,7 +282,7 @@ def read_global_transformation(
     if isinstance(alignment, AlignmentKeypoints):
         path = alignment.file
         context = replace(context, artifact="image alignment keypoints")
-        matrix = read_keypoint_alignment(path, context=context)
+        matrix = read_keypoint_alignment(path, context=context, model=alignment.model)
     else:
         path = alignment.matrix if isinstance(alignment, AlignmentPair) else alignment
         context = replace(context, artifact="image alignment")

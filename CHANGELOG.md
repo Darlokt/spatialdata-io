@@ -6,6 +6,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- Atera and Xenium support explicit H&E keypoint fits via `he_alignment` in
+  Python and `--he-alignment` in the CLI. Automatic alignment uses a supplied
+  matrix first and a general affine fit when only keypoints are available. The
+  standalone `xenium_aligned_image` also accepts keypoint files and can fit a
+  general affine or 10x Explorer-style similarity. [Aligned image guide](docs/readers/xenium.md#aligned-images-and-selections)
+
 - MERSCOPE can return source polygon outlines for selected z planes through
   `polygon_z_layers` or `--polygon-z-layer`. The whole-cell count table links
   to the all-plane footprints when they are included. [MERSCOPE reader guide](docs/readers/merscope.md#cell-boundaries-and-coordinates)

@@ -12,7 +12,11 @@ from spatialdata.transformations import Identity
 from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils._alignment import read_global_transformation, read_post_run_image
+from spatialdata_io.readers._utils._alignment import (
+    read_global_transformation,
+    read_post_run_image,
+    select_he_alignment,
+)
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image import make_raster_options
@@ -125,6 +129,7 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Every public product and forma
     include_morphology_focus: bool,
     include_morphology_mip: bool,
     include_aligned_images: bool,
+    he_alignment: Literal["auto", "similarity", "affine"],
     include_analysis: bool,
     scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int],
@@ -144,6 +149,7 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Every public product and forma
     _boolean("include_morphology_focus", include_morphology_focus)
     _boolean("include_morphology_mip", include_morphology_mip)
     _boolean("include_aligned_images", include_aligned_images)
+    aligned_images = select_he_alignment(he_alignment, include_aligned_images=include_aligned_images)
     _boolean("include_analysis", include_analysis)
     raster = make_raster_options(scale_factors, chunks)
 
@@ -187,7 +193,7 @@ def _validate_options(  # noqa: PLR0913, RUF100 - Every public product and forma
         transcripts=include_transcripts,
         morphology_focus=include_morphology_focus,
         morphology_mip=include_morphology_mip,
-        aligned_images=include_aligned_images,
+        aligned_images=aligned_images,
         analysis=include_analysis,
     )
     return _Options(selection, features, policy, raster)
@@ -366,6 +372,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     include_morphology_focus: bool = True,
     include_morphology_mip: bool = False,
     include_aligned_images: bool = True,
+    he_alignment: Literal["auto", "similarity", "affine"] = "auto",
     include_analysis: bool = False,
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
@@ -427,13 +434,15 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         XOA 1.x writes.
     include_aligned_images
         Return 10x-named post-Xenium images (``*he_image.ome.tif``,
-        ``*if_image.ome.tif``) at the root, using their optional
-        ``*imagealignment.csv``. When the H&E matrix is absent, matching
-        ``<sample>_keypoints.csv`` determines a least-squares similarity
-        transform. Invalid keypoints used for that fit raise ``ReaderFormatError``. Images
-        without a matrix or matching keypoints use their own pixel coordinate
-        systems. Use :func:`xenium_aligned_image` to read a post-Xenium image
-        with a known registration independently.
+        ``*if_image.ome.tif``) at the root. Unregistered images use their own
+        pixel coordinate systems. Use :func:`xenium_aligned_image` to read a
+        post-Xenium image independently.
+    he_alignment
+        ``"auto"`` uses the H&E matrix when present and fits a general affine when only
+        ``<sample>_keypoints.csv`` is available. Choose ``"similarity"`` for a 10x
+        Explorer-style fit or ``"affine"`` for a general fit from matching keypoints,
+        even if a matrix exists. An explicit fit requires ``include_aligned_images=True``,
+        an H&E TIFF and usable keypoints.
     include_analysis
         Add 10x secondary analysis to the table: clusterings as categorical
         ``obs`` columns named by method, PCA/UMAP projections as ``obsm``.
@@ -556,6 +565,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         include_morphology_focus=include_morphology_focus,
         include_morphology_mip=include_morphology_mip,
         include_aligned_images=include_aligned_images,
+        he_alignment=he_alignment,
         include_analysis=include_analysis,
         scale_factors=scale_factors,
         chunks=chunks,

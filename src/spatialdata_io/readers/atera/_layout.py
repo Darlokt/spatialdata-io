@@ -34,7 +34,7 @@ from spatialdata_io.readers.atera._schemas import CONTROL_FEATURE_TYPES
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils._alignment import ImageAlignment
+    from spatialdata_io.readers._utils._alignment import HeAlignment, ImageAlignment
     from spatialdata_io.readers._utils.paths import ArtifactFile, DatasetRoot, PathPolicy
     from spatialdata_io.readers.atera._metadata import Manifest, ManifestSection
     from spatialdata_io.readers.atera._options import Products
@@ -101,26 +101,38 @@ def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSectio
 
 
 def _registration(
-    root: DatasetRoot, image_name: str, suffix: str, *, context: ReaderErrorContext
+    root: DatasetRoot, image_name: str, suffix: str, *, mode: HeAlignment, context: ReaderErrorContext
 ) -> ImageAlignment | None:
     """Find a stain's alignment and matching H&E landmarks when supplied."""
     stem = image_name.removesuffix(".ome.tif")
-    matrix = optional_metadata_file(root, stem + "alignment.csv", context=context)
+    matrix = optional_metadata_file(root, stem + "alignment.csv", context=context) if mode == "auto" else None
     is_he = suffix == "he_image.ome.tif"
     if matrix is not None and not is_he:
         return matrix
 
     keypoint_context = replace(context, artifact="image alignment keypoints")
-    points = optional_metadata_file(root, stem + "_keypoints.csv", context=keypoint_context)
+    full_name = stem + "_keypoints.csv"
+    points = optional_metadata_file(root, full_name, context=keypoint_context)
+    sample_name = image_name.removesuffix(suffix) + "keypoints.csv"
     if points is None and is_he:
-        name = image_name.removesuffix(suffix) + "keypoints.csv"
-        points = optional_metadata_file(root, name, context=keypoint_context)
+        points = optional_metadata_file(root, sample_name, context=keypoint_context)
+    if mode != "auto":
+        if points is None:
+            raise ReaderFormatError(
+                context=keypoint_context,
+                path=root.path / image_name,
+                found="no matching H&E keypoints",
+                expected=f"{full_name!r} or {sample_name!r} for he_alignment={mode!r}",
+            )
+        return AlignmentKeypoints(points, model=mode)
     if points is None:
         return matrix
-    return AlignmentPair(matrix, points) if matrix is not None else AlignmentKeypoints(points)
+    if matrix is not None:
+        return AlignmentPair(matrix, points)
+    return AlignmentKeypoints(points, model="affine" if is_he else "similarity")
 
 
-def _post_run_images(root: DatasetRoot, manifest: Manifest) -> PostRunImages | None:
+def _post_run_images(root: DatasetRoot, manifest: Manifest, he_alignment: HeAlignment) -> PostRunImages | None:
     """Resolve at most one TIFF per stain and retain the reference DAPI spacing."""
     context = ReaderErrorContext("atera", "post-Atera images", manifest.version)
     entries = list_directory(root.path, context=context)
@@ -134,10 +146,19 @@ def _post_run_images(root: DatasetRoot, manifest: Manifest) -> PostRunImages | N
                 found=repr([p.name for p in matches]),
                 expected=f"at most one *{suffix}",
             )
+        if not matches and kind == "he" and he_alignment != "auto":
+            raise ReaderFormatError(
+                context=context,
+                path=root.path,
+                found="no H&E image",
+                expected=f"one *{suffix} for he_alignment={he_alignment!r}",
+            )
         if matches:
             match = matches[0]
             image = require_metadata_file(root, match, context=context)
-            alignment = _registration(root, match.name, suffix, context=context)
+            alignment = _registration(
+                root, match.name, suffix, mode=he_alignment if kind == "he" else "auto", context=context
+            )
             images.append(AlignedImage(image, kind, alignment))
     return PostRunImages(tuple(images), manifest.spacing("pixel_size")) if images else None
 
@@ -201,5 +222,5 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
         _require_file(root, manifest, "explorer_files", "transcripts_zarr_filepath") if products.transcripts else None,
         image,
         volume,
-        _post_run_images(root, manifest) if products.aligned_images else None,
+        _post_run_images(root, manifest, products.aligned_images) if products.aligned_images is not None else None,
     )

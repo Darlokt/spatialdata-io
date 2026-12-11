@@ -674,35 +674,57 @@ class TestXenium:
         np.testing.assert_array_equal(he.data[:, :2, :3].compute(), np.moveaxis(rgb_pixels[:2, :3], -1, 0))
         np.testing.assert_array_equal(immunofluorescence.data[:, :2, :3].compute(), if_pixels[:, :2, :3])
 
-    @pytest.mark.parametrize("with_matrix", [False, True])
-    def test_he_alignment_keypoints(self, tmp_path: Path, *, with_matrix: bool) -> None:
+    @pytest.mark.parametrize(
+        ("mode", "with_matrix"), [("auto", False), ("auto", True), ("affine", True), ("similarity", True)]
+    )
+    def test_he_alignment_keypoints(
+        self, tmp_path: Path, mode: Literal["auto", "affine", "similarity"], *, with_matrix: bool
+    ) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if")))
         matrix = tmp_path / "synthetic_he_imagealignment.csv"
-        if with_matrix:
+        uses_matrix = with_matrix and mode == "auto"
+        if uses_matrix:
             matrix.write_text("0,-0.5,30\n0.5,0,2\n0,0,1\n")
         else:
             matrix.unlink()
+            if with_matrix:
+                matrix.mkdir()
         (tmp_path / "synthetic_keypoints.csv").write_text(
-            "fixedX,fixedY,alignmentX,alignmentY\n4,6,0,0\n4,8,4,0\n7,6,0,6\n7,8,4,6\n"
+            "fixedX,fixedY,alignmentX,alignmentY\n10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n"
         )
 
         warning = (
             pytest.warns(UserWarning, match=r"synthetic_he_imagealignment\.csv.*median residual.*4 landmarks")
-            if with_matrix
+            if uses_matrix
             else nullcontext()
         )
         with warning:
-            result = xenium(bundle.root)
+            result = xenium(bundle.root, he_alignment=mode)
 
         transform = _transform(result.images["he_image"])
         assert isinstance(transform, Affine)
-        expected = [[0, -0.5, 30], [0.5, 0, 2], [0, 0, 1]] if with_matrix else [[0, 0.5, 4], [0.5, 0, 6], [0, 0, 1]]
+        if uses_matrix:
+            expected = [[0, -0.5, 30], [0.5, 0, 2], [0, 0, 1]]
+        elif mode == "similarity":
+            expected = [[3, 0, 9], [0, 3, 21], [0, 0, 1]]
+        else:
+            expected = [[2, 0, 10], [0, 4, 20], [0, 0, 1]]
         np.testing.assert_allclose(
             transform.to_affine_matrix(("x", "y"), ("x", "y")),
             np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ expected,
             atol=1e-14,
         )
         assert get_transformation(result.images["if_image"], get_all=True) == {"if_image_pixels": Identity()}
+
+    def test_explicit_he_fit_rejects_malformed_keypoints_with_a_valid_matrix(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
+        points = tmp_path / "synthetic_keypoints.csv"
+        points.write_text("fixedX,fixedY,alignmentX,alignmentY\n0,0,1,1\n")
+
+        with pytest.raises(ReaderFormatError, match="too few") as caught:
+            xenium(bundle.root, he_alignment="affine")
+
+        assert caught.value.path == points
 
     @pytest.mark.parametrize("kind", ["directory", "archive"])
     def test_analysis(self, tmp_path: Path, kind: Literal["directory", "archive"]) -> None:
@@ -826,13 +848,22 @@ class TestXenium:
 
     @pytest.mark.cli
     def test_zarr_round_trip_through_the_cli(self, tmp_path: Path) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path / "input", fx.XOA_4_0)
+        bundle = fx.write_xenium_bundle(tmp_path / "input", fx.XOA_4_0, fx.Options(aligned=("he",)))
+        (bundle.root / "synthetic_keypoints.csv").write_text(
+            "fixedX,fixedY,alignmentX,alignmentY\n10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n"
+        )
         output = tmp_path / "output.zarr"
 
-        invoked = CliRunner().invoke(xenium_command, ["-i", str(bundle.root), "-o", str(output)])
+        invoked = CliRunner().invoke(
+            xenium_command, ["-i", str(bundle.root), "-o", str(output), "--he-alignment", "affine"]
+        )
 
         assert invoked.exit_code == 0, invoked.output
         restored = read_zarr(output)
+        affine = _transform(restored.images["he_image"])
+        assert isinstance(affine, Affine)
+        expected = np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ [[2, 0, 10], [0, 4, 20], [0, 0, 1]]
+        np.testing.assert_allclose(affine.to_affine_matrix(("x", "y"), ("x", "y")), expected, atol=1e-14)
         table = restored.tables["table"]
         # Storage round trips return AnnData's own sparse type; compare exact values only.
         assert isinstance(table.X, sparse.csr_array | sparse.csr_matrix)

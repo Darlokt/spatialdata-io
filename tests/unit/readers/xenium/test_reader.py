@@ -33,6 +33,7 @@ DEFAULTS: dict[str, object] = {
     "include_morphology_focus": True,
     "include_morphology_mip": False,
     "include_aligned_images": True,
+    "he_alignment": "auto",
     "include_analysis": False,
     "scale_factors": (),
     "chunks": (1, 1024, 1024),
@@ -86,7 +87,7 @@ class TestSelection:
             transcripts=True,
             morphology_focus=True,
             morphology_mip=False,
-            aligned_images=True,
+            aligned_images="auto",
             analysis=False,
         )
 

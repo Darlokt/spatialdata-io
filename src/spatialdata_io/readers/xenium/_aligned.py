@@ -1,8 +1,8 @@
-"""Read a standalone post-Xenium H&E or IF image with known registration.
+"""Read a standalone post-Xenium or post-Atera H&E or IF image.
 
-The caller supplies a 10x Explorer matrix or confirms that the image is
-already on the full-resolution Xenium DAPI grid. The grid's pixel size,
-from ``experiment.xenium``, converts that registration to micrometres.
+The caller supplies a 10x Explorer matrix or keypoints, or confirms that the
+image is already on the full-resolution DAPI grid. The grid's pixel size
+converts that registration to micrometres.
 See the `10x coordinate conversion guide
 <https://kb.10xgenomics.com/hc/en-us/articles/35386990499853-How-can-I-convert-coordinates-between-H-E-image-and-Xenium-data>`_.
 """
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata.transformations import Scale
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils._alignment import read_global_transformation, read_post_run_image
+from spatialdata_io.readers._utils._alignment import AlignmentKeypoints, read_global_transformation, read_post_run_image
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image import make_raster_options, validate_data_axes
 from spatialdata_io.readers._utils.paths import require_file
@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
+    from spatialdata_io.readers._utils.paths import ArtifactFile
+
 _CONTEXT = ReaderErrorContext("xenium", "aligned image")
 
 
@@ -36,11 +38,13 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     *,
     pixel_size: float,
     already_registered: bool = False,
+    keypoints_file: str | Path | None = None,
+    keypoint_model: Literal["similarity", "affine"] | None = None,
     data_axes: str | None = None,
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
 ) -> DataArray | DataTree:
-    """Read an H&E or IF image with a known registration to Xenium morphology.
+    """Read an H&E or IF image registered to Xenium or Atera morphology.
 
     Parameters
     ----------
@@ -48,16 +52,26 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         Pyramidal OME-TIFF; level 0 of its first series is read lazily.
     alignment_file
         Xenium Explorer ``*_imagealignment.csv`` containing a 3 x 3 row-major
-        similarity matrix from image pixels to Xenium morphology pixels.
-        Provide this path or set ``already_registered=True``.
+        affine matrix from image pixels to full-resolution DAPI pixels.
+        Provide exactly one of ``alignment_file``, ``keypoints_file`` and
+        ``already_registered=True``.
     pixel_size
-        Xenium morphology pixel size in micrometres, from ``experiment.xenium``
-        ``pixel_size`` (``sdata.attrs["xenium"]["experiment"]["pixel_size"]``).
-        The image's own OME pixel size is a different quantity and is not used.
+        Full-resolution DAPI pixel size in micrometres from ``pixel_size`` in
+        ``experiment.xenium`` or ``experiment.spatial``. For Xenium this is
+        also available as ``sdata.attrs["xenium"]["experiment"]["pixel_size"]``.
     already_registered
         Set ``True`` to confirm that image pixels already coincide with the
-        Xenium morphology pixel grid, including its origin, scale and axis
-        orientation. Use this option when omitting ``alignment_file``.
+        full-resolution DAPI grid, including its origin, scale and axis orientation.
+    keypoints_file
+        Explorer landmark CSV containing ``alignmentX``, ``alignmentY``,
+        ``fixedX`` and ``fixedY`` in any order. At least three finite, noncollinear
+        pairs must constrain an invertible map. The alignment coordinates are
+        image pixels and the fixed coordinates are full-resolution DAPI pixels.
+    keypoint_model
+        Least-squares model for ``keypoints_file``. ``None`` uses a general
+        affine fit, which allows unequal scales and shear. Choose ``"similarity"``
+        for the 10x Explorer model with one scale, rotation or reflection, and
+        translation. An explicit model requires ``keypoints_file``.
     data_axes
         Axes of the stored array as one string, one distinct letter per
         dimension in any letter case including ``X`` and ``Y``, overriding the
@@ -77,8 +91,8 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     xarray.DataArray or xarray.DataTree
         A ``(c, y, x)`` image in the source dtype. Its ``global``
         transformation maps image pixels to micrometres:
-        ``Affine(diag(pixel_size, pixel_size, 1) @ M)`` with an alignment
-        matrix ``M``, or ``Scale(pixel_size)`` when ``already_registered=True``.
+        ``Affine(diag(pixel_size, pixel_size, 1) @ M)`` with a supplied or fitted
+        alignment matrix ``M``, or ``Scale(pixel_size)`` when ``already_registered=True``.
         Pixels stay lazy.
 
         Channel names follow the file's declarations:
@@ -98,15 +112,15 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     Raises
     ------
     TypeError, ValueError
-        If options are invalid, if neither or both registration inputs are
-        provided, or if ``data_axes`` cannot be mapped to CYX for the image
+        If options are invalid, if the call does not specify exactly one
+        registration source, or if ``data_axes`` cannot be mapped to CYX for the image
         (a ``ValueError`` with a note naming it).
     FileNotFoundError, IsADirectoryError
         If a file is missing or a directory.
     ReaderFormatError
         If the image, its declared axes, its OME channels or the alignment
-        matrix are malformed, or if calibration gives a nonfinite or
-        singular image-to-micrometre transform.
+        inputs are malformed or degenerate, or if calibration gives a
+        nonfinite or singular image-to-micrometre transform.
     """
     if isinstance(pixel_size, bool) or not isinstance(pixel_size, int | float):
         message = "pixel_size must be a number of micrometres."
@@ -117,22 +131,32 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     if not isinstance(already_registered, bool):
         message = "already_registered must be a boolean."
         raise TypeError(message)
+    if keypoint_model is not None and not isinstance(keypoint_model, str):
+        message = "keypoint_model must be a string or None."
+        raise TypeError(message)
+    if keypoint_model not in (None, "similarity", "affine"):
+        message = "keypoint_model must be 'similarity', 'affine' or None."
+        raise ValueError(message)
     axes = validate_data_axes(data_axes)
     raster = make_raster_options(scale_factors, chunks)
-    if alignment_file is None and not already_registered:
-        message = "Provide alignment_file or already_registered=True for an image on the Xenium morphology pixel grid."
+    if sum((alignment_file is not None, keypoints_file is not None, already_registered)) != 1:
+        message = "Provide exactly one of alignment_file, keypoints_file or already_registered=True."
         raise ValueError(message)
-    if alignment_file is not None and already_registered:
-        message = "alignment_file and already_registered=True are mutually exclusive."
+    if keypoint_model is not None and keypoints_file is None:
+        message = "An explicit keypoint_model requires keypoints_file."
         raise ValueError(message)
-
     image = require_file(Path(image_file).expanduser(), context=_CONTEXT)
-    transformation: BaseTransformation
-    if alignment_file is None:
-        transformation = Scale([pixel_size, pixel_size], axes=("y", "x"))
-    else:
+    alignment: ArtifactFile | AlignmentKeypoints | None = None
+    if keypoints_file is not None:
+        keypoints = require_file(Path(keypoints_file).expanduser(), context=_CONTEXT)
+        alignment = AlignmentKeypoints(keypoints, model=keypoint_model or "affine")
+    elif alignment_file is not None:
         alignment = require_file(Path(alignment_file).expanduser(), context=_CONTEXT)
-        transformation = read_global_transformation(alignment, pixel_size=float(pixel_size), context=_CONTEXT)
+    transformation: BaseTransformation = (
+        Scale([pixel_size, pixel_size], axes=("y", "x"))
+        if alignment is None
+        else read_global_transformation(alignment, pixel_size=float(pixel_size), context=_CONTEXT)
+    )
     return read_post_run_image(
         image, transformations={"global": transformation}, data_axes=axes, raster=raster, context=_CONTEXT
     )

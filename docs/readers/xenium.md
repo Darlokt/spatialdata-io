@@ -229,20 +229,41 @@ sdata["he_image"] = xenium_aligned_image(
 )
 ```
 
-The alignment matrix `M` maps image pixels to morphology pixels. For a bundle's `<sample>_he_image.ome.tif`, `xenium()` uses `<sample>_keypoints.csv` when the matrix CSV is absent. It fits a least-squares similarity with a common scale and allows reflection. The required float64 fields `alignmentX`, `alignmentY`, `fixedX` and `fixedY` may appear in any order. At least three finite, noncollinear pairs are required, and an unusable file raises `ReaderFormatError`. [10x Genomics image alignment](https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment#image-alignment-algorithm)
+The alignment matrix `M` maps image pixels to morphology pixels. With the default `he_alignment="auto"`, `xenium()` uses the supplied H&E matrix when present. If the matrix is absent, it fits a general affine using `<sample>_keypoints.csv`. The required float64 fields `alignmentX`, `alignmentY`, `fixedX` and `fixedY` may appear in any order. At least three finite, noncollinear pairs must constrain an invertible fit.
 
-When both H&E sidecars are present, the supplied matrix determines the transform and `xenium()` checks it against the landmarks. A median residual above 10 full-resolution morphology pixels warns with the median and maximum distances in pixels and micrometres and the landmark count. Unreadable or malformed paired keypoints also warn. The check uses only the CSVs.
+In `"auto"` mode with both H&E sidecars present, `xenium()` checks the supplied matrix against the landmarks. A median residual above 10 full-resolution morphology pixels warns with the median and maximum distances in pixels and micrometres and the landmark count. Unreadable or malformed paired keypoints also warn. The check uses only the CSVs.
 
-The alignment and morphology pixel size together must give a finite, invertible image-to-micrometre transform. Without a matrix or matching H&E keypoints, `xenium()` keeps each image in its own full-resolution pixel frame, `he_image_pixels` or `if_image_pixels`, with an identity transform. OME pixel spacing describes the image's sampling. Registration establishes the mapping to the Xenium morphology grid.
+Use `he_alignment="similarity"` for the [10x Explorer model](https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment#image-alignment-algorithm), which uses one scale and permits reflection. Use `he_alignment="affine"` to allow unequal scales and shear. Either choice fits the landmarks even when a matrix exists, and requires `include_aligned_images=True`, an H&E TIFF, and usable keypoints. Missing or unusable landmarks in an explicit fit raise `ReaderFormatError`.
+
+```bash
+python -m spatialdata_io xenium -i outs -o xenium.zarr --he-alignment similarity
+```
+
+The alignment and morphology pixel size together must give a finite, invertible image-to-micrometre transform. In `"auto"`, images without registration sidecars use separate full-resolution pixel frames with an identity transform. OME pixel spacing describes the image's sampling. Registration establishes the mapping to the Xenium morphology grid.
+
+To fit your own registration from landmarks, pass `keypoints_file` to the
+standalone reader. The default fits a general affine, and
+`keypoint_model="similarity"` selects the 10x Explorer model. The fit becomes
+the image's `global` transform and the pixels stay on their original grid.
+
+```python
+sdata["he_image"] = xenium_aligned_image(
+    "Xenium_V1_he_image.ome.tif",
+    keypoints_file="Xenium_V1_keypoints.csv",
+    keypoint_model="similarity",
+    pixel_size=sdata.attrs["xenium"]["experiment"]["pixel_size"],
+)
+```
 
 ```{warning}
 If you have verified that an image already shares the Xenium morphology grid's
 pixel origin, spacing and orientation, pass `already_registered=True` to
-`xenium_aligned_image()` in place of `alignment_file`. The reader then uses the
+`xenium_aligned_image()`. The reader then uses the
 Xenium pixel size to map the image to `global`.
 ```
 
-The standalone reader requires exactly one of these registration inputs.
+The standalone reader requires exactly one of `alignment_file`,
+`keypoints_file`, and `already_registered=True`.
 
 Axes come from the TIFF metadata, including `YXS` interleaved samples and `SYX` planar samples. `data_axes` overrides them with one string of distinct letters including `X` and `Y`, such as `"YXS"` (any letter case, with either `S` or `C` for channels). Declared axes that cannot become `c, y, x` raise a contextual `ReaderFormatError`. A `data_axes` value that does not fit the image raises `ValueError` naming it. Channel names follow the file metadata.
 
