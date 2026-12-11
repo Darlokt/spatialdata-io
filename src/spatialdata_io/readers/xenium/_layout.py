@@ -17,7 +17,7 @@ Artifacts, with the alternatives discovery accepts::
     ├── cells.zarr.zip                       # masks and cell-ID mappings
     ├── morphology_focus.ome.tif | morphology_focus/*.ome.tif
     ├── morphology_mip.ome.tif               # XOA 1.x only
-    ├── *he_image.ome.tif, *if_image.ome.tif (+ *imagealignment.csv or H&E *keypoints.csv)
+    ├── *he_image.ome.tif, *if_image.ome.tif (+ *imagealignment.csv, H&E *he_alignment.csv or H&E *keypoints.csv)
     ├── analysis/ | analysis.tar.gz
     └── metrics_summary.csv, gene_panel.json, protein_panel.json   # optional
 
@@ -32,12 +32,14 @@ family to column types.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from io import BytesIO
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
+from spatialdata_io.readers._utils._alignment import KEYPOINT_TYPES, AlignedImage, AlignmentKeypoints, AlignmentPair
 from spatialdata_io.readers._utils.counts import MtxFiles, MtxMember
+from spatialdata_io.readers._utils.csv import csv_header, open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import (
     list_directory,
@@ -65,10 +67,12 @@ if TYPE_CHECKING:
 type TabularKind = Literal["parquet", "csv", "csv_gz"]
 type TableTarget = Literal["cell_labels", "cell_boundaries", "cell_circles"]
 
+_HE_SUFFIX = "he_image.ome.tif"
 _ALIGNED_SUFFIXES: tuple[tuple[str, Literal["he", "if"]], ...] = (
-    ("he_image.ome.tif", "he"),
+    (_HE_SUFFIX, "he"),
     ("if_image.ome.tif", "if"),
 )
+_HE_HEADER_PROBE_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +265,68 @@ def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: st
     return MorphologyImage(entry, name, frozenset(path.name for path in paths))
 
 
+def _is_he_keypoints(path: ArtifactFile, *, context: ReaderErrorContext) -> bool:
+    """Detect the named landmark header in an Explorer sidecar ordinarily used for a matrix."""
+    with open_csv_stream(path, context=context, compressed=False) as source:
+        first_record = source.readline(_HE_HEADER_PROBE_BYTES)
+    required = KEYPOINT_TYPES.names
+    # Numeric matrices can repeat coefficients in their first row. Run the
+    # duplicate-checking CSV header parser only for a plausible landmark header.
+    if not all(name.encode() in first_record for name in required):
+        return False
+    with BytesIO(first_record) as source:
+        fields = csv_header(path, context=context, source=source)
+    return all(name in fields for name in required)
+
+
+def _he_registration(
+    root: DatasetRoot, image_name: str, mode: HeAlignment, *, context: ReaderErrorContext
+) -> ImageAlignment | None:
+    """Find one matrix and one landmark file at most for the matched H&E image."""
+    sample = image_name.removesuffix(_HE_SUFFIX)
+    keypoint_context = replace(context, artifact="image alignment keypoints")
+    keypoints_name = f"{sample}keypoints.csv"
+    points = optional_metadata_file(root, keypoints_name, context=keypoint_context)
+    if mode != "auto" and points is not None:
+        return AlignmentKeypoints(points, model=mode)
+
+    sidecar_name = f"{sample}he_imagealignment.csv"
+    sidecar = optional_metadata_file(root, sidecar_name, context=context)
+    if sidecar is not None and _is_he_keypoints(sidecar, context=keypoint_context):
+        if points is not None:
+            raise ReaderFormatError(
+                context=keypoint_context,
+                path=root.path / image_name,
+                found=f"two H&E keypoint files, {keypoints_name!r} and {sidecar_name!r}",
+                expected="one H&E keypoint file",
+            )
+        points, sidecar = sidecar, None
+
+    if mode == "auto":
+        preview_name = f"{sample}he_alignment.csv"
+        preview = optional_metadata_file(root, preview_name, context=context)
+        if sidecar is not None and preview is not None:
+            raise ReaderFormatError(
+                context=context,
+                path=root.path / image_name,
+                found=f"two H&E alignment matrices, {sidecar_name!r} and {preview_name!r}",
+                expected="one H&E alignment matrix",
+            )
+        matrix = sidecar if sidecar is not None else preview
+        if matrix is not None:
+            return AlignmentPair(matrix, points) if points is not None else matrix
+    if points is not None:
+        return AlignmentKeypoints(points, model="affine" if mode == "auto" else mode)
+    if mode == "auto":
+        return None
+    raise ReaderFormatError(
+        context=keypoint_context,
+        path=root.path / image_name,
+        found="no matching H&E keypoints",
+        expected=f"landmark columns in {keypoints_name!r} or {sidecar_name!r} for he_alignment={mode!r}",
+    )
+
+
 def _aligned(root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignment) -> tuple[AlignedImage, ...]:
     """Discover post-Xenium images and their optional registration artifacts."""
     context = experiment.context("post-Xenium images")
@@ -283,27 +349,13 @@ def _aligned(root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignmen
                 expected=f"one *{suffix} for he_alignment={he_alignment!r}",
             )
         if matches:
-            image = require_metadata_file(root, matches[0], context=context)
-            name = matches[0].name.removesuffix(".ome.tif") + "alignment.csv"
-            mode = he_alignment if kind == "he" else "auto"
-            matrix = optional_metadata_file(root, name, context=context) if mode == "auto" else None
-            alignment: ImageAlignment | None = matrix
+            match = matches[0]
+            image = require_metadata_file(root, match, context=context)
             if kind == "he":
-                name = matches[0].name.removesuffix(suffix) + "keypoints.csv"
-                keypoint_context = experiment.context("image alignment keypoints")
-                points = optional_metadata_file(root, name, context=keypoint_context)
-                if points is not None:
-                    model = "affine" if mode == "auto" else mode
-                    alignment = (
-                        AlignmentPair(matrix, points) if matrix is not None else AlignmentKeypoints(points, model=model)
-                    )
-                elif mode != "auto":
-                    raise ReaderFormatError(
-                        context=keypoint_context,
-                        path=image,
-                        found="no matching H&E keypoints",
-                        expected=f"{name!r} for he_alignment={mode!r}",
-                    )
+                alignment = _he_registration(root, match.name, he_alignment, context=context)
+            else:
+                name = match.name.removesuffix(".ome.tif") + "alignment.csv"
+                alignment = optional_metadata_file(root, name, context=context)
             images.append(AlignedImage(image, kind, alignment))
     return tuple(images)
 

@@ -85,7 +85,9 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     polygon_z_layers
         Unique nonnegative z indices for source polygon slices, in output order.
         The empty sequence returns no slice elements. This selection is
-        independent of the mosaic planes and the cell footprints.
+        independent of the mosaic planes and the cell footprints. Empty
+        source slices are omitted, and each requested plane must contain
+        at least one occupied slice.
     stains
         Mosaic stain names to include on every selected plane, in lexical
         channel order. The default uses all stains on the selected planes.
@@ -98,7 +100,8 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
         Return the transcript points.
     include_cell_boundaries
         Return the all-plane XY cell footprints. The table links to them only
-        when they are returned.
+        when they are returned. Each footprint cell must have at least one
+        occupied slice across all planes.
     include_table
         Return the cell table.
     include_images
@@ -181,7 +184,8 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     ReaderFormatError
         If an artifact is ambiguous or malformed, the count, metadata and
         footprint cell populations disagree, a requested polygon plane is
-        absent, or a value is invalid (for example a count above 2**53).
+        absent or has no occupied slices, a footprint cell has no occupied
+        slice, or a value is invalid (for example a count above 2**53).
         Malformed transcript rows and unknown genes or assigned cells raise
         when their partition is computed.
 

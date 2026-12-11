@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from spatialdata_io.readers._utils._alignment import AlignmentPair
 from spatialdata_io.readers._utils.counts import MtxFiles
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import ArtifactFile
@@ -275,6 +276,34 @@ class TestDiscoverLayout:
 
         with pytest.raises(ReaderFormatError, match=message):
             discover_layout(tmp_path, replace(NOTHING, aligned_images="affine"))
+
+    @pytest.mark.parametrize("conflict", ["matrices", "keypoint files"])
+    def test_auto_rejects_competing_he_sidecars(self, tmp_path: Path, conflict: str) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
+        canonical = tmp_path / "synthetic_he_imagealignment.csv"
+        if conflict == "matrices":
+            canonical.write_text("1,0,0\n0,1,0\n0,0,1\n")
+            second = tmp_path / "synthetic_he_alignment.csv"
+        else:
+            canonical.write_text("fixedX,fixedY,alignmentX,alignmentY\n")
+            second = tmp_path / "synthetic_keypoints.csv"
+        second.write_bytes(canonical.read_bytes())
+
+        with pytest.raises(ReaderFormatError, match=f"two H&E (alignment )?{conflict}") as caught:
+            discover_layout(tmp_path, replace(NOTHING, aligned_images="auto"))
+
+        assert canonical.name in str(caught.value)
+        assert second.name in str(caught.value)
+
+    def test_auto_pairs_preview_matrix_with_landmarks_under_the_matrix_name(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
+        points = tmp_path / "synthetic_he_imagealignment.csv"
+        matrix = points.rename(tmp_path / "synthetic_he_alignment.csv")
+        points.write_text("fixedX,fixedY,alignmentX,alignmentY\n")
+
+        layout = discover_layout(tmp_path, replace(NOTHING, aligned_images="auto"))
+
+        assert layout.aligned[0].alignment == AlignmentPair(ArtifactFile(matrix), ArtifactFile(points))
 
     def test_analysis_sources(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(analysis="archive"))

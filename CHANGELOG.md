@@ -6,6 +6,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- Xenium recognizes H&E landmark tables published as `*_he_imagealignment.csv`
+  and matching `*_he_alignment.csv` matrices from 10x preview exports.
+  [Xenium alignment files](docs/readers/xenium.md#aligned-images-and-selections)
+
 - Atera and Xenium support explicit H&E keypoint fits via `he_alignment` in
   Python and `--he-alignment` in the CLI. Automatic alignment uses a supplied
   matrix first and a general affine fit when only keypoints are available. The
@@ -241,6 +245,8 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   layouts, including channel-first stacks. [#403](https://github.com/scverse/spatialdata-io/issues/403)
 - MERSCOPE projects valid cell boundaries across all Z slices, including cells
   absent from z0. It supports VPT Cellpose, Cellpose2 and Watershed micron-space boundaries.
+  Valid empty slices represent zero occupancy. Cells with occupied slices retain
+  their footprints and table linkage.
   [#256](https://github.com/scverse/spatialdata-io/issues/256), [#208](https://github.com/scverse/spatialdata-io/issues/208)
 - MACSima places planes at the integral pixel offsets declared by the source.
   Fractional positions or unsupported units raise a format error. [#419](https://github.com/scverse/spatialdata-io/issues/419)

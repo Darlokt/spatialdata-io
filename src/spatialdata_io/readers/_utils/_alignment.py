@@ -52,7 +52,7 @@ _XY_DIMENSIONS = 2
 _MIN_KEYPOINTS = 3
 _MAX_MEDIAN_RESIDUAL_PX = 10.0
 _ALIGNMENT_TYPES = pa.schema([(str(index), pa.float64()) for index in range(3)])
-_KEYPOINT_TYPES = pa.schema([(name, pa.float64()) for name in ("fixedX", "fixedY", "alignmentX", "alignmentY")])
+KEYPOINT_TYPES = pa.schema([(name, pa.float64()) for name in ("fixedX", "fixedY", "alignmentX", "alignmentY")])
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,7 +152,7 @@ def _read_keypoints(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Read finite XY pairs in fixed morphology and moving image pixel coordinates."""
     names = csv_header(path, context=context)
-    missing = [name for name in _KEYPOINT_TYPES.names if name not in names]
+    missing = [name for name in KEYPOINT_TYPES.names if name not in names]
     if "" in names:
         raise ReaderFormatError(
             context=context, path=path, found=f"columns {names!r}", expected="nonempty keypoint column names"
@@ -169,8 +169,8 @@ def _read_keypoints(
             path,
             read_options=pacsv.ReadOptions(use_threads=False),
             convert_options=pacsv.ConvertOptions(
-                column_types=_KEYPOINT_TYPES,
-                include_columns=_KEYPOINT_TYPES.names,
+                column_types=KEYPOINT_TYPES,
+                include_columns=KEYPOINT_TYPES.names,
                 null_values=[],
                 strings_can_be_null=False,
             ),

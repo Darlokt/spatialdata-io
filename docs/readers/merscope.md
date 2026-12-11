@@ -148,20 +148,24 @@ so a large decimal value can round **before** conversion to integer.
 Boundary Parquet files require `EntityID` (text or integer), `Geometry` (binary
 WKB) and `ZIndex` (null or a nonnegative integral value representable as
 uint64). An optional `Type` must contain `Cell` or `cell`. Each row supplies a
-nonempty, finite, planar Polygon or MultiPolygon in micrometres.
+finite, planar Polygon or MultiPolygon in micrometres. An empty Polygon or
+MultiPolygon records zero occupancy and contributes no geometry.
 [Vizgen geometry schema](https://vizgen.github.io/vizgen-postprocessing/output_data_formats/geometry_file_format.html)
 
-Footprints project **all** slices onto XY, independently of the image layers
-selected. A cell can be absent from z0, and different cells' footprints can
-overlap after projection. Use the source outlines when working with a specific
-mosaic plane or matching transcripts to the slices at their own `z_raw`.
+Footprints project **all occupied** slices onto XY, independently of the image
+layers selected. Cells retain their first-appearance order in the source, even
+when their first slice is empty. A cell can be absent from z0, and different
+cells' footprints can overlap after projection. Use the source outlines when
+working with a specific mosaic plane or matching transcripts to the slices at
+their own `z_raw`.
 
 `polygon_z_layers` accepts a sequence of unique nonnegative uint64 indices in
 output order. The empty sequence requests no planes. Use
 `polygon_z_layers=(2,)` to return the z=2 outlines, with a unique row index and
-original source row order. Several rows can share an `EntityID` on a plane.
-A null `ZIndex` contributes to the footprint but belongs to no plane. When
-present, `ZLevel` supplies the source height in micrometres and can be null.
+original source row order for occupied slices. Several rows can share an
+`EntityID` on a plane. An occupied row with a null `ZIndex` contributes to the
+footprint but belongs to no plane. When present, `ZLevel` supplies the source
+height in micrometres and can be null.
 An absent requested plane raises an error listing the available indices.
 Set `include_cell_boundaries=False` to read only the requested source planes.
 
@@ -175,9 +179,11 @@ Set `include_cell_boundaries=False` to read only the requested source planes.
 With `invalid_geometries="keep"`, overlapping source components can double-count area.
 ```
 
-Missing or empty geometry in a selected row, a failed union of valid slices,
-or dropping every geometry in a requested element raises an error. Plane-only
-reads select rows before decoding them.
+Missing or malformed geometry in a selected row, a failed union of valid
+slices, or dropping every geometry in a requested element raises an error.
+Each returned footprint needs at least one occupied slice across all Z layers.
+Each requested polygon plane needs at least one occupied slice on that plane.
+Plane-only reads select rows before decoding them.
 
 Vectors and table centroids use `global` in micrometres. Mosaics map into
 that frame using the **inverse** of the vendor's micron-to-mosaic affine. The

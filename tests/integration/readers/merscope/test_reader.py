@@ -450,19 +450,38 @@ class TestMerscope:
         assert table.obs_names.tolist() == ["1001", "2002", "3003"]
         assert_array_equal(result.shapes["slide_region_polygons"].geometry.area, [19, 4, 4])
 
-    def test_polygon_only_geometry_keeps_the_unlinked_table(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("include_footprints", [False, True])
+    def test_empty_slice_keeps_complete_table_and_transcript_population(
+        self, tmp_path: Path, *, include_footprints: bool
+    ) -> None:
         fixture = write_merscope_dataset(tmp_path, profile="cellpose2", incomplete_z0=True, reassigned_transcripts=True)
+        path = fixture.analysis / "cellpose2_micron_space.parquet"
+        boundaries = gpd.read_parquet(path)
+        empty = boundaries.iloc[[-1]].copy()
+        empty["ID"] = len(boundaries)
+        empty["ZIndex"] = 2
+        empty["ZLevel"] = 4.5
+        empty["Geometry"] = gpd.GeoSeries([MultiPolygon()], index=empty.index)
+        gpd.GeoDataFrame(pd.concat([empty, boundaries], ignore_index=True), geometry="Geometry").to_parquet(path)
+
         result = merscope(
             fixture.root,
             vpt_directory=fixture.analysis,
             include_images=False,
-            include_cell_boundaries=False,
+            include_cell_boundaries=include_footprints,
             polygon_z_layers=(2,),
         )
-        assert list(result.shapes) == ["slide_region_polygons_z2"]
+        table = result.tables["table"]
+        if include_footprints:
+            footprints = result.shapes["slide_region_polygons"]
+            assert footprints.index.tolist() == [fixture.cell_ids[2], *fixture.cell_ids[:2]]
+            assert_array_equal(footprints.geometry.area, [4, 19, 4])
+            assert get_table_keys(table) == ("slide_region_polygons", "cells_region", "EntityID")
+        else:
+            assert list(result.shapes) == ["slide_region_polygons_z2"]
+            assert "spatialdata_attrs" not in table.uns
         assert result.shapes["slide_region_polygons_z2"]["EntityID"].tolist() == list(fixture.cell_ids[:2])
-        assert result.tables["table"].obs_names.tolist() == list(fixture.cell_ids)
-        assert "spatialdata_attrs" not in result.tables["table"].uns
+        assert table.obs_names.tolist() == list(fixture.cell_ids)
         assert result.points["slide_region_transcripts"].compute()["cell_id"].tolist() == [*fixture.cell_ids, "-1"]
 
     def test_independent_geometry_population_is_validated_before_linkage(self, tmp_path: Path) -> None:

@@ -6,12 +6,14 @@ footprint is the union of all its slices, so cells absent from z0, holes and
 disconnected components survive. A requested z plane keeps its source rows,
 including multiple rows for one cell. Both products use the micrometre
 ``global`` frame and are independent of the selected image planes.
+Empty polygons represent unoccupied slices and contribute no geometry.
+Each footprint owner and requested plane must have an occupied slice.
 
 Invalid slices follow the invalid-geometry policy per cell: ``"keep"`` returns
 the literal components of every slice of that cell as one MultiPolygon
 (``geometry_representation == "source_components"``) instead of a union, which
 could repair or change it; ``"drop"`` removes the cell; ``"raise"`` fails.
-For plane shapes, the policy applies to individual slice rows. Missing, empty,
+For plane shapes, the policy applies to individual slice rows. Missing,
 nonfinite or non-polygonal decoded slices fail under every policy.
 """
 
@@ -87,7 +89,6 @@ def _decode_slices(wkb: pa.Array, path: ArtifactFile) -> NDArray[np.object_]:
     types = shapely.get_type_id(slices)
     if not (
         (~shapely.is_missing(slices)).all()
-        and (~shapely.is_empty(slices)).all()
         and (shapely.get_coordinate_dimension(slices) == _SPATIAL_DIMENSIONS).all()
         and ((types == shapely.GeometryType.POLYGON) | (types == shapely.GeometryType.MULTIPOLYGON)).all()
         and np.isfinite(shapely.get_coordinates(slices)).all()
@@ -95,8 +96,8 @@ def _decode_slices(wkb: pa.Array, path: ArtifactFile) -> NDArray[np.object_]:
         raise ReaderFormatError(
             context=_CONTEXT,
             path=path,
-            found="missing, empty, nonfinite or nonplanar geometry",
-            expected="nonempty finite 2D Polygon or MultiPolygon slices",
+            found="missing, nonfinite, nonpolygonal or nonplanar geometry",
+            expected="finite 2D Polygon or MultiPolygon slices",
         )
     return slices
 
@@ -226,11 +227,15 @@ def _source_components(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
 
 def _footprints(
-    slices: gpd.GeoDataFrame, invalid: NDArray[np.bool_], path: ArtifactFile, *, policy: InvalidGeometryPolicy
+    slices: gpd.GeoDataFrame,
+    invalid: NDArray[np.bool_],
+    path: ArtifactFile,
+    *,
+    source_ids: pd.Index,
+    policy: InvalidGeometryPolicy,
 ) -> CellFootprints:
     """Union valid-cell slices and apply whole-cell invalid-geometry semantics."""
     identifiers = pd.Index(slices["EntityID"])
-    source_ids = identifiers.unique()
     invalid_ids = identifiers[invalid].unique()
     invalid_cells = source_ids.isin(invalid_ids)
     if policy == "raise":
@@ -262,34 +267,72 @@ def _footprints(
     return CellFootprints(ShapesModel.parse(footprints, transformations={"global": Identity()}), source_ids)
 
 
+def _plane_shapes(
+    slices: gpd.GeoDataFrame,
+    invalid: NDArray[np.bool_],
+    path: ArtifactFile,
+    *,
+    polygon_z_layers: tuple[int, ...],
+    policy: InvalidGeometryPolicy,
+) -> dict[int, gpd.GeoDataFrame]:
+    """Return occupied source rows in each requested plane, with its own topology policy."""
+    planes: dict[int, gpd.GeoDataFrame] = {}
+    rows_by_plane = slices.groupby("ZIndex", sort=False).indices
+    for plane in polygon_z_layers:
+        plane_rows = rows_by_plane.get(plane)
+        if plane_rows is None:
+            # Requested planes existed before empty slices were omitted.
+            raise schema_error(
+                path,
+                BOUNDARIES,
+                found=f"no occupied outlines at polygon z layer {plane}",
+                expected="at least one occupied slice on each requested plane",
+            )
+        rows = np.asarray(plane_rows)
+        if policy == "drop":
+            rows = rows[~invalid[rows]]
+            if not len(rows):
+                raise schema_error(
+                    path,
+                    BOUNDARIES,
+                    found=f"all slices dropped at polygon z layer {plane}",
+                    expected="at least one retained slice on each requested plane",
+                )
+        frame = slices.iloc[rows].reset_index(drop=True)
+        planes[plane] = ShapesModel.parse(frame, transformations={"global": Identity()})
+    return planes
+
+
 def read_boundaries(
     path: ArtifactFile, *, include_footprints: bool, polygon_z_layers: tuple[int, ...], policy: InvalidGeometryPolicy
 ) -> BoundaryProducts:
     """Build the requested products from one geometry decode and validity check per consumed row."""
     slices = _read_slices(path, include_footprints=include_footprints, polygon_z_layers=polygon_z_layers)
+    # An owner's first source row can be empty, ahead of other cells' occupied slices.
+    source_ids = pd.Index(slices["EntityID"]).unique() if include_footprints else None
+    empty = shapely.is_empty(slices.geometry.to_numpy())
+    if empty.any():
+        slices = slices.loc[~empty]
+        if source_ids is not None:
+            unoccupied = source_ids[~source_ids.isin(slices["EntityID"])]
+            if len(unoccupied):
+                raise schema_error(
+                    path,
+                    BOUNDARIES,
+                    found=f"{len(unoccupied)} cell IDs without occupied slices, e.g. {unoccupied[:10].tolist()!r}",
+                    expected="at least one occupied slice for every footprint cell",
+                )
     invalid = invalid_geometry_mask(slices.geometry.to_numpy())
     footprints = None
-    if include_footprints:
+    if source_ids is not None:
         footprint_slices = slices[["EntityID", "geometry"]] if polygon_z_layers else slices
-        footprints = _footprints(footprint_slices, invalid, path, policy=policy)
+        footprints = _footprints(footprint_slices, invalid, path, source_ids=source_ids, policy=policy)
     elif policy == "raise":
         raise_invalid_geometries(invalid, pd.Index(slices["EntityID"]), context=_CONTEXT, path=path)
 
-    planes: dict[int, gpd.GeoDataFrame] = {}
-    if polygon_z_layers:
-        rows_by_plane = slices.groupby("ZIndex", sort=False).indices
-        for plane in polygon_z_layers:
-            rows = np.asarray(rows_by_plane[plane])
-            if policy == "drop":
-                rows = rows[~invalid[rows]]
-                if not len(rows):
-                    raise schema_error(
-                        path,
-                        BOUNDARIES,
-                        found=f"all slices dropped at polygon z layer {plane}",
-                        expected="at least one retained slice on each requested plane",
-                    )
-            frame = slices.iloc[rows].reset_index(drop=True)
-            planes[plane] = ShapesModel.parse(frame, transformations={"global": Identity()})
-
+    planes = (
+        _plane_shapes(slices, invalid, path, polygon_z_layers=polygon_z_layers, policy=policy)
+        if polygon_z_layers
+        else {}
+    )
     return BoundaryProducts(footprints, planes)

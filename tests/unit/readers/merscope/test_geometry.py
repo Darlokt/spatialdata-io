@@ -153,13 +153,57 @@ class TestReadBoundaries:
             _read_footprints(path, policy="drop")
 
     @pytest.mark.parametrize("policy", ["keep", "drop", "raise"])
-    def test_empty_occupancy_slices_remain_explicitly_unsupported(
+    def test_empty_slices_preserve_owner_order_and_occupied_plane_rows(
+        self, tmp_path: Path, mocker: MockerFixture, policy: Literal["keep", "drop", "raise"]
+    ) -> None:
+        mocker.patch.object(geometry_module, "_BOUNDARY_BATCH_ROWS", 1)
+        first = Polygon([(0, 0), (2, 0), (0, 2)])
+        second = Polygon([(4, 0), (6, 0), (4, 2)])
+        path = _write_boundaries(
+            tmp_path / "boundaries.parquet", [MultiPolygon(), second, first, Polygon()], ["001", "002", "001", "002"]
+        )
+        source = pq.read_table(path).set_column(1, "ZIndex", pa.array([0, 0, 2, 2]))
+        pq.write_table(source.append_column("ZLevel", pa.array([1.5, 1.5, 4.5, 4.5])), path)
+
+        result = read_boundaries(path, include_footprints=True, polygon_z_layers=(2, 0), policy=policy)
+
+        assert result.footprints is not None
+        assert result.footprints.source_ids.tolist() == result.footprints.shapes.index.tolist() == ["001", "002"]
+        assert result.footprints.shapes["geometry_representation"].tolist() == ["union_footprint", "union_footprint"]
+        assert shapely.equals(result.footprints.shapes.geometry, [first, second]).all()
+        assert list(result.planes) == [2, 0]
+        for plane, cell, level, geometry in ((2, "001", 4.5, first), (0, "002", 1.5, second)):
+            frame = result.planes[plane]
+            assert frame.index.tolist() == [0]
+            assert frame["EntityID"].tolist() == [cell]
+            assert frame["ZIndex"].tolist() == [plane]
+            assert frame["ZLevel"].tolist() == [level]
+            assert shapely.equals_exact(frame.geometry.iloc[0], geometry, tolerance=0)
+
+    @pytest.mark.parametrize("policy", ["keep", "drop", "raise"])
+    def test_footprints_reject_an_owner_with_only_empty_slices(
         self, tmp_path: Path, policy: Literal["keep", "drop", "raise"]
     ) -> None:
         valid = Polygon([(0, 0), (2, 0), (0, 2)])
-        path = _write_boundaries(tmp_path / "boundaries.parquet", [MultiPolygon(), valid], ["cell", "cell"])
-        with pytest.raises(ReaderFormatError, match="empty"):
+        path = _write_boundaries(
+            tmp_path / "boundaries.parquet", [MultiPolygon(), valid, Polygon()], ["007", "008", "007"]
+        )
+
+        with pytest.raises(ReaderFormatError, match=r"cell IDs without occupied slices.*007") as caught:
             _read_footprints(path, policy=policy)
+
+        assert caught.value.path == path
+
+    @pytest.mark.parametrize("include_footprints", [False, True])
+    def test_requested_plane_with_only_empty_rows_raises(self, tmp_path: Path, *, include_footprints: bool) -> None:
+        valid = Polygon([(0, 0), (2, 0), (0, 2)])
+        path = _write_boundaries(tmp_path / "boundaries.parquet", [MultiPolygon(), valid], ["001", "001"])
+        pq.write_table(pq.read_table(path).set_column(1, "ZIndex", pa.array([0, 2])), path)
+
+        with pytest.raises(ReaderFormatError, match="no occupied outlines at polygon z layer 0") as caught:
+            read_boundaries(path, include_footprints=include_footprints, polygon_z_layers=(0,), policy="keep")
+
+        assert caught.value.path == path
 
     def test_invalid_union_from_valid_slices_fails_without_representation_fallback(
         self, tmp_path: Path, mocker: MockerFixture
@@ -231,8 +275,8 @@ class TestReadBoundaries:
 
     def test_plane_only_skips_unselected_geometry_and_accepts_single_plane(self, tmp_path: Path) -> None:
         shape = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
-        path = _write_boundaries(tmp_path / "boundaries.parquet", [None, shape], ["a", "b"])
-        table = pq.read_table(path).set_column(1, "ZIndex", pa.array([None, 1]))
+        path = _write_boundaries(tmp_path / "boundaries.parquet", [None, MultiPolygon(), shape], ["a", "a", "b"])
+        table = pq.read_table(path).set_column(1, "ZIndex", pa.array([None, 1, 1]))
         pq.write_table(table, path)
 
         result = read_boundaries(path, include_footprints=False, polygon_z_layers=(1,), policy="keep")
@@ -251,8 +295,15 @@ class TestReadBoundaries:
     def test_plane_policy_and_whole_cell_policy_apply_to_their_own_products(self, tmp_path: Path) -> None:
         valid = Polygon([(0, 0), (4, 0), (4, 4), (0, 4)])
         invalid = Polygon([(0, 0), (4, 4), (0, 4), (4, 0)])
-        path = _write_boundaries(tmp_path / "boundaries.parquet", [valid, invalid, valid], ["a", "a", "b"])
-        pq.write_table(pq.read_table(path).set_column(1, "ZIndex", pa.array([1, 2, 1])), path)
+        path = _write_boundaries(
+            tmp_path / "boundaries.parquet", [MultiPolygon(), valid, invalid, valid], ["a", "a", "a", "b"]
+        )
+        pq.write_table(pq.read_table(path).set_column(1, "ZIndex", pa.array([2, 1, 2, 1])), path)
+
+        complete = read_boundaries(path, include_footprints=True, polygon_z_layers=(2,), policy="keep")
+        assert complete.footprints is not None
+        footprint = complete.footprints.shapes.geometry.iloc[0]
+        assert shapely.equals_exact(footprint, MultiPolygon([valid, invalid]), tolerance=0)
 
         result = read_boundaries(path, include_footprints=True, polygon_z_layers=(1,), policy="drop")
         assert result.footprints is not None
@@ -327,13 +378,13 @@ class TestReadBoundaries:
         result = _read(path)
         assert result.index.tolist() == [str(2**53 + 1), str(2**63 - 1)]
 
-    @pytest.mark.parametrize("invalid", ["missing", "empty", "3d", "line", "infinite", "wkb"])
+    @pytest.mark.parametrize("invalid", ["missing", "empty-line", "3d", "line", "infinite", "wkb"])
     def test_malformed_geometry_is_never_repaired_or_dropped(self, tmp_path: Path, invalid: str) -> None:
         shape: BaseGeometry | None = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
         if invalid == "missing":
             shape = None
-        elif invalid == "empty":
-            shape = Polygon()
+        elif invalid == "empty-line":
+            shape = LineString()
         elif invalid == "3d":
             shape = Polygon([(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)])
         elif invalid == "line":

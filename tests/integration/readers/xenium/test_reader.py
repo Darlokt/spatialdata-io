@@ -726,6 +726,51 @@ class TestXenium:
 
         assert caught.value.path == points
 
+    @pytest.mark.parametrize(
+        ("mode", "expected"),
+        [("auto", [[2, 0, 10], [0, 4, 20], [0, 0, 1]]), ("similarity", [[3, 0, 9], [0, 3, 21], [0, 0, 1]])],
+    )
+    def test_he_imagealignment_csv_can_contain_keypoints(
+        self, tmp_path: Path, mode: Literal["auto", "similarity"], expected: list[list[float]]
+    ) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
+        (tmp_path / "synthetic_he_imagealignment.csv").write_bytes(
+            b'\xef\xbb\xbf"alignmentY",note,"fixedX",alignmentX,fixedY\r\n'
+            b"0,a,10,0,20\r\n0,b,14,2,20\r\n2,c,10,0,28\r\n2,d,14,2,28\r\n"
+        )
+        tasks: list[object] = []
+
+        with Callback(pretask=lambda *args: tasks.append(args)):
+            result = xenium(bundle.root, he_alignment=mode)
+
+        assert not tasks
+        he = _array(result.images["he_image"])
+        assert he.dims == ("c", "y", "x")
+        assert he.dtype == np.uint8
+        np.testing.assert_allclose(
+            _transform(he).to_affine_matrix(("x", "y"), ("x", "y")),
+            np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ expected,
+            rtol=0,
+            atol=1e-14,
+        )
+
+    def test_he_preview_matrix_spelling_takes_precedence_over_keypoints(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
+        matrix = tmp_path / "synthetic_he_imagealignment.csv"
+        matrix.rename(tmp_path / "synthetic_he_alignment.csv")
+        (tmp_path / "synthetic_keypoints.csv").write_text(
+            "fixedX,fixedY,alignmentX,alignmentY\n50,20,0,0\n54,20,2,0\n50,28,0,2\n54,28,2,2\n"
+        )
+
+        with pytest.warns(UserWarning, match=r"synthetic_he_alignment\.csv.*median residual.*4 landmarks"):
+            result = xenium(bundle.root)
+
+        transform = _transform(result.images["he_image"])
+        np.testing.assert_array_equal(
+            transform.to_affine_matrix(("x", "y"), ("x", "y")),
+            np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ [[0, -0.5, 10], [0.5, 0, 2], [0, 0, 1]],
+        )
+
     @pytest.mark.parametrize("kind", ["directory", "archive"])
     def test_analysis(self, tmp_path: Path, kind: Literal["directory", "archive"]) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(analysis=kind))

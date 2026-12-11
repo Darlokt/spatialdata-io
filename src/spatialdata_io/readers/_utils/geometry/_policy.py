@@ -57,8 +57,8 @@ def invalid_geometry_mask(geometries: NDArray[np.object_], /) -> NDArray[np.bool
     Parameters
     ----------
     geometries
-        One-dimensional array of Shapely geometries. Readers reject missing and
-        empty geometries as structural errors before classification.
+        One-dimensional array of present, nonempty Shapely geometries. Readers
+        handle missing and empty source geometries before classification.
 
     Returns
     -------

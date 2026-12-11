@@ -229,7 +229,19 @@ sdata["he_image"] = xenium_aligned_image(
 )
 ```
 
-The alignment matrix `M` maps image pixels to morphology pixels. With the default `he_alignment="auto"`, `xenium()` uses the supplied H&E matrix when present. If the matrix is absent, it fits a general affine using `<sample>_keypoints.csv`. The required float64 fields `alignmentX`, `alignmentY`, `fixedX` and `fixedY` may appear in any order. At least three finite, noncollinear pairs must constrain an invertible fit.
+The alignment matrix `M` maps image pixels to morphology pixels. For `<sample>_he_image.ome.tif`, the reader matches registration files by the same sample name.
+
+| File | H&E registration input |
+| --- | --- |
+| `<sample>_he_imagealignment.csv` | A headerless 3 × 3 matrix or a keypoint CSV with named landmark columns, as in the Xenium ccRCC release. |
+| `<sample>_he_alignment.csv` | A headerless 3 × 3 matrix, as in 10x preview exports. |
+| `<sample>_keypoints.csv` | A keypoint CSV with named landmark columns. |
+
+With `he_alignment="auto"`, the reader uses the supplied matrix when present
+and fits a general affine when only keypoints are available. Competing matrices
+or competing keypoint files raise a `ReaderFormatError`. The float64 landmark
+columns `alignmentX`, `alignmentY`, `fixedX` and `fixedY` may appear in any order.
+At least three finite, noncollinear pairs must constrain an invertible fit.
 
 In `"auto"` mode with both H&E sidecars present, `xenium()` checks the supplied matrix against the landmarks. A median residual above 10 full-resolution morphology pixels warns with the median and maximum distances in pixels and micrometres and the landmark count. Unreadable or malformed paired keypoints also warn. The check uses only the CSVs.
 
@@ -239,10 +251,14 @@ Use `he_alignment="similarity"` for the [10x Explorer model](https://www.10xgeno
 python -m spatialdata_io xenium -i outs -o xenium.zarr --he-alignment similarity
 ```
 
+An explicit fit prefers the named `<sample>_keypoints.csv` and checks
+`<sample>_he_imagealignment.csv` for landmarks if the first file is absent.
+
 The alignment and morphology pixel size together must give a finite, invertible image-to-micrometre transform. In `"auto"`, images without registration sidecars use separate full-resolution pixel frames with an identity transform. OME pixel spacing describes the image's sampling. Registration establishes the mapping to the Xenium morphology grid.
 
 To fit your own registration from landmarks, pass `keypoints_file` to the
-standalone reader. The default fits a general affine, and
+standalone reader, including for a landmark CSV named `*_he_imagealignment.csv`.
+The default fits a general affine, and
 `keypoint_model="similarity"` selects the 10x Explorer model. The fit becomes
 the image's `global` transform and the pixels stay on their original grid.
 
