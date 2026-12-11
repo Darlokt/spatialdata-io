@@ -57,9 +57,14 @@ counts = table.X
 
 Set `feature_types="all"` for every type, supply a sequence of exact type names,
 or supply `feature_ids`. Unknown, duplicate or empty feature selections raise
-an error. A feature-ID selection works with either the CSR archive alone or an
-optional CSC archive, which can read selected spans. The CSR supplies the row
-and feature annotations in either case. [10x matrix format](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix)
+an error. When reading all cells, a feature-ID selection or an explicit
+control-only selection such as `feature_types=["Negative Control Probe"]` can read
+selected columns from the optional CSC archive. The control types are
+Deprecated Codeword, Genomic Control, Negative Control Codeword, Negative Control
+Probe and Unassigned Codeword. Gene Expression, mixed type selections, `"all"`
+and selections with a row filter use the CSR archive. The CSR also supplies
+counts when the CSC archive is absent, and it always supplies the cell and feature
+annotations. The returned counts are an eager CSR array. [10x matrix format](https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix)
 
 When present, the table retains source categories, colours, feature statistics
 and embeddings. Read the producer's clustering and cell-annotation descriptors
@@ -138,8 +143,13 @@ full-resolution nucleus set, which provides those ordinals.
 Set `include_aligned_images=True` to read `*he_image.ome.tif` and
 `*if_image.ome.tif` beside `experiment.spatial` as `he_image` and `if_image`.
 Keep the matching `*imagealignment.csv` beside its TIFF. If the matrix is
-absent, `<image name>_keypoints.csv` can supply the registration. H&E also
-accepts the vendor's shorter `<sample>_keypoints.csv` name.
+absent, `<image stem>_keypoints.csv` (for example `sample_he_image_keypoints.csv`)
+can supply the registration. H&E also accepts the vendor's shorter
+`<sample>_keypoints.csv` name. When both H&E sidecars are present, the supplied
+matrix determines the transform and the reader checks it against the landmarks.
+A median residual above 10 full-resolution morphology pixels warns with the
+median and maximum distances in pixels and micrometres and the landmark count.
+Unreadable or malformed paired keypoints also warn. These checks use only the CSVs.
 The transformation maps to full-resolution DAPI pixels first, then to ROI
 micrometres, independently of `morphology_level`. An image without a sidecar
 has its own `he_image_pixels` or `if_image_pixels` coordinate system. TIFF

@@ -151,6 +151,15 @@ def transcript_annotation_types() -> dict[str, pa.DataType]:
 
 TABLE_OBS_REQUIRED = ("barcode", "cell_id")
 TABLE_VAR_REQUIRED = ("feature_id", "feature_name", "feature_type")
+CONTROL_FEATURE_TYPES = frozenset(
+    {
+        "Deprecated Codeword",
+        "Genomic Control",
+        "Negative Control Codeword",
+        "Negative Control Probe",
+        "Unassigned Codeword",
+    }
+)
 TABLE_CENTROIDS = ("centroid_column", "centroid_row")
 TABLE_OBS_RESERVED = ("region", "label_id")
 

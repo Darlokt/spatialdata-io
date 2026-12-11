@@ -6,6 +6,7 @@ import csv
 import gzip
 import json
 import zipfile
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Literal
 
 import anndata as ad
@@ -677,17 +678,25 @@ class TestXenium:
     def test_he_alignment_keypoints(self, tmp_path: Path, *, with_matrix: bool) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if")))
         matrix = tmp_path / "synthetic_he_imagealignment.csv"
-        if not with_matrix:
+        if with_matrix:
+            matrix.write_text("0,-0.5,30\n0.5,0,2\n0,0,1\n")
+        else:
             matrix.unlink()
         (tmp_path / "synthetic_keypoints.csv").write_text(
             "fixedX,fixedY,alignmentX,alignmentY\n4,6,0,0\n4,8,4,0\n7,6,0,6\n7,8,4,6\n"
         )
 
-        result = xenium(bundle.root)
+        warning = (
+            pytest.warns(UserWarning, match=r"synthetic_he_imagealignment\.csv.*median residual.*4 landmarks")
+            if with_matrix
+            else nullcontext()
+        )
+        with warning:
+            result = xenium(bundle.root)
 
         transform = _transform(result.images["he_image"])
         assert isinstance(transform, Affine)
-        expected = [[0, -0.5, 10], [0.5, 0, 2], [0, 0, 1]] if with_matrix else [[0, 0.5, 4], [0.5, 0, 6], [0, 0, 1]]
+        expected = [[0, -0.5, 30], [0.5, 0, 2], [0, 0, 1]] if with_matrix else [[0, 0.5, 4], [0.5, 0, 6], [0, 0, 1]]
         np.testing.assert_allclose(
             transform.to_affine_matrix(("x", "y"), ("x", "y")),
             np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ expected,

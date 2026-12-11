@@ -138,6 +138,7 @@ def atera(  # noqa: PLR0913
         Included cell labels or boundaries annotated by the table. Use ``None`` for an unlinked table.
     feature_types
         Select source feature types. The default selects Gene Expression. The string "all" retains controls.
+        An explicit selection of only control feature types can use the optional CSC archive when reading all rows.
     feature_ids
         Select distinct stable feature IDs in source order. Mutually exclusive with feature_types.
     table_cell_ids
@@ -171,7 +172,8 @@ def atera(  # noqa: PLR0913
         are retained. ``None`` omits the volume. Both images keep their uint16 intensities.
     include_aligned_images
         Include post-run H&E and IF TIFFs found beside the native manifest.
-        A paired alignment matrix or keypoints registers the image in global micrometres.
+        A supplied alignment matrix registers the image in global micrometres.
+        Matching keypoints supply the registration when the matrix is absent.
         Images without sidecars have their own pixel frames.
     scale_factors
         Integer factors of at least two, one per generated pyramid level for each selected raster.
@@ -209,6 +211,13 @@ def atera(  # noqa: PLR0913
         A selection is inconsistent, ambiguous or unavailable.
     TypeError
         An option has the wrong type.
+
+    Warns
+    -----
+    UserWarning
+        Paired H&E keypoints are unreadable or malformed, or their median
+        residual against the supplied matrix exceeds 10 morphology pixels.
+        The reader keeps the supplied transform.
 
     Notes
     -----

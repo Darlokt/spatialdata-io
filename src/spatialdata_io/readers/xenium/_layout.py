@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints
+from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
 from spatialdata_io.readers._utils.counts import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import (
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
     import pyarrow as pa
 
+    from spatialdata_io.readers._utils._alignment import ImageAlignment
     from spatialdata_io.readers._utils.paths import (
         ArtifactFile,
         DatasetRoot,
@@ -277,12 +278,13 @@ def _aligned(root: DatasetRoot, experiment: Experiment) -> tuple[AlignedImage, .
         if matches:
             image = require_metadata_file(root, matches[0], context=context)
             name = matches[0].name.removesuffix(".ome.tif") + "alignment.csv"
-            alignment: ArtifactFile | AlignmentKeypoints | None = optional_metadata_file(root, name, context=context)
-            if alignment is None and kind == "he":
+            matrix = optional_metadata_file(root, name, context=context)
+            alignment: ImageAlignment | None = matrix
+            if kind == "he":
                 name = matches[0].name.removesuffix(suffix) + "keypoints.csv"
                 points = optional_metadata_file(root, name, context=experiment.context("image alignment keypoints"))
                 if points is not None:
-                    alignment = AlignmentKeypoints(points)
+                    alignment = AlignmentPair(matrix, points) if matrix is not None else AlignmentKeypoints(points)
             images.append(AlignedImage(image, kind, alignment))
     return tuple(images)
 

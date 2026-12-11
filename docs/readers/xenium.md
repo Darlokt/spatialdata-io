@@ -231,6 +231,8 @@ sdata["he_image"] = xenium_aligned_image(
 
 The alignment matrix `M` maps image pixels to morphology pixels. For a bundle's `<sample>_he_image.ome.tif`, `xenium()` uses `<sample>_keypoints.csv` when the matrix CSV is absent. It fits a least-squares similarity with a common scale and allows reflection. The required float64 fields `alignmentX`, `alignmentY`, `fixedX` and `fixedY` may appear in any order. At least three finite, noncollinear pairs are required, and an unusable file raises `ReaderFormatError`. [10x Genomics image alignment](https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment#image-alignment-algorithm)
 
+When both H&E sidecars are present, the supplied matrix determines the transform and `xenium()` checks it against the landmarks. A median residual above 10 full-resolution morphology pixels warns with the median and maximum distances in pixels and micrometres and the landmark count. Unreadable or malformed paired keypoints also warn. The check uses only the CSVs.
+
 The alignment and morphology pixel size together must give a finite, invertible image-to-micrometre transform. Without a matrix or matching H&E keypoints, `xenium()` keeps each image in its own full-resolution pixel frame, `he_image_pixels` or `if_image_pixels`, with an identity transform. OME pixel spacing describes the image's sampling. Registration establishes the mapping to the Xenium morphology grid.
 
 ```{warning}

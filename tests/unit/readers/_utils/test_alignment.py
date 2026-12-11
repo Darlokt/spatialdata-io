@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
-from spatialdata_io.readers._utils._alignment import read_alignment, read_keypoint_alignment
+from spatialdata_io.readers._utils._alignment import (
+    AlignmentPair,
+    read_alignment,
+    read_global_transformation,
+    read_keypoint_alignment,
+)
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import ArtifactFile
 
@@ -18,6 +24,7 @@ if TYPE_CHECKING:
 # Rows of a real Xenium Explorer H&E alignment (pancreas, XOA 1.6.0.8).
 MATRIX = [[0.00184638, 0.64417243, 1433.27392], [-0.6441724, 0.00184638, 12184.7121], [0.0, 0.0, 1.0]]
 CONTEXT = ReaderErrorContext("xenium", "image alignment", "6.0.0")
+KEYPOINT_HEADER = "fixedX,fixedY,alignmentX,alignmentY\n"
 
 
 def _csv(path: Path, rows: list[list[float]] | str) -> ArtifactFile:
@@ -97,3 +104,58 @@ class TestReadKeypointAlignment:
 
         assert caught.value.path == path
         assert caught.value.context == CONTEXT
+
+
+class TestReadGlobalTransformation:
+    @pytest.mark.parametrize("offset", [0, 10])
+    def test_paired_keypoints_within_threshold(self, tmp_path: Path, offset: int) -> None:
+        matrix = _csv(tmp_path / "alignment.csv", "0,-2,40\n2,0,20\n0,0,1\n")
+        points = _csv(
+            tmp_path / "keypoints.csv",
+            KEYPOINT_HEADER + f"{40 + offset},20,0,0\n{40 + offset},24,2,0\n{34 + offset},20,0,3\n",
+        )
+
+        with warnings.catch_warnings(record=True) as caught:
+            transform = read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
+
+        assert not caught
+        np.testing.assert_array_equal(transform.matrix, [[0, -0.5, 10], [0.5, 0, 5], [0, 0, 1]])
+
+    def test_warns_with_pixel_and_micrometre_residuals(self, tmp_path: Path) -> None:
+        matrix = _csv(tmp_path / "alignment.csv", "0,-2,40\n2,0,20\n0,0,1\n")
+        points = _csv(tmp_path / "keypoints.csv", KEYPOINT_HEADER + "52,20,0,0\n52,24,2,0\n46,20,0,3\n50,24,2,3\n")
+
+        with pytest.warns(
+            UserWarning,
+            match=r"alignment\.csv.*median residual of 12\.00 px \(3\.00 µm\) across 4 landmarks.*"
+            r"keypoints\.csv.*10 morphology pixels.*maximum residual is 16\.00 px \(4\.00 µm\)",
+        ):
+            transform = read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
+
+        np.testing.assert_array_equal(transform.matrix, [[0, -0.5, 10], [0.5, 0, 5], [0, 0, 1]])
+
+    @pytest.mark.parametrize(
+        ("contents", "message"),
+        [
+            (None, "No such file"),
+            ("fixedX,alignmentX\n1,2\n", "missing columns"),
+            (KEYPOINT_HEADER + "0,0,0,0\n0,1,1e308,1\n1,0,1,0\n", "unrepresentable landmark residuals"),
+        ],
+        ids=["missing", "malformed", "overflow"],
+    )
+    def test_warns_when_optional_check_cannot_run(self, tmp_path: Path, contents: str | None, message: str) -> None:
+        matrix = _csv(tmp_path / "alignment.csv", "2,0,0\n0,2,0\n0,0,1\n")
+        points_path = tmp_path / "keypoints.csv"
+        points = ArtifactFile(points_path) if contents is None else _csv(points_path, contents)
+
+        with pytest.warns(UserWarning, match=rf"could not check H&E alignment using 'keypoints\.csv'.*{message}"):
+            transform = read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
+
+        np.testing.assert_array_equal(transform.matrix, np.diag([0.5, 0.5, 1.0]))
+
+    def test_invalid_matrix_still_raises(self, tmp_path: Path) -> None:
+        matrix = _csv(tmp_path / "alignment.csv", "0,0,0\n0,0,0\n0,0,1\n")
+        points = _csv(tmp_path / "keypoints.csv", KEYPOINT_HEADER + "0,0,0,0\n0,1,0,1\n1,0,1,0\n")
+
+        with pytest.raises(ReaderFormatError, match="invertible matrix"):
+            read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)

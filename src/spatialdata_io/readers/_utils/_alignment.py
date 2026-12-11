@@ -3,6 +3,7 @@
 A headerless, row-major 3 x 3 alignment matrix maps image pixels into the
 full-resolution DAPI morphology grid, with X right and Y down. Compose it
 with the morphology pixel size to express the result in ROI micrometres.
+Check a supplied matrix against paired H&E landmarks when available.
 When matching keypoints are the only registration, fit one least-squares
 similarity with rotation or reflection from ``alignmentX/Y`` to ``fixedX/Y``.
 Readers choose the coordinate system for images with no registration.
@@ -32,7 +33,7 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._utils.csv import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
 from spatialdata_io.readers._utils.image._cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.tiff import inspect_tiff, read_tiff
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 _AXES = ("c", "y", "x")
 _MATRIX_SHAPE = (3, 3)
 _MIN_KEYPOINTS = 3
+_MAX_MEDIAN_RESIDUAL_PX = 10.0
 _ALIGNMENT_TYPES = pa.schema([(str(index), pa.float64()) for index in range(3)])
 _KEYPOINT_TYPES = pa.schema([(name, pa.float64()) for name in ("fixedX", "fixedY", "alignmentX", "alignmentY")])
 
@@ -60,12 +62,23 @@ class AlignmentKeypoints:
 
 
 @dataclass(frozen=True, slots=True)
+class AlignmentPair:
+    """A supplied alignment matrix and keypoints for the same H&E image."""
+
+    matrix: ArtifactFile
+    keypoints: ArtifactFile
+
+
+type ImageAlignment = ArtifactFile | AlignmentKeypoints | AlignmentPair
+
+
+@dataclass(frozen=True, slots=True)
 class AlignedImage:
-    """A post-run image and its optional matrix or H&E keypoints."""
+    """A post-run image and its optional registration artifacts."""
 
     file: ArtifactFile
     kind: Literal["he", "if"]
-    alignment: ArtifactFile | AlignmentKeypoints | None
+    alignment: ImageAlignment | None
 
     @property
     def name(self) -> str:
@@ -117,12 +130,10 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
     return matrix
 
 
-def read_keypoint_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
-    """Fit the documented 10x Explorer similarity from image to morphology pixels.
-
-    At least three finite, noncollinear pairs must constrain the fit. The
-    orthogonal part may include a reflection. Invalid data raise ReaderFormatError.
-    """
+def _read_keypoints(
+    path: ArtifactFile, *, context: ReaderErrorContext
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Read finite XY pairs in fixed morphology and moving image pixel coordinates."""
     names = csv_header(path, context=context)
     missing = [name for name in _KEYPOINT_TYPES.names if name not in names]
     if "" in names:
@@ -148,11 +159,24 @@ def read_keypoint_alignment(path: ArtifactFile, *, context: ReaderErrorContext) 
             ),
         )
     xy = np.column_stack([column.to_numpy() for column in table.columns])
-    expected = "at least three finite noncollinear keypoint pairs constraining an invertible similarity transform"
     if len(xy) < _MIN_KEYPOINTS or not np.isfinite(xy).all():
-        raise ReaderFormatError(context=context, path=path, found="too few or nonfinite keypoints", expected=expected)
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found="too few or nonfinite keypoints",
+            expected="at least three finite keypoint pairs",
+        )
+    return xy[:, :2], xy[:, 2:]
 
-    fixed, moving = xy[:, :2], xy[:, 2:]
+
+def read_keypoint_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
+    """Fit the documented 10x Explorer similarity from image to morphology pixels.
+
+    At least three finite, noncollinear pairs must constrain the fit. The
+    orthogonal part may include a reflection. Invalid data raise ReaderFormatError.
+    """
+    fixed, moving = _read_keypoints(path, context=context)
+    expected = "at least three finite noncollinear keypoint pairs constraining an invertible similarity transform"
     with np.errstate(over="ignore", invalid="ignore"):
         fixed_center, moving_center = fixed.mean(axis=0), moving.mean(axis=0)
         source = moving - moving_center
@@ -179,21 +203,54 @@ def read_keypoint_alignment(path: ArtifactFile, *, context: ReaderErrorContext) 
     return matrix
 
 
+def _warn_alignment_residual(
+    pair: AlignmentPair, matrix: NDArray[np.float64], *, pixel_size: float, context: ReaderErrorContext
+) -> None:
+    """Check the supplied matrix in morphology pixels without refitting it."""
+    try:
+        fixed, moving = _read_keypoints(pair.keypoints, context=context)
+    except (ReaderFormatError, OSError) as error:
+        warn_user(f"{context.reader}: could not check H&E alignment using {pair.keypoints.name!r}. {error}")
+        return
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        delta = moving @ matrix[:2, :2].T + matrix[:2, 2] - fixed
+        residuals = np.hypot(delta[:, 0], delta[:, 1])
+        median = float(np.median(residuals))
+        maximum = float(residuals.max())
+    if not np.isfinite(median) or not np.isfinite(maximum):
+        warn_user(
+            f"{context.reader}: could not check H&E alignment using {pair.keypoints.name!r}. "
+            "The supplied matrix gives unrepresentable landmark residuals."
+        )
+    elif median > _MAX_MEDIAN_RESIDUAL_PX:
+        warn_user(
+            f"{context.reader}: H&E alignment {pair.matrix.name!r} has a median residual of "
+            f"{median:.2f} px ({median * pixel_size:.2f} µm) across {len(residuals)} landmarks "
+            f"in {pair.keypoints.name!r}, exceeding {_MAX_MEDIAN_RESIDUAL_PX:g} morphology pixels. "
+            f"The maximum residual is {maximum:.2f} px ({maximum * pixel_size:.2f} µm)."
+        )
+
+
 def read_global_transformation(
-    alignment: ArtifactFile | AlignmentKeypoints,
+    alignment: ImageAlignment,
     *,
     pixel_size: float,
     context: ReaderErrorContext,
 ) -> Affine:
-    """Read the registration and map image pixels to morphology micrometres."""
+    """Map image pixels to morphology micrometres and check paired landmarks when supplied."""
     if isinstance(alignment, AlignmentKeypoints):
         path = alignment.file
         context = replace(context, artifact="image alignment keypoints")
         matrix = read_keypoint_alignment(path, context=context)
     else:
-        path = alignment
+        path = alignment.matrix if isinstance(alignment, AlignmentPair) else alignment
         context = replace(context, artifact="image alignment")
         matrix = read_alignment(path, context=context)
+        if isinstance(alignment, AlignmentPair):
+            _warn_alignment_residual(
+                alignment, matrix, pixel_size=pixel_size, context=replace(context, artifact="image alignment keypoints")
+            )
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         matrix[:2] *= pixel_size
         if not np.isfinite(matrix).all() or not _invertible_xy(matrix):

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
@@ -19,15 +21,24 @@ from spatialdata_io import atera
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.readers.atera.cells_fixture import write_cells
 from tests.integration.readers.atera.image_fixture import write_images, write_manifest
-from tests.integration.readers.atera.matrix_fixture import BARCODES, CELL_IDS, COUNTS, DESCRIPTORS, write_matrices
+from tests.integration.readers.atera.matrix_fixture import (
+    BARCODES,
+    CELL_IDS,
+    CENTROIDS,
+    COUNTS,
+    DESCRIPTORS,
+    write_matrices,
+)
 from tests.integration.readers.atera.transcripts_fixture import write_transcripts
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pytest_mock import MockerFixture
+
 
 class TestAtera:
-    @pytest.mark.parametrize("registration", ["matrix", "keypoints", "none"])
+    @pytest.mark.parametrize("registration", ["matrix", "paired", "keypoints", "none"])
     def test_post_run_images_use_the_finest_morphology_spacing(self, tmp_path: Path, *, registration: str) -> None:
         write_manifest(tmp_path)
         write_images(tmp_path)
@@ -47,16 +58,23 @@ class TestAtera:
             tile=(16, 16),
             metadata={"axes": "YX"},
         )
-        if registration == "matrix":
+        if registration in ("matrix", "paired"):
             (tmp_path / "sample_he_imagealignment.csv").write_text("-2,0,8\n0,2,4\n0,0,1\n")
-            (tmp_path / "sample_keypoints.csv").write_text("unused when a matrix is present\n")
-        elif registration == "keypoints":
-            keypoints = "fixedX,fixedY,alignmentX,alignmentY\n8,4,0,0\n6,4,1,0\n8,6,0,1\n6,6,1,1\n"
+            (tmp_path / "sample_keypoints.csv").write_text("malformed optional landmarks\n")
+        keypoints = "fixedX,fixedY,alignmentX,alignmentY\n8,4,0,0\n6,4,1,0\n8,6,0,1\n6,6,1,1\n"
+        if registration == "paired":
+            (tmp_path / "sample_he_image_keypoints.csv").write_text(keypoints)
+        if registration == "keypoints":
             (tmp_path / "sample_keypoints.csv").write_text(keypoints)
             (tmp_path / "sample_if_image_keypoints.csv").write_text(keypoints)
         (tmp_path / "other_keypoints.csv").write_text("ignored\n")
         tasks = []
-        with Callback(pretask=lambda *args: tasks.append(args)):
+        warning = (
+            pytest.warns(UserWarning, match=r"could not check H&E alignment using 'sample_keypoints\.csv'")
+            if registration == "matrix"
+            else nullcontext()
+        )
+        with warning, Callback(pretask=lambda *args: tasks.append(args)):
             data = atera(tmp_path, include_cell_labels=False, morphology_level=1, include_aligned_images=True)
         assert not tasks
         assert set(data.images) == {"he_image", "if_image", "morphology"}
@@ -341,3 +359,35 @@ class TestAtera:
         np.testing.assert_array_equal(table.X.toarray(), [[11, 0], [0, 13], [17, 19]])
         assert not data.labels
         assert not data.images
+
+    @pytest.mark.parametrize("with_csc", [False, True])
+    def test_control_type_projection(self, tmp_path: Path, mocker: MockerFixture, *, with_csc: bool) -> None:
+        write_manifest(tmp_path)
+        csr, csc = write_matrices(tmp_path, include_csc=with_csc)
+        write_cells(tmp_path / "cells.zarr.zip")
+        reads = mocker.spy(ZipFile, "open")
+
+        data = atera(
+            tmp_path,
+            morphology_level=None,
+            include_table=True,
+            feature_types=["Unassigned Codeword", "Negative Control Probe"],
+        )
+
+        count_archives = {
+            call.args[0].filename
+            for call in reads.call_args_list
+            if call.args[1].startswith(("X/data/", "X/indices/")) and call.args[1].rsplit("/", 1)[-1].isdigit()
+        }
+        assert count_archives == {str(csc if csc is not None else csr)}
+        table = data.tables["table"]
+        assert table.var_names.tolist() == ["CONTROL_A", "UNASSIGNED_A"]
+        assert table.var["feature_type"].tolist() == ["Negative Control Probe", "Unassigned Codeword"]
+        assert table.obs_names.tolist() == list(BARCODES)
+        assert table.obs["label_id"].tolist() == [3, 1, 2]
+        assert get_table_keys(table) == ("cell_labels", "region", "label_id")
+        np.testing.assert_array_equal(table.obsm["spatial"], CENTROIDS)
+        assert isinstance(table.X, csr_array)
+        assert table.X.has_canonical_format
+        assert table.X.dtype == np.int32
+        np.testing.assert_array_equal(table.X.toarray(), [[3, 1], [5, 0], [0, 7]])

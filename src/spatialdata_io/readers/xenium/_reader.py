@@ -430,7 +430,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         ``*if_image.ome.tif``) at the root, using their optional
         ``*imagealignment.csv``. When the H&E matrix is absent, matching
         ``<sample>_keypoints.csv`` determines a least-squares similarity
-        transform. Invalid keypoints raise ``ReaderFormatError``. Images
+        transform. Invalid keypoints used for that fit raise ``ReaderFormatError``. Images
         without a matrix or matching keypoints use their own pixel coordinate
         systems. Use :func:`xenium_aligned_image` to read a post-Xenium image
         with a known registration independently.
@@ -530,6 +530,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     UserWarning
         If cells-table columns, HDF5 feature annotations or analysis
         clustering methods are renamed to usable SpatialData column names.
+        Also if paired H&E keypoints are unreadable or malformed, or their median
+        residual against the supplied matrix exceeds 10 morphology pixels.
+        The reader keeps the supplied transform in that case.
 
     Notes
     -----

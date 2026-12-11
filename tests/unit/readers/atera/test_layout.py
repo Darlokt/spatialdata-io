@@ -95,18 +95,53 @@ class TestDiscoverLayout:
         assert layout.counts is not None
         assert layout.counts.csr == link
 
-    def test_csc_reference_is_resolved_only_for_feature_ids(self, tmp_path: Path) -> None:
-        path = write_manifest(tmp_path)
+    @pytest.mark.parametrize(
+        "products",
+        [
+            _TABLE,
+            replace(_TABLE, ids=None, types=("Negative Control Probe",)),
+            replace(
+                _TABLE,
+                ids=None,
+                types=("Deprecated Codeword", "Genomic Control", "Negative Control Codeword", "Unassigned Codeword"),
+            ),
+        ],
+        ids=["feature-ids", "one-control-type", "multiple-control-types"],
+    )
+    def test_csc_reference_for_all_cell_feature_projections(self, tmp_path: Path, products: Products) -> None:
+        write_manifest(tmp_path)
         (tmp_path / "cell_feature_matrix.zarr.zip").touch()
         csc = tmp_path / "csc_cell_feature_matrix.zarr.zip"
         csc.touch()
-        layout = discover_layout(tmp_path, _TABLE, path_policy="strict")
+
+        layout = discover_layout(tmp_path, products, path_policy="strict")
+
         assert layout.counts is not None
         assert layout.counts.csc == csc
 
+    @pytest.mark.parametrize(
+        "products",
+        [
+            replace(_TABLE, ids=None),
+            replace(_TABLE, ids=None, types="all"),
+            replace(_TABLE, ids=None, types=("Gene Expression",)),
+            replace(_TABLE, ids=None, types=("Gene Expression", "Negative Control Probe")),
+            replace(_TABLE, ids=None, types=("Negative Control Probe", "unknown")),
+            replace(_TABLE, ids=None, types=("Negative Control Probe",), table_cell_ids=(1,)),
+            replace(_TABLE, ids=None, types=("Negative Control Probe",), table_bbox=(0, 0, 1, 1)),
+            replace(_TABLE, table_cell_ids=(1,)),
+        ],
+        ids=["default", "all", "genes", "mixed", "unknown", "cell-ids", "bounding-box", "feature-and-cell-ids"],
+    )
+    def test_csr_projections_ignore_the_csc_reference(self, tmp_path: Path, products: Products) -> None:
+        path = write_manifest(tmp_path)
+        (tmp_path / "cell_feature_matrix.zarr.zip").touch()
+        (tmp_path / "cells.zarr.zip").touch()
         data = json.loads(path.read_text())
         data["explorer_files"]["cell_feature_viz_zarr_filepath"] = 42
         path.write_text(json.dumps(data))
-        layout = discover_layout(tmp_path, replace(_TABLE, ids=None), path_policy="strict")
+
+        layout = discover_layout(tmp_path, products, path_policy="strict")
+
         assert layout.counts is not None
         assert layout.counts.csc is None

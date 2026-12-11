@@ -8,8 +8,8 @@ XY spacing and the volume also uses its Z step. A feature-only projection
 can select the CSC; cell queries use the primary CSR spans.
 
 Optional post-run stains live beside the manifest. An alignment matrix
-shares its TIFF's stem through ``he_image`` or ``if_image``. An H&E
-keypoints fallback can use the same sample stem. The manifest's full-resolution
+shares its TIFF's stem through ``he_image`` or ``if_image``. H&E keypoints
+can use the same sample stem. The manifest's full-resolution
 XY spacing applies regardless of which morphology levels are requested.
 The immutable layout holds paths and calibration only. Archive metadata
 and pixel payloads are owned by their element readers.
@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints
+from spatialdata_io.readers._utils._alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths import (
     list_directory,
@@ -29,10 +29,12 @@ from spatialdata_io.readers._utils.paths import (
     require_metadata_file,
 )
 from spatialdata_io.readers.atera._metadata import read_manifest
+from spatialdata_io.readers.atera._schemas import CONTROL_FEATURE_TYPES
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from spatialdata_io.readers._utils._alignment import ImageAlignment
     from spatialdata_io.readers._utils.paths import ArtifactFile, DatasetRoot, PathPolicy
     from spatialdata_io.readers.atera._metadata import Manifest, ManifestSection
     from spatialdata_io.readers.atera._options import Products
@@ -100,19 +102,22 @@ def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSectio
 
 def _registration(
     root: DatasetRoot, image_name: str, suffix: str, *, context: ReaderErrorContext
-) -> ArtifactFile | AlignmentKeypoints | None:
-    """Find a stain's alignment matrix or fall back to its paired keypoints."""
+) -> ImageAlignment | None:
+    """Find a stain's alignment and matching H&E landmarks when supplied."""
     stem = image_name.removesuffix(".ome.tif")
     matrix = optional_metadata_file(root, stem + "alignment.csv", context=context)
-    if matrix is not None:
+    is_he = suffix == "he_image.ome.tif"
+    if matrix is not None and not is_he:
         return matrix
 
     keypoint_context = replace(context, artifact="image alignment keypoints")
     points = optional_metadata_file(root, stem + "_keypoints.csv", context=keypoint_context)
-    if points is None and suffix == "he_image.ome.tif":
+    if points is None and is_he:
         name = image_name.removesuffix(suffix) + "keypoints.csv"
         points = optional_metadata_file(root, name, context=keypoint_context)
-    return AlignmentKeypoints(points) if points is not None else None
+    if points is None:
+        return matrix
+    return AlignmentPair(matrix, points) if matrix is not None else AlignmentKeypoints(points)
 
 
 def _post_run_images(root: DatasetRoot, manifest: Manifest) -> PostRunImages | None:
@@ -158,9 +163,10 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
     if products.table:
         csr = _require_file(root, manifest, "explorer_files", "cell_feature_zarr_filepath")
         csc = None
-        # The secondary index helps a feature projection without a cell selection.
+        # Control-only projections use few columns; gene expression typically spans every column chunk.
+        selects_controls = isinstance(products.types, tuple) and CONTROL_FEATURE_TYPES.issuperset(products.types)
         if (
-            products.ids is not None
+            (products.ids is not None or selects_controls)
             and products.table_cell_ids is None
             and products.table_bbox is None
             and (optional := manifest.csc_reference()) is not None
