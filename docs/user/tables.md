@@ -72,6 +72,9 @@ value. The **pair** identifies the object. Two samples can use the same numeric
 label in different images. Keep source string identifiers as strings so that
 values such as `"007"` remain distinct from `"7"`.
 
+For [Steinbock](../readers/steinbock.md#selecting-elements), choose the H5AD
+and the segmentation that produced it together. Pixel membership is unchecked.
+
 In [Curio Seeker](../readers/curio.md), `bead_id` links each expression row
 to one capture bead in `spot_circles`. Optional analysis adds annotations
 without changing the bead order or target.

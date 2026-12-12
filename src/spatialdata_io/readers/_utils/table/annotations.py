@@ -11,7 +11,45 @@ import pyarrow as pa
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pandas.api.extensions import ExtensionArray
+
+
+def validate_categorical_palettes(
+    frame: pd.DataFrame,
+    original: list[str],
+    palette_keys: tuple[list[str], list[str]],
+    *,
+    context: ReaderErrorContext,
+    path: Path,
+) -> None:
+    """Reject changes to the association of categorical columns with AnnData colors.
+
+    Pass retained source column names in order and the top-level uns keys
+    before and after sanitization. Both sanitizers preserve order. Reader
+    columns appended to the frame must not claim any imported palette.
+    """
+    old_keys, new_keys = palette_keys
+    before = {key: i for i, key in enumerate(old_keys)}
+    after = {key: i for i, key in enumerate(new_keys)}
+    conflicts: list[str] = []
+    for i, (name, dtype) in enumerate(frame.dtypes.items()):
+        if not isinstance(dtype, pd.CategoricalDtype):
+            continue
+        source = original[i] if i < len(original) else None
+        old = before.get(f"{source}_colors") if source is not None else None
+        new = after.get(f"{name}_colors")
+        if old != new:
+            changes = [(old_keys[j], new_keys[j]) for j in (old, new) if j is not None]
+            conflicts.append(f"{source!r} -> {name!r} changes palette ownership {changes!r}")
+    if conflicts:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=", ".join(conflicts),
+            expected="stable categorical palettes, rename source columns and palettes together",
+        )
 
 
 def prepare_anndata_dataframe(

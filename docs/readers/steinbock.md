@@ -1,123 +1,226 @@
 # Steinbock
 
-{func}`spatialdata_io.steinbock` reads matched OME images, segmentation masks
-and an AnnData table from a Steinbock project. The layout carries no format
-version marker.
+{func}`spatialdata_io.steinbock` reads one Steinbock project. You can load
+the exported images, a segmentation, or measurements linked to the masks
+that produced them.
 
 ## Input
 
-Pass a project directory with `cells.h5ad`, sample OME-TIFFs under
-`ome/`, and matching masks under `masks/`. An optional `images.csv`
-supplies additional calibration metadata. See [Dataset layout](#dataset-layout).
+The default call requires exported OME images in `ome/`, instance masks in
+`masks/` and a concatenated `cells.h5ad`. Keep `images.csv` with the project
+when available. It can supply physical calibration even for masks alone.
 
 ```python
 from spatialdata_io import steinbock
 
 sdata = steinbock("project")
-table = sdata.tables["table"]
-cells_per_mask = table.obs["region"].value_counts()
+cells_per_mask = sdata.tables["table"].obs["region"].value_counts()
 ```
 
 ## Output
 
-### Elements
+| Product | One acquisition | Several acquisitions | Representation |
+| --- | --- | --- | --- |
+| Scientific image | `fullres_image` | `fullres_image_<stem>` | Lazy CYX planes in source dtype and channel order |
+| Instances | `cell_labels` | `cell_labels_<stem>` | Lazy YX integer labels in source dtype, zero is background |
+| Measurements | `table` | `table` | One eager AnnData in export order |
 
-- `images["<sample>_image"]` is a lazy `c, y, x` array in source dtype
-  and channel order. One full-resolution TIFF series with OME metadata is
-  required. OME channel names are used when unique and nonempty, with OME
-  channel IDs as the fallback. RGB sample images are unsupported.
-- `labels["<sample>_labels"]` is a lazy `y, x` mask in its source integer
-  dtype. It shares the dimensions and coordinate frame of the image.
-- `tables["table"]` preserves the H5AD row and feature order. The input
-  `obs["image"]` holds exact `<sample>.tiff` names and observation names
-  follow `Object <id> in <sample>.tiff`. IDs are positive mask values,
-  unique within a sample; zero denotes background. The table links via
-  categorical `obs["region"]` and uint64 `obs["cell_id"]`. Mask pixels
-  remain lazy, so membership is not checked against pixel values.
+Rasters are ordered by literal source TIFF filename. For `Patient1_001.tiff`
+in a multi-acquisition project the labels key is `cell_labels_Patient1_001`.
+Invalid stem characters are sanitized with a warning. A collision ignoring
+case after sanitization fails. Source filenames in the table stay literal.
 
-Sample names are sanitized with a warning where needed. Element names must
-stay unique ignoring case and must avoid collisions with derived frames.
-Images and labels follow lexical image filename order. Their chunks and
-optional pyramids use the [raster options](../user/rasters.md). Automatic
-sizing gives each image and mask pair the same level shapes and spatial
-chunks. A pair with a 64-bit mask stays single-scale to preserve exact IDs
-and a common grid. Keep the TIFF files for later computation or writing.
-
-### Calibration and centroids
-
-A calibrated sample maps its rasters to micrometres using the acquisition
-extent divided by the pixel dimensions from `images.csv`, or complete
-image OME X and Y physical sizes. Present OME sizes must agree. The physical
-frame is `global` for a single sample and `<sample>` when reading several
-samples. An uncalibrated sample uses `<sample>_pixels`. Samples are independent
-and retain their own origins.
-
-The source table's `centroid-1` and `centroid-0` supply XY regionprops
-centroids in `obsm["spatial_pixels"]` in source dtype. Their native frame
-is `<sample>_regionprops_indices`. When every sample is calibrated,
-`obsm["spatial"]` contains float64 micrometres, computed as
-`(spatial_pixels + 0.5) * spacing`. With several samples,
-`obs["spatial_frame"]` (when physical positions are available) and
-`obs["spatial_pixel_frame"]` name each row's frames. The position arrays are
-described in `uns["spatialdata_io_positions"]`. Any imported
-`obsm["spatial"]` moves unchanged to `obsm["spatial_source"]`.
+`sdata.attrs["steinbock"]["acquisitions"]` maps the emitted labels key
+(or image key for images alone) to the original TIFF basename, emitted keys,
+frame and units. A calibrated entry includes `calibration_source` and
+`spacing_xy_um`. The optional `table` entry records the logical mask directory
+and H5AD basenames, `pairing` (`default` or `explicit`) and
+`pixel_membership_checked=False`. Reader and package version are recorded
+separately. No reliable project format version marker is available.
 
 ### AnnData tables
 
-| AnnData field | Contents |
-| --- | --- |
-| `X`, optional `layers["counts"]` | Finite CSR expression or counts. Rows and features keep H5AD order. |
-| `obs_names`, `obs["image"]` | Source names in the form `Object <id> in <sample>.tiff`, and the corresponding `<sample>.tiff` filename. A redundant `obs["Image"]` is dropped after checking it agrees. |
-| `obs["region"]`, `obs["cell_id"]` | Categorical label image key and positive uint64 mask value. |
-| `obs["centroid-0"]`, `obs["centroid-1"]` | Source regionprops row and column centroids. |
-| `obsm["spatial_pixels"]`, `obsm["spatial"]` | Native XY regionprops coordinates and, with complete calibration, float64 XY micrometres. |
-| `obs["spatial_frame"]`, `obs["spatial_pixel_frame"]` | Row-wise physical and native frames when several frames are represented. The physical field requires complete calibration. |
-| `var["Final_Concentration"]` | The source `Final Concentration / Dilution` column, when present. |
+- `X` contains the exported object-by-feature intensities as a SciPy CSR
+  array. The summary depends on the measurement command. Rows and features
+  keep their source order. At least one feature is required. All-zero
+  expression is valid. An existing `counts` layer also becomes CSR. Repeated
+  sparse contributions sum with a warning and exact promotion when necessary.
+- `obs["Image"]` is the literal source filename, including `.tiff`.
+  If `image` is present, its values must agree row by row. The reader drops
+  that duplicate. Each selected mask must have at least one observation.
+  Background-only fields can be read with `elements=("cell_labels",)`.
+- Observation names must be `Object <positive decimal ID> in <filename>`.
+  The reader preserves them and parses `cell_id` within each mask's integer
+  range. The shared column uses uint16, uint32 or uint64 to cover the widest
+  mask. Categorical `region` names the actual labels element. The pair
+  `(region, cell_id)` must be unique. For positional names such as
+  `0 in a.tiff`, re-export with `--data regionprops` from the measured
+  segmentation to retain label identity.
+- Feature IDs and observation names must be unique and nonempty. If a panel
+  is embedded, `var["channel"]` and `var["name"]` must both be present.
+  Each contains unique nonempty text. Names must match the feature IDs in
+  order, and the composite `channel_name` strings must be unique.
+- Other annotations, `raw`, embeddings, layers and pairwise arrays are retained.
+  Invalid or conflicting annotation names and top-level `uns` keys are
+  sanitized with a warning. Existing linkage, position declarations, occupied
+  generated columns or new index-name conflicts fail. The reader also rejects
+  changes that would detach a categorical color palette or assign it to
+  another column, including a generated column. An imported
+  `obsm["spatial"]` moves unchanged to `spatial_source` if free. Ambiguous
+  spellings and imported `spatial_pixels` fail even without centroids.
 
-Other source annotations, layers, mappings and `raw` are retained. Invalid
-annotation names are sanitized with a warning. Duplicate sparse entries are
-summed with a warning, with exact floating-point promotion when needed.
+## Supported layouts
 
-## Dataset layout
+The same unversioned layout covers the published Steinbock 0.16.0 IMC
+example and synthetic fixtures based on 0.16.5 exports.
 
 ```text
 project/
-├── cells.h5ad               # steinbock export anndata
-├── images.csv               # optional dimensions and acquisition extents
-├── ome/<sample>.ome.tiff    # steinbock export ome
-└── masks/<sample>.tiff      # steinbock segment
+├── images.csv                  optional acquisition declarations
+├── ome/
+│   └── <stem>.ome.tiff         steinbock export ome
+├── masks/
+│   └── <stem>.tiff             one segmentation
+└── cells.h5ad                  steinbock export anndata
 ```
 
-Images and masks pair by exact sample filename stem. Every file requires a
-matching counterpart and at least one pair is required. Set `masks_dir` to
-select a segmentation directory within the project. Use `table_file` to
-choose another H5AD, with relative paths resolved from the project root.
-See [dataset paths](../user/paths.md). Steinbock's other outputs, including raw
-images, intensities, region properties, neighbours and `panel.csv`, are
-outside this layout.
+`cells.h5ad` is a reader default. The exporter lets you choose its filename.
+The reader matches exact suffixes in flat directories, ignores dotfiles and
+requires identical source names across selected families. Native `img/`
+stacks, per-image CSVs, external panels and individual H5ADs are outside
+this layout.
 
-### Acquisition metadata reference
+## Selecting elements
 
-The optional `images.csv` requires named fields `image`, `width_px` and
-`height_px`. It also accepts the pair `acquisition_width_um` and
-`acquisition_height_um`. Headers are unique and every record has their full
-width. Quoted multiline fields are accepted. Image identities must be
-unique, nonempty and NUL-free. Dimensions parse as uint64, accepting
-hexadecimal and surrounding spaces or tabs. Decimal fractions, exponent
-spellings, a leading plus sign and digit separators fail. Extents parse as
-float64. In selected rows dimensions are positive, and both extents must
-be empty or give finite, positive micrometres per pixel.
+An explicit nonempty sequence replaces the default. Each product is required.
+List each product at most once. All selected acquisitions are read.
 
-## Python and command line
+| `elements` | Required sources |
+| --- | --- |
+| `None` | Images, masks and H5AD |
+| `("fullres_image",)` | OME images |
+| `("cell_labels",)` | Masks |
+| `("table",)` | H5AD and its masks |
+| `("fullres_image", "cell_labels")` | Paired images and masks |
+| `("fullres_image", "table")` | Images, masks and H5AD |
+
+Selecting `table` always includes `cell_labels`. Listing both emits the
+targets once. To read the published DeepCell measurements without `ome/`,
+place the extracted masks and H5AD under `project/` and use the following call.
 
 ```python
 from spatialdata_io import steinbock
 
-sdata = steinbock("project", masks_dir="masks_deepcell", table_file="cells_deepcell.h5ad")
-sdata.write("sample.zarr")
+sdata = steinbock(
+    "project",
+    elements=("table",),
+    mask_directory="masks_deepcell",
+    table_file="cells.h5ad",
+)
+sdata.write("result.zarr")
 ```
 
+**Verify which segmentation produced the measurements.** For a linked read,
+supply both overrides or omit both. This choice asserts the pairing. Matching
+filenames, shapes and in-range IDs cannot prove it. The published DeepCell
+and Ilastik masks share names and shapes but describe different objects.
+The reader never computes masks to test pixel membership. A selection without
+a table accepts `mask_directory` alone.
+
+Relative overrides resolve under the project independently of the working
+directory. Absolute overrides may point elsewhere. Strict containment applies
+to children of an absolute mask directory at its canonical root. For staged
+links to external files use `path_policy="relaxed"`. See [dataset paths](../user/paths.md).
+
+## Coordinates and transformations
+
+A raster uses local XY pixel corners. With complete calibration its transform
+scales XY by micrometres per pixel into `global` for one acquisition or
+`um_<stem>` for several. Otherwise identity maps to `pixels_<stem>`.
+Independent acquisitions remain separate. No stage offset or registration
+is inferred.
+
+The reader prefers acquisition extents in `images.csv`, then those embedded
+in the selected H5AD, then complete `PhysicalSizeX` and `PhysicalSizeY` in
+the selected OME image. It divides width and height in µm by their pixel
+dimensions in float64. Supported OME units include µm, nm and mm.
+All overlapping declarations, even partial OME sizes and mask sizes, must
+agree within relative tolerance `1e-12`. Mask OME can confirm a scale but
+cannot supply it. Partial sources are never joined. The first pixel centre
+and far edge must be positive and finite on each calibrated axis. Omitting
+a product can remove its calibration evidence.
+
+The optional regionprops columns are a pair. When present, `centroid-1`
+is X and `centroid-0` is Y. They must be finite numeric indices within
+`[0, size - 1]`. The reader keeps the original columns and stores float64
+XY in `obsm["spatial_pixels"]` in `regionprops_<stem>`. If every field is
+calibrated, `obsm["spatial"]` contains `(xy + 0.5) * spacing_xy_um`. For
+example, XY `(2, 1.5)` at `(0.5, 2.5)` µm per pixel gives `(1.25, 5)` µm.
+`uns["spatialdata_io_positions"]` declares fixed frames for one field or
+references categorical `spatial_pixel_frame` and, when calibrated,
+`spatial_frame` for several. Without centroids no position arrays or
+declarations are generated.
+
+## Format-specific behavior
+
+Each TIFF must have one series. The reader takes level zero, preserves
+singleton X and Y, drops singleton extra axes and inserts a missing image C.
+RGB samples and non-singleton extra axes fail. The mask and image must have
+equal YX dimensions. Steinbock commonly writes uint16 masks. The reader also
+accepts other integer widths.
+
+Each image uses its unique, complete OME names or falls back to OME IDs for
+all channels. For named images every measured panel composite must occur
+in that image. A subset in a different order is valid. ID fallback and
+panel-free H5ADs supply insufficient evidence for correspondence. The reader
+retains positional feature IDs in panel-free exports.
+
+`images.csv` accepts a UTF-8 header with optional BOM, unique names in any
+order, quoted multiline fields and full-width records. Extra columns are
+ignored. Literal `image` values must be nonempty, unique and NUL-free across
+all rows. A missing row contributes no evidence. Required `width_px`,
+`height_px` and `num_channels` use Arrow uint64 syntax, including hexadecimal
+integers. Selected values must be positive. Optional `acquisition_width_um`
+and `acquisition_height_um` are a pair of finite positive float64 values
+or two empty fields. Textual NaN is invalid.
+
+The H5AD uses the same acquisition fields prefixed with `image_`. The three
+integer dimensions and count appear together or are all absent. Extents need
+dimensions. Two missing extents, including NaNs, mean unknown. Repeated
+values and missingness must agree within each acquisition. Dimensions must
+match the rasters and counts must agree between declarations. Preprocessing
+can filter channels, so the input count can exceed the exported plane count.
+
+## Performance and memory
+
+TIFF pixels stay lazy. Keep the originals accessible through computation
+or writing. A crop reads overlapping chunks. A compressed strip may require
+decoding a whole plane. The H5AD and projected CSV are eager and closed
+before return. Expression normalization and positions require memory
+proportional to the selected table. Inputs remain unchanged.
+
+Default chunks are `(1, 1024, 1024)` in CYX order. Masks use YX. Shared
+`scale_factors="auto"` uses label-safe levels for pairs. A 64-bit mask
+keeps its pair single-scale and rejects explicit downsampling. Use `()`
+to disable generated pyramids. See [raster options](../user/rasters.md).
+
+## CLI examples
+
+The matching conversion reads the same relative paths from the project root.
+Repeat `--elements` for each requested product.
+
 ```bash
-python -m spatialdata_io steinbock --input project --output sample.zarr \
-  --masks-dir masks_deepcell --table-file cells_deepcell.h5ad
+python -m spatialdata_io steinbock -i project -o result.zarr \
+    --elements table \
+    --mask-directory masks_deepcell --table-file cells.h5ad
 ```
+
+## References
+
+- [Steinbock file types](https://bodenmillergroup.github.io/steinbock/latest/file-types/),
+  [measurement](https://bodenmillergroup.github.io/steinbock/latest/cli/measurement/)
+  and [export](https://bodenmillergroup.github.io/steinbock/latest/cli/export/)
+- [Steinbock 0.16.5 export implementation](https://github.com/BodenmillerGroup/steinbock/tree/848fc5ed547c5c98f25d69b29b75de9be9824f3c/steinbock/export)
+- [Eling and Windhager, IMC example data](https://zenodo.org/records/7624451)
+  and [their workflow](https://zenodo.org/records/7624451/files/steinbock.sh)
+- [Regionprops conventions](https://scikit-image.org/docs/stable/api/skimage.measure.html#skimage.measure.regionprops)

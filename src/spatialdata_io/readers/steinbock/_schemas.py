@@ -1,48 +1,18 @@
-"""Schemas of the Steinbock AnnData export (``table_file``, by default ``cells.h5ad``) and of ``images.csv``.
+"""Validate Steinbock acquisition declarations, object IDs and measured features.
 
-``steinbock export anndata`` builds one AnnData per image and concatenates them
-with ``label="Image"`` and ``index_unique=" in "``. The fields the reader uses::
+The H5AD concatenation label identifies the original image. The object part
+of the compound index must still carry the segmentation ID. A panel, when
+present, supplies both parts of the marker name used by the OME exporter.
 
-    X                   objects x channels (mean intensities), dense or sparse
-    obs_names           "Object <id> in <image>.tiff"; <id> is the mask label
-    obs["image"]        "<image>.tiff", the object's source image       (required)
-    obs["Image"]        concatenation label, equal to obs["image"]      (optional)
-    obs["centroid-0"]   regionprops centroid row (y), zero-based pixels (required)
-    obs["centroid-1"]   regionprops centroid column (x)                 (required)
-    var_names           channel names; var columns come from panel.csv
-
-Named fields may come in any order; every other ``obs``/``var`` column, layer,
-mapping and ``raw`` is kept with its dtype and missingness. Column names and
-observation/feature IDs must be unique, and feature IDs nonempty. ``<id>`` is a
-positive decimal integer within the mask dtype (zero is background), stored as
-uint64 in the generated ``cell_id`` column; IDs repeat across images but not
-within one. Centroids follow scikit-image's ``(row,
-col)`` order and may be any integer or floating dtype, including nullable and
-Arrow ones without missing values; integer and float centroids must combine
-without rounding. The destinations the reader generates (``cell_id``,
-``region``, ``obsm["spatial_pixels"]``, the position declaration and, for
-several samples, the frame columns) must not already exist.
-
-``images.csv`` is written by ``steinbock preprocess imc images`` (or by hand
-for other sources), one row per image::
-
-    image, width_px, height_px, ..., acquisition_width_um, acquisition_height_um, ...
-    sample - a.tiff, 600, 500, ..., 600.0, 500.0, ...
-
-``image``, ``width_px`` and ``height_px`` are required, the two acquisition
-extents (micrometres, from the IMC ROI) are optional but come as a pair; other
-columns are ignored. Arrow reads ``image`` as a literal UTF-8 string (a
-byte-order mark is allowed), the dimensions as uint64 and the extents as
-float64, in its typed CSV grammar, for every row; an empty extent is missing.
-Every record has the header's width. Image names are unique, nonempty and
-NUL-free in every row; NUL is also rejected in header names. Dimensions and
-extents are checked only for discovered samples: dimensions are positive, and
-extents are either both empty (no IMC calibration) or both give finite
-positive micrometres per pixel, ``extent / dimension`` in float64.
+References
+----------
+https://github.com/BodenmillerGroup/steinbock/blob/848fc5ed547c5c98f25d69b29b75de9be9824f3c/steinbock/export/data.py
+https://bodenmillergroup.github.io/steinbock/latest/file-types/
 """
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -50,6 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
@@ -58,198 +29,72 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     import anndata as ad
+    from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.steinbock._rasters import SampleGrid
 
 CELL_TABLE_CONTEXT = ReaderErrorContext("steinbock", "cell table")
 IMAGE_METADATA_CONTEXT = ReaderErrorContext("steinbock", "images.csv")
 POSITIONS_CONTEXT = ReaderErrorContext("steinbock", "positions")
-REQUIRED_OBSERVATION_COLUMNS = frozenset({"image", "centroid-0", "centroid-1"})
-CELL_ID_DTYPE = pd.ArrowDtype(pa.uint64())
-
-_OBJECT_NAME = re.compile(r"Object ([0-9]+) in (.+)")
-_IMAGE_FIELDS = frozenset({"image", "width_px", "height_px"})
-_EXTENT_FIELDS = frozenset({"acquisition_width_um", "acquisition_height_um"})
-IMAGE_METADATA_TYPES = {
-    "image": pa.string(),
-    "width_px": pa.uint64(),
-    "height_px": pa.uint64(),
-    "acquisition_width_um": pa.float64(),
-    "acquisition_height_um": pa.float64(),
-}
-_LEGACY_DILUTION = "Final_Concentration"
+_DIMENSIONS = ("width_px", "height_px", "num_channels")
+_EXTENTS = ("acquisition_width_um", "acquisition_height_um")
+_TYPES = {"image": pa.string(), **dict.fromkeys(_DIMENSIONS, pa.uint64()), **dict.fromkeys(_EXTENTS, pa.float64())}
+EMBEDDED_DIMENSIONS = tuple("image_" + field for field in _DIMENSIONS)
+EMBEDDED_EXTENTS = tuple("image_" + field for field in _EXTENTS)
+CENTROIDS = ("centroid-1", "centroid-0")
+PANEL = ("channel", "name")
+_OBJECT_NAME = re.compile(r"Object ([0-9]+) in (.+)", re.DOTALL)
+_MAX_DIGITS = 20
 
 
 @dataclass(frozen=True, slots=True)
 class ImageMetadata:
-    """One discovered image's ``images.csv`` dimensions ``(height, width)`` and optional XY spacing."""
+    """Acquisition dimensions in YX, input channel count and optional XY micrometres per pixel."""
 
     shape: tuple[int, int]
+    count: int
     spacing_um: tuple[float, float] | None
 
 
-def _format_error(path: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
-    """Describe a cell-table schema failure."""
-    return ReaderFormatError(context=CELL_TABLE_CONTEXT, path=path, found=found, expected=expected)
-
-
-def validate_table(table: ad.AnnData, path: ArtifactFile) -> None:
-    """Validate the imported identifiers and named fields before anything is changed."""
-    if table.X is None:
-        raise _format_error(path, found="missing expression X", expected="an observation-by-feature expression array")
-    if not isinstance(table.obs, pd.DataFrame) or not isinstance(table.var, pd.DataFrame):
-        message = "Steinbock requires eager DataFrames from read_h5ad."
-        raise TypeError(message)
-
-    if not table.obs.columns.is_unique or not table.var.columns.is_unique:
-        raise _format_error(
-            path, found="duplicate annotation columns", expected="unique observation and feature column names"
-        )
-    if (
-        not table.obs_names.is_unique
-        or not table.var_names.is_unique
-        or table.obs_names.hasnans
-        or table.var_names.hasnans
-        or bool(table.var_names.isin([""]).any())
-    ):
-        raise _format_error(path, found="duplicate or empty identifiers", expected="unique observation and feature IDs")
-
-    obs = table.obs
-    if not REQUIRED_OBSERVATION_COLUMNS.issubset(obs.columns):
-        raise _format_error(
-            path, found=f"columns {obs.columns.tolist()}", expected=f"columns {sorted(REQUIRED_OBSERVATION_COLUMNS)}"
-        )
-    occupied = [name for name in ("cell_id", "region") if name in obs]
-    if occupied:
-        raise _format_error(
-            path,
-            found=f"occupied generated observation columns {occupied!r}",
-            expected="unoccupied cell_id and region destinations",
-        )
-
-
-def validate_position_destinations(table: ad.AnnData, *, multiple: bool, path: ArtifactFile) -> None:
-    """Reject occupied position destinations before changing imported annotations."""
-    if (
-        POSITIONS_KEY in table.uns
-        or "spatial_pixels" in table.obsm
-        or ("spatial" in table.obsm and "spatial_source" in table.obsm)
-        or (multiple and any(name in table.obs for name in ("spatial_frame", "spatial_pixel_frame")))
-    ):
-        raise ReaderFormatError(
-            context=POSITIONS_CONTEXT,
-            path=path,
-            found="existing position declaration, preservation destination or generated frame column",
-            expected="unoccupied position destinations; numerical equality does not establish source semantics",
-        )
-
-
-def instance_identifiers(obs: pd.DataFrame, grids: Mapping[str, SampleGrid], path: ArtifactFile) -> list[int]:
-    """Parse the exact mask label of every observation name and require exactly the discovered samples."""
-    maxima = {grid.image_name: np.iinfo(grid.dtype).max for grid in grids.values()}
-    if obs["image"].isna().any() or set(obs["image"]) != set(maxima):
-        raise _format_error(
-            path, found="table/image/mask sample disagreement", expected="exactly the discovered sample set"
-        )
-
-    # The compound name holds the complete file name, which may contain " in ".
-    # Python integers keep uint64 labels exact, which a float detour would not.
-    identifiers: list[int] = []
-    for observation, source_name in zip(obs.index.tolist(), obs["image"].tolist(), strict=True):
-        match = _OBJECT_NAME.fullmatch(observation)
-        if match is None or match[2] != source_name:
-            raise _format_error(
-                path, found=f"observation {observation!r}", expected="Object <positive integer> in <obs.image>"
-            )
-        identifier = int(match[1])
-        if identifier <= 0 or identifier > maxima[source_name]:
-            raise _format_error(
-                path,
-                found=f"label ID {identifier} for {source_name!r}",
-                expected="a positive ID fitting its mask dtype",
-            )
-        identifiers.append(identifier)
-    return identifiers
-
-
-def centroid_columns(obs: pd.DataFrame, path: ArtifactFile) -> tuple[np.ndarray, np.ndarray]:
-    """Return the x and y centroid arrays in their native numeric dtypes."""
-    columns: list[np.ndarray] = []
-    for name in ("centroid-1", "centroid-0"):
-        column = obs[name]
-        if (
-            column.isna().any()
-            or pd.api.types.is_bool_dtype(column.dtype)
-            or not (pd.api.types.is_integer_dtype(column.dtype) or pd.api.types.is_float_dtype(column.dtype))
-        ):
-            raise _format_error(path, found="invalid centroids", expected="nonnull real numeric centroid columns")
-
-        # Nullable pandas/Arrow numerics otherwise produce object arrays. Their
-        # native dtype preserves width and signedness without a float detour.
-        dtype = (
-            np.dtype(column.dtype.pyarrow_dtype.to_pandas_dtype())
-            if isinstance(column.dtype, pd.ArrowDtype)
-            else np.dtype(str(column.dtype).lower())
-        )
-        columns.append(column.to_numpy(dtype=dtype, copy=False))
-    return columns[0], columns[1]
-
-
-def validate_centroids(coordinates: np.ndarray, grid: SampleGrid, path: ArtifactFile) -> None:
-    """Require finite XY pixel centres within this sample's mask extent."""
-    if not np.isfinite(coordinates).all():
-        raise _format_error(path, found="invalid centroids", expected="finite real centroid coordinates")
-    height, width = grid.shape
-    if (coordinates < 0).any() or (coordinates[:, 0] > width - 1).any() or (coordinates[:, 1] > height - 1).any():
-        raise _format_error(
-            path,
-            found=f"centroids outside {grid.image_name!r}",
-            expected=f"pixel centers within YX extent {(height, width)}",
-        )
-
-
-def metadata_columns(obs: pd.DataFrame, var: pd.DataFrame, path: ArtifactFile) -> list[str]:
-    """Check the optional ``Image`` column and return the feature column names with the legacy dilution name.
-
-    ``Final Concentration / Dilution`` becomes ``Final_Concentration``; other
-    names are returned unchanged for the shared column-name sanitizer.
-    """
-    if "Image" in obs and not obs["Image"].eq(obs["image"]).fillna(value=False).all():
-        raise _format_error(path, found="conflicting Image and image columns", expected="equal source-image metadata")
-
-    if any(not isinstance(name, str) or not name for name in var.columns):
-        raise _format_error(path, found="empty or nonstring feature metadata keys", expected="nonempty string keys")
-    columns = [_LEGACY_DILUTION if name == "Final Concentration / Dilution" else name for name in var.columns]
-    if len(set(columns)) != len(columns):
-        raise _format_error(
-            path,
-            found=f"both 'Final Concentration / Dilution' and {_LEGACY_DILUTION!r}",
-            expected="one dilution column",
-        )
-    return columns
-
-
 def image_metadata_types(header: Sequence[str], path: ArtifactFile) -> pa.Schema:
-    """Declare the supported fields in source order after unique header parsing."""
+    """Project literal UTF-8 filenames, unsigned dimensions and optional paired extents."""
     if (
         any("\x00" in name for name in header)
-        or not _IMAGE_FIELDS.issubset(header)
-        or len(_EXTENT_FIELDS.intersection(header)) == 1
+        or not {"image", *_DIMENSIONS}.issubset(header)
+        or len(set(_EXTENTS).intersection(header)) == 1
     ):
         raise ReaderFormatError(
             context=IMAGE_METADATA_CONTEXT,
             path=path,
             found=f"header {list(header)!r}",
-            expected=(
-                "NUL-free names, image, width_px, height_px and either both acquisition extent fields or neither"
-            ),
+            expected="NUL-free names, image, width_px, height_px, num_channels and both acquisition extents or neither",
         )
-    return pa.schema([(name, IMAGE_METADATA_TYPES[name]) for name in header if name in IMAGE_METADATA_TYPES])
+    return pa.schema([(name, _TYPES[name]) for name in header if name in _TYPES])
+
+
+def _declaration(
+    name: str,
+    dimensions: tuple[int, int, int],
+    extents: tuple[float, float] | None,
+    context: ReaderErrorContext,
+    path: ArtifactFile,
+) -> ImageMetadata:
+    width, height, count = dimensions
+    spacing = None
+    if extents is not None:
+        spacing = (extents[0] / width, extents[1] / height)
+        if not all(math.isfinite(v) and v > 0 for v in spacing):
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found=f"{name} extents {extents}",
+                expected="finite positive acquisition sizes giving positive spacing",
+            )
+    return ImageMetadata((height, width), count, spacing)
 
 
 def normalize_image_metadata(table: pa.Table, selected: set[str], path: ArtifactFile) -> dict[str, ImageMetadata]:
-    """Validate every image identity and return the dimensions and spacing of the ``selected`` images."""
+    """Check all CSV identities and the declared dimensions of selected rows."""
     frame = table.to_pandas(types_mapper=pd.ArrowDtype)
     names = frame["image"]
     if names.eq("").any() or not names.is_unique or names.str.contains("\x00", regex=False).any():
@@ -259,42 +104,191 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
             found="empty, duplicate or NUL-containing image names",
             expected="unique exact image basenames",
         )
-    frame = frame.set_index("image").loc[names.isin(selected).array]
-
-    dimensions = frame[["width_px", "height_px"]]
-    if dimensions.isna().any(axis=None) or dimensions.eq(0).any(axis=None):
-        raise ReaderFormatError(
-            context=IMAGE_METADATA_CONTEXT,
-            path=path,
-            found="missing or zero dimensions in selected image metadata",
-            expected="positive integral width_px and height_px",
-        )
-
-    spacings: dict[str, tuple[float, float]] = {}
-    if "acquisition_width_um" in frame:
-        extents = frame[["acquisition_width_um", "acquisition_height_um"]]
-        present = extents.notna()
-        if present.nunique(axis=1).gt(1).any():
+    result = {}
+    for row in frame.loc[names.isin(selected)].itertuples(index=False):
+        dims = (row.width_px, row.height_px, row.num_channels)
+        extents = None
+        if any(v is pd.NA or v == 0 for v in dims):
             raise ReaderFormatError(
                 context=IMAGE_METADATA_CONTEXT,
                 path=path,
-                found="partial physical extents in selected image metadata",
-                expected="both acquisition extents or two empty fields",
+                found=f"{row.image} dimensions {dims}",
+                expected="positive width_px, height_px and num_channels",
             )
-        calibrated = present.all(axis=1).to_numpy()
-        # Rounding the extent to float64 before the division can differ from
-        # the exact decimal quotient by one unit in the last place.
-        ratios = extents[calibrated].to_numpy(np.float64) / dimensions[calibrated].to_numpy(np.float64)
-        if not (np.isfinite(ratios) & (ratios > 0)).all():
-            raise ReaderFormatError(
-                context=IMAGE_METADATA_CONTEXT,
-                path=path,
-                found="nonpositive, nonfinite or underflowing spacing in selected image metadata",
-                expected="finite positive acquisition extents giving positive micrometres per pixel",
-            )
-        spacings = {name: (x, y) for name, (x, y) in zip(frame.index[calibrated], ratios.tolist(), strict=True)}
+        if "acquisition_width_um" in frame:
+            x, y = row.acquisition_width_um, row.acquisition_height_um
+            # Only an empty CSV field is absent. Literal NaN must fail.
+            if (x is pd.NA) != (y is pd.NA):
+                raise ReaderFormatError(
+                    context=IMAGE_METADATA_CONTEXT,
+                    path=path,
+                    found=f"partial extents for {row.image}",
+                    expected="both acquisition extents or two empty fields",
+                )
+            if x is not pd.NA:
+                extents = (x, y)
+        result[row.image] = _declaration(row.image, dims, extents, IMAGE_METADATA_CONTEXT, path)
+    return result
 
-    return {
-        name: ImageMetadata((int(height), int(width)), spacings.get(name))
-        for name, width, height in zip(frame.index, dimensions["width_px"], dimensions["height_px"], strict=True)
-    }
+
+def table_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
+    """Describe a malformed exported table."""
+    return ReaderFormatError(context=CELL_TABLE_CONTEXT, path=path, found=found, expected=expected)
+
+
+def _complete(frame: pd.DataFrame, fields: tuple[str, ...], path: ArtifactFile) -> bool:
+    present = set(fields).intersection(frame.columns)
+    if present and len(present) != len(fields):
+        raise table_error(path, f"partial fields {sorted(present)}", f"all of {fields} or none")
+    return bool(present)
+
+
+def _real(column: pd.Series) -> bool:
+    return pd.api.types.is_integer_dtype(column.dtype) or pd.api.types.is_float_dtype(column.dtype)
+
+
+def _embedded_fields(obs: pd.DataFrame, path: ArtifactFile) -> list[str]:
+    extents = _complete(obs, EMBEDDED_EXTENTS, path)
+    if not _complete(obs, EMBEDDED_DIMENSIONS, path):
+        if extents:
+            raise table_error(path, "embedded extents without dimensions", str(EMBEDDED_DIMENSIONS))
+        return []
+    for field in EMBEDDED_DIMENSIONS:
+        values = obs[field]
+        if not pd.api.types.is_integer_dtype(values.dtype) or values.isna().any() or values.le(0).any():
+            raise table_error(path, f"invalid {field}", "positive non-null integers")
+    fields = list(EMBEDDED_DIMENSIONS)
+    if extents:
+        fields.extend(EMBEDDED_EXTENTS)
+        for field in EMBEDDED_EXTENTS:
+            if not _real(obs[field]):
+                raise table_error(path, f"invalid {field}", "numeric acquisition extents")
+    return fields
+
+
+def embedded_metadata(
+    obs: pd.DataFrame, groups: Mapping[str, NDArray[np.intp]], path: ArtifactFile
+) -> dict[str, ImageMetadata]:
+    """Require one consistent declaration per image, including repeated missing values."""
+    fields = _embedded_fields(obs, path)
+    if not fields:
+        return {}
+    extents = EMBEDDED_EXTENTS[0] in fields
+    data = obs[fields]
+    result = {}
+    for name, rows in groups.items():
+        subset = data.iloc[rows]
+        inconsistent = subset.nunique(dropna=False).gt(1)
+        if inconsistent.any():
+            raise table_error(
+                path,
+                f"{name} varies in {inconsistent.index[inconsistent].tolist()}",
+                "constant metadata per acquisition",
+            )
+        width, height, count = (int(subset[field].iloc[0]) for field in EMBEDDED_DIMENSIONS)
+        sizes = None
+        if extents:
+            x, y = (subset[field].iloc[0] for field in EMBEDDED_EXTENTS)
+            if pd.isna(x) != pd.isna(y):
+                raise table_error(path, f"partial extents for {name}", "both extents present or both missing")
+            if not pd.isna(x):
+                sizes = (float(x), float(y))
+        result[name] = _declaration(name, (width, height, count), sizes, CELL_TABLE_CONTEXT, path)
+    return result
+
+
+def _text(values: pd.Series | pd.Index) -> bool:
+    if isinstance(values.dtype, pd.StringDtype):
+        return not values.hasnans and not values.isin([""]).any()
+    # Check only observed owners in categoricals with unused levels.
+    return all(isinstance(value, str) and value for value in values.unique())
+
+
+def validate_table(table: ad.AnnData, path: ArtifactFile) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Check the eager export, its axes and the literal acquisition labels."""
+    if table.X is None or not table.n_vars:
+        raise table_error(path, "missing X or zero features", "expression X with at least one feature")
+    obs, var = table.obs, table.var
+    if not isinstance(obs, pd.DataFrame) or not isinstance(var, pd.DataFrame):
+        message = "Steinbock requires eager H5AD data frames."
+        raise TypeError(message)
+    for axis, frame in (("obs", obs), ("var", var)):
+        if (
+            not frame.columns.is_unique
+            or not _text(frame.columns)
+            or not frame.index.is_unique
+            or not _text(frame.index)
+        ):
+            raise table_error(path, f"invalid {axis} identifiers or columns", "unique nonempty text names")
+    if "Image" not in obs or not _text(obs["Image"]):
+        raise table_error(path, "missing or invalid Image", "literal TIFF filenames in obs['Image']")
+    if "image" in obs and (not _text(obs["image"]) or obs["Image"].tolist() != obs["image"].tolist()):
+        raise table_error(path, "conflicting Image and image columns", "identical filenames per row")
+    _check_destinations(table, path)
+    return obs, var
+
+
+def _check_destinations(table: ad.AnnData, path: ArtifactFile) -> None:
+    for key in table.obsm:
+        if (
+            key.lower() == "spatial_pixels"
+            or (key.lower() == "spatial" and key != "spatial")
+            or ("spatial" in table.obsm and key.lower() == "spatial_source")
+        ):
+            raise table_error(path, f"occupied obsm[{key!r}]", "unambiguous free position destinations")
+    for key in (POSITIONS_KEY, TableModel.ATTRS_KEY):
+        if key in table.uns:
+            raise table_error(path, f"existing uns[{key!r}]", "an unlinked export without position declarations")
+
+
+def measured_channels(var: pd.DataFrame, path: ArtifactFile) -> set[str] | None:
+    """Build composite names without splitting source identifiers on underscores."""
+    if not _complete(var, PANEL, path):
+        return None
+    for field in PANEL:
+        if not _text(var[field]) or not var[field].is_unique:
+            raise table_error(path, f"invalid panel {field}", "unique nonempty text")
+    if var["name"].tolist() != var.index.tolist():
+        raise table_error(path, "panel names differ from feature IDs", "names in feature order")
+    channels = {f"{c}_{n}" for c, n in zip(var["channel"], var["name"], strict=True)}
+    if len(channels) != len(var):
+        raise table_error(path, "ambiguous channel_name combinations", "unique composite OME channel names")
+    return channels
+
+
+def instance_identifiers(obs: pd.DataFrame, maxima: Mapping[str, int], path: ArtifactFile) -> list[int]:
+    """Parse exact decimal labels without converting unbounded text or using float."""
+    result = []
+    for observation, name in zip(obs.index, obs["Image"], strict=True):
+        match = _OBJECT_NAME.fullmatch(observation)
+        if match is None or match[2] != name:
+            raise table_error(
+                path,
+                f"observation {observation[:120]!r} for {name!r}",
+                "Object <positive integer> in <Image>. "
+                "Re-export with --data regionprops from the measured segmentation",
+            )
+        digits = match[1].lstrip("0")
+        identifier = int(digits) if 0 < len(digits) <= _MAX_DIGITS else 0
+        if not 0 < identifier <= maxima[name]:
+            raise table_error(path, f"label {digits[:21] or '0'} in {name}", f"a positive ID up to {maxima[name]}")
+        result.append(identifier)
+    return result
+
+
+def centroid_xy(obs: pd.DataFrame, path: ArtifactFile) -> NDArray[np.float64] | None:
+    """Return checked float64 XY pixel indices while retaining source columns."""
+    if not _complete(obs, CENTROIDS, path):
+        return None
+    coordinates = np.empty((len(obs), 2), dtype=np.float64)
+    for axis, field in enumerate(CENTROIDS):
+        values = obs[field]
+        if not _real(values) or values.isna().any():
+            raise table_error(path, f"invalid {field}", "non-null real numeric centroids")
+        try:
+            coordinates[:, axis] = pa.array(values).cast(pa.float64(), safe=True).to_numpy()
+        except pa.ArrowInvalid as error:
+            raise table_error(path, f"inexact {field}", "centroids representable in float64") from error
+    if not np.isfinite(coordinates).all():
+        raise table_error(path, "nonfinite centroids", "finite XY pixel indices")
+    return coordinates

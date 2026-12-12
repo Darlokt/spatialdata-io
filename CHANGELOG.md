@@ -176,12 +176,14 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   and `labels` with explicit selections, `fullres_image_file` and regional
   `label_files`. Select the table target explicitly when linking a mask.
   CLI affines take six coefficients in row order. [CODEX guide](docs/readers/codex.md)
-- **ISS and Steinbock.** For ISS, use `from spatialdata_io.experimental import iss`
-  and provide `raw_image_file`, `labels_file` and `table_file`. Use `masks_dir`
-  to select Steinbock masks.
-  Steinbock reads channel names from OME metadata and reserves `obs["cell_id"]` and `obs["region"]` for generated linkage.
-  ISS and Steinbock each apply one `scale_factors` sequence to images and labels.
-  [ISS](docs/readers/iss.md), [Steinbock](docs/readers/steinbock.md)
+- **ISS.** Use `from spatialdata_io.experimental import iss` and provide
+  `raw_image_file`, `labels_file` and `table_file`. [ISS](docs/readers/iss.md)
+- **Steinbock.** Select `fullres_image`, `cell_labels` and `table` with `elements`.
+  A table includes its target masks. Supply `mask_directory` and `table_file`
+  together for custom linked reads. Raster keys now use the product name with
+  a stem suffix for multiple acquisitions. The reader keeps `obs["Image"]`,
+  validates panel identities and acquisition declarations, and accepts tables
+  without centroids. [Steinbock](docs/readers/steinbock.md)
 - **seqFISH (breaking).** Replace the inclusion flags and `shape_geometry`
   with `elements` or repeated `--elements`. Every product can be read alone.
   Keys now use `<element>_<ROI>` and multiple acquisitions use separate

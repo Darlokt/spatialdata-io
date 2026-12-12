@@ -2,16 +2,32 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe, validate_categorical_palettes
 
 _CONTEXT = ReaderErrorContext(reader="example", artifact="annotations", detected_version="1")
 _INTEGER_TYPES = [pa.int8(), pa.int16(), pa.int32(), pa.int64(), pa.uint8(), pa.uint16(), pa.uint32(), pa.uint64()]
+
+
+class TestCategoricalPalettes:
+    def test_paired_rename(self) -> None:
+        frame = pd.DataFrame({"cell_type": pd.Categorical(["B"]), "region": pd.Categorical(["cells"])})
+        keys = (["cell type_colors"], ["cell_type_colors"])
+        validate_categorical_palettes(frame, ["cell type"], keys, context=_CONTEXT, path=Path("cells.h5ad"))
+
+    @pytest.mark.parametrize("original", [["cell type", "cell_type"], ["cell type"]])
+    def test_redirected_or_new_owner(self, original: list[str]) -> None:
+        frame = pd.DataFrame({"cell_type_1": pd.Categorical(["B"]), "cell_type": pd.Categorical(["x"])})
+        keys = (["cell type_colors"], ["cell_type_colors"])
+        with pytest.raises(ReaderFormatError, match=r"cells.h5ad.*palette.*cell_type_colors"):
+            validate_categorical_palettes(frame, original, keys, context=_CONTEXT, path=Path("cells.h5ad"))
 
 
 class TestPrepareAnndataDataframe:

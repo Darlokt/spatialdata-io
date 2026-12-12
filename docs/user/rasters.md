@@ -93,7 +93,8 @@ neighbour, preserving label IDs.
 ```{important}
 Automatic sizing keeps 64-bit labels single-scale to preserve their IDs.
 [ISS](../readers/iss.md) and [Steinbock](../readers/steinbock.md) also keep the
-paired image single-scale so the rasters share a grid at every level. Explicit
+paired image single-scale so the rasters share a grid at every level. Steinbock
+image-only reads use the image grid independently. Explicit
 factors for 64-bit labels raise an error.
 ```
 

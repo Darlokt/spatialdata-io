@@ -1,40 +1,11 @@
-"""Read one sample's OME image and mask lazily and resolve their shared pixel frame and calibration.
+"""Inspect native grids once and build lazy scientific images and integer labels.
 
-Image ``ome/<sample>.ome.tiff`` and mask ``masks_<kind>/<sample>.tiff`` each
-hold one TIFF series, read at full resolution (level zero):
+The mask controls paired pyramid eligibility. The OME exporter composes
+channel names from the panel. Only complete unique names identify markers.
 
-- The image needs OME metadata. Its declared ``C``, ``Y`` and ``X`` axes are
-  kept (a missing ``C`` is added); every other axis must be singleton and is
-  dropped. Steinbock images are stacks of scientific marker channels, so a
-  non-singleton samples axis ``S`` (an interleaved or planar RGB TIFF) is
-  rejected rather than read as colour channels, and three or four channels are
-  never treated as RGB. Channels keep their source order and are named by the
-  OME channel names when all are nonempty and unique, else by the OME channel
-  IDs; they are not matched against the table's feature names.
-- The mask must be ``Y, X`` after dropping singleton axes, with an integer
-  dtype and the image's ``Y, X`` extent. Its pixel values are the object IDs
-  of the table; zero is background. Mask pixels are never read to validate IDs.
-
-Coordinate frame: the image and its mask share one pixel grid whose origin is
-the corner of pixel ``(0, 0)``, unchanged. A calibrated sample uses
-``Scale(spacing_xy_um)`` into the micrometre frame ``calibrated_frame``
-(``global`` when one sample is read, else the sample name). An uncalibrated
-sample uses the identity into the pixel frame ``<sample>_pixels``, so no frame
-name carries micrometres for one sample and pixels for another. Samples are
-never registered to each other.
-
-Calibration, in micrometres per pixel along X and Y:
-
-1. ``images.csv`` acquisition extents divided by its ``width_px``/``height_px``
-   when the image's row has both extents. The row's dimensions must equal the
-   raster's ``Y, X`` extent; cropped or resized exports fail rather than being
-   calibrated with stale dimensions.
-2. Otherwise complete ``PhysicalSizeX``/``PhysicalSizeY`` of the image's OME
-   metadata (µm, nm or mm).
-
-Every present OME size of the image and mask, including a partial declaration,
-must agree with the calibration in use (without one, the mask's with the
-image's). An incomplete calibration leaves the sample in pixels.
+References
+----------
+https://github.com/BodenmillerGroup/steinbock/blob/848fc5ed547c5c98f25d69b29b75de9be9824f3c/steinbock/export/_cli/_cli.py
 """
 
 from __future__ import annotations
@@ -47,121 +18,137 @@ from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
-from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
+from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
-from spatialdata_io.readers.steinbock._layout import PIXEL_FRAME_SUFFIX
+from spatialdata_io.readers.steinbock._layout import MaskSource
+from spatialdata_io.readers.steinbock._metadata import Grid, read_image_metadata
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Mapping
 
-    import numpy as np
     from dask.array import Array
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.steinbock._layout import SampleLayout
-    from spatialdata_io.readers.steinbock._schemas import ImageMetadata
+    from spatialdata_io.readers.steinbock._layout import ImageLayout, ImageSource, MaskLayout
 
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
 _IMAGE_CONTEXT = ReaderErrorContext("steinbock", "OME image")
 _MASK_CONTEXT = ReaderErrorContext("steinbock", "mask")
-_CALIBRATION_CONTEXT = ReaderErrorContext("steinbock", "sample calibration")
 
 
 @dataclass(frozen=True, slots=True)
-class Calibration:
-    """XY micrometres per pixel of one sample and the declaration that supplied them."""
+class Image:
+    """Native channels and whether they carry measured marker names."""
 
-    spacing_xy_um: tuple[float, float]
-    source: str
-
-
-@dataclass(frozen=True, slots=True)
-class SampleGrid:
-    """The pixel grid one sample's image, mask and table rows share.
-
-    ``image_name`` is the sample's source file name ``<sample>.tiff``, which
-    its table rows carry in ``obs["image"]``; ``shape`` is the mask's
-    ``(height, width)`` and ``dtype`` its integer dtype; ``frame`` is the
-    coordinate system the rasters are registered to.
-    """
-
-    image_name: str
-    shape: tuple[int, int]
-    dtype: np.dtype[np.integer]
-    frame: str
-    calibration: Calibration | None
+    source: ImageSource
+    data: Array
+    channels: list[str]
+    named: bool
 
 
 @dataclass(frozen=True, slots=True)
-class SampleRasters:
-    """The lazy image and mask elements of one sample and their grid."""
+class Rasters:
+    """The selected lazy arrays and their common acquisition grid."""
 
-    image: DataArray | DataTree
-    labels: DataArray | DataTree
-    grid: SampleGrid
+    grid: Grid
+    image: Image | None
+    labels: Array | None
 
 
-def read_rasters(
-    sample: SampleLayout, raster: RasterOptions, *, metadata: ImageMetadata | None, calibrated_frame: str
-) -> SampleRasters:
-    """Build an image and mask on the same grid at every scale."""
-    image, image_metadata = _read_raster(sample.image, target_axes=_IMAGE_AXES, context=_IMAGE_CONTEXT)
-    labels, label_metadata = _read_raster(sample.labels, target_axes=_LABEL_AXES, context=_MASK_CONTEXT)
+def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
+    """Check selected TIFFs and sidecar declarations before opening the table."""
+    metadata = layout.metadata
+    records = read_image_metadata(metadata, {a.name for a in layout.acquisitions}) if metadata is not None else {}
+    result = {}
+    for acquisition in layout.acquisitions:
+        if isinstance(acquisition, MaskSource):
+            data, tiff = _read_raster(acquisition.file, target_axes=_LABEL_AXES, context=_MASK_CONTEXT)
+        else:
+            data, tiff = _read_raster(acquisition.file, target_axes=_IMAGE_AXES, context=_IMAGE_CONTEXT)
+        grid = Grid(acquisition, (int(data.shape[-2]), int(data.shape[-1])), len(layout.acquisitions) > 1)
+        if metadata is not None and acquisition.name in records:
+            grid.add_metadata(records[acquisition.name], source="images.csv", path=metadata)
+        if isinstance(acquisition, MaskSource):
+            if data.dtype.kind not in {"i", "u"}:
+                raise ReaderFormatError(
+                    context=_MASK_CONTEXT,
+                    path=acquisition.file,
+                    found=f"dtype {data.dtype}",
+                    expected="integer mask pixels",
+                )
+            x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"), context=_MASK_CONTEXT)
+            grid.add_sizes((x, y), source="mask OME", path=acquisition.file)
+            paired = acquisition.image
+            image = None
+            if paired is not None:
+                pixels, info = _read_raster(paired.file, target_axes=_IMAGE_AXES, context=_IMAGE_CONTEXT)
+                image = _image(paired, pixels, info, grid)
+            result[acquisition.name] = Rasters(grid, image, data)
+        else:
+            result[acquisition.name] = Rasters(grid, _image(acquisition, data, tiff, grid), None)
+    return result
 
-    if image.shape[-2:] != labels.shape:
+
+def _image(source: ImageSource, data: Array, tiff: TiffMetadata, grid: Grid) -> Image:
+    if data.shape[-2:] != grid.shape:
         raise ReaderFormatError(
-            context=_MASK_CONTEXT,
-            path=sample.labels,
-            found=f"image YX {image.shape[-2:]} and mask {labels.shape}",
-            expected="equal full-resolution image and mask extents",
+            context=_IMAGE_CONTEXT,
+            path=source.file,
+            found=f"image YX {data.shape[-2:]}",
+            expected=f"mask YX {grid.shape} of {grid.acquisition.name}",
         )
-    if labels.dtype.kind not in {"i", "u"}:
+    channels = ome_channel_names(tiff, series=0, count=int(data.shape[0]), samples=False, context=_IMAGE_CONTEXT)
+    if channels is None or tiff.ome is None:
         raise ReaderFormatError(
-            context=_MASK_CONTEXT, path=sample.labels, found=f"dtype {labels.dtype}", expected="integer mask pixels"
+            context=_IMAGE_CONTEXT, path=source.file, found="no OME metadata", expected="a Steinbock OME-TIFF export"
         )
-    # Use the mask's eligible levels for both rasters to keep their grids matched.
-    scale_factors = raster.label_scale_factors(labels, element=f"the mask of sample {sample.name!r}")
+    x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"), context=_IMAGE_CONTEXT)
+    grid.add_sizes((x, y), source="image OME", path=source.file)
+    # The shared helper falls back to unique IDs if any name is missing or repeated.
+    named = channels == [c.name for c in tiff.ome.images[0].pixels.channels]
+    return Image(source, data, channels, named)
 
-    # Axis normalization already rejected a non-singleton samples axis.
-    channel_names = ome_channel_names(
-        image_metadata, series=0, count=int(image.shape[0]), samples=False, context=_IMAGE_CONTEXT
-    )
-    if channel_names is None:
-        raise ReaderFormatError(
-            context=_IMAGE_CONTEXT, path=sample.image, found="no OME metadata", expected="a Steinbock OME-TIFF export"
-        )
 
-    shape = (int(labels.shape[0]), int(labels.shape[1]))
-    calibration = _calibration(image_metadata, label_metadata, metadata, shape)
-    if calibration is None:
-        frame, transform = f"{sample.name}{PIXEL_FRAME_SUFFIX}", Identity()
-    else:
-        frame, transform = calibrated_frame, Scale(list(calibration.spacing_xy_um), axes=("x", "y"))
-    return SampleRasters(
-        image=Image2DModel.parse(
-            image,
-            dims=_IMAGE_AXES,
-            c_coords=channel_names,
-            rgb=False,
-            chunks=raster.image_chunks(),
-            scale_factors=scale_factors,
-            transformations={frame: transform},
-        ),
-        labels=Labels2DModel.parse(
-            labels,
-            dims=_LABEL_AXES,
-            chunks=raster.label_chunks(),
-            scale_factors=scale_factors,
-            transformations={frame: transform},
-        ),
-        grid=SampleGrid(sample.image_name, shape, labels.dtype, frame, calibration),
-    )
+def build_rasters(
+    rasters: Mapping[str, Rasters], options: RasterOptions
+) -> tuple[dict[str, DataArray | DataTree], dict[str, DataArray | DataTree]]:
+    """Apply the resolved transform and identical spatial chunks to each pair."""
+    images = {}
+    labels = {}
+    for item in rasters.values():
+        grid = item.grid
+        transform = Identity() if grid.calibration is None else Scale(list(grid.calibration.spacing), axes=("x", "y"))
+        image = item.image
+        factors = None
+        if item.labels is not None:
+            key = grid.acquisition.key
+            factors = options.label_scale_factors(item.labels, element=key)
+            labels[key] = Labels2DModel.parse(
+                item.labels,
+                dims=_LABEL_AXES,
+                chunks=options.label_chunks(),
+                scale_factors=factors,
+                transformations={grid.frame: transform},
+            )
+        if image is not None:
+            if item.labels is None:
+                factors = options.image_scale_factors(image.data, element=image.source.key)
+            images[image.source.key] = Image2DModel.parse(
+                image.data,
+                dims=_IMAGE_AXES,
+                c_coords=image.channels,
+                rgb=False,
+                chunks=options.image_chunks(),
+                scale_factors=factors,
+                transformations={grid.frame: transform},
+            )
+    return images, labels
 
 
 def _read_raster(
@@ -185,46 +172,3 @@ def _read_raster(
             expected=f"scientific 2D axes {target_axes}, with only singleton extra dimensions",
         ) from error
     return array, metadata
-
-
-def _calibration(
-    image: TiffMetadata, labels: TiffMetadata, row: ImageMetadata | None, shape: tuple[int, int]
-) -> Calibration | None:
-    """Resolve the sample's XY spacing and check every other declaration against it."""
-    if row is not None and row.shape != shape:
-        raise ReaderFormatError(
-            context=_CALIBRATION_CONTEXT,
-            path=image.path,
-            found=f"images.csv dimensions {row.shape} versus raster {shape}",
-            expected="unchanged emitted image and mask dimensions matching images.csv",
-        )
-    image_sizes = ome_pixel_sizes_um(image, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT)
-    label_sizes = ome_pixel_sizes_um(labels, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT)
-
-    reference: tuple[float | None, ...]
-    if row is not None and row.spacing_um is not None:
-        _require_agreement(image_sizes, row.spacing_um, image.path)
-        reference, source = (
-            row.spacing_um,
-            "images.csv acquisition_width_um/width_px and acquisition_height_um/height_px",
-        )
-    else:
-        reference, source = image_sizes, "Source image OME PhysicalSizeX/PhysicalSizeY with declared source units"
-    _require_agreement(label_sizes, reference, labels.path)
-
-    x, y = reference
-    if x is None or y is None:
-        return None
-    return Calibration((x, y), f"{source}; resolved XY={(x, y)!r} micrometer/pixel")
-
-
-def _require_agreement(declared: tuple[float | None, ...], reference: tuple[float | None, ...], path: Path) -> None:
-    """Reject two present XY sizes that disagree; an absent size never conflicts."""
-    require_matching_pixel_sizes(
-        declared,
-        reference,
-        axes="xy",
-        context=_CALIBRATION_CONTEXT,
-        path=path,
-        expected="images.csv and linked image/mask calibration in agreement, including partial declarations",
-    )

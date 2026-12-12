@@ -1,210 +1,190 @@
-"""Discover one Steinbock dataset: the cell table, paired OME images and masks, ``images.csv``.
+"""Discover selected flat TIFF families by their literal source filenames.
 
-Steinbock processes multiplexed (typically imaging mass cytometry, IMC) images
-in one project directory. Its documented file types are
-https://bodenmillergroup.github.io/steinbock/latest/file-types/. One image is
-identified throughout by its TIFF file name ``<image>.tiff``: in
-``images.csv``, in the per-image CSV files, in the table's ``obs["image"]`` and
-in its observation names ``Object <id> in <image>.tiff``. Of a complete
-project, the reader uses only the exported OME images, one segmentation-mask
-directory, the exported AnnData table and ``images.csv``::
+The project has no reliable format version marker. A table always requires
+a complete segmentation. Explicit overrides assert which files belong together.
 
-    project/
-    ├── panel.csv                 # channel panel; not read (OME carries the names)
-    ├── images.csv                # optional; dimensions and IMC acquisition extents
-    ├── img/<image>.tiff          # channel-first images; not read (see ome/)
-    ├── masks/<image>.tiff        # required: segmentation masks (masks_dir)
-    ├── intensities/<image>.csv   # per-object intensities; not read (see the table)
-    ├── regionprops/<image>.csv   # per-object properties; not read (see the table)
-    ├── neighbors/<image>.csv     # object neighbour pairs; not read
-    ├── ome/<image>.ome.tiff      # required: ``steinbock export ome`` of img/
-    └── cells.h5ad                # required: ``steinbock export anndata`` (table_file)
-
-``masks/`` is the default output of ``steinbock segment``. A project that keeps
-several segmentations side by side (for example ``masks_deepcell/`` and
-``masks_ilastik/``) selects one with ``masks_dir``, a directory path inside the
-project that follows the dataset's path policy like every discovered artifact.
-``steinbock export anndata`` has no default file name, so ``table_file`` names
-the table: relative to the project (under the path policy) or absolute.
-
-Pairing rules:
-
-- A sample is the file name without its exact suffix: ``<sample>.ome.tiff`` in
-  ``ome/`` and ``<sample>.tiff`` in the mask directory. Other files, including
-  ``.tif`` spellings and backups such as ``<sample>.tiff.bak``, are ignored.
-- Every image needs exactly one mask and every mask exactly one image; an
-  unmatched file fails instead of being omitted, and at least one pair is
-  required. The table must describe exactly these samples (checked when it is
-  read).
-- Sample names become element names (``<sample>_image``, ``<sample>_labels``)
-  and frame names. A file name that is not a valid SpatialData name (letters,
-  digits, ``_``, ``-`` and ``.``; not ``.``, ``..`` or a leading ``__``) is
-  sanitized with a warning (``sample 1`` -> ``sample_1``); the table and
-  ``images.csv`` still identify the sample by its file name
-  ``<sample>.tiff``. The sanitized names must be distinct ignoring case.
-- A sample's frames are ``<sample>`` (micrometres, when several samples are
-  read), ``<sample>_pixels`` (raster pixels of an uncalibrated sample) and
-  ``<sample>_regionprops_indices`` (table centroids). Sample names allow ``_``,
-  so no suffix can be collision-free by construction: a sample named like
-  another sample's derived frame (``a_pixels`` next to ``a``) is rejected,
-  whatever the calibration, so one frame name never means two units. Both
-  checks compare the sanitized names.
-- Samples are ordered by the lexical order of their image file names.
-
-There is no version marker, so no format version is detected.
+References
+----------
+https://bodenmillergroup.github.io/steinbock/latest/directories/
+https://bodenmillergroup.github.io/steinbock/latest/file-types/
 """
 
 from __future__ import annotations
 
-from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePath
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.names import sanitize_element_name
-from spatialdata_io.readers._utils.paths.artifacts import (
-    ArtifactFile,
-    DatasetRoot,
-)
+from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.steinbock._schemas import CELL_TABLE_CONTEXT, IMAGE_METADATA_CONTEXT
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
-PIXEL_FRAME_SUFFIX = "_pixels"
-NATIVE_FRAME_SUFFIX = "_regionprops_indices"
-
-_IMAGE_SUFFIX = ".ome.tiff"
-_LABEL_SUFFIX = ".tiff"
-_LAYOUT_CONTEXT = ReaderErrorContext("steinbock", "dataset layout")
-_IMAGES_CONTEXT = ReaderErrorContext("steinbock", "OME images")
-_MASKS_CONTEXT = ReaderErrorContext("steinbock", "masks")
+Element = Literal["fullres_image", "cell_labels", "table"]
+_LAYOUT = ReaderErrorContext("steinbock", "project")
+_IMAGES = ReaderErrorContext("steinbock", "OME images")
+_MASKS = ReaderErrorContext("steinbock", "masks")
 
 
 @dataclass(frozen=True, slots=True)
-class SampleLayout:
-    """One sample with its validated OME image and mask.
-
-    ``name`` is the (sanitized) element and frame name; ``image_name`` is the
-    source file name ``<sample>.tiff`` that identifies the sample in the
-    table's ``obs["image"]`` and in ``images.csv``.
-    """
+class ImageSource:
+    """One OME export identified by its original TIFF name and final key."""
 
     name: str
-    image_name: str
-    image: ArtifactFile
-    labels: ArtifactFile
+    token: str
+    file: ArtifactFile
+    key: str
 
 
 @dataclass(frozen=True, slots=True)
-class SteinbockLayout:
-    """The cell table, the samples in image file-name order and the optional ``images.csv``."""
+class MaskSource:
+    """One segmentation and its image when both products are selected."""
 
-    table: ArtifactFile
-    samples: tuple[SampleLayout, ...]
-    image_metadata: ArtifactFile | None
+    name: str
+    token: str
+    file: ArtifactFile
+    key: str
+    image: ImageSource | None
 
 
-def validate_masks_dir(masks_dir: object) -> str:
-    """Return the public ``masks_dir`` option: a relative directory path that stays inside the project."""
-    if not isinstance(masks_dir, str):
-        message = f"masks_dir must be a string, not {type(masks_dir).__name__}."
+@dataclass(frozen=True, slots=True)
+class ImageLayout:
+    """Only OME images are selected."""
+
+    acquisitions: tuple[ImageSource, ...]
+    metadata: ArtifactFile | None
+
+
+@dataclass(frozen=True, slots=True)
+class MaskLayout:
+    """Every measurement target has a validated mask."""
+
+    acquisitions: tuple[MaskSource, ...]
+    metadata: ArtifactFile | None
+    table: ArtifactFile | None
+    mask_name: str
+
+
+def select_elements(
+    elements: Sequence[Element] | None, mask_directory: str | Path | None, table_file: str | Path | None
+) -> frozenset[Element]:
+    """Check user choices before resolving paths or opening the project."""
+    allowed = get_args(Element)
+    if elements is None:
+        elements = allowed
+    if (
+        isinstance(elements, str | bytes)
+        or not isinstance(elements, Sequence)
+        or not all(isinstance(item, str) for item in elements)
+    ):
+        message = "elements must be a sequence of product names."
         raise TypeError(message)
-    parts = PurePath(masks_dir).parts
-    if not parts or PurePath(masks_dir).anchor or ".." in parts:
-        message = f"masks_dir must be a relative directory inside the dataset without '..', not {masks_dir!r}."
+    selected = frozenset(elements)
+    if not selected or selected.difference(allowed) or len(selected) != len(elements):
+        message = f"elements must contain one or more distinct choices from {allowed}, got {elements!r}."
         raise ValueError(message)
-    return masks_dir
+    for name, value in (("mask_directory", mask_directory), ("table_file", table_file)):
+        if value is not None and not isinstance(value, str | Path):
+            message = f"{name} must be a string or Path."
+            raise TypeError(message)
+        if isinstance(value, str) and not value.strip():
+            message = f"{name} cannot be blank."
+            raise ValueError(message)
+    if "table" in selected:
+        if (mask_directory is None) != (table_file is None):
+            message = "For a linked table, specify both mask_directory and table_file or omit both."
+            raise ValueError(message)
+        return selected.union(("cell_labels",))
+    if table_file is not None or (mask_directory is not None and "cell_labels" not in selected):
+        message = "table_file requires table and mask_directory requires cell_labels."
+        raise ValueError(message)
+    return selected
 
 
-def validate_table_file(table_file: object) -> Path:
-    """Return the public ``table_file`` option as a path after checking its type."""
-    if not isinstance(table_file, str | Path):
-        message = f"table_file must be a str or Path, not {type(table_file).__name__}."
-        raise TypeError(message)
-    return Path(table_file)
+def _files(
+    root: DatasetRoot, product: Literal["fullres_image", "cell_labels"], override: Path | None = None
+) -> dict[str, ArtifactFile]:
+    context, suffix, default = (
+        (_IMAGES, ".ome.tiff", "ome") if product == "fullres_image" else (_MASKS, ".tiff", "masks")
+    )
+    if override is None:
+        directory = Path(default)
+        folder = root.directory(directory, context=context)
+    else:
+        directory = override
+        folder = root.caller_directory(directory, context=context)
+        if directory.is_absolute():
+            root = DatasetRoot.open(folder, context=context, path_policy=root.path_policy)
+            folder = directory = root.path
+    # Retain the lexical parent for staged ancestors pointing outside the project.
+    files = {
+        entry.name.removesuffix(suffix) + ".tiff": root.file(directory / entry.name, context=context)
+        for entry in list_directory(folder, context=context)
+        if not entry.name.startswith(".") and entry.name.endswith(suffix)
+    }
+    if not files:
+        raise ReaderFormatError(
+            context=context, path=folder, found="no matching files", expected=f"at least one <stem>{suffix}"
+        )
+    return files
 
 
 def discover_layout(
     path: str | Path,
     *,
-    masks_dir: str = "masks",
-    table_file: str | Path = "cells.h5ad",
-    path_policy: PathPolicy = "strict",
-) -> SteinbockLayout:
-    """Resolve the table and a nonempty exact pairing of images and masks."""
-    root = DatasetRoot.open(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
-    table = root.caller_file(table_file, context=CELL_TABLE_CONTEXT)
-    images_directory = root.directory("ome", context=_IMAGES_CONTEXT)
-    masks_directory = root.directory(masks_dir, context=_MASKS_CONTEXT)
-
-    images = {
-        candidate.name.removesuffix(_IMAGE_SUFFIX): root.file(candidate, context=_IMAGES_CONTEXT)
-        for candidate in list_directory(images_directory, context=_IMAGES_CONTEXT)
-        if candidate.name.endswith(_IMAGE_SUFFIX)
-    }
-    masks = {
-        candidate.name.removesuffix(_LABEL_SUFFIX): root.file(candidate, context=_MASKS_CONTEXT)
-        for candidate in list_directory(masks_directory, context=_MASKS_CONTEXT)
-        if candidate.name.endswith(_LABEL_SUFFIX)
-    }
-    if not images or "" in images or "" in masks or images.keys() != masks.keys():
+    selected: frozenset[Element],
+    mask_directory: str | Path | None,
+    table_file: str | Path | None,
+    path_policy: PathPolicy,
+) -> ImageLayout | MaskLayout:
+    """Resolve each selected directory once and assign keys before opening payloads."""
+    root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
+    images = _files(root, "fullres_image") if "fullres_image" in selected else {}
+    directory = Path(mask_directory).expanduser() if mask_directory is not None else None
+    masks = _files(root, "cell_labels", directory) if "cell_labels" in selected else {}
+    if images and masks and images.keys() != masks.keys():
         raise ReaderFormatError(
-            context=_LAYOUT_CONTEXT,
+            context=_LAYOUT,
             path=root.path,
-            found=(
-                f"{len(images)} images and {len(masks)} masks. "
-                f"Unmasked images {sorted(images.keys() - masks.keys())!r}, "
-                f"unmatched masks {sorted(masks.keys() - images.keys())!r}"
-            ),
-            expected="at least one sample with a nonempty name and exactly one image and mask",
+            found=f"images without masks {sorted(images.keys() - masks.keys())[:5]}, "
+            f"masks without images {sorted(masks.keys() - images.keys())[:5]} in {directory or 'masks'}",
+            expected="one image and mask per acquisition",
         )
-
-    names = {
-        sample: sanitize_element_name(sample, source="steinbock: the sample file name", parameter=None)
-        for sample in images
-    }
-    _validate_sample_names(names, root.path)
-
-    return SteinbockLayout(
-        table,
-        tuple(
-            SampleLayout(names[sample], f"{sample}{_LABEL_SUFFIX}", image, masks[sample])
-            for sample, image in images.items()
-        ),
-        root.optional_file("images.csv", context=IMAGE_METADATA_CONTEXT),
-    )
-
-
-def _validate_sample_names(names: Mapping[str, str], root: Path) -> None:
-    """Require sanitized names that are distinct ignoring case and that no derived frame name repeats.
-
-    ``names`` maps each sample's file name stem to its sanitized name.
-    """
-    folded = Counter(name.lower() for name in names.values())
-    conflicting = [sample for sample, name in names.items() if folded[name.lower()] > 1]
-    if conflicting:
+    files = masks or images
+    image_sources: list[ImageSource] = []
+    mask_sources: list[MaskSource] = []
+    for name in sorted(files):
+        token = sanitize_element_name(name.removesuffix(".tiff"), source="Steinbock acquisition", parameter=None)
+        suffix = f"_{token}" if len(files) > 1 else ""
+        image = ImageSource(name, token, images[name], "fullres_image" + suffix) if images else None
+        if masks:
+            mask_sources.append(MaskSource(name, token, masks[name], "cell_labels" + suffix, image))
+        elif image is not None:
+            image_sources.append(image)
+    # Every family and frame role uses a distinct prefix and the same token.
+    collisions = colliding_element_names(source.key for source in mask_sources or image_sources)
+    if collisions:
         raise ReaderFormatError(
-            context=_LAYOUT_CONTEXT,
-            path=root,
-            found=f"case-insensitively conflicting sample names {conflicting!r} (after sanitizing)",
-            expected="sample names that stay distinct ignoring case after sanitizing",
+            context=_LAYOUT,
+            path=root.path,
+            found=f"colliding keys {collisions[:5]}",
+            expected="distinct names ignoring case after sanitization",
         )
-
-    conflicts = sorted(
-        frame
-        for name in names.values()
-        for frame in (f"{name}{PIXEL_FRAME_SUFFIX}", f"{name}{NATIVE_FRAME_SUFFIX}")
-        if frame.lower() in folded
+    metadata = root.optional_file("images.csv", context=IMAGE_METADATA_CONTEXT)
+    if not masks:
+        return ImageLayout(tuple(image_sources), metadata)
+    table = None
+    if "table" in selected:
+        table = (
+            root.file("cells.h5ad", context=CELL_TABLE_CONTEXT)
+            if table_file is None
+            else root.caller_file(table_file, context=CELL_TABLE_CONTEXT)
+        )
+    return MaskLayout(
+        tuple(mask_sources), metadata, table, (directory.name or root.path.name) if directory is not None else "masks"
     )
-    if conflicts:
-        raise ReaderFormatError(
-            context=_LAYOUT_CONTEXT,
-            path=root,
-            found=f"derived frame names {conflicts!r} that are also sample names",
-            expected=(f"no sample named '<other sample>{PIXEL_FRAME_SUFFIX}' or '<other sample>{NATIVE_FRAME_SUFFIX}'"),
-        )

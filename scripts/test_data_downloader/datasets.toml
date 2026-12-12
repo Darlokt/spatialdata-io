@@ -687,3 +687,35 @@ extracted_dir = "mcmicro_nfcore_wsi"
 source = "nf-core/mcmicro 2.0.0 TEST1 by Adam Taylor, nf-core/test-datasets lunaphore_example (MIT), derived from Wuennemann et al. 2024, syn51471704 (CC BY 4.0)"
 url = "https://github.com/mc2-center/spatialdata-io/releases/download/test-data/mcmicro-nfcore-wsi-test.zip"
 known_hash = "sha256:71b9277ca0973f045956d5a452fc73694f2facdb50a8ecfb5ca492ef31afca26"
+
+[[datasets]]
+key = "steinbock_imc"
+group = "steinbock"
+opt_in = true
+extracted_dir = "steinbock_imc"
+source = "Eling et al., steinbock results of IMC example data, doi:10.5281/zenodo.7624451, CC BY 4.0"
+
+[[datasets.assets]]
+url = "https://zenodo.org/records/7624451/files/images.csv"
+known_hash = "sha256:bc3804cdd5f7723945a6f4859e257306dde8c9a2f39fcb42786881ac3c9524f4"
+target = "images.csv"
+
+[[datasets.assets]]
+url = "https://zenodo.org/records/7624451/files/cells.h5ad"
+known_hash = "sha256:4ba4a13620d847e902675cd93fb60e09b249592ebe5663337385bfd16df3d42f"
+target = "cells.h5ad"
+
+[[datasets.assets]]
+url = "https://zenodo.org/records/7624451/files/masks_deepcell.zip"
+known_hash = "sha256:d815bf4e7df96940fb2319dcd2d3d8c8fd5eaeda576c5963618a696cc15b1c22"
+target = "masks_deepcell.zip"
+
+[[datasets.assets]]
+url = "https://zenodo.org/records/7624451/files/masks_ilastik.zip"
+known_hash = "sha256:b81d00b63124ff490e295d869ca9ae13e6a830131a27892eb84d9c24fe981edb"
+target = "masks_ilastik.zip"
+
+[[datasets.assets]]
+url = "https://zenodo.org/records/7624451/files/ome.zip"
+known_hash = "sha256:fdfe73a7a867ff4cc0557d55e0f94773dc0d96959e2acd97bc16f6b43d66f30f"
+target = "ome.zip"

@@ -22,6 +22,7 @@ from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.table.annotations import validate_categorical_palettes
 from spatialdata_io.readers.dbit._layout import BARCODE_CONTEXT, TABLE_CONTEXT
 
 if TYPE_CHECKING:
@@ -163,11 +164,7 @@ def validate_annotations(
     palette_keys: tuple[list[str], list[str]],
     path: ArtifactFile,
 ) -> None:
-    """Reject ambiguous index names and changes to categorical palette ownership.
-
-    Both sanitizers retain order. Follow each original column and uns entry
-    by position so that simultaneous, unambiguous repairs remain possible.
-    """
+    """Reject ambiguous index names and changes to categorical palette ownership."""
     if frame.index.name in frame.columns:
         raise ReaderFormatError(
             context=TABLE_CONTEXT,
@@ -175,23 +172,4 @@ def validate_annotations(
             found=f"{label} index name {frame.index.name!r} also names a column",
             expected="distinct names, rename the source index",
         )
-    old_keys, new_keys = palette_keys
-    before = {key: i for i, key in enumerate(old_keys)}
-    after = {key: i for i, key in enumerate(new_keys)}
-    conflicts: list[str] = []
-    for i, (name, dtype) in enumerate(frame.dtypes.items()):
-        if not isinstance(dtype, pd.CategoricalDtype):
-            continue
-        source = original[i] if i < len(original) else None
-        old = before.get(f"{source}_colors") if source is not None else None
-        new = after.get(f"{name}_colors")
-        if old != new:
-            changes = [(old_keys[j], new_keys[j]) for j in (old, new) if j is not None]
-            conflicts.append(f"{source!r} -> {name!r} changes palette ownership {changes!r}")
-    if conflicts:
-        raise ReaderFormatError(
-            context=TABLE_CONTEXT,
-            path=path,
-            found=f"{label} " + ", ".join(conflicts),
-            expected="stable categorical palettes, rename source columns and palettes together",
-        )
+    validate_categorical_palettes(frame, original, palette_keys, context=TABLE_CONTEXT, path=path)
