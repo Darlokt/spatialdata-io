@@ -143,6 +143,11 @@ selection raises `ReaderFormatError` with the number of series and the
 reader's option name when supplied. An out-of-range index raises `IndexError`
 with a note naming the reader context and source path. `read_tiff` accepts
 this selection or a physical page returned by `select_page`.
+Use `include_base_planes=True` during inspection for readers that need the
+physical source, IFD index, Orientation and Compression of each contributing
+plane in logical order. This includes linked OME members and skips reduced
+levels. `include_pages=True` describes top-level IFDs in entry-file order.
+
 Readers validate caller indexes
 before any I/O with `validate_tiff_index(value, parameter=..., optional=...)`:
 `TypeError` naming the type found for a non-integer or boolean (and for `None`
@@ -275,13 +280,18 @@ context.
 
 TIFF tiles are native chunks. Strips, and tiles as wide as the image, store
 whole rows; consecutive ones are grouped into row bands of at most
-`STRIP_BAND_BYTES` (16 MiB) decoded bytes. If a plane fits that budget,
-the reader targets four bands where storage boundaries allow. This keeps
+`STRIP_BAND_BYTES` (16 MiB) decoded bytes. If a plane fits that budget
+and the caller supplies no smaller row target, the reader aims for four
+bands where storage boundaries allow. This keeps
 small spatial reads local before output rechunking. An output chunk spanning
 the plane can still require every band. Storage that requires a segment
 decoder keeps each band aligned to segment boundaries, and a larger segment
 stays whole. Final contiguous storage reads rows directly and can split a
-strip. If a single row exceeds the band limit, one row is the smallest task.
+strip. ISS and generic TIFF images also pass `row_target` to `read_tiff`.
+Use `selection.storage.row_target(chunks, axes)` to map the interpreted
+physical row axis to its canonical output chunk size. Bands respect both
+limits down to one indivisible segment or one directly readable row.
+If a single row exceeds the band limit, one row is the smallest task.
 
 Dask stores one private path-backed source in a compact blockwise layer. Each
 computed selection opens the TIFF, reads only the intersecting tiles or row

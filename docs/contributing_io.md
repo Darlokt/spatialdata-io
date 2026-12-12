@@ -33,7 +33,7 @@ Use the [reader design](development/readers.md) for the public signature, select
 
 #### Experimental readers
 
-If a specification is not available, a reader has less guarantee to work out-of-the-box. This is, for instance, the case for spatial omics datasets generated with in-house technologies. Even in this case, users may find a reader beneficial: they may still have to adapt the reader for their use cases, but it could provide a good starting point to parse their data. Keep experimental readers under `spatialdata_io.experimental` and document their supported artifact contracts with executable workflows. The experimental [ISS reader](readers/iss.md) reader, for example, supports explicitly selected TIFF images, integer segmentation labels, and a linked h5ad table.
+If a specification is not available, a reader has less guarantee to work out-of-the-box. This is, for instance, the case for spatial omics datasets generated with in-house technologies. Even in this case, users may find a reader beneficial: they may still have to adapt the reader for their use cases, but it could provide a good starting point to parse their data. Keep experimental readers under `spatialdata_io.experimental` and document their supported artifact contracts with executable workflows. The experimental [ISS reader](readers/iss.md) supports a documented Cartana example and explicit overrides for the selected TIFF and H5AD files.
 
 ## Adding tests: small data vs real data
 

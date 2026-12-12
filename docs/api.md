@@ -48,8 +48,8 @@ relative file options against the selected file's parent directory. See
 
 ## Experimental readers
 
-The ISS reader imports a caller-selected image, segmentation and H5AD table
-from an in situ sequencing workflow. The Stellaromics Pyxa reader imports
+The ISS reader selects an intensity image, a cell mask or both from a 2D
+field. An optional H5AD table links to the mask. The Stellaromics Pyxa reader imports
 RNA counts and registered 3D spatial data. Select a native mosaic grid to
 include lazy 3D cell labels. Import these functions from `spatialdata_io.experimental`.
 

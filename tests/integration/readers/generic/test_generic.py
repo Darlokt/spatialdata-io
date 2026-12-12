@@ -19,6 +19,7 @@ from spatialdata.transformations import Identity, get_transformation
 from xarray import DataArray, DataTree
 from zarr.codecs import BloscCodec, ZstdCodec
 
+import spatialdata_io.readers._utils.image.tiff.read as tiff_read
 from spatialdata_io._cli.commands.generic import generic_command
 from spatialdata_io.converters.generic_to_zarr import generic_to_zarr
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
@@ -1045,3 +1046,17 @@ class TestReadGenericWrapper:
         assert set(spatial_data.images) == {"image"}
         assert set(spatial_data.shapes) == {"regions"}
         assert spatial_data.shapes["regions"].index.tolist() == ["vendor-0"]
+
+
+@pytest.mark.parametrize("compression", [None, "deflate"])
+def test_strip_crop_respects_output_rows(tmp_path: Path, mocker: MockerFixture, compression: str | None) -> None:
+    path = tmp_path / "strips.tif"
+    values = np.arange(1024 * 1536, dtype=np.uint16).reshape(1024, 1536)
+    tifffile.imwrite(path, values, rowsperstrip=16, compression=compression)
+    raster = generic(path, data_axes="yx", chunks=(1, 128, 128), scale_factors=())
+    decoded = mocker.spy(tiff_read, "_read_tiff_selection")
+    np.testing.assert_array_equal(
+        raster.data[0, 300:304, 520:524].compute(scheduler="synchronous"), values[300:304, 520:524]
+    )
+    assert decoded.call_count == 1
+    assert decoded.spy_return.nbytes == 128 * 1536 * values.itemsize

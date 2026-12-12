@@ -1,176 +1,93 @@
-"""Test the normalized ISS command boundary."""
+"""ISS command syntax, typed defaults and writer-only options."""
 
 from __future__ import annotations
 
-import inspect
+from inspect import Parameter, signature
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-import pytest
+from typing import TYPE_CHECKING, get_args
 
 from spatialdata_io._cli.commands.iss import iss_command
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.experimental.iss import iss
+from spatialdata_io.experimental import iss
+from spatialdata_io.experimental.iss._layout import Element
 
 if TYPE_CHECKING:
-    from unittest.mock import MagicMock
-
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
-class TestIssCommand:
-    """Verify paths, optional sequences, cardinality and output writing."""
+def test_defaults_and_choices(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+    reader = mocker.patch("spatialdata_io.experimental.iss.iss")
+    output = tmp_path / "out.zarr"
+    result = runner.invoke(iss_command, ["-i", str(tmp_path), "-o", str(output)])
+    assert result.exit_code == 0, result.output
+    assert reader.call_args.kwargs == {
+        key: value.default for key, value in signature(iss).parameters.items() if value.kind == Parameter.KEYWORD_ONLY
+    }
+    reader.return_value.write.assert_called_once_with(output, raster_compressor=None)
+    option = next(param for param in iss_command.params if param.name == "elements")
+    assert set(getattr(option.type, "choices", ())) == set(get_args(Element))
+    assert option.multiple
+    assert option.default == ()
+    help_text = runner.invoke(iss_command, ["--help"]).output
+    for name in ("raw.ome.tif", "label.ome.tif", "iss.h5ad", "--no-make-var-names-unique"):
+        assert name in help_text
 
-    def test_defaults_resolve_artifacts_in_reader(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.experimental.iss.iss", return_value=reader_result)
-        output = tmp_path / "out.zarr"
 
-        result = runner.invoke(
-            iss_command,
-            [
-                "-i",
-                str(tmp_path),
-                "-o",
-                str(output),
-                "--raw-image-file",
-                "raw.tiff",
-                "--labels-file",
-                "labels.tiff",
-                "--table-file",
-                "cells.h5ad",
-            ],
-        )
-
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(
-            tmp_path,
-            raw_image_file=Path("raw.tiff"),
-            labels_file=Path("labels.tiff"),
-            table_file=Path("cells.h5ad"),
-            instance_key=None,
-            dataset_id="region",
-            scale_factors=DEFAULT_SCALE_FACTORS,
-            data_axes=None,
-            chunks=DEFAULT_CHUNKS,
-            path_policy="strict",
-        )
-        reader_result.write.assert_called_once_with(output, raster_compressor=None)
-
-    @pytest.mark.parametrize("chunk_args", [["12"], ["1", "8", "16"]])
-    def test_explicit_options(
-        self,
-        tmp_path: Path,
-        runner: CliRunner,
-        mocker: MockerFixture,
-        reader_result: MagicMock,
-        chunk_args: list[str],
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.experimental.iss.iss", return_value=reader_result)
-        expected = 12 if len(chunk_args) == 1 else (1, 8, 16)
-        args = [
+def test_lexical_paths_and_typed_arguments(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+    reader = mocker.patch("spatialdata_io.experimental.iss.iss")
+    output = tmp_path / "out.zarr"
+    result = runner.invoke(
+        iss_command,
+        [
             "-i",
             str(tmp_path),
             "-o",
-            str(tmp_path / "out.zarr"),
-            "--raw-image-file",
-            "raw.tiff",
-            "--labels-file",
-            "labels.tiff",
+            str(output),
+            "--elements",
+            "cell_labels",
+            "--elements",
+            "cell_labels",
+            "--elements",
+            "table",
+            "--fullres-image-file",
+            "image.tif",
+            "--cell-labels-file",
+            "mask.tif",
             "--table-file",
             "cells.h5ad",
-            "--instance-key",
-            "cell_id",
-            "--dataset-id",
-            "sample",
+            "--make-var-names-unique",
+            "--no-make-var-names-unique",
+            "--label-id-column",
+            "Mask ID",
             "--data-axes",
             "CYX",
             "--scale-factors",
             "2",
-            "--scale-factors",
-            "3",
-        ]
-        for value in chunk_args:
-            args.extend(["--chunks", value])
-
-        result = runner.invoke(iss_command, args)
-
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(
-            tmp_path,
-            raw_image_file=Path("raw.tiff"),
-            labels_file=Path("labels.tiff"),
-            table_file=Path("cells.h5ad"),
-            instance_key="cell_id",
-            dataset_id="sample",
-            scale_factors=(2, 3),
-            data_axes="CYX",
-            chunks=expected,
-            path_policy="strict",
-        )
-
-    def test_options_follow_the_reader_signature(self) -> None:
-        options = [parameter.name for parameter in iss_command.params]
-        reader_parameters = list(inspect.signature(iss).parameters)
-
-        assert options == ["input_path", "output_path", *reader_parameters[1:-1], "raster_compressor", "path_policy"]
-        assert reader_parameters == [
-            "path",
-            "raw_image_file",
-            "labels_file",
-            "table_file",
-            "instance_key",
-            "dataset_id",
-            "data_axes",
-            "scale_factors",
-            "chunks",
-            "path_policy",
-        ]
-
-    @pytest.mark.parametrize("omitted", ["--raw-image-file", "--labels-file", "--table-file"])
-    def test_required_artifacts(self, tmp_path: Path, runner: CliRunner, omitted: str) -> None:
-        args = ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr")]
-        for option, value in (
-            ("--raw-image-file", "raw.tiff"),
-            ("--labels-file", "labels.tiff"),
-            ("--table-file", "cells.h5ad"),
-        ):
-            if option != omitted:
-                args.extend([option, value])
-
-        result = runner.invoke(iss_command, args)
-
-        assert result.exit_code == 2
-        assert omitted in result.output
-
-    @pytest.mark.parametrize(
-        "extra",
-        [
-            ["--chunks", "1", "--chunks", "2"],
-            ["--chunks", "0"],
-            ["--scale-factors", "1"],
-            ["--image-scale-factors", "2"],
-            ["--imread-kwargs", "{}"],
+            "--chunks",
+            "1",
+            "--chunks",
+            "256",
+            "--chunks",
+            "128",
+            "--raster-compressor",
+            "zstd",
+            "4",
+            "--path-policy",
+            "relaxed",
         ],
     )
-    def test_invalid_options(self, tmp_path: Path, runner: CliRunner, extra: list[str]) -> None:
-        result = runner.invoke(
-            iss_command,
-            [
-                "-i",
-                str(tmp_path),
-                "-o",
-                str(tmp_path / "out.zarr"),
-                "--raw-image-file",
-                "raw.tiff",
-                "--labels-file",
-                "labels.tiff",
-                "--table-file",
-                "cells.h5ad",
-                *extra,
-            ],
-        )
-
-        assert result.exit_code == 2
+    assert result.exit_code == 0, result.output
+    reader.assert_called_once_with(
+        tmp_path,
+        elements=("cell_labels", "cell_labels", "table"),
+        fullres_image_file=Path("image.tif"),
+        cell_labels_file=Path("mask.tif"),
+        table_file=Path("cells.h5ad"),
+        make_var_names_unique=False,
+        label_id_column="Mask ID",
+        data_axes="CYX",
+        scale_factors=(2,),
+        chunks=(1, 256, 128),
+        path_policy="relaxed",
+    )
+    reader.return_value.write.assert_called_once_with(output, raster_compressor={"zstd": 4})

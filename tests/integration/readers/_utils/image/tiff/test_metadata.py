@@ -248,9 +248,16 @@ class TestInspectTiff:
                 photometric="minisblack",
                 metadata={"axes": "YX"},
             )
-            writer.write(reduced, tile=(16, 16), subfiletype=1, photometric="minisblack")
+            writer.write(
+                reduced, tile=(16, 16), subfiletype=1, photometric="minisblack", extratags=[(274, "H", 1, 3, False)]
+            )
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True)
+        metadata = inspect_tiff(
+            ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True, include_base_planes=True
+        )
+        base_level, low_level = metadata.series[0].levels
+        assert [p.orientation for p in base_level.planes] == [None]
+        assert not low_level.planes
 
         assert tuple(level.shape for level in metadata.series[0].levels) == (
             base.shape,
@@ -279,7 +286,8 @@ class TestInspectTiff:
     def test_discovers_linked_ome_paths(self, linked_ome_tiff: tuple[Path, NDArray[np.uint16]]) -> None:
         path, data = linked_ome_tiff
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_base_planes=True)
+        assert [p.path for p in metadata.series[0].levels[0].planes] == [path, path.with_name("second.ome.tif")]
 
         assert metadata.ome is not None
         assert metadata.series[0].levels[0].shape == data.shape
@@ -684,3 +692,29 @@ class TestInspectTiff:
         with pytest.raises(RasterFormatError, match="Cannot parse OME metadata"):
             inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
         assert close_spy.call_count >= 1
+
+    def test_reads_real_frames_own_tags(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        path = ArtifactFile(tmp_path / "planes.ome.tif")
+        tifffile.imwrite(
+            path,
+            np.zeros((2, 6, 9), dtype="u2"),
+            metadata={"axes": "CYX"},
+            photometric="minisblack",
+            extratags=[(274, "H", 1, 1, False)],
+        )
+        with tifffile.TiffFile(path, mode="r+") as file:
+            file.pages[1].aspage().tags[274].overwrite(2)
+        mocker.patch.object(tifffile.TiffPage, "asarray", side_effect=AssertionError)
+        assert not inspect_tiff(path, context=_RASTER_CONTEXT).series[0].levels[0].planes
+        info = inspect_tiff(path, context=_RASTER_CONTEXT, include_base_planes=True)
+        assert [(p.index, p.orientation, p.compression) for p in info.series[0].levels[0].planes] == [
+            (0, 1, 1),
+            (1, 2, 1),
+        ]
+        close = mocker.spy(tifffile.TiffFile, "close")
+        mocker.patch(
+            "spatialdata_io.readers._utils.image.tiff.metadata.integer_tag", side_effect=RasterFormatError("bad tag")
+        )
+        with pytest.raises(RasterFormatError, match="bad tag"):
+            inspect_tiff(path, context=_RASTER_CONTEXT, include_base_planes=True)
+        assert close.call_args.args[0].filehandle.closed

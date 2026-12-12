@@ -6,6 +6,10 @@ cells or nuclei. Some tables contain only channel metadata, and an image-only
 read can have no table. The [reader guides](../readers/index.md) identify each
 table, its measured population, feature order, annotations and spatial targets.
 
+For [ISS](../readers/iss.md), `obs["label_id"]` links rows to `cell_labels`.
+The mask can also contain cells omitted from expression. The caller verifies
+membership because reading the table leaves mask pixels lazy.
+
 ## Where to find annotations and positions
 
 | AnnData field | What it tells you |

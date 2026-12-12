@@ -51,10 +51,6 @@ _READER_CASES = tuple(
         _ReaderCase("spatialdata_io.readers.xenium", "xenium", "xenium"),
     )
 )
-# Options that a command requires besides the dataset root and output store.
-_REQUIRED_ARGUMENTS = {
-    "iss": ("--raw-image-file", "raw.tif", "--labels-file", "labels.tif", "--table-file", "table.h5ad"),
-}
 _WRITER_OPTIONS = {"raster_compressor", "shapes_geometry_encoding"}
 _SHAPES_COMMANDS = {
     "atera",
@@ -219,7 +215,7 @@ class TestCliAlignment:
     ) -> None:
         reader = mocker.patch(f"{case.module}.{case.reader}")
         output = tmp_path / "output.zarr"
-        arguments = ["--input", str(tmp_path), "--output", str(output), *_REQUIRED_ARGUMENTS.get(case.reader, ())]
+        arguments = ["--input", str(tmp_path), "--output", str(output)]
         expected: dict[str, object] = {}
         if case.command != "curio":
             arguments.extend(("--raster-compressor", "zstd", "3"))
@@ -286,7 +282,6 @@ class TestPathPolicyAlignment:
             str(tmp_path / "output.zarr"),
             "--path-policy",
             "relaxed",
-            *_REQUIRED_ARGUMENTS.get(case.reader, ()),
         ]
 
         result = CliRunner().invoke(cli.commands[case.command], arguments)
@@ -321,11 +316,11 @@ class TestIssCommandContract:
             text=True,
         )
 
-        assert "TestIssCommand::test_defaults_resolve_artifacts_in_reader" in completed.stdout
+        assert "test_iss.py::" in completed.stdout
         assert "TestCliAlignment::test_vendor_command_and_reader_parameter_names_agree[iss]" in completed.stdout
         assert "TestCliAlignment::test_raster_options_use_the_central_defaults[iss]" in completed.stdout
-        assert "TestIssCommandWorkflow::test_writes_linked_spatialdata_zarr" in completed.stdout
-        assert "TestIss::" not in completed.stdout
+        assert "experimental/iss/test_cli.py::" in completed.stdout
+        assert "experimental/iss/test_reader.py::" not in completed.stdout
 
 
 @pytest.mark.generic

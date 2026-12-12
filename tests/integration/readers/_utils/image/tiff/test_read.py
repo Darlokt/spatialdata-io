@@ -166,7 +166,7 @@ class TestReadTiff:
         <Channel ID="Channel:1"/><TiffData IFD="0" PlaneCount="1"/></Pixels></Image></OME>"""
         tifffile.imwrite(path, np.ones((4, 5), dtype=np.uint16), description=xml, metadata=None)
         with pytest.raises(RasterFormatError, match=r"missing.*plane"):
-            inspect_tiff(path, context=_RASTER_CONTEXT)
+            inspect_tiff(path, context=_RASTER_CONTEXT, include_base_planes=True)
 
     @pytest.mark.parametrize("dtype", ["int64", "uint64", ">i8", ">u8"])
     def test_64bit_dtype_is_interoperable_without_pixel_conversion(self, tmp_path: Path, dtype: str) -> None:
@@ -295,10 +295,11 @@ class TestReadTiff:
         expected_payloads: set[int],
     ) -> None:
         path = write_tiff(cyx_data, options)
-        mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 2 * 5 * 23 * cyx_data.itemsize)
+        decoded = mocker.spy(tiff_dask, "_read_tiff_selection")
         result = read_tiff(
             select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
             context=_RASTER_CONTEXT,
+            row_target=12,
         )
         with tifffile.TiffFile(path) as tiff:
             payload_ranges = tuple(
@@ -343,6 +344,7 @@ class TestReadTiff:
             if any(max(payload_start, read_start) < min(payload_stop, read_stop) for read_start, read_stop in reads)
         }
         assert read_payloads == expected_payloads
+        assert decoded.spy_return.nbytes == (16 * 16 if options.tile else 10 * 23) * cyx_data.itemsize
         assert len(closed_handles) == 1
         assert closed_handles[0].closed
         assert len(closed_stores) == int(options.tile is None)
@@ -758,3 +760,13 @@ def test_crop_across_row_bands(
         image[rows - 1 : rows + 1, 7:9].compute(scheduler="synchronous"), source[rows - 1 : rows + 1, 7:9]
     )
     assert sorted(call.args[1][0].start for call in spy.call_args_list) == [0, rows]
+
+
+def test_invalid_row_target(tmp_path: Path) -> None:
+    path = ArtifactFile(tmp_path / "plane.tif")
+    tifffile.imwrite(path, np.zeros((6, 7), dtype=np.uint16))
+    selection = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), None, 0, context=_RASTER_CONTEXT)
+    with pytest.raises(TypeError, match="row_target"):
+        read_tiff(selection, context=_RASTER_CONTEXT, row_target=True)
+    with pytest.raises(ValueError, match="row_target"):
+        read_tiff(selection, context=_RASTER_CONTEXT, row_target=0)

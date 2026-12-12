@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from operator import index
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -51,6 +52,8 @@ from spatialdata_io.readers._utils.image.tiff._pages import (
 from spatialdata_io.readers._utils.image.tiff._rows import direct_row_axis, physical_page
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from ome_types import OME
     from tifffile.zarr import ZarrTiffStore
 
@@ -83,10 +86,38 @@ class _TiffRasterMetadata:
     color: SampleColor | None
     direct_row_axis: int | None = field(default=None, kw_only=True)
 
+    @property
+    def row_axis(self) -> int | None:
+        """Locate whole rows in storage order, before caller axis interpretation."""
+        if self.direct_row_axis is not None:
+            return self.direct_row_axis
+        return self.axes.index("Y") if "Y" in self.axes else None
+
+    def row_target(self, chunks: Mapping[str, int], axes: Sequence[str] | None = None) -> int | None:
+        """Map physical rows to output chunk sizes, leaving rank errors to axis validation."""
+        source = self.axes if axes is None else axes
+        row = self.row_axis
+        if row is None or len(source) != len(self.axes):
+            return None
+        axis = source[row].lower()
+        return chunks.get("c" if axis == "s" else axis)
+
+
+@dataclass(frozen=True, slots=True)
+class TiffPlaneMetadata:
+    """Physical source and encoding of a contributing base-level plane."""
+
+    path: Path
+    index: int
+    orientation: int | None
+    compression: int
+
 
 @dataclass(frozen=True, slots=True)
 class TiffLevelMetadata(_TiffRasterMetadata):
     """Storage geometry of a series level in its declared logical dimensions."""
+
+    planes: tuple[TiffPlaneMetadata, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,12 +215,31 @@ def _sample_color(image: TiffImage, axes: tuple[str, ...], shape: tuple[int, ...
     return color
 
 
+def _plane_metadata(stored: tifffile.TiffPage | tifffile.TiffFrame | None) -> TiffPlaneMetadata:
+    """Read each real directory's own tags, including those in linked OME members."""
+    if stored is None:
+        message = "TIFF series has a missing image plane."
+        raise RasterFormatError(message)
+    # Only virtual frames have no IFD and share the keyframe's declarations.
+    page = stored.keyframe if isinstance(stored, tifffile.TiffFrame) and stored.is_virtual else physical_page(stored)
+    if page is None:
+        message = f"Virtual TIFF plane {stored.index} has no keyframe."
+        raise RasterFormatError(message)
+    source = Path(page.parent.filehandle.path)
+    for code in (274, 259):
+        if len(page.tags.getall(code) or ()) > 1:
+            message = f"TIFF {source} IFD {page.index} needs at most one declaration of tag {code}."
+            raise RasterFormatError(message)
+    return TiffPlaneMetadata(source, page.index, integer_tag(page, 274), index(page.compression))
+
+
 def _level_metadata(
     tiff: tifffile.TiffFile,
     level: tifffile.TiffPageSeries,
     *,
     series_index: int,
     level_index: int,
+    include_base_planes: bool = False,
 ) -> TiffLevelMetadata:
     """Describe one pyramid level with consistent shape, axes, and native chunks."""
     if tiff.is_ome and any(page is None for page in level.pages):
@@ -225,6 +275,7 @@ def _level_metadata(
         native_chunks=native_chunks,
         color=_sample_color(level, axes, shape),
         direct_row_axis=direct_row_axis(tiff, level, shape),
+        planes=tuple(_plane_metadata(page) for page in level.pages) if include_base_planes and level_index == 0 else (),
     )
 
 
@@ -268,6 +319,7 @@ def inspect_tiff(
     *,
     context: ReaderErrorContext,
     include_pages: bool = False,
+    include_base_planes: bool = False,
     include_imagej_labels: bool = False,
 ) -> TiffMetadata:
     """Inspect all TIFF series and levels without decoding raster pixels.
@@ -283,6 +335,9 @@ def inspect_tiff(
     include_pages
         Inspect physical top-level IFDs and their selected standard tags in
         file order. Use their indices with :func:`select_page`.
+    include_base_planes
+        Record orientation and compression for the planes contributing to
+        each base level in logical order, including linked OME files.
     include_imagej_labels
         Preserve optional ImageJ Labels from an IJMetadata tag of at most
         16 MiB as a tuple in storage order.
@@ -318,7 +373,11 @@ def inspect_tiff(
     Failures keep their type and gain a note naming ``context`` and ``path``.
     """
     metadata = inspect_tiff_if_recognized(
-        path, context=context, include_pages=include_pages, include_imagej_labels=include_imagej_labels
+        path,
+        context=context,
+        include_pages=include_pages,
+        include_base_planes=include_base_planes,
+        include_imagej_labels=include_imagej_labels,
     )
     if metadata is None:
         message = f"File does not contain a classic TIFF or BigTIFF signature: {path}"
@@ -334,20 +393,32 @@ def inspect_tiff_if_recognized(
     *,
     context: ReaderErrorContext,
     include_pages: bool = False,
+    include_base_planes: bool = False,
     include_imagej_labels: bool = False,
 ) -> TiffMetadata | None:
     """Inspect a TIFF by content. Return None for other signatures and propagate failures of recognized TIFFs."""
     try:
         if not has_tiff_signature(path):
             return None
-        return _inspect(path, context=context, include_pages=include_pages, include_imagej_labels=include_imagej_labels)
+        return _inspect(
+            path,
+            context=context,
+            include_pages=include_pages,
+            include_base_planes=include_base_planes,
+            include_imagej_labels=include_imagej_labels,
+        )
     except (OSError, ValueError) as error:
         add_reader_context(error, context=context, path=path)
         raise
 
 
 def _inspect(
-    path: ArtifactFile, *, context: ReaderErrorContext, include_pages: bool, include_imagej_labels: bool
+    path: ArtifactFile,
+    *,
+    context: ReaderErrorContext,
+    include_pages: bool,
+    include_base_planes: bool,
+    include_imagej_labels: bool,
 ) -> TiffMetadata:
     """Open the TIFF once and describe every series and level without reading pixels."""
     with tifffile.TiffFile(path) as tiff:
@@ -369,6 +440,7 @@ def _inspect(
                     level,
                     series_index=series_index,
                     level_index=level_index,
+                    include_base_planes=include_base_planes,
                 )
                 for level_index, level in enumerate(series.levels)
             )

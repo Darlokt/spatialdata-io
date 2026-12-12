@@ -49,7 +49,7 @@ type ChunkSelection = tuple[slice, ...]
 STRIP_BAND_BYTES = 16 * 2**20
 
 
-def _task_chunks(level: _TiffRasterMetadata) -> tuple[int, ...]:
+def _task_chunks(level: _TiffRasterMetadata, row_target: int | None = None) -> tuple[int, ...]:
     """Return the chunk geometry of one source task for a TIFF level.
 
     Levels whose native chunks span every axis after ``Y`` store whole rows:
@@ -60,11 +60,9 @@ def _task_chunks(level: _TiffRasterMetadata) -> tuple[int, ...]:
     tiled levels keep their native chunks.
     """
     chunks = level.native_chunks
-    row_axis = level.direct_row_axis
+    row_axis = level.row_axis
     if row_axis is None:
-        if "Y" not in level.axes:
-            return chunks
-        row_axis = level.axes.index("Y")
+        return chunks
     trailing = range(row_axis + 1, len(chunks))
     if row_axis == len(chunks) - 1 or any(chunks[axis] != level.shape[axis] for axis in trailing):
         return chunks
@@ -74,7 +72,10 @@ def _task_chunks(level: _TiffRasterMetadata) -> tuple[int, ...]:
     native_rows = chunks[row_axis]
     rows_per_read = 1 if level.direct_row_axis is not None else native_rows
     row_bytes = prod(chunks) // native_rows * level.dtype.itemsize
-    band_rows = rows_per_read * max(1, STRIP_BAND_BYTES // (row_bytes * rows_per_read))
+    limit = STRIP_BAND_BYTES // row_bytes
+    if row_target is not None and row_target < level.shape[row_axis]:
+        limit = min(limit, row_target)
+    band_rows = rows_per_read * max(1, limit // rows_per_read)
     # Keep a crop local even when a whole plane fits the byte budget.
     # Four bands amortize opens for short strips and retain strip alignment.
     height = level.shape[row_axis]
@@ -192,6 +193,7 @@ def read_tiff(
     /,
     *,
     context: ReaderErrorContext,
+    row_target: int | None = None,
 ) -> TiffRaster:
     """Construct a storage-aligned lazy TIFF array for a series level or physical page.
 
@@ -206,6 +208,11 @@ def read_tiff(
         IFD from :func:`select_page`.
     context
         Reader and artifact identity added to delayed task failures.
+
+    row_target
+        Optional positive output chunk length along the physical row axis.
+        Cap whole-row bands at this size, retaining at least one indivisible
+        strip or tile. Narrow tiles keep their native chunks.
 
     Returns
     -------
@@ -232,11 +239,18 @@ def read_tiff(
     resource before returning. A computed selection
     decodes every tile or row band it intersects.
     """
+    if row_target is not None:
+        if isinstance(row_target, bool) or not isinstance(row_target, int):
+            message = "row_target must be an integer."
+            raise TypeError(message)
+        if row_target <= 0:
+            message = "row_target must be positive."
+            raise ValueError(message)
     selected = selection.storage
     source = _TiffArray(
         selection.path, selection.index, selected.shape, selected.dtype, context, selected.direct_row_axis is not None
     )
-    chunks = _task_chunks(selected)
+    chunks = _task_chunks(selected, row_target)
     name = f"spatialdata-io-tiff-{tokenize(source, chunks)}"
     data = da.from_array(
         source,

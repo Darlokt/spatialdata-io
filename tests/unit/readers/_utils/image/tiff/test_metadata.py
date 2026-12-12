@@ -13,6 +13,7 @@ from ome_types.model import Image, Pixels
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
 from spatialdata_io.readers._utils.image.tiff.metadata import (
     _level_metadata,
+    _plane_metadata,
     _sample_color,
     inspect_tiff,
     inspect_tiff_if_recognized,
@@ -203,3 +204,17 @@ class TestValidateOmeImages:
 
         with pytest.raises(RasterFormatError, match="declares 2 images, but tifffile discovered 1 image series"):
             inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+
+
+def test_virtual_plane_uses_the_shared_directory(tmp_path: Path) -> None:
+    path = tmp_path / "virtual.tif"
+    tifffile.imwrite(path, np.zeros((6, 7), dtype="u2"), extratags=[(274, "H", 1, 3, False)])
+    with tifffile.TiffFile(path) as tiff:
+        page = tiff.pages.first
+        virtual = tifffile.TiffFrame(
+            tiff, 1, offset=0, keyframe=page, dataoffsets=page.dataoffsets, databytecounts=page.databytecounts
+        )
+        assert virtual.is_virtual
+        assert _plane_metadata(virtual).orientation == 3
+        with pytest.raises(RasterFormatError, match="missing image plane"):
+            _plane_metadata(None)

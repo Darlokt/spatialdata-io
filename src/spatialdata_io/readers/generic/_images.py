@@ -176,15 +176,21 @@ def _normalize_chunks(chunks: Chunks | None, *, axes: tuple[str, ...]) -> dict[s
     return dict(zip(axes, integers, strict=True))
 
 
-def _read_raster(
-    path: Path, image_format: _ImageFormat, *, tiff_series: int | None, tiff_level: int
+def _read_raster(  # noqa: PLR0913, RUF100
+    path: Path,
+    image_format: _ImageFormat,
+    *,
+    tiff_series: int | None,
+    tiff_level: int,
+    axes: tuple[str, ...],
+    chunks: Mapping[str, int],
 ) -> LazyRaster | TiffRaster:
     """Build the lazy source raster and retain TIFF metadata for channel names and calibration."""
     file = require_file(path, context=_CONTEXT)
     if image_format == "tiff":
         metadata = inspect_tiff(file, context=_CONTEXT)
         selection = select_level(metadata, tiff_series, tiff_level, context=_CONTEXT, option="tiff_series")
-        return read_tiff(selection, context=_CONTEXT)
+        return read_tiff(selection, context=_CONTEXT, row_target=selection.storage.row_target(chunks, axes))
     if image_format == "png":
         return read_png(file, context=_CONTEXT)
     return read_jpeg(file, context=_CONTEXT)
@@ -327,7 +333,9 @@ def image(  # noqa: PLR0913, RUF100
     options = make_raster_options(scale_factors)
     chunks_by_axis = _normalize_chunks(chunks, axes=target_axes)
 
-    raster = _read_raster(source, image_format, tiff_series=tiff_series, tiff_level=tiff_level)
+    raster = _read_raster(
+        source, image_format, tiff_series=tiff_series, tiff_level=tiff_level, axes=source_axes, chunks=chunks_by_axis
+    )
     try:
         normalized = normalize_raster_axes(
             raster.data,

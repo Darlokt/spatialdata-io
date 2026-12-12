@@ -1,4 +1,4 @@
-"""Experimental ISS reader for a caller-selected raw image, labels and linked h5ad table."""
+"""Read selected rasters and linked expression from a processed ISS field."""
 
 from __future__ import annotations
 

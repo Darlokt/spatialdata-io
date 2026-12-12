@@ -101,6 +101,9 @@ factors for 64-bit labels raise an error.
 For classic Visium and Visium HD, the factors apply to the full-resolution
 tissue image. Space Ranger hires and lowres images are separate single-scale
 elements.
+For ISS and generic TIFF images, the output chunk size along the physical
+row axis also limits whole-row reads. A compressed strip remains indivisible.
+
 For generic TIFF and DBiT inputs, `tiff_level` selects a resolution already
 stored in the TIFF. Any generated levels start from that selection.
 [DBiT](../readers/dbit.md) gives each stored series and level a distinct

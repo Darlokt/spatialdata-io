@@ -1,88 +1,186 @@
 # In situ sequencing (ISS, experimental)
 
-The experimental reader {func}`spatialdata_io.experimental.iss` imports an
-image, its segmentation and an H5AD expression table from an in situ
-sequencing workflow. You specify the three files because ISS pipelines have
-no common layout or format version.
+Use {func}`spatialdata_io.experimental.iss` for one processed 2D field.
+You can read either raster independently or link a cell expression table
+to the segmentation. Supply files from the same registered field.
 
 ## Input
 
-Pass a dataset directory and specify all three files. Set `raw_image_file`
-and `labels_file` to TIFF-family rasters and `table_file` to an H5AD. Use
-`instance_key` if mask IDs are stored in a column rather than the observation
-index. See [Required files](#required-files).
+The default call requires an intensity image, an integer cell mask and an
+AnnData table. The filenames match [Tong Li's Cartana example](https://zenodo.org/records/10887810).
+For other exports, set `fullres_image_file`, `cell_labels_file` and
+`table_file` as needed.
 
 ```python
 from spatialdata_io.experimental import iss
 
-sdata = iss("dataset", raw_image_file="raw.tiff", labels_file="labels.tiff", table_file="cells.h5ad")
-table = sdata.tables["table"]
-first_cell_counts = table[:1].X
+sdata = iss("field")
 ```
 
 ## Output
 
-| Element | Contents |
+| Key | Contents |
 | --- | --- |
-| `images["<dataset_id>_raw_image"]` | Lazy `c, y, x` image with source channel order and dtype. |
-| `labels["<dataset_id>_labels_image"]` | Lazy `y, x` segmentation with source integer dtype. Zero denotes background. |
-| `tables["table"]` | H5AD table in source observation and feature order, linked to the labels. |
+| `images["fullres_image"]` | Lazy intensities in channel, Y, X order with source values and dtype |
+| `labels["cell_labels"]` | Lazy Y, X integer segmentation with zero as background |
+| `tables["table"]` | Eager expression and annotations linked to `cell_labels` |
 
-The default `dataset_id` is `"region"`. Raster axes come from TIFF metadata.
-For an ambiguous raw image, supply `data_axes` as one string such as `"CYX"`.
-Grayscale images receive one channel and singleton nonspatial axes can be
-removed. Declared RGB(A) samples use `r, g, b` (and `a` for declared alpha).
-Other channels take OME names or IDs when available, otherwise positions.
-
-Complete OME X and Y physical sizes on the raw image map both rasters to
-`global` in micrometres without moving the origin. OME sizes that the mask
-declares must agree. With incomplete calibration, or if `data_axes` moves
-X or Y, both rasters use `image_pixels`.
-
-The image and labels use the shared `(1, 1024, 1024)` and `(1024, 1024)`
-output chunks, respectively. Automatic sizing gives the image and mask the
-same level shapes and spatial chunks. With a 64-bit mask, both rasters stay
-single-scale to preserve exact IDs and a common grid. Keep TIFF files
-available until lazy computation or writing is complete.
-See [raster options](../user/rasters.md).
+Both rasters use the same local grid when selected together. The returned
+attributes identify the reader and software version. Paths and sample names
+do not determine keys.
 
 ### AnnData tables
 
-| AnnData field | Contents |
-| --- | --- |
-| `X`, optional `layers["counts"]` | Eager, finite CSR expression or counts. |
-| `obs_names`, `var_names` | Source observation and feature names in source order. Duplicate feature names are made unique. |
-| `obs["region"]` | Categorical target name `<dataset_id>_labels_image`. |
-| `obs["instance_id"]` or `obs[instance_key]` | Positive label value. By default, the reader derives uint64 IDs from observation names consisting of ASCII digits, allowing leading zeros. `instance_key` uses a unique, non-null integer column instead. |
-| `obsm["spatial_source"]` | Original `obsm["spatial"]`, when available, with unspecified units and axes. |
+The reader keeps the H5AD observation and feature order. A table may describe
+a subset of cells. In the published field, 124 observations refer to 215
+segmented objects, leaving 91 objects without expression rows. All objects
+remain in the mask.
 
-Other source annotations and layers are retained, with a warning if a name
-needs sanitizing. Duplicate sparse entries are summed and reported. Integer
-overflow promotes to a supported floating dtype only if exact. IDs must fit
-the label dtype. Label pixels remain lazy, so the reader does not scan the mask
-for membership.
+- By default each observation name must consist of ASCII decimal digits.
+  Leading zeros are allowed. Names `7` and `007` identify the same label
+  and cannot coexist.
+- Set `label_id_column="Segmentation ID"` to use that exact, case-sensitive
+  source column instead. It must contain non-null integers. Observation
+  names can then be opaque. The original column keeps its values and dtype
+  under its repaired name, here `Segmentation_ID`.
+- `obs["region"]` is categorical and contains `cell_labels`.
+  `obs["label_id"]` contains unique positive integers within the mask's
+  range, stored as unsigned integers of the mask width with a 16-bit minimum.
+  **You must establish that each ID occurs in the mask and identifies the
+  intended cell.** Reading the table never triggers a pixel scan.
+- Keep the two generated names free in `obs`, including the index name.
+  To reuse an existing `label_id` column, select it explicitly with
+  `label_id_column="label_id"`. Its dtype is normalized in place.
+- `X` and optional `layers["counts"]` become canonical SciPy CSR arrays.
+  Duplicate sparse entries are summed with a warning. Integer overflow
+  requires an exact supported promotion or the read fails. Keep the
+  original measurement interpretation. The example's `X` is imputed
+  float32 expression and includes both gene and cell-type features.
+- By default, repeated features gain AnnData suffixes in source order.
+  `make_var_names_unique=False` retains duplicates and AnnData's warning.
+  Other layers, `raw`, additional annotations and missing values are kept.
+- Imported `obsm["spatial"]` moves unchanged to `obsm["spatial_source"]`.
+  Its axes, origin and units are unknown. An existing destination (including
+  case variants) conflicts with that move. A lone `spatial_source` survives.
 
-## Required files
+## Supported layouts
+
+The verified Cartana v1 dataset uses one flat directory. The release
+identifier describes this dataset. The reader infers no ISS format version.
 
 ```text
-dataset/
-├── raw.tiff     # raw_image_file
-├── labels.tiff  # labels_file
-└── cells.h5ad   # table_file
+field/
+├── raw.ome.tif      fullres_image_file
+├── label.ome.tif    cell_labels_file
+└── iss.h5ad         table_file
 ```
 
-Rasters are TIFF-family files (`.tif`, `.tiff` or `.btf`), each with one
-series read at full resolution. Relative paths resolve from the dataset root
-and absolute file paths can be external. See [dataset paths](../user/paths.md).
+Overrides accept `.tif`, `.tiff` or `.btf` for rasters and `.h5ad` for the
+table, ignoring suffix case. Relative paths resolve under `path`. Absolute
+overrides can point outside it. The default `path_policy="strict"` confines
+relative paths to the dataset root. Use `"relaxed"` for staged links to
+external files. Relative paths cannot escape through `..`.
 
-```{warning}
-Images and masks must already share a pixel grid. The reader checks their YX
-dimensions and relies on the caller to establish their registration.
+## Selecting elements
+
+An explicit nonempty sequence replaces the default. Every selected file is
+required. Omitted files are skipped, even if they could supply calibration.
+
+| `elements` | Files used with default names |
+| --- | --- |
+| `None` or all three names | All three files |
+| `("fullres_image",)` | `raw.ome.tif` |
+| `("cell_labels",)` | `label.ome.tif` |
+| `("fullres_image", "cell_labels")` | Both TIFFs |
+| `("cell_labels", "table")` | `label.ome.tif` and `iss.h5ad` |
+
+To skip the intensity image and inspect the first row of linked expression, use
+
+```python
+from spatialdata_io.experimental import iss
+
+sdata = iss("field", elements=("cell_labels", "table"))
+table = sdata.tables["table"]
+measurements = table[:1].X
 ```
 
-## Command line
+A table requires `cell_labels` in the selection. Repeated or unknown
+names, overrides for omitted products and inactive scientific options fail.
+
+## Coordinates and transformations
+
+You establish registration and a common origin. The reader checks distinct
+raster files, equal YX extents and agreement on every shared OME physical
+size, even when only one axis is available.
+
+A complete OME XY declaration on the image, or otherwise on the selected
+mask, calibrates the grid. Sizes in µm, nm and mm are converted to micrometres.
+A `Scale` maps XY from the local upper-left pixel edge to `global`. At
+spacing (0.3, 0.7) µm, the centre of row 2, column 3 is (3.5, 2.5) pixels,
+or (1.05, 1.75) µm. No stage offset or crop translation is inferred.
+
+Without one complete declaration, `image_pixels` uses the identity.
+Two partial records cannot supply a joint calibration. A plain image paired
+with a calibrated mask inherits its spacing. Reading that image alone keeps
+pixel coordinates.
+
+## Format-specific behavior
+
+- Each TIFF must contain one series. The reader uses level zero. Every
+  contributing plane must have top-left or absent Orientation.
+- The mask must reduce to YX after removing singleton nonspatial axes.
+  Accepted TIFF Compression codes are 1 (uncompressed), 5 (LZW), 8 and
+  32946 (Deflate), 32773 (PackBits), 34925 (LZMA) and 50000 (Zstandard).
+  This reader policy excludes lossy and unverified encodings. It cannot
+  detect prior pixel damage or verify all signed pixel values lazily.
+- A grayscale image gains a channel. Interleaved S samples become channels.
+  Declared RGB(A) samples receive colour names. Scientific channels use
+  unique OME names, then OME IDs or positional indices. A channel count of
+  three alone has no colour meaning.
+- Use `data_axes="CYX"` only if every plane of a QYX, ZYX or TYX stack
+  represents a channel on the same grid. Reinterpreted channels retain
+  source order and receive positional names. Moving X or Y is allowed
+  only for a standalone image and drops physical calibration.
+- H5AD requires expression and at least one row. Missing or empty identifiers,
+  duplicate observations or column names, stale `uns["spatialdata_attrs"]`
+  and `uns["spatialdata_io_positions"]` fail. Invalid `obs` and `var` column
+  names and top-level `uns` keys are repaired with a warning. The reader
+  rejects edits that would detach a categorical color palette or assign
+  it to another column, including the generated `region`. Conflicts
+  between named indexes and columns after these edits or feature renaming
+  fail before return. Other passthrough keys must satisfy the selected
+  writer. For example, `zarr.json` can conflict with Zarr v3 metadata.
+
+## Performance and memory
+
+TIFF metadata and selected H5AD data are read eagerly. Allow memory for the
+source table and its CSR conversion. Raster construction decodes no pixels.
+Keep the input files available until computation or writing finishes.
+A crop reads the intersecting tiles or whole-width row bands. A single
+indivisible strip or a full-height chunk can require the entire plane.
+
+`chunks` defaults to `(1, 1024, 1024)` in CYX order. Labels use YX.
+`scale_factors="auto"` uses chunk sizes to build a shared pyramid.
+Pass `()` for native resolution only. A 64-bit mask keeps the pair
+single-scale in automatic mode and disallows explicit nonempty factors.
+
+## CLI examples
+
+The matching conversion reads only the mask and table.
 
 ```bash
-python -m spatialdata_io iss --input dataset --output sample.zarr \
-  --raw-image-file raw.tiff --labels-file labels.tiff --table-file cells.h5ad
+python -m spatialdata_io iss --input field --output cells.zarr \
+    --elements cell_labels --elements table
 ```
+
+For other layouts use `--fullres-image-file`, `--cell-labels-file` and
+`--table-file`. Use `--label-id-column 'Segmentation ID'` for a literal
+source field, `--no-make-var-names-unique` to keep repeated features and
+`--scale-factors none` for native resolution.
+
+## References
+
+- [Cartana ISS example, Tong Li, v1, CC BY 4.0](https://zenodo.org/records/10887810)
+- [Producer explanation of the filtered cell population](https://github.com/scverse/spatialdata-io/pull/75#issuecomment-2188609916)
+- [OME pixel sizes and units](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2016-06/ome_xsd.html#Pixels_PhysicalSizeX)
+- [AnnData dataframe encoding](https://anndata.scverse.org/en/stable/fileformat-prose.html#dataframes)

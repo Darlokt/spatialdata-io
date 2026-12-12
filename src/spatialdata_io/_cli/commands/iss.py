@@ -16,18 +16,20 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Literal, Unpack
+    from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions
+    from spatialdata_io.experimental.iss._layout import Element
 
     class _IssOptions(RasterWriteOptions):
         """Describe the typed values produced by the ISS Click options."""
 
-        raw_image_file: Path
-        labels_file: Path
-        table_file: Path
-        instance_key: str | None
-        dataset_id: str
+        elements: tuple[Element, ...]
+        fullres_image_file: Path | None
+        cell_labels_file: Path | None
+        table_file: Path | None
+        make_var_names_unique: bool
+        label_id_column: str | None
         data_axes: str | None
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
@@ -37,51 +39,51 @@ if TYPE_CHECKING:
 @click.command(name="iss")
 @dataset_io_options
 @click.option(
-    "--raw-image-file",
-    type=click.Path(path_type=Path, dir_okay=False),
-    required=True,
-    help="Raw TIFF-family image. Relative paths resolve within the dataset root.",
+    "--elements",
+    type=click.Choice(("fullres_image", "cell_labels", "table")),
+    multiple=True,
+    default=(),
+    help="Repeat to require selected products. Defaults to all three. Table requires cell_labels.",
 )
 @click.option(
-    "--labels-file",
-    type=click.Path(path_type=Path, dir_okay=False),
-    required=True,
-    help="Integer TIFF-family labels. Relative paths resolve within the dataset root.",
+    "--fullres-image-file",
+    type=Path,
+    default=None,
+    help="Intensity TIFF under the input root or absolute. Defaults to raw.ome.tif.",
 )
 @click.option(
-    "--table-file",
-    type=click.Path(path_type=Path, dir_okay=False),
-    required=True,
-    help="Linked h5ad counts and metadata. Relative paths resolve within the dataset root.",
+    "--cell-labels-file", type=Path, default=None, help="Integer segmentation TIFF. Defaults to label.ome.tif."
+)
+@click.option("--table-file", type=Path, default=None, help="Linked expression and annotations. Defaults to iss.h5ad.")
+@click.option(
+    "--make-var-names-unique/--no-make-var-names-unique",
+    default=True,
+    show_default=True,
+    help="Suffix duplicate feature names.",
 )
 @click.option(
-    "--instance-key",
+    "--label-id-column",
     type=str,
     default=None,
-    help="Observation column holding positive integer label IDs, with a valid table column name. Default: obs names.",
+    help="Exact integer obs field. Defaults to ASCII decimal observation names.",
 )
-@click.option("--dataset-id", type=str, default="region", show_default=True, help="Prefix of the raster element names.")
-@click.option(
-    "--data-axes",
-    type=str,
-    default=None,
-    help="Raw-image axes, for example CYX for a stack without axis metadata. Both C and S denote channels.",
-)
+@click.option("--data-axes", type=str, default=None, help="Image axes such as CYX. Defaults to the declared axes.")
 @scale_factors_option
 @chunks_option
 @raster_compressor_option
 @path_policy_option
 def iss_command(input_path: Path, output_path: Path, **options: Unpack[_IssOptions]) -> None:
-    """Read an experimental ISS raw image, labels and linked h5ad table, then write a SpatialData store."""
+    """Convert selected products of an experimental ISS field to a SpatialData store."""
     from spatialdata_io.experimental.iss import iss  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
     result = iss(
         input_path,
-        raw_image_file=options["raw_image_file"],
-        labels_file=options["labels_file"],
+        elements=options["elements"] or None,
+        fullres_image_file=options["fullres_image_file"],
+        cell_labels_file=options["cell_labels_file"],
         table_file=options["table_file"],
-        instance_key=options["instance_key"],
-        dataset_id=options["dataset_id"],
+        make_var_names_unique=options["make_var_names_unique"],
+        label_id_column=options["label_id_column"],
         data_axes=options["data_axes"],
         scale_factors=options["scale_factors"],
         chunks=options["chunks"],

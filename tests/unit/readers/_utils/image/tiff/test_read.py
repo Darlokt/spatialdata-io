@@ -63,3 +63,11 @@ class TestTaskChunks:
         self, shape: tuple[int, ...], native_chunks: tuple[int, ...], axes: str
     ) -> None:
         assert _task_chunks(_level(shape, native_chunks, axes)) == native_chunks
+
+
+def test_row_target_preserves_physical_strips_and_axis_interpretation() -> None:
+    level = _level((856, 888), (36, 888), "YX")
+    assert _task_chunks(level, 128) == (108, 888)
+    assert _task_chunks(level, 12) == (36, 888)
+    assert level.row_target({"x": 32, "y": 128}, "xy") == 32
+    assert level.row_target({"x": 32, "y": 128}, "cyx") is None

@@ -176,8 +176,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   and `labels` with explicit selections, `fullres_image_file` and regional
   `label_files`. Select the table target explicitly when linking a mask.
   CLI affines take six coefficients in row order. [CODEX guide](docs/readers/codex.md)
-- **ISS.** Use `from spatialdata_io.experimental import iss` and provide
-  `raw_image_file`, `labels_file` and `table_file`. [ISS](docs/readers/iss.md)
+- **ISS (breaking).** Select `fullres_image`, `cell_labels` and `table` with
+  `elements` or repeated `--elements`. The defaults use the Cartana example
+  filenames. Override them with `fullres_image_file`, `cell_labels_file` and
+  `table_file`. Removed `dataset_id` and prefixed keys. Use `label_id_column`
+  to select a source field. The table links to `cell_labels` by `label_id`.
+  A selected mask can calibrate the shared grid. Mirrored rasters and
+  unverified mask encodings fail. [ISS guide](docs/readers/iss.md)
 - **Steinbock.** Select `fullres_image`, `cell_labels` and `table` with `elements`.
   A table includes its target masks. Supply `mask_directory` and `table_file`
   together for custom linked reads. Raster keys now use the product name with

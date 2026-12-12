@@ -719,3 +719,11 @@ target = "masks_ilastik.zip"
 url = "https://zenodo.org/records/7624451/files/ome.zip"
 known_hash = "sha256:fdfe73a7a867ff4cc0557d55e0f94773dc0d96959e2acd97bc16f6b43d66f30f"
 target = "ome.zip"
+
+# https://zenodo.org/records/10887810
+[[datasets]]
+key = "iss_cartana"
+group = "iss"
+extracted_dir = "iss_cartana"
+doi = "10.5281/zenodo.10887810"
+source = "Tong Li, Cartana ISS example v1, CC BY 4.0"

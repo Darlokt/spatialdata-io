@@ -129,12 +129,6 @@ class TestCompressedSparseIntegrity:
             stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
     def test_iss_rejects_malformed_expression(self, tmp_path: Path) -> None:
-        tifffile.imwrite(
-            tmp_path / "raw.tiff",
-            np.zeros((2, 4, 4), dtype=np.uint16),
-            photometric="minisblack",
-            metadata={"axes": "CYX"},
-        )
         tifffile.imwrite(tmp_path / "labels.tiff", np.ones((4, 4), dtype=np.uint16), photometric="minisblack")
         source = ad.AnnData(
             sparse.csr_array(np.ones((2, 3), dtype=np.int16)),
@@ -147,4 +141,4 @@ class TestCompressedSparseIntegrity:
             handle["X/indices"][0] = 3
 
         with pytest.raises(ValueError, match="indices must be <"):
-            iss(tmp_path, raw_image_file="raw.tiff", labels_file="labels.tiff", table_file="cells.h5ad")
+            iss(tmp_path, elements=("cell_labels", "table"), cell_labels_file="labels.tiff", table_file="cells.h5ad")

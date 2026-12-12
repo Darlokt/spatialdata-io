@@ -1,105 +1,130 @@
-"""Verify the real ISS CLI persists its linked table and both rasters."""
+"""ISS conversions from staged inputs through independent Zarr stores."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import zarr
+from anndata.tests.helpers import assert_equal
 from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
-from spatialdata.transformations import Identity, get_transformation
+from spatialdata.transformations import Scale, get_transformation
 from zarr.codecs import ZstdCodec
 
-from spatialdata_io import __version__
 from spatialdata_io._cli import cli
+from spatialdata_io.experimental import iss
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
+    from anndata import AnnData
     from click.testing import CliRunner
+    from pytest_mock import MockerFixture
 
-    from tests._fixtures.iss import IssDataset
+    from tests.integration.experimental.iss._fixtures import IssDataset
 
 
-class TestIssCommandWorkflow:
-    """Exercise registered command parsing, reader composition and Zarr writing."""
+@pytest.mark.parametrize("linked_only", [False, True])
+def test_conversion(
+    iss_dataset: IssDataset,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    link_outside_root: Callable[[Path], Path],
+    *,
+    linked_only: bool,
+) -> None:
+    root = iss_dataset.root
+    tmp_path = root.parent
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "cells.zarr"
+    args = ["iss", "--input", "field", "--output", "cells.zarr"]
+    if linked_only:
+        (root / "raw.ome.tif").write_bytes(b"broken")
+        expected = iss("field", elements=("cell_labels", "table"))
+        args.extend(["--elements", "cell_labels", "--elements", "table"])
+    else:
+        (tmp_path / "image.tif").mkdir()
+        (root / "raw.ome.tif").rename(root / "image.tif")
+        link_outside_root(root / "image.tif")
+        args.extend(["--fullres-image-file", "image.tif", "--raster-compressor", "zstd", "3"])
+        strict = runner.invoke(cli, args)
+        assert strict.exit_code != 0
+        assert isinstance(strict.exception, ReaderFormatError)
+        assert not output.exists()
+        args.extend(["--path-policy", "relaxed"])
+        expected = iss(root, fullres_image_file="image.tif", path_policy="relaxed")
 
-    def test_writes_linked_spatialdata_zarr(self, iss_dataset: IssDataset, tmp_path: Path, runner: CliRunner) -> None:
-        output = tmp_path / "cli.zarr"
-        result = runner.invoke(
-            cli,
-            [
-                "iss",
-                "-i",
-                str(iss_dataset.root),
-                "-o",
-                str(output),
-                "--raw-image-file",
-                "raw.tiff",
-                "--labels-file",
-                "labels.tiff",
-                "--table-file",
-                "cells.h5ad",
-                "--instance-key",
-                "segmentation_id",
-                "--dataset-id",
-                "cli_region",
-                "--scale-factors",
-                "none",
-                "--chunks",
-                "16",
-                "--raster-compressor",
-                "zstd",
-                "3",
-            ],
-        )
-
-        assert result.exit_code == 0, result.output
-        for path in ("images/cli_region_raw_image/s0", "labels/cli_region_labels_image/s0"):
-            array = zarr.open_array(output, path=path, mode="r")
+    result = runner.invoke(cli, args)
+    assert result.exit_code == 0, (result.exception, result.output)
+    root.rename(tmp_path / "moved")
+    restored = read_zarr(output)
+    assert list(restored.images) == list(expected.images) == ([] if linked_only else ["fullres_image"])
+    assert list(restored.labels) == list(expected.labels) == ["cell_labels"]
+    assert list(restored.tables) == list(expected.tables) == ["table"]
+    assert not restored.points
+    assert not restored.shapes
+    for key in [*restored.images, *restored.labels]:
+        raster = restored.labels[key] if key == "cell_labels" else restored.images[key]
+        original = expected.labels[key] if key == "cell_labels" else expected.images[key]
+        # The writer may serialize an identity channel axis alongside XY.
+        for model in (original, raster):
+            transform = get_transformation(model, to_coordinate_system="global")
+            assert isinstance(transform, Scale)
+            np.testing.assert_allclose(
+                transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")), np.diag([0.3, 0.7, 1])
+            )
+        values = iss_dataset.labels if key == "cell_labels" else iss_dataset.raw
+        np.testing.assert_array_equal(raster.data.compute(), values, strict=True)
+        if not linked_only:
+            group = "labels" if key == "cell_labels" else "images"
+            array = zarr.open_array(output, path=f"{group}/{key}/s0", mode="r")
             (compressor,) = array.compressors
             assert isinstance(compressor, ZstdCodec)
             assert compressor.level == 3
+    if not linked_only:
+        assert restored.images["fullres_image"].c.values.tolist() == ["DAPI", "CD3", "CD4"]
+    _check_linked_table(restored.tables["table"], expected.tables["table"])
 
-        restored = read_zarr(output)
-        assert list(restored.images) == ["cli_region_raw_image"]
-        assert list(restored.labels) == ["cli_region_labels_image"]
-        assert list(restored.tables) == ["table"]
-        assert not restored.points
-        assert not restored.shapes
-        assert restored.attrs == {
-            "spatialdata_io_reader": "iss",
-            "spatialdata_io_software_version": __version__,
-        }
-        image = restored.images["cli_region_raw_image"]
-        labels = restored.labels["cli_region_labels_image"]
-        assert image.dims == ("c", "y", "x")
-        assert labels.dims == ("y", "x")
-        assert image.dtype == labels.dtype == np.dtype(np.uint16)
-        assert image.coords["c"].to_numpy().tolist() == [0, 1]
-        np.testing.assert_array_equal(image.data.compute(), iss_dataset.raw)
-        np.testing.assert_array_equal(labels.data.compute(), iss_dataset.labels)
-        assert get_transformation(image, get_all=True) == {"image_pixels": Identity()}
-        assert get_transformation(labels, get_all=True) == {"image_pixels": Identity()}
 
-        table = restored.tables["table"]
-        assert table.obs_names.tolist() == ["7", "2"]
-        assert table.var_names.tolist() == ["GeneB", "GeneA", "GeneB-1"]
-        assert table.var["feature_id"].tolist() == ["f2", "f1", "f3"]
-        assert table.obs["cell_type"].tolist() == ["B", "A"]
-        assert table.obs["segmentation_id"].tolist() == [7, 2]
-        assert table.obs["region"].tolist() == ["cli_region_labels_image"] * 2
-        assert get_table_keys(table) == ("cli_region_labels_image", "region", "segmentation_id")
-        assert set(table.obs["segmentation_id"]) <= set(np.unique(iss_dataset.labels))
-        np.testing.assert_array_equal(table.obsm["spatial_source"], [[2.0, 4.0], [26.0, 9.0]])
-        for expression in (table.X, table.layers["counts"]):
-            # AnnData persistence can restore matrices instead of sparse arrays.
-            assert isinstance(expression, sparse.csr_array | sparse.csr_matrix)
-            assert expression.shape == (2, 3)
-            assert expression.dtype == np.dtype(np.float32)
-            assert expression.has_canonical_format
-            np.testing.assert_array_equal(expression.data, [3, 1, 5, 2])
-            np.testing.assert_array_equal(expression.indices, [1, 2, 0, 2])
-            np.testing.assert_array_equal(expression.indptr, [0, 2, 4])
+def _check_linked_table(table: AnnData, expected: AnnData) -> None:
+    assert get_table_keys(table) == ("cell_labels", "region", "label_id")
+    assert table.obs_names.tolist() == ["7", "2"]
+    assert table.obs["label_id"].tolist() == [7, 2]
+    assert table.obs["region"].tolist() == ["cell_labels"] * 2
+    assert_equal(table.X, expected.X)
+    for matrix in (table.X, table.layers["counts"]):
+        assert isinstance(matrix, sparse.csr_array | sparse.csr_matrix)
+        assert matrix.has_canonical_format
+        np.testing.assert_array_equal(matrix.indptr, [0, 2, 4])
+        np.testing.assert_array_equal(matrix.indices, [1, 2, 0, 2])
+        np.testing.assert_array_equal(matrix.data, np.array([3, 1, 5, 2], dtype="f4"), strict=True)
+
+
+@pytest.mark.parametrize(
+    ("choices", "match"), [(["table"], "requires cell_labels"), (["cell_labels", "cell_labels"], "distinct")]
+)
+def test_invalid_selection_fails(tmp_path: Path, runner: CliRunner, choices: list[str], match: str) -> None:
+    output = tmp_path / "bad.zarr"
+    args = ["iss", "-i", str(tmp_path), "-o", str(output)]
+    for choice in choices:
+        args.extend(["--elements", choice])
+    result = runner.invoke(cli, args)
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert match in str(result.exception)
+    assert not output.exists()
+
+
+def test_writer_failure_propagates(
+    iss_dataset: IssDataset, tmp_path: Path, runner: CliRunner, mocker: MockerFixture
+) -> None:
+    failure = OSError("cannot write output")
+    mocker.patch("spatialdata.SpatialData.write", side_effect=failure)
+    result = runner.invoke(cli, ["iss", "-i", str(iss_dataset.root), "-o", str(tmp_path / "out.zarr")])
+    assert result.exit_code != 0
+    assert result.exception is failure

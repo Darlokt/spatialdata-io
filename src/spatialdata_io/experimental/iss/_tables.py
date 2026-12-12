@@ -1,123 +1,103 @@
-"""Read the ISS ``.h5ad`` table and add the columns that link it to the labels.
+"""Own the eager H5AD import, final annotation edits and ISS mask linkage.
 
-The table is read eagerly into a reader-owned AnnData; the source file and any
-caller objects are never modified. Each row is linked to one label through two
-observation columns:
+Only X and an optional counts layer are expression. Preserve other slots,
+including raw features and the source embedding with unknown axes and units.
+Validate storage keys after changing names on feature-aligned DataFrames.
 
-- ``region``: categorical, the name of the labels element, on every row;
-- the instance column: the caller's ``instance_key`` (integers kept, widened to
-  16 bits when narrower), or ``instance_id`` parsed from observation names that
-  consist only of ASCII digits. Parsed IDs are exact Python integers, stored as
-  uint64, so values through ``2**64 - 1`` stay exact, including above ``2**53``.
-
-Imported ``obs`` and ``var`` column names and top-level ``uns`` keys that a
-SpatialData table does not accept (``my note``) are sanitized with one warning
-per frame or mapping before the linkage columns are added; ``region``, the
-instance column and the ``uns`` keys ``spatialdata_io_positions`` and
-``spatialdata_attrs`` keep their names. ``uns`` values, their order and nested
-keys stay as stored.
-Feature names are made unique (``GeneB``, ``GeneB-1``) in their source order,
-and an imported ``obsm["spatial"]`` moves to ``spatial_source`` unchanged,
-because its axes and units are unknown. Expression is normalized later by the
-shared linkage step.
+References
+----------
+AnnData on-disk format, https://anndata.scverse.org/en/stable/fileformat-prose.html
 """
 
 from __future__ import annotations
 
-import re
 import warnings
 from typing import TYPE_CHECKING, cast
 
 import anndata as ad
-import numpy as np
 import pandas as pd
-import pyarrow as pa
-from spatialdata.models import TableModel
 
-from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.experimental.iss._schemas import (
-    DEFAULT_INSTANCE_KEY,
-    INSTANCE_ID_DTYPE,
-    MIN_INSTANCE_BITS,
+    LABEL_KEY,
     REGION_KEY,
+    RESERVED_UNS,
     TABLE_CONTEXT,
-    parse_index_ids,
-    validate_instance_ids,
-    validate_output_column,
+    label_ids,
+    validate_storage_key,
     validate_table,
 )
 from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe, validate_categorical_palettes
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    import numpy as np
 
-# uns keys reserved for positions and linkage; imported case variants are renamed.
-_RESERVED_UNS = (POSITIONS_KEY, TableModel.ATTRS_KEY)
-_DUPLICATE_VARIABLES_WARNING = (
-    re.escape("Variable names are not unique. To make them unique, call `.var_names_make_unique`.") + r"\Z"
-)
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
 
 
 def read_table(
-    path: ArtifactFile, *, region: str, instance_key: str | None, label_dtype: np.dtype[np.integer]
-) -> ad.AnnData:
-    """Read the owned table and set its final feature names and linkage columns."""
-    try:
-        with warnings.catch_warnings():
-            # The reader makes feature names unique below, so AnnData's advice to do so is noise.
-            warnings.filterwarnings("ignore", message=_DUPLICATE_VARIABLES_WARNING, category=UserWarning)
+    path: ArtifactFile,
+    *,
+    region: str,
+    label_id_column: str | None,
+    label_dtype: np.dtype[np.integer],
+    make_var_names_unique: bool,
+) -> tuple[ad.AnnData, list[SparseDuplicateSummary]]:
+    """Link the final ordered observations without scanning lazy label pixels."""
+    with warnings.catch_warnings():
+        if make_var_names_unique:
+            warnings.filterwarnings(
+                "ignore",
+                message=r"Variable names are not unique\. To make them unique, call `\.var_names_make_unique`\.\Z",
+                category=UserWarning,
+            )
+        try:
             table = ad.read_h5ad(path)
-    except (OSError, ValueError) as error:
-        add_reader_context(error, context=TABLE_CONTEXT, path=path)
-        raise
+        except Exception as error:
+            add_reader_context(error, context=TABLE_CONTEXT, path=path)
+            raise
 
-    validate_table(table, path=path, instance_key=instance_key)
-    # read_h5ad without backed mode loads eager DataFrames; AnnData also types backed Dataset2D.
+    validate_table(table, path=path, label_id_column=label_id_column)
+    # Unbacked read_h5ad returns eager DataFrames. AnnData also types backed Dataset2D.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
-    # The caller's instance_key names a column, so it keeps its spelling.
-    obs.columns = sanitize_column_names(
-        list(obs.columns), source="iss: the H5AD obs", reserved=(REGION_KEY, instance_key or DEFAULT_INSTANCE_KEY)
-    )
-    var.columns = sanitize_column_names(list(var.columns), source="iss: the H5AD var")
-    sanitize_uns_keys(table, source="iss: the H5AD uns", reserved=_RESERVED_UNS)
+    ids = label_ids(obs, column=label_id_column, label_dtype=label_dtype, path=path)
+    obs_names, var_names, keys = list(obs.columns), list(var.columns), list(table.uns)
+    obs.columns = sanitize_column_names(obs_names, source="iss: the H5AD obs", reserved=(REGION_KEY, LABEL_KEY))
+    var.columns = sanitize_column_names(var_names, source="iss: the H5AD var")
+    sanitize_uns_keys(table, source="iss: the H5AD uns", reserved=RESERVED_UNS)
+    obs[LABEL_KEY] = ids
+    obs[REGION_KEY] = pd.Categorical([region] * len(obs))
     if "spatial" in table.obsm:
         table.obsm["spatial_source"] = table.obsm.pop("spatial")
-    table.var_names_make_unique()
 
-    _set_instance_ids(obs, instance_key=instance_key, label_dtype=label_dtype, path=path)
-    regions = pd.Series(pd.Categorical([region] * len(obs)), index=obs.index)
-    validate_output_column(obs, REGION_KEY, regions, path=path)
-    obs[REGION_KEY] = regions
+    if make_var_names_unique and not table.var_names.is_unique:
+        if isinstance(table.var_names, pd.CategoricalIndex):
+            # Suffixes are outside the closed vocabulary of a categorical index.
+            # AnnData accepts named indexes but annotates the setter as Sequence[str].
+            names = pd.Index(table.var_names.tolist(), name=table.var_names.name)
+            table.var_names = names  # pyrefly: ignore[bad-argument-type]
+        table.var_names_make_unique()
+        for key, annotation in table.varm.items():
+            if isinstance(annotation, pd.DataFrame):
+                validate_storage_key(annotation, slot=f"varm[{key!r}]", path=path)
+    palette_keys = keys, list(table.uns)
+    for slot, frame, names in (("obs", obs, obs_names), ("var", var, var_names)):
+        validate_categorical_palettes(frame, names, palette_keys, context=TABLE_CONTEXT, path=path)
+        prepare_anndata_dataframe(frame, context=TABLE_CONTEXT)
+        validate_storage_key(frame, slot=slot, path=path)
 
-    prepare_anndata_dataframe(obs, context=TABLE_CONTEXT)
-    prepare_anndata_dataframe(var, context=TABLE_CONTEXT)
-    return table
-
-
-def _set_instance_ids(
-    obs: pd.DataFrame, *, instance_key: str | None, label_dtype: np.dtype[np.integer], path: ArtifactFile
-) -> None:
-    """Set exact positive integer IDs within the label dtype's range in an owned frame."""
-    if instance_key is None:
-        values = parse_index_ids(obs.index, label_dtype=label_dtype, path=path)
-        column = pd.Series(values, index=obs.index, dtype=INSTANCE_ID_DTYPE)
-        validate_output_column(obs, DEFAULT_INSTANCE_KEY, column, path=path)
-        obs[DEFAULT_INSTANCE_KEY] = column
-        return
-
-    column = obs[instance_key]
-    validate_instance_ids(column, label_dtype=label_dtype, path=path)
-    if isinstance(column.dtype, np.dtype) and column.dtype.itemsize * 8 >= MIN_INSTANCE_BITS:
-        return
-
-    # Narrow and nullable-extension IDs move to Arrow storage, keeping their signedness.
-    arrow_type = (
-        column.dtype.pyarrow_dtype
-        if isinstance(column.dtype, pd.ArrowDtype)
-        else pa.from_numpy_dtype(np.dtype(str(column.dtype).lower()))
+    duplicates: list[SparseDuplicateSummary] = []
+    normalize_owned_anndata(
+        table,
+        context=TABLE_CONTEXT,
+        path=path,
+        duplicate_sums=duplicates,
+        expression_layers=("counts",) if "counts" in table.layers else (),
     )
-    if arrow_type.bit_width < MIN_INSTANCE_BITS:
-        arrow_type = pa.uint16() if pa.types.is_unsigned_integer(arrow_type) else pa.int16()
-    obs[instance_key] = column.astype(pd.ArrowDtype(arrow_type))
+    linked = parse_linked_table(table, TableLinkage((region,), REGION_KEY, LABEL_KEY), context=TABLE_CONTEXT, path=path)
+    return linked, duplicates

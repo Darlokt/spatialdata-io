@@ -1,70 +1,89 @@
-"""Resolve the three caller-selected ISS artifacts into one immutable layout.
+"""Resolve the selected files for one processed ISS field.
 
-ISS pipelines have no fixed directory tree or format version, so nothing is
-discovered: the caller names each artifact, relative to the dataset directory or
-as an absolute path::
+The default names come from a published dataset. They imply neither a
+vendor directory convention nor a format version. Discovery owns no handles.
 
-    <path>/
-    ├── <raw_image_file>   # TIFF, OME-TIFF, BigTIFF or BTF (.tif, .tiff, .btf)
-    ├── <labels_file>      # TIFF-family integer segmentation on the same pixel grid
-    └── <table_file>       # AnnData .h5ad: expression and observation metadata
-
-Suffixes are checked on the names the caller gave before any filesystem access.
-Relative paths follow the dataset root's ``path_policy``; absolute paths may
-point anywhere. The layout keeps paths only, never open files.
+References
+----------
+Tong Li, Cartana ISS example, https://zenodo.org/records/10887810
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
-_TIFF_SUFFIXES = frozenset({".tif", ".tiff", ".btf"})
+Element = Literal["fullres_image", "cell_labels", "table"]
+LABELS = "cell_labels"
+_TIFF_SUFFIXES = (".tif", ".tiff", ".btf")
 
 
 @dataclass(frozen=True, slots=True)
-class IssLayout:
-    """Validated paths of the raw image, its labels and the linked table."""
+class ImageOnly:
+    """A standalone intensity image."""
 
-    raw_image: ArtifactFile
+    image: ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentedField:
+    """A mask, optionally paired with intensities and/or expression."""
+
     labels: ArtifactFile
-    table: ArtifactFile
+    image: ArtifactFile | None
+    table: ArtifactFile | None
 
 
-def validate_artifact_names(raw_image_file: str | Path, labels_file: str | Path, table_file: str | Path) -> None:
-    """Check the suffixes of the names the caller gave, before any filesystem access."""
-    for name, value in (("raw_image_file", raw_image_file), ("labels_file", labels_file)):
-        if Path(value).suffix.lower() not in _TIFF_SUFFIXES:
-            message = f"ISS {name} {str(value)!r} must be a TIFF, OME-TIFF, BigTIFF or BTF file (.tif, .tiff, .btf)."
-            raise ValueError(message)
-    if Path(table_file).suffix.lower() != ".h5ad":
-        message = f"ISS table_file {str(table_file)!r} must be an .h5ad file."
-        raise ValueError(message)
-
-
-def discover_layout(
+def discover_layout(  # noqa: PLR0913, RUF100
     path: str | Path,
     *,
-    raw_image_file: str | Path,
-    labels_file: str | Path,
-    table_file: str | Path,
-    path_policy: PathPolicy = "strict",
-) -> IssLayout:
-    """Resolve the dataset root and each caller file once.
+    elements: frozenset[Element],
+    fullres_image_file: str | Path | None,
+    cell_labels_file: str | Path | None,
+    table_file: str | Path | None,
+    path_policy: PathPolicy,
+) -> ImageOnly | SegmentedField:
+    """Check all caller spellings before resolving only the required artifacts."""
+    for role, value in (("fullres_image", fullres_image_file), (LABELS, cell_labels_file), ("table", table_file)):
+        if value is None:
+            continue
+        if role not in elements:
+            message = f"{role}_file requires {role!r} in elements."
+            raise ValueError(message)
+        if not isinstance(value, (str, Path)):
+            message = f"{role}_file must be a string or Path."
+            raise TypeError(message)
+        suffixes = (".h5ad",) if role == "table" else _TIFF_SUFFIXES
+        if Path(value).suffix.lower() not in suffixes:
+            message = f"{role}_file must end in one of {suffixes}, found {value!r}."
+            raise ValueError(message)
 
-    The file names were checked by :func:`validate_artifact_names`; resolved
-    caller files keep the name the caller gave, so their suffixes still hold.
-    """
-    root = DatasetRoot.open(path, context=ReaderErrorContext("iss", "dataset layout"), path_policy=path_policy)
-    return IssLayout(
-        root.caller_file(raw_image_file, context=ReaderErrorContext("iss", "raw image")),
-        root.caller_file(labels_file, context=ReaderErrorContext("iss", "labels")),
-        root.caller_file(table_file, context=ReaderErrorContext("iss", "table")),
-    )
+    context = ReaderErrorContext("iss", "dataset layout")
+    root = DatasetRoot.open(path, context=context, path_policy=path_policy)
+
+    def source(role: Element, override: str | Path | None, default: str) -> ArtifactFile:
+        artifact = ReaderErrorContext("iss", role)
+        if override is None:
+            return root.file(default, context=artifact)
+        return root.caller_file(override, context=artifact)
+
+    image = source("fullres_image", fullres_image_file, "raw.ome.tif") if "fullres_image" in elements else None
+    if image is not None and LABELS not in elements:
+        return ImageOnly(image)
+    labels = source(LABELS, cell_labels_file, "label.ome.tif")
+    if image is not None and labels.samefile(image):
+        raise ReaderFormatError(
+            context=context,
+            path=labels,
+            found=f"the same file as fullres_image {image}",
+            expected="distinct image and cell label files",
+        )
+    table = source("table", table_file, "iss.h5ad") if "table" in elements else None
+    return SegmentedField(labels, image, table)
