@@ -13,7 +13,7 @@ stays the annotation ``z_raw``. ``gene`` is categorical in the order of the pair
 header, which includes controls and features without counts; an unknown gene
 fails when its partition is computed. Assignments to current cells are
 ``cell_id`` (the instance key, checked against the current cell population when
-one is returned); events of the original instrument read beside VPT cells keep
+a table or footprints establish it). Original instrument events read beside VPT cells keep
 their assignments as ``original_cell_id``, which refers to no returned element.
 
 References
@@ -101,7 +101,7 @@ def _validate_assignments(identifiers: pd.Series, cell_population: pd.Index, pat
 
 
 def project_transcripts(path: ArtifactFile) -> dd.DataFrame:
-    """Check the header and build lazy, typed partitions before eager cell processing."""
+    """Bind the event projection without reading transcript records."""
     names = csv_header(path, context=_CONTEXT)
     schema = pa.schema(transcript_types(names, path))
     return read_csv_blocks(path, header=names, schema=schema, context=_CONTEXT)
@@ -114,7 +114,7 @@ def build_transcripts(
     features: tuple[str, ...],
     cell_population: pd.Index | None,
 ) -> dd.DataFrame:
-    """Build lazy points against the paired feature axis and complete current cell IDs, if known."""
+    """Use the event vocabulary and check current assignments only when owners are known."""
     path = source.path
     vocabulary = pd.Index(features)
     population = None if cell_population is None else pd.Index(cell_population, dtype=STRING_DTYPE)

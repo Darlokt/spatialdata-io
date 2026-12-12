@@ -45,13 +45,13 @@ _FOOTPRINT_WORKERS = 8
 
 
 def needs_staging(rows: int, source: BoundarySource) -> bool:
-    """Bound memory for footprint requests without retained planes."""
+    """Choose disk grouping when source row count or file size exceeds the in-memory limit."""
     return rows > _IN_MEMORY_FOOTPRINT_ROWS or source.path.stat().st_size > _IN_MEMORY_FOOTPRINT_BYTES
 
 
 @contextmanager
 def stage_planes(source: BoundarySource) -> Generator[sqlite3.Connection]:
-    """Append source WKB sequentially and sort only the integer grouping keys."""
+    """Own a temporary SQLite database for grouping large, out-of-order cell slices."""
     try:
         with (
             TemporaryDirectory(prefix="spatialdata-pyxa-") as work,
@@ -89,7 +89,7 @@ type _Group = tuple[int, int, NDArray[np.int64] | list[int], NDArray[np.object_]
 
 
 def staged_groups(store: sqlite3.Connection, excluded: NDArray[np.bool_]) -> Iterator[_Group]:
-    """Detach one cell at a time on the SQLite owner's thread."""
+    """Yield one retained cell in source row order without sharing SQLite handles with workers."""
     rows: Iterator[tuple[int, int, int, bytes]] = iter(
         store.execute("SELECT cell, plane, rowid, wkb FROM planes ORDER BY cell, plane")
     )
@@ -111,7 +111,7 @@ def memory_groups(
 
 
 def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySource) -> gpd.GeoDataFrame:
-    """Union represented cells and restore first occurrence across cells."""
+    """Union each retained cell independently and order the footprints by first source row."""
 
     def union(group: _Group) -> tuple[int, int, shapely.Polygon | shapely.MultiPolygon]:
         """Decode staged bytes in the worker that owns the union."""

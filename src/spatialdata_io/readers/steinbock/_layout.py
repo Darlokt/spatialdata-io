@@ -1,7 +1,12 @@
 """Discover selected flat TIFF families by their literal source filenames.
 
-The project has no reliable format version marker. A table always requires
-a complete segmentation. Explicit overrides assert which files belong together.
+Match ``ome/<stem>.ome.tiff`` to ``masks/<stem>.tiff`` by the original
+acquisition name ``<stem>.tiff``. Selected image and mask sets must agree.
+The concatenated ``cells.h5ad`` always requires masks. Explicit mask and
+table overrides assert that the two exports belong together.
+
+Multiple acquisitions use sanitized stem suffixes. Reject collisions before
+reading TIFF or H5AD content. The project has no reliable version marker.
 
 References
 ----------
@@ -109,6 +114,7 @@ def select_elements(
 def _files(
     root: DatasetRoot, product: Literal["fullres_image", "cell_labels"], override: Path | None = None
 ) -> dict[str, ArtifactFile]:
+    """Index visible files by original acquisition name, preserving the literal TIFF stem."""
     context, suffix, default = (
         (_IMAGES, ".ome.tiff", "ome") if product == "fullres_image" else (_MASKS, ".tiff", "masks")
     )

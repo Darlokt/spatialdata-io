@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class SquareCounts:
-    """Own one stored-bin table and its normalized-grid coordinates."""
+    """One table at a stored bin size and the corresponding native grid sites."""
 
     source: SquareSource
     bin_size: int
@@ -158,7 +158,7 @@ def _read_bin(group: h5py.Group, source: SquareSource, stored: StoredBin) -> Squ
 
 
 def read_square(source: SquareSource) -> tuple[SquareCounts, ...]:
-    """Decode all selected bins during a single payload open."""
+    """Read only stored bin sizes and return independent populations in ascending size order."""
     with open_gef(source) as (handle, _):
         group = _schemas.require_group(handle, "geneExp", source.file)
         return tuple(

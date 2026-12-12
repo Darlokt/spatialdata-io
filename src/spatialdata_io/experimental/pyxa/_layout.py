@@ -1,7 +1,7 @@
 """Resolve the selected Pyxa export roles and bind their Arrow projections.
 
 Flat exports keep every artifact beside the mosaic. Instrument exports keep
-RNA under ag_output and the mosaic under Region/mosaic. Only selected RNA
+RNA under ``ag_output/`` and the mosaic under ``Region/mosaic/``. Only selected RNA
 filenames establish the revision. An image needs neither RNA nor a revision.
 A directory mosaic has its own containment root for metadata and lazy chunks.
 
@@ -202,7 +202,7 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
     label_level: int | None,
     path_policy: PathPolicy,
 ) -> ImageOnly | RnaRegion:
-    """Resolve all selected artifacts before reading any CSV headers."""
+    """Match one RNA revision and project only the fields needed by the selected outputs."""
     root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
     if elements == {"mosaic_image"}:
         entries = () if mosaic_source is not None else list_directory(root.path, context=_LAYOUT)

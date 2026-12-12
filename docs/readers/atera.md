@@ -1,26 +1,41 @@
 # 10x Genomics Atera
 
+Use {func}`spatialdata_io.atera` for a native region of interest (ROI)
+with `experiment.spatial`. For a preview converted to `experiment.xenium`,
+use [Xenium](xenium.md).
+
 ## Input
 
-Pass the extracted directory of one native region of interest (ROI) to
-{func}`spatialdata_io.atera`. Keep `experiment.spatial`, the 2D focus OME-TIFF
-and its linked channel files, and `cells.zarr.zip` for the default read.
+Pass the extracted directory of one ROI. Keep the manifest, 2D focus
+OME-TIFF and its linked channel files, and `cells.zarr.zip` together.
+Leave the inner ZIPs intact. The default read returns the focus image
+and cell mask in the same physical frame.
 
 ```python
 from spatialdata_io import atera
 
 sdata = atera("ROI")
+print(list(sdata.images), list(sdata.labels))
 ```
 
-Use `elements` to specify the **complete list of required outputs**. For
-example, to load just the cell mask and TOX3 counts from the tiny ROI, keep
-the primary matrix ZIP alongside the manifest and cells ZIP.
+You should see `['morphology_focus'] ['cell_labels']`. For expression,
+select the table and its target together. The following example needs
+`cell_feature_matrix.zarr.zip` and `cells.zarr.zip` beside the manifest, and
+a panel containing the TOX3 feature ID. The [file tree](#supported-layouts)
+shows where to find other products.
 
 ```python
 from spatialdata_io import atera
 
 sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))
+cells = sdata.tables["table"]
+mask_ids = cells.obs[["cell_id", "label_id"]]
 ```
+
+This gives one expression column in `cells.X` and the cell mask. Use
+`label_id` for the [native mask](../user/rasters.md#select-the-base-array)
+and `cell_id` to match transcripts or outlines. To restrict a region,
+[choose a window](#selecting-elements) for the table or outlines.
 
 ## Output
 
@@ -96,8 +111,7 @@ ROI/
 
 The tested native bundle uses manifest 1.2, cells 6.3, transcripts 6.0 and
 matrix 0.1. Each declares its own version. Other version numbers are accepted
-when the selected fields, encodings and coordinate contracts agree. Use
-{func}`spatialdata_io.xenium` for a converted preview with `experiment.xenium`.
+when the selected fields, encodings and coordinate contracts agree.
 
 The default `path_policy="strict"` confines manifest references to the ROI.
 Use `"relaxed"` for staged symlinks to external files. OME-linked peers
@@ -181,18 +195,15 @@ and a matrix or keypoints. Landmarks default to similarity there too. Use
 
 ### Expression and segmentation
 
-When reading all cells, a feature-ID selection or an explicit
-control-only selection such as `feature_types=["Negative Control Probe"]` can read
-selected columns from the optional CSC archive. The control types are
-Deprecated Codeword, Genomic Control, Negative Control Codeword, Negative Control
-Probe and Unassigned Codeword. Gene Expression, mixed type selections, `"all"`
-and selections with a row filter use the CSR archive. The CSR also supplies
-counts when the CSC archive is absent, and it always supplies the cell and feature
-annotations. The returned counts are an eager CSR array.
-A boundary window selects CSR rows only for a boundary-linked table.
-The observed CSC archive keeps the logical cell-by-feature shape. It must
-agree with the primary matrix on ordered barcodes, packed cell IDs, feature
-IDs and count dtype. An invalid selected CSC fails.
+Always keep the primary CSR archive for counts and annotations. For all
+cells, a feature-ID selection or an explicit control-only selection can
+also use `csc_cell_feature_matrix.zarr.zip` when present. Its barcodes, packed
+IDs, feature IDs, order and count dtype must match the primary matrix.
+An invalid selected archive fails the read. A row filter or selection by
+Gene Expression, mixed types or `"all"` uses the primary archive.
+
+Control types are Deprecated Codeword, Genomic Control, Negative Control
+Codeword, Negative Control Probe and Unassigned Codeword.
 
 Whenever segmentation and expression participate, the complete populations
 must agree before selection. Full cell polygons have a record per cell in mask
@@ -221,21 +232,16 @@ empty result. Parquet readback can lose unused categories on empty points.
 
 ## Performance and memory
 
-Counts are sparse. Memory includes the final CSR array, selected annotations,
-embeddings, shapes and any complete cell index required for reconciliation.
-The reader batches sparse reads and uses the optional column index for
-eligible projections. A gridded selection retains physical boxes and reads
-all owners, even outside the window, while projecting vertex payloads.
+Counts, annotations, embeddings and selected shapes use memory immediately.
+Allow for a complete cell index when matching sources. A gridded window
+limits the vertices read, but the reader still checks owners outside it.
 
-Constructing points reads tile headers and checks optional gene and codeword
-totals. A projection also reads each nonempty tile's half-open gene offsets.
-It checks aggregate interval widths against declared totals where available.
-Delayed tasks verify decoded codewords against each selected interval and
-assigned cells against any complete population already loaded. Tasks return
-at most 1,048,576 rows. Projections target 64 MiB of decoded native chunks,
-excluding the output frame and scheduler overhead. One row can require larger
-chunks. Tasks reopen their files on demand. A payload error may surface at
-compute or write time.
+Transcripts are lazy. Selecting features requires tile offsets and checks
+against declared totals when available. Invalid codewords or cell assignments
+can surface when computing or writing selected points. Each task returns at
+most 1,048,576 rows. The 64 MiB target for selected native chunks excludes
+the output and scheduler overhead. One row can require larger chunks.
+Keep the source files available until writing finishes.
 
 A missing selected native chunk with null fill has undefined contents and
 fails on access. A declared fill value remains valid for omitted chunks.
@@ -250,7 +256,8 @@ selected native grid becomes `scale0`. Output chunks default to CYX
 
 ## CLI examples
 
-The command matching the TOX3 selection above writes the linked table and mask.
+Use a fresh destination for each conversion. This command matches the TOX3
+selection above and writes the linked table and mask.
 
 ```bash
 python -m spatialdata_io atera -i ROI -o cells.zarr \

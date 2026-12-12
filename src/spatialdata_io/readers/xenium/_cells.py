@@ -156,7 +156,7 @@ def _hex_ids(store: _Store) -> pd.Index:
 
 
 def _polygon_set_roles(store: _Store) -> dict[MaskRole, int]:
-    """Map each named polygon set to its index; names must match the stored sets."""
+    """Match cell and optional nucleus roles to stored set indices in declared name order."""
     names = store.group.attrs.get("polygon_set_names")
     sets = store.group.get("polygon_sets")
     stored = sorted(sets.group_keys()) if isinstance(sets, zarr.Group) else []
@@ -200,7 +200,11 @@ def _methods(store: _Store, cell_set: str, cell_index: NDArray[np.int64]) -> NDA
 def _polygon_sets(
     store: _Store, roles: dict[MaskRole, int], n_cells: int, *, table: bool
 ) -> tuple[NDArray[np.uint32], NDArray[np.int64] | None, NDArray[np.str_] | None]:
-    """Return cell labels, nucleus owners and cell segmentation methods of the polygon-set family."""
+    """Return one-based cell labels, optional nucleus owners and any requested cell methods.
+
+    Labels and methods follow cell order. Each nucleus owner is a zero-based
+    cell row in nucleus polygon order, so the same cell may occur repeatedly.
+    """
     cell_set = f"polygon_sets/{roles['cell']}"
     cell_index = store.integers(f"{cell_set}/cell_index", length=n_cells)
     if not np.array_equal(np.sort(cell_index), np.arange(n_cells)):
@@ -234,7 +238,7 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
     )
 
     def column(name: str) -> NDArray[np.float64]:
-        """Read one named summary column without loading other values."""
+        """Select one summary field by name, independent of stored column order."""
         return np.asarray(summary[:, columns.index(name)], dtype=np.float64)
 
     centroids = np.column_stack([column("nucleus_centroid_x"), column("nucleus_centroid_y")])
@@ -252,7 +256,7 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
 
 
 def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
-    """Describe the present masks and cross-check their transform against ``pixel_size``."""
+    """Check mask grids and the micrometre-to-pixel transform without decoding labels."""
     masks: dict[MaskRole, ZarrArraySource] = {}
     for role, key in _MASK_KEYS.items():
         node = store.group.get(key)
@@ -323,7 +327,7 @@ def read_cells_store(
     context: ReaderErrorContext,
     mode: Literal["masks", "identities", "table"] = "table",
 ) -> Segmentation:
-    """Inspect one native store, projecting identities and annotations by purpose.
+    """Read the requested cell metadata and return lazy mask descriptors after closing the store.
 
     Mask-only reads never load cell arrays. Mixed reads without a table need
     the label mapping but no summary or method columns. Single-set transcript assignment

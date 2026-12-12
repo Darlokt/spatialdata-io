@@ -1,53 +1,24 @@
 """Read the Visium HD microscope and CytAssist images lazily as CYX image elements.
 
-Space Ranger writes two downsampled copies of the registered microscope image
-and the CytAssist capture image; the full-resolution microscope image is an
-input to Space Ranger selected explicitly with ``fullres_image_file``::
+Space Ranger supplies ``tissue_hires_image.png``, ``tissue_lowres_image.png``
+and, for some runs, ``cytassist_image.tiff``. Only the caller-supplied
+microscope original can receive generated pyramid levels. Its TIFF
+signature takes precedence over its suffix. Other originals use the
+logical PNG or JPEG suffix, including when staged as symlinks.
 
-    spatial/tissue_hires_image.png    full-resolution x tissue_hires_scalef (longest side 6000)
-    spatial/tissue_lowres_image.png   full-resolution x tissue_lowres_scalef
-    spatial/cytassist_image.tiff      CytAssist camera image (explicit cytassist_image selection)
-    tissue_image.tif                  full-resolution microscope image: TIFF, OME-TIFF,
-                                      BigTIFF/BTF, PNG or JPEG
+Read level zero of the selected TIFF series. Preserve declared colour
+channels and OME marker names where the source channel axis is retained.
+A four-channel fluorescence TIFF need not contain RGB and alpha.
 
-The ``spatial/`` directory is the root one or ``binned_outputs/square_002um/spatial``.
-A full-resolution file is a TIFF when its first four bytes are a (Big)TIFF
-signature, whatever its suffix (public ``.tif`` files can be BigTIFF);
-otherwise ``.png``, ``.jpg`` and ``.jpeg`` select those decoders.
+The microscope images retain their pixels. Their affine approximates
+the projective registration over the capture grid, with maximum and RMS
+errors in micrometres recorded on each image. Previews first scale by
+``1 / tissue_*_scalef`` to full-resolution pixels. Rounding or padding of
+a preview changes its dimensions but never this scale.
 
-Axes and channels::
-
-    source axes    TIFF: file-declared (``YX``, ``CYX``, ``YXS``, ...) or
-                   ``data_axes`` (full-resolution only); PNG and JPEG: ``YXS``
-    samples (S)    interleaved samples become channels
-    other axes     singleton dimensions are dropped; any other extra axis fails
-    channels       ``r, g, b(, a)`` for samples the file declares RGB(A);
-                   otherwise OME channel names when all are nonempty and
-                   unique, else OME channel IDs; positional integers without
-                   either declaration
-
-RGB(A) is declared by TIFF ``PhotometricInterpretation`` RGB (alpha through
-``ExtraSamples``) or JPEG-compressed YCbCr, PNG colour types 2, 3 and 6, and
-three-component JPEG. The channel count or dtype never makes an image RGB, so
-a four-channel immunofluorescence TIFF keeps its OME names or positions. OME
-names apply when the image's channel axis is the OME channel (or samples)
-axis, or when the file has a single channel; a ``data_axes`` reinterpretation
-of another axis as channels gets positions. Axes the file declares that cannot
-become ``c, y, x`` are malformed content and raise ``ReaderFormatError``; axes
-from ``data_axes`` that do not fit the file raise ``ValueError`` with a note
-naming the image.
-
-Coordinates: microscope images keep their pixels and get one affine into
-``global`` micrometres, the least-squares fit of the exact image-to-slide map
-(hires and lowres compose it with ``1 / tissue_*_scalef``); its maximum and
-RMS residual over the capture grid are recorded in ``attrs``. The CytAssist
-camera is registered projectively (``spot_colrow_to_cytassist_colrow`` in the
-feature slice), so its image is resampled lazily with bilinear interpolation
-onto an axis-aligned ``global`` grid at its own physical resolution and gets a
-scale-and-translation transform.
-
-A TIFF has one series unless ``tiff_series`` selects one of several; level 0 is
-read. Only the full-resolution image gets generated pyramid levels.
+The CytAssist camera has a separate projective map in the feature slice.
+Resample it lazily onto an axis-aligned physical grid using bilinear
+interpolation and attach a scale and translation into ``global``.
 
 References
 ----------
@@ -117,7 +88,7 @@ def make_image_options(
     scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int],
 ) -> ImageOptions:
-    """Validate the public raster options, in signature order, without opening images.
+    """Validate raster options independently of the selected files.
 
     The rank of ``data_axes`` and the range of ``tiff_series`` depend on the
     file and are checked when it is read.
@@ -129,7 +100,7 @@ def make_image_options(
 
 
 def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version: str | None) -> _Image:
-    """Read bounded metadata of the full-resolution image and build it without pixel tasks."""
+    """Build the lazy microscope original, preferring the TIFF signature over the file suffix."""
     context = ReaderErrorContext("visium_hd", "full-resolution image", version)
     path = source.path
     if (metadata := inspect_tiff_if_recognized(path, context=context)) is not None:
@@ -196,9 +167,8 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
 ) -> dict[str, DataArray | DataTree]:
     """Construct selected rasters without executing pixel tasks.
 
-    Microscopy images carry the measured slide affine; their residual attrs
-    apply over the capture area. CytAssist is resampled exactly with bilinear
-    interpolation at its physical resolution, preserving the source dtype.
+    Check preview dimensions against the original when available, otherwise
+    compare lowres against hires. A single preview has no independent check.
     """
     fullres = None if layout.fullres is None else _read_fullres(layout.fullres, options, version=version)
     fullres_shape = None if fullres is None else (int(fullres.pixels.shape[2]), int(fullres.pixels.shape[1]))

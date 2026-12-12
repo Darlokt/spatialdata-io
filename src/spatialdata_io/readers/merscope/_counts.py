@@ -1,8 +1,12 @@
-"""Read the MERSCOPE count feature axis or stream its entire matrix.
+"""Read the MERSCOPE feature vocabulary or the complete cell-by-gene matrix.
 
 The first CSV column holds exact cell IDs. Each record must fit a 1 MiB
 source block. Only CSR blocks and Arrow identities accumulate across batches.
 The same header defines transcript categories, including unused controls.
+
+References
+----------
+https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_heart_dataset_cellpose2.html
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ def read_count_schema(path: ArtifactFile) -> pa.Schema:
 
 
 def read_counts(path: ArtifactFile, types: pa.Schema) -> tuple[sparse.csr_array, pd.Index]:
-    """Stream typed counts, retaining sparse blocks and exact Arrow identities."""
+    """Return exact sparse counts and unique text IDs in cell-by-gene row order."""
     identifiers: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
 

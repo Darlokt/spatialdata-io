@@ -2,15 +2,24 @@
 
 ## Input
 
-{func}`spatialdata_io.macsima` reads processed MACS iQ View exports. Supply one self-contained OME-TIFF per measurement. Each region must already be registered. The reader does not process raw fields or experiment backups.
+{func}`spatialdata_io.macsima` reads processed MACS iQ View exports.
+For one region, point it at a folder of **registered, self-contained
+OME-TIFFs, one per measurement**. The reader builds a channel table
+from the annotations in these files. You need no separate metadata file.
 
 ```python
 from spatialdata_io import macsima
 
 sdata = macsima("run")
+channels = sdata.tables["channel_table"].var
+measurements = channels[["marker", "cycle", "image_type"]]
 ```
 
-The default reads one region recursively and returns the complete image and its channel table. All stain, bleach and autofluorescence measurements in the selected cycles are retained.
+Each row describes one channel of `sdata.images["fullres_image"]` in
+image order. The default reads one region recursively and keeps all stain,
+bleach and autofluorescence measurements. If separate folders hold different
+regions, use [multiple-region mode](#multiple-regions). Raw fields and
+experiment backups require processing and registration in MACS iQ View.
 
 ## Output
 
@@ -21,11 +30,18 @@ The default reads one region recursively and returns the complete image and its 
 | `nuclei_image` | Lazy CYX subset of matching nuclear stains, including repeats | Explicit |
 | `nuclei_channel_table` | Channel metadata in nuclear image order | Explicit |
 
-For one region the product names are the element keys. With `layout="multiple_regions"`, prefix each key with the one-based directory ordinal, for example `region_002_fullres_image`. Lexical ordering includes empty visible directories and precedes selection. Selecting B alone from A and B therefore retains `region_002_`. Adding or removing directories can change these ordinals.
+For one region the product names are the element keys. With
+`layout="multiple_regions"`, the reader prefixes each key with the directory's
+position in lexical order, starting at one. For example, the second region
+produces `region_002_fullres_image`. The order includes empty visible directories
+and precedes selection. Selecting B alone from A and B therefore retains
+`region_002_`. Adding or removing directories can change these ordinals.
 
 ### AnnData tables
 
-Each table has zero observations, `X=None` and no spatial link. The variable index holds the unique display labels in C order. A table can be read independently. The columns in order are
+Use `table.var` for the channel metadata. Its index holds the unique display
+labels in image channel order. Each table has zero observations, `X=None`
+and no spatial link. You can read it independently.
 
 | Column | Type and meaning |
 | --- | --- |
@@ -38,7 +54,12 @@ Each table has zero observations, `X=None` and no spatial link. The variable ind
 | `clone` | Antibody clone as text |
 | `exposure_ms` | Exposure time in milliseconds, float64 |
 
-Missing optional text and ROI values use pandas missing values. Missing exposure is NaN. Cycles and ROI IDs accept unsigned ASCII decimal text with optional surrounding whitespace and leading zeros, up to 4,300 digits and 2⁶⁴ − 1. Exposure accepts finite nonnegative decimal numbers, including a decimal point or exponent, rounded to float64. A missing unit means milliseconds by reader policy. Other explicit units fail.
+Missing optional text and ROI values use pandas missing values. Missing exposure
+is NaN. Cycles and ROI IDs accept unsigned ASCII decimal text with optional
+surrounding whitespace and leading zeros, up to 4,300 digits and 2⁶⁴ − 1. Exposure
+accepts finite nonnegative decimal numbers, including a decimal point or exponent,
+rounded to float64. A missing unit means milliseconds by reader policy. Other
+explicit units fail.
 
 ## Supported layouts
 
@@ -63,9 +84,15 @@ experiment/
     └── DAPI_bleach.tif
 ```
 
-Each immediate directory is a separate region. Files at the root are ignored. Both layouts accept case-insensitive `.tif` and `.tiff` suffixes. Filenames carry no scientific meaning. Discovery ignores dot-prefixed entries and `__MACOSX` directories and skips nested directory links. The default strict policy confines resolved files and selected region directories to the input root. Use `path_policy="relaxed"` for externally staged links.
+Each immediate directory is a separate region. Files at the root are ignored. Both
+layouts accept case-insensitive `.tif` and `.tiff` suffixes. Filenames carry no
+scientific meaning. Discovery ignores dot-prefixed entries and `__MACOSX`
+directories and skips nested directory links. The default strict policy confines
+resolved files and selected region directories to the input root. Use
+`path_policy="relaxed"` for externally staged links.
 
-Two observed profiles share these layouts. The discriminator belongs to an OME Image map. Software versions identify producers and do not select a parser.
+Identify the export profile by its OME Image annotations. Both profiles work
+with both folder layouts. The producer version alone cannot identify the profile.
 
 | Profile | Example producer | Measurement identity |
 | --- | --- | --- |
@@ -74,7 +101,11 @@ Two observed profiles share these layouts. The discriminator belongs to an OME I
 
 ## Selecting elements
 
-An explicit nonempty `elements` sequence replaces the defaults. Every product and selected cycle is required in every requested region. Use exact immediate directory names in `regions` and nonnegative integer IDs in `cycles`. Duplicate selections fail. Omission includes all eligible regions and cycles. The following example reads only cycle 1 of B at native resolution.
+An explicit nonempty `elements` sequence replaces the defaults. Every product and
+selected cycle is required in every requested region. Use exact immediate
+directory names in `regions` and nonnegative integer IDs in `cycles`. Duplicate
+selections fail. Omission includes all eligible regions and cycles. The following
+example reads only cycle 1 of B at native resolution.
 
 ```python
 from spatialdata_io import macsima
@@ -88,40 +119,89 @@ sdata = macsima(
     channel_names="cycle_marker",
     scale_factors=(),
 )
+names = sdata.tables["region_002_channel_table"].var_names.tolist()
 ```
 
-With the illustrated directory order and cycle 1 stains CD3 and DAPI, the keys are `region_002_fullres_image` and `region_002_channel_table`. Both have labels `R1 CD3`, `R1 DAPI`.
+With the illustrated directory order and cycle 1 stains CD3 and DAPI, the keys are
+`region_002_fullres_image` and `region_002_channel_table`. The labels in
+`names` are `R1 CD3` and `R1 DAPI` in that order.
 
-For nuclear products, `nuclei_marker` defaults to the exact marker `DAPI`. At least one matching stain must remain in each region. A nuclear series stays on C even for a single stain. Requesting this subset leaves the full products unchanged. To keep only the first and last repeated stains for analysis, select those positions downstream on the nuclear C axis.
+For nuclear products, `nuclei_marker` defaults to the exact marker `DAPI`. At
+least one matching stain must remain in each region. A nuclear series stays on C
+even for a single stain. Requesting this subset leaves the full products
+unchanged. To keep only the first and last repeated stains for analysis, select
+those positions downstream on the nuclear C axis.
 
-Image-only reads ignore optional table annotations such as exposure. Table-only reads need a valid plane mapping but can omit pixel spacing. They accept only default raster options. Shared inspection can still reject malformed OME declarations before selection.
+Image-only reads ignore optional table annotations such as exposure. Table-only
+reads need a valid plane mapping but can omit pixel spacing. They accept only
+default raster options. Malformed OME declarations can still prevent a read.
 
 ## Coordinates and transformations
 
-Single-region images use `global` in micrometres. Multiple regions use independent local frames such as `region_002`, even when only one region is selected. Full and nuclear images share their region's frame.
+Single-region images use `global` in micrometres. Multiple regions use independent
+local frames such as `region_002`, even when only one region is selected. Full and
+nuclear images share their region's frame.
 
-The origin is the upper left pixel edge. Scale maps X and Y pixel coordinates into micrometres. At 0.17 µm per pixel, the centre of row 2, column 4 maps to (0.765, 0.425) µm. Physical sizes must be positive, square and consistent across participating planes. The reader accepts µm (the OME default) and nm and rejects unrepresentable extents or centres.
+The origin is the upper left pixel edge. Scale maps X and Y pixel coordinates into
+micrometres. At 0.17 µm per pixel, the centre of row 2, column 4 maps to (0.765,
+0.425) µm. Physical sizes must be positive, square and consistent across
+participating planes. The reader accepts µm (the OME default) and nm and rejects
+unrepresentable extents or centres.
 
-Participating planes must agree in shape and dtype and use default orientation. XY positions must be absent throughout or declare the same integral pair in pixel units throughout. A common position has no effect on the local origin. OME stage coordinates alone cannot establish the corner of a registered image. The reader rejects incompatible grids without translating, padding or resampling. Agreement alone cannot prove registration.
+Participating planes must agree in shape and dtype and use default orientation. XY
+positions must be absent throughout or declare the same integral pair in pixel
+units throughout. A common position has no effect on the local origin. OME stage
+coordinates alone cannot establish the corner of a registered image. The reader
+rejects incompatible grids without translating, padding or resampling. Agreement
+alone cannot prove registration.
 
 ## Format-specific behavior
 
-- Each file must contain one OME Image, one single-sample Channel, one YX plane and one top-level IFD. One local `TiffData` block must address IFD 0. OME defaults are accepted. A declared block UUID must match the document UUID, including for renamed files. A Plane record, when present, must declare zero C, Z and T indices. Reduced SubIFDs may be present.
-- The reader follows direct `AnnotationRef` links on the relevant Image, Channel, Reagent and Instrument. Unreferenced maps cannot supply fields. Missing, ambiguous or dangling required references fail. Ordinary non-OME previews and automatically discovered empty directories produce warnings. Recognizable damaged OME documents, explicitly requested empty directories and regions without measurements fail.
-- Known experiment, plate and well UUIDs, well coordinates, external well identifier, numeric ROI and profile must agree within a region before cycle selection. Duplicate files and document UUIDs fail. Repeated cycle declarations must agree numerically.
-- `AntigenCycle` and `S` denote stains, `BleachCycle` and `B` denote bleach, and `AF` denotes autofluorescence. The two example releases contain stains and the ScanType bleach example. Synthetic fixtures cover `BleachCycle` and `AF`.
-- Sort by numeric cycle, marker with the `_background` bleach suffix and lexical relative path. Ties imply no chronology. The optional cycle prefix is applied before numbering repeated labels, including the first, as `DAPI (1)`, `DAPI (2)` and so on. Selecting different cycles can change numbering. A collision with a real marker fails.
-- `sdata.attrs["macsima"]["regions"]["region_001"]` holds the logical folder basename, profile, sorted producer and format versions, preprocessor names and versions, and the frame and unit for images. Under `products`, every emitted key has an ordered `channels` list with `name` and `file_uuid` (null if absent). The shared format version is set only when all emitted measurements declare the same `MetadataVersion`. Unknown annotation fields and private paths are omitted.
+- Each file must contain one OME Image, one single-sample Channel, one YX plane
+  and one top-level IFD. One local `TiffData` block must address IFD 0. OME
+  defaults are accepted. A declared block UUID must match the document UUID,
+  including for renamed files. A Plane record, when present, must declare zero C,
+  Z and T indices. Reduced SubIFDs may be present.
+- The reader follows direct `AnnotationRef` links on the relevant Image, Channel,
+  Reagent and Instrument. Unreferenced maps cannot supply fields. Missing,
+  ambiguous or dangling required references fail. Ordinary non-OME previews and
+  automatically discovered empty directories produce warnings. Recognizable
+  damaged OME documents, explicitly requested empty directories and regions
+  without measurements fail.
+- Known experiment, plate and well UUIDs, well coordinates, external well
+  identifier, numeric ROI and profile must agree within a region before cycle
+  selection. Duplicate files and document UUIDs fail. Repeated cycle declarations
+  must agree numerically.
+- `AntigenCycle` and `S` denote stains, `BleachCycle` and `B` denote bleach, and
+  `AF` denotes autofluorescence. Both public exports contain stains. OMAP-23 also
+  includes bleach. Support for `BleachCycle` and `AF` has been checked with
+  synthetic data.
+- Channels are ordered by numeric cycle, marker with the `_background` bleach
+  suffix and lexical relative path. Ties imply no chronology. The optional cycle
+  prefix is applied before numbering repeated labels, including the first, as
+  `DAPI (1)`, `DAPI (2)` and so on. Selecting different cycles can change
+  numbering. A collision with a real marker fails.
+- `sdata.attrs["macsima"]["regions"]["region_001"]` holds the logical folder
+  basename, profile, sorted producer and format versions, preprocessor names and
+  versions, and the frame and unit for images. Under `products`, every emitted key
+  has an ordered `channels` list with `name` and `file_uuid` (null if absent). The
+  shared format version is set only when all emitted measurements declare the same
+  `MetadataVersion`. Unknown annotation fields and private paths are omitted.
 
 ## Performance and memory
 
-The reader inspects each candidate header once in the selected regions. Table annotations are eager. Image data stay lazy until computed or written. Keep the files available until then. Shared TIFF tasks open their own sources, read native tiles or strip bands, and close them. An encoded strip spanning a whole plane requires decoding that plane even for a small crop.
+Headers and channel metadata are read immediately. Image pixels stay lazy,
+so keep the files available until computation or writing finishes. A crop
+can decode neighboring tiles or a whole plane stored in one compressed strip.
 
-The reader uses the native base level. SpatialData generates pyramids according to `scale_factors` and `chunks`. Rechunking may read neighboring tiles or bands. See [raster options](../user/rasters.md).
+The default `scale_factors="auto"` generates a pyramid from the native base
+level using CYX chunks of `(1, 1024, 1024)`. Set `scale_factors=()` for
+native resolution alone. See [raster options](../user/rasters.md).
 
 ## CLI examples
 
-This command matches the Python selection above. Repeat `--elements`, `--regions` and `--cycles` for additional values.
+This command matches the Python selection above. Repeat `--elements`, `--regions`
+and `--cycles` for additional values.
 
 ```bash
 python -m spatialdata_io macsima -i experiment -o selected.zarr \
@@ -136,4 +216,4 @@ Miltenyi Biotec describes the [raw acquisition files in section 3.1.3 of the sof
 
 The [OME-TIFF specification](https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html#the-tiffdata-element) defines plane mappings. The [OME schema](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2016-06/ome_xsd.html) defines Plane positions.
 
-The supported annotation profiles reflect observations on [OMAP-10](https://doi.org/10.5281/zenodo.7875938) and [OMAP-23](https://doi.org/10.5281/zenodo.14008816). The downloaded-data tests use their [OMAP-10](https://doi.org/10.5281/zenodo.18196366) and [OMAP-23](https://doi.org/10.5281/zenodo.18196452) small derivatives.
+The supported annotation profiles reflect observations on [OMAP-10](https://doi.org/10.5281/zenodo.7875938) and [OMAP-23](https://doi.org/10.5281/zenodo.14008816). For smaller examples, use the [OMAP-10](https://doi.org/10.5281/zenodo.18196366) and [OMAP-23](https://doi.org/10.5281/zenodo.18196452) derivatives.

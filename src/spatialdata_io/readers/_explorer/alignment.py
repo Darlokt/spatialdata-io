@@ -1,21 +1,15 @@
-"""Read 10x Explorer registration files and reconcile paired H&E landmarks.
+"""Interpret 10x Explorer matrices and landmark pairs for post-run images.
 
-A row-major matrix takes post-run image pixels into full-resolution DAPI
-pixels. Its last row is ``[0, 0, 1]``. Landmarks instead pair points observed
-on the two pixel grids. Matrix parsing reads bounded Arrow batches and keeps
-three rows. Fitting requires all landmark pairs and reads them eagerly. No
-TIFF pixels are needed for either operation.
+The supplied matrix maps post-run image pixels to full-resolution DAPI
+pixels. When both files are selected, the matrix takes precedence. Warn
+if the landmarks cannot be checked or their median residual exceeds ten
+DAPI pixels. Checking before calibration keeps that threshold independent
+of the pixel size.
 
-The following choices belong to the readers. When discovery selects a matrix
-together with landmarks, keep the supplied transform and use the landmarks to
-check it. Warn if the median distance exceeds ten morphology pixels or if the
-optional check fails. An explicitly requested fit requires usable landmarks
-and propagates failures. Perform the residual check before converting to
-micrometres so the threshold is independent of calibration.
-
-With landmarks alone, default to the similarity used by Explorer. Its uniform
-scale, rotation or reflection and translation preserve shape. Only an explicit
-affine fit allows shear and directional scaling.
+Fitting reads all landmarks eagerly. The default similarity fit allows
+reflection. An explicit affine fit also permits shear and independent
+axis scales. Invalid landmarks prevent a requested fit. Neither operation
+reads TIFF pixels.
 
 References
 ----------
@@ -80,30 +74,15 @@ class AlignedImage:
 
     @property
     def name(self) -> str:
-        """Return the element name."""
+        """Return the output key for the H&E or immunofluorescence image."""
         return f"{self.kind}_image"
 
 
 def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
-    """Read a 3 x 3 alignment matrix without header, with last row ``[0, 0, 1]``.
+    """Read an invertible, finite 3 x 3 transform from image to DAPI pixels.
 
-    Parameters
-    ----------
-    path
-        Validated matrix CSV. Each record must fit within a 1 MiB block.
-    context
-        Reader and artifact identity for parsing and validation failures.
-
-    Returns
-    -------
-    numpy.ndarray
-        Owned float64 transform from image pixels to morphology pixels.
-
-    Raises
-    ------
-    ReaderFormatError
-        If the file is not three records of three finite numbers, has another
-        last row, or is not invertible.
+    The headerless CSV must end with the row ``0,0,1``. Each record must
+    fit in a 1 MiB block. Return an owned float64 matrix for calibration.
     """
     expected = "a 3 x 3 comma-separated finite invertible matrix with last row 0,0,1"
     matrix = np.empty(_MATRIX_SHAPE, dtype=np.float64)

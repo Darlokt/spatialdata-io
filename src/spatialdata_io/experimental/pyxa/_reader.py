@@ -64,6 +64,10 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
 ) -> SpatialData:
     """Read selected cells, transcripts, shapes and registered volumes from one Pyxa region.
 
+    By default, read the cell expression table and 3D centroids. See the
+    :doc:`Pyxa guide </readers/pyxa>` for an example using the public crop
+    and a separate workflow with Studio annotations.
+
     Parameters
     ----------
     path
@@ -79,8 +83,9 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         Directory or ZIP override for selected rasters. Relative paths
         resolve against the input root. Absolute paths can be elsewhere.
     analysis
-        If enabled (default off), enrich selected cells with Studio clusters and three UMAP components.
-        Unannotated cells keep their counts and have missing analysis values.
+        Set to ``True`` to require ``"cells"`` and a Studio report. Adds
+        cluster labels and three UMAP components. Unannotated cells keep
+        their counts and have missing analysis values. Disabled by default.
     invalid_geometries
         Keep native outlines (default), drop every plane of an affected cell from all
         segmentation products, or raise. Labels require valid retained
@@ -110,7 +115,8 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     Returns
     -------
     SpatialData
-        The ``"cells"`` pair describes the same population.
+        With ``"cells"``, match the table and centroids by ID. Count and
+        metadata files may list the same cells in different orders.
 
         * ``points["cell_centroids"]`` contains one XYZ point in global
           micrometres per metadata row, indexed by literal cell ID.
@@ -121,9 +127,11 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
           identifies the instance. ``obsm["spatial"]`` is float64 XY in
           micrometres and ``obs["Z_um"]`` retains the physical depth.
 
-        ``points["transcripts"]`` preserves file order, the complete categorical
-        ``Gene`` panel and each record's ``cell_id``, including coincident
-        records assigned to different cells.
+        ``points["transcripts"]`` contains XYZ points in global micrometres
+        in file order. It retains the full categorical ``Gene`` panel and
+        each ``cell_id``, including coincident records with different owners.
+        IDs ending in ``_-1`` have ``assigned=False``.
+
         ``shapes["cell_boundaries"]`` retains one native XY (multi)polygon
         per source row with signed ``ZIndex``. ``shapes["cell_footprints"]`` projects a
         whole cell through depth. Their coordinate system is ``global`` when
@@ -133,15 +141,17 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         ``images["mosaic_image"]`` is a CZYX volume in native unsigned dtype
         with the source channel names and the selected level's
         registration in global micrometres. ``labels["cell_labels"]`` is uint32
-        ZYX on the selected native grid. Positive labels are one-based ranks in lexicographic metadata ID order.
-        Select cells too for the lookup in ``obs["label_id"]``. A standalone
-        raster has no ID mapping and some ranks may be absent.
+        ZYX on the selected native grid. Sampling requires verified X, Y
+        and Z segmentation scales. Positive labels are one-based ranks of
+        lexicographically sorted metadata cell IDs. Select ``"cells"`` too
+        for the lookup in ``obs["label_id"]``. Some ranks may be absent.
         Each voxel centre samples its half-open native Z slab. Coverage includes
         the outer and hole boundaries and the interior of each polygon component.
         The highest label ID wins where multiple cells cover a centre. Zero means
         no eligible cell covers the centre. The table retains every cell.
-        When coarser levels are generated, the raster is a multiscale tree with the selected
-        native grid at ``scale0`` and lazily generated coarser scales.
+        For label lookups, use the native grid (``scale0`` in a pyramid).
+        Generated coarser levels can omit small objects.
+
         Result attributes record the reader, package version and
         the revision suffix when RNA artifacts are selected.
 
@@ -159,7 +169,8 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     Notes
     -----
     Projected metadata, selected expression and requested shapes are eager.
-    Transcripts require a complete count header and a scan of both ID columns.
+    Transcripts require a complete count header and matching cell IDs in
+    the count and metadata files.
     Segmentation needs only metadata IDs, paired XYZ and the plane source.
     Labels additionally require the mosaic grid, without image pixels. Image pixels
     and transcript records remain path-backed and are read on compute. Keep
@@ -182,7 +193,7 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     >>> from spatialdata_io.experimental import pyxa
     >>> region = pyxa("region", elements=("cells", "cell_boundaries", "mosaic_image"), image_level=1)
     >>> planes = region.shapes["cell_boundaries"]
-    >>> slice_52 = planes.loc[planes["ZIndex"] == 52]
+    >>> first_slice = planes.loc[planes["ZIndex"] == planes["ZIndex"].min()]
     """
     selected = _selection(elements)
     policy = validate_invalid_geometry_policy(invalid_geometries)
@@ -231,7 +242,7 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
 
 
 def _selection(elements: Sequence[Element] | None) -> frozenset[Element]:
-    """Normalize once and reject invalid dynamic calls before discovery."""
+    """Select the default cell pair or require distinct, recognized output names."""
     if elements is None:
         return frozenset({"cells"})
     if (
@@ -270,7 +281,7 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
     policy: InvalidGeometryPolicy,
     raster: RasterOptions,
 ) -> SpatialData:
-    """Reconcile the selected populations before segmentation and finalize linkage last."""
+    """Keep the complete cell population for centroid links, event owners and label ranks."""
     points: dict[str, dd.DataFrame] = {}
     tables: dict[str, AnnData] = {}
     shapes: dict[str, gpd.GeoDataFrame] = {}

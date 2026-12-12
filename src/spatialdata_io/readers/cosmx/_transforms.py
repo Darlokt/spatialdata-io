@@ -15,8 +15,8 @@ of the y axis, so the sign and offset are derived from every metadata cell and
 accepted only when one offset lies within all of their printed rounding
 intervals. No affine is fitted and no tolerance is chosen. A pixel FOV
 position (``fov_positions_file``) is the printed origin of a positive axis: it
-must agree with the cell evidence, is preserved when feasible, and places FOVs
-without cells.
+must agree with the cell evidence and is preserved when feasible. Positions
+alone can place an empty FOV only when both global axes are positive.
 
 Coordinate systems, all in pixels except ``global``::
 
@@ -26,6 +26,10 @@ Coordinate systems, all in pixels except ``global``::
 
 ``global`` always means micrometres, so an uncalibrated export has no
 ``global`` frame.
+
+References
+----------
+https://www.brukerspatialbiology.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html
 """
 
 from __future__ import annotations
@@ -293,7 +297,7 @@ def read_fov_positions(source: ProjectedCsv) -> dict[int, FovPosition]:
 def place_fovs(
     layout: CosmxLayout, fov_rows: Mapping[int, npt.NDArray[np.intp]], samples: tuple[AxisSamples, AxisSamples]
 ) -> dict[int, Placement]:
-    """Place every FOV with cells or rasters, rejecting rasters without evidenced orientation."""
+    """Skip table-only placement and require two positive axes for any requested raster."""
     source = layout.fov_positions
     positions = {} if source is None else read_fov_positions(source)
     label_files = () if layout.labels is None else layout.labels.files

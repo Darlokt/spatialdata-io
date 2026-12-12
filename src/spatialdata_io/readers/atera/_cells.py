@@ -19,7 +19,7 @@ nucleus label is its own polygon-set row index plus one. Several nuclei can
 have the same owning cell. Verify the transform against the manifest and
 invert the XY gains to register the masks in global micrometres.
 
-A mask alone needs only its header and calibration. Shapes, expression and
+A mask alone needs the archive declarations, mask header and calibration. Shapes, expression and
 molecules that share this archive require its complete packed ID axis.
 Reconcile it with the matrix before filtering. A table window alone reads IDs
 and physical boxes in batches without requiring image calibration. When a
@@ -134,7 +134,7 @@ def _read_ids(group: Group, artifact: ArtifactFile, context: ReaderErrorContext,
 def _read_boxes(  # noqa: PLR0913 - Shared box scan for two independent windows.
     group: Group, artifact: ArtifactFile, context: ReaderErrorContext, ids: pd.Index, bbox: Box | None, *, retain: bool
 ) -> tuple[pd.Index | None, NDArray[np.float64] | None]:
-    """Scan once for a table query, retaining bounds only for gridded geometry."""
+    """Select IDs by positive-area overlap and retain the full box array only for gridded outlines."""
     if bbox is None and not retain:
         return None, None
     boxes = cell_boxes(group, len(ids), artifact=artifact, context=context)
@@ -234,7 +234,12 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
     counts: Counts | None = None,
     grid: GriddedCellSelection | None = None,
 ) -> Cells:
-    """Check complete identities before filtering shapes. Masks retain only closed descriptors."""
+    """Read selected identities, boxes and outlines and register lazy masks.
+
+    When counts participate, match the complete cell populations before
+    filtering. A table window alone requires no mask calibration. Lazy
+    masks retain their source path and array selection after the ZIP closes.
+    """
     artifact = source.path
     shapes: dict[str, GeoDataFrame] = {}
     boundaries = not elements.isdisjoint(BOUNDARIES)

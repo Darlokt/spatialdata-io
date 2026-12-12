@@ -56,6 +56,7 @@ def _one(root: DatasetRoot, directory: Path, names: set[str], expected: set[str]
 
 
 def _candidates(method: str, sample: str, core: int | None, *, corrected: bool) -> tuple[set[str], set[str]]:
+    """Derive accepted mask and CSV basenames before and after the workflow's publication renames."""
     owner = sample if core is None else f"{sample}_{core}"
     image = sample + ("_backsub" if corrected else "") if core is None else str(core)
     token = f"{owner}_mask"
@@ -72,6 +73,7 @@ def _candidates(method: str, sample: str, core: int | None, *, corrected: bool) 
 def _check_core_tokens(
     directory: Path, names: set[str], sample: str, cores: tuple[int | None, ...], method: str
 ) -> None:
+    """Require the image and mask parts of a composite MCQuant filename to name the same core."""
     selected = {str(core) for core in cores}
     mask = r"([0-9]+)_cp_masks" if method == "cellpose" else rf"{re.escape(sample)}_([0-9]+)_mask"
     composite = re.compile(rf"([0-9]+)_{mask}\.csv")
@@ -96,7 +98,7 @@ def nfcore_pairs(  # noqa: PLR0913, RUF100 - Explicit source identities and publ
     corrected: bool,
     table: bool,
 ) -> Iterator[tuple[int | None, str, Path, Path | None]]:
-    """Yield the matching relative paths for the selected owners and methods."""
+    """Match selected masks and measurements while checking for collisions with other sample IDs."""
     for method in methods:
         seg = Path("segmentation") / ("deepcell_mesmer" if method == "mesmer" else method)
         quant = Path("quantification/mcquant") / method

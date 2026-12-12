@@ -1,13 +1,12 @@
-"""Central pyramid and chunk options shared by every reader that returns images or labels.
+"""Choose output chunks and generated resolutions from raster shape and dtype.
 
-Images and labels use shared spatial chunks and automatically sized pyramids. The values live in the
-dependency-free ``spatialdata_io._raster_defaults``, shared with the
-command-line interface; readers use them as visible signature defaults, so one
-edit there changes every reader and command. Model chunks are always passed
-explicitly: without them the multiscale image builder rechunks to its own
-256-pixel tiles and merges all channels into one chunk. Two guards reject
-generated levels that would shrink an element below one pixel or change label
-IDs wider than 32 bits.
+Image chunks include channels. Labels on the same grid use just the
+spatial sizes. Pass these sizes to the model to avoid its default
+rechunking. Automatic pyramids halve only axes larger than 1.5 chunks.
+Explicit levels apply the same factor to every spatial axis.
+
+Each level must retain at least one sample per axis. Keep labels wider
+than 32 bits at native resolution because downsampling can round large IDs.
 """
 
 from __future__ import annotations
@@ -34,9 +33,10 @@ _MAX_EXACT_LABEL_BYTES = 4
 
 @dataclass(frozen=True, slots=True)
 class RasterOptions:
-    """Validated pyramid factors and chunk sizes for planar and volume rasters.
+    """Validated output options for planar or volumetric rasters.
 
-    ``scale_factors`` is empty for a single scale or ``"auto"`` for a chunk-sized pyramid.
+    An empty factor sequence keeps one scale. A nonempty sequence sets the
+    reductions explicitly. With ``"auto"``, shape and chunk sizes determine them.
     """
 
     scale_factors: tuple[int, ...] | Literal["auto"]
@@ -121,7 +121,11 @@ class RasterOptions:
     def label_scale_factors(
         self, data: da.Array, /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
     ) -> list[int | dict[str, int]] | None:
-        """Resolve generated label levels and require exact label IDs.
+        """Choose pyramid levels without reading labels.
+
+        Labels wider than 32 bits stay single-scale in automatic mode.
+        Explicit downsampling can lose integer precision for large IDs.
+        Even with smaller IDs, coarse levels can omit small objects.
 
         Parameters
         ----------
@@ -129,12 +133,14 @@ class RasterOptions:
             Lazy YX or ZYX labels. Only the shape and dtype are inspected.
         element
             Reader description of the element for error messages.
+        spatial_chunks
+            Optional output chunk sizes in YX or ZYX order for automatic levels.
 
         Raises
         ------
         ValueError
-            If labels wider than 32 bits would be downsampled, which rounds
-            IDs above 2**53, or the factors exceed a spatial extent.
+            If explicit factors request downsampling of labels wider than
+            32 bits or exceed a spatial extent.
         """
         if data.dtype.itemsize > _MAX_EXACT_LABEL_BYTES:
             if self.scale_factors == "auto":

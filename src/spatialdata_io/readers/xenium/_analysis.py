@@ -116,7 +116,7 @@ class _AnalysisMember(tarfile.TarInfo):
 def _identity(
     name: str, seen: set[tuple[AnalysisKind, str]], path: Path, context: ReaderErrorContext
 ) -> tuple[AnalysisKind, str] | None:
-    """Reject ambiguous semantic artifacts before reading any selected payload."""
+    """Identify a supported CSV and reject repeated kind and method pairs, ignoring case."""
     match = _MEMBER.fullmatch(name)
     if match is None:
         return None
@@ -139,7 +139,11 @@ def _identity(
 def _members(
     source: AnalysisSource, context: ReaderErrorContext
 ) -> Generator[tuple[int, AnalysisKind, str, IO[bytes], Path]]:
-    """Own selected CSV streams after rejecting repeated semantic identities."""
+    """Yield one borrowed CSV stream at a time with its alphabetical path order.
+
+    Each stream closes when iteration resumes. Archive members are read in
+    physical order to avoid repeated decompression.
+    """
     seen: set[tuple[AnalysisKind, str]] = set()
     if isinstance(source, AnalysisDirectory):
         files: list[tuple[AnalysisKind, str, Path]] = []
@@ -183,7 +187,7 @@ def _members(
 
 
 def _table(handle: IO[bytes], schema: pa.Schema, path: Path, context: ReaderErrorContext) -> pa.Table:
-    """Parse an owned CSV stream with text barcodes and typed values."""
+    """Parse a borrowed CSV stream with text barcodes and typed values."""
     # Keep Arrow's header-only, record numbering and first-record BOM semantics
     # without seeking backwards in a compressed archive.
     with _AnalysisCSV(tuple(schema.names), handle) as stream, csv_errors(context=context, path=path):
@@ -240,14 +244,14 @@ def _projection(
 
 
 def read_analysis(source: AnalysisSource, barcodes: pd.Index, *, context: ReaderErrorContext) -> Analysis:
-    """Align every clustering and projection to ``barcodes``; absent cells are missing.
+    """Align each clustering and projection to ``barcodes``, filling absent cells with missing values.
 
     Raises
     ------
     ReaderFormatError
         If the archive is malformed or a CSV has an unexpected header,
         malformed or nonfinite values, nonpositive clusters, unknown or
-        repeated barcodes, or repeated semantic artifacts.
+        repeated barcodes, or multiple CSVs for the same kind and method.
     """
     clusters: dict[int, tuple[str, pd.Categorical]] = {}
     projections: dict[int, tuple[str, NDArray[np.float64]]] = {}

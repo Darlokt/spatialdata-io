@@ -12,7 +12,8 @@ rank in ``obs["label_id"]``, including cells outside the sampled volume.
 
 The optional Studio CSV may describe a subset. Its lexical ``Cluster`` and
 three UMAP components align by ID, leaving missing values for excluded
-cells. Primary positions and volume always come from cell metadata.
+cells. Categories follow first appearance in the Studio report. Primary
+positions and volume always come from cell metadata.
 
 References
 ----------
@@ -109,7 +110,7 @@ def read_studio(source: TabularSource, cell_ids: pd.Index) -> tuple[pd.Categoric
 
 
 def label_ranks(metadata_ids: pd.Index, source: TabularSource) -> NDArray[np.uint32]:
-    """Assign one-based lexical ranks in metadata order, before geometry drops."""
+    """Return one-based ranks of sorted cell IDs in the original metadata row order."""
     if len(metadata_ids) > _MAX_LABEL_ID:
         raise ReaderFormatError(
             context=source.context,
@@ -121,7 +122,7 @@ def label_ranks(metadata_ids: pd.Index, source: TabularSource) -> NDArray[np.uin
 
 
 def align_cells(metadata_ids: pd.Index, cell_ids: pd.Index, metadata: TabularSource) -> NDArray[np.intp] | None:
-    """Require the same population and resolve count order once."""
+    """Return metadata row positions in count order, or ``None`` if already aligned."""
     if metadata_ids.equals(cell_ids):
         return None
     order = metadata_ids.get_indexer(cell_ids)
@@ -146,7 +147,7 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
     studio: tuple[pd.Categorical, NDArray[np.float64]] | None,
     ranks: NDArray[np.uint32] | None,
 ) -> tuple[AnnData, dd.DataFrame]:
-    """Build the independent centroid target and link the finished expression table."""
+    """Keep centroids in metadata order and link the count-ordered table by literal cell ID."""
     metadata_ids = source_metadata.index
     xyz = source_metadata[list(MICRON_COLUMNS)].to_numpy(dtype=np.float64)
     centroids = PointsModel.parse(

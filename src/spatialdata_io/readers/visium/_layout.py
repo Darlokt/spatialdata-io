@@ -251,7 +251,7 @@ def _count_source(root: DatasetRoot, source: str | Path | None) -> tuple[str, H5
 
 
 def _matrix_identity(stem: str) -> tuple[MatrixRole, str | None]:
-    """Only vendor feature matrices make a tissue-membership promise."""
+    """Infer raw or filtered counts and an optional library prefix from a standard matrix stem."""
     for name, role in ((FILTERED_MTX, "filtered"), ("raw_feature_bc_matrix", "raw")):
         if stem == name or stem.endswith(f"_{name}"):
             return role, stem.removesuffix(name).removesuffix("_") or None
@@ -259,7 +259,7 @@ def _matrix_identity(stem: str) -> tuple[MatrixRole, str | None]:
 
 
 def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> PositionFormat:
-    """Read the first logical CSV record and classify its field contract."""
+    """Distinguish a named header from a six-field spot record using strict CSV quoting."""
     try:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             columns = next(csv.reader(stream, strict=True), [])
@@ -282,7 +282,7 @@ def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> Posi
 
 
 def _discover_spots(root: DatasetRoot, source: str | Path | None, dataset_id: str | None) -> tuple[SpotSource, str]:
-    """Resolve identity once before validating the slide's position artifact."""
+    """Pair the count source with positions and resolve the library ID from caller, HDF5 or prefix."""
     stem, counts = _count_source(root, source)
     role, prefix = _matrix_identity(stem)
     library_id = counts.metadata.library_id if isinstance(counts, H5Counts) else None
@@ -315,7 +315,7 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     original: tuple[str | Path, ImageKind] | None = None,
     path_policy: PathPolicy = "strict",
 ) -> VisiumLayout:
-    """Resolve selected artifacts once. Only default discovery permits absent previews."""
+    """Resolve spot and preview dependencies, or the original alone without a scale file."""
     root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
     spots = None
     if elements is None or "spots" in elements:
@@ -330,6 +330,7 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
             return OriginalOnly(root, dataset_id, fullres)
 
     def preview(name: Element, filename: str) -> ArtifactFile | None:
+        """Require an explicitly selected preview and allow absent previews in the default read."""
         context = _context(name.replace("_", " "), version)
         if elements is None:
             return root.optional_file(f"spatial/{filename}", context=context)

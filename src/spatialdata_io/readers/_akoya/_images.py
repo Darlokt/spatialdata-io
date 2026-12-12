@@ -16,9 +16,6 @@ centimetre to micrometres per pixel. The 96 dpi display convention leaves
 the scan uncalibrated. The shared TIFF reader opens each selected page on
 demand, and the raster model builds the requested chunks and pyramid levels.
 
-The page roles, resolution convention and signal fields are specified in
-Appendix B of the Akoya Phenochart User Guide, version 2.2.0.
-
 The reader compares measured descriptions, retains page versions when they
 differ and accepts compatible unfamiliar releases. A grid-only inspection
 skips reagent parsing. RGB sample roles remain separate from marker names.
@@ -97,7 +94,7 @@ class QpiChannel:
         return self.biomarker or self.band
 
     def attributes(self, name: str) -> dict[str, object]:
-        """Project the original vendor declarations in measured channel order."""
+        """Pair this channel's display name with its measured and matched profile metadata."""
         details: dict[str, object] = {k: list(v) if isinstance(v, tuple) else v for k, v in self.quantities}
         details.update(
             id=self.channel_id,
@@ -126,7 +123,7 @@ class QpiChannel:
 
 @dataclass(frozen=True, slots=True)
 class QpiScan:
-    """Closed metadata for a single QPI raster."""
+    """Scan metadata retained after closing the TIFF, with no channels for grid-only reads."""
 
     tiff: TiffMetadata
     pages: tuple[int, ...]
@@ -208,7 +205,7 @@ def _channel_ids(names: Sequence[str]) -> tuple[str, ...]:
 
 
 def _sample_value(value: float | tuple[int | float, ...] | None) -> int | float | tuple[int | float, ...] | None:
-    """Retain finite TIFF sample extrema and serialize multiple values as a list."""
+    """Keep finite sample extrema as a scalar or tuple, omitting the tag if any value is nonfinite."""
     if isinstance(value, tuple):
         if not all(math.isfinite(item) for item in value):
             return None
@@ -331,7 +328,7 @@ def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext
 
 
 def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext, grid_only: bool = False) -> QpiScan:
-    """Inspect the physical IFDs, grid and channel identities without reading pixels."""
+    """Validate the measured grid without reading pixels. Skip channel extraction for grid-only reads."""
     metadata = inspect_tiff(path, context=context, include_pages=True)
     pages, descriptions, versions = _full_resolution(metadata, context=context)
     version = versions[0] if len(set(versions)) == 1 else None

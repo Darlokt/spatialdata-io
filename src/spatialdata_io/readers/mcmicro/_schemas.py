@@ -78,7 +78,7 @@ QUANTIFICATION_CONTEXT = ReaderErrorContext("mcmicro", "quantification")
 
 
 def validate_columns(columns: Sequence[str], path: ArtifactFile, *, context: ReaderErrorContext) -> None:
-    """Reject empty or NUL-containing names; ``csv_header`` already rejects repeated names."""
+    """Reject empty and NUL-containing field names after duplicate checks."""
     if not columns or any(not name or "\x00" in name for name in columns):
         raise ReaderFormatError(
             context=context, path=path, found=f"header {list(columns)!r}", expected="nonempty field names"
@@ -142,6 +142,7 @@ def report_panel(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
 
 
 def _numbers(frame: pd.DataFrame, key: str, path: ArtifactFile) -> list[int]:
+    """Parse positive decimal panel identifiers without accepting leading zeros."""
     if key not in frame or not frame[key].str.fullmatch("[1-9][0-9]{0,18}").all():
         raise _panel_error(path, f"missing or invalid {key}", "positive decimal channel and cycle identifiers")
     return [int(value) for value in frame[key]]
@@ -224,7 +225,7 @@ class QuantificationColumns:
 
 
 def _property_names(options: str, features: tuple[str, ...], path: ArtifactFile) -> set[str]:
-    """Expand supported MCQuant property names before its dictionary overwrite can hide a mean."""
+    """Expand generated property names to detect collisions with marker means before import."""
     names = set(MORPHOLOGY) | {CELL_ID}
     for match in re.finditer(r"--(mask|intensity)_props(.*?)(?=\s+-|$)", options):
         kind, raw = match.groups()
@@ -329,6 +330,7 @@ def validate_measurements(
 def _validate_morphology(
     batch: pa.RecordBatch, columns: QuantificationColumns, path: ArtifactFile, shape: tuple[int, int]
 ) -> None:
+    """Check finite values against the mask extent and the range of each region property."""
     height, width = shape
     bounds = {
         "X_centroid": (0, width - 1),

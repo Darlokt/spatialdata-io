@@ -5,64 +5,87 @@
 :class: dark-light
 ```
 
-Load spatial omics data into a SpatialData object or write it to a Zarr store.
-Choose the reader for your instrument or pipeline to keep images, segmentations,
-transcripts and expression tables together in their documented coordinate systems.
+Open an instrument export in Python or convert it to a SpatialData Zarr
+store from the command line. A dataset can include images, segmentation
+masks, transcripts, shapes and expression tables. The reader records how
+they fit together so you can match a cell to its mask or locate a spot on
+a tissue image.
 
-- **New to spatialdata-io?** [Convert your first dataset](user/first-conversion.md) using a small, public Xenium experiment. For an offline example, [convert a single image](user/first-image.md).
-- **Working with an experiment?** [Find your reader](readers/index.md) by technology. Each guide lists the expected files, supported options and output elements.
-- **Choosing coordinates for analysis?** [Understand frames and units](user/coordinates.md) before comparing positions across images or samples.
-- **Adding support for a format?** Start with the [reader submission guide](contributing_io.md).
+## Start with your data
 
-For analysis and visualization after conversion, see the [SpatialData documentation](https://spatialdata.scverse.org/en/stable/).
-spatialdata-io belongs to the scverse ecosystem {cite:p}`Virshup_2023`, with fiscal sponsorship from NumFOCUS. [scverse governance](https://scverse.org/about/roles), [NumFOCUS](https://numfocus.org/project/scverse)
+| What do you have? | Where to start |
+| --- | --- |
+| An experiment or pipeline output | [Find your reader](readers/index.md) and check which directory and files it needs. |
+| A single image or polygon file | [Read a TIFF, PNG, JPEG or GeoJSON](readers/generic.md) and choose a coordinate system. |
+| An existing AnnData object | [Import a spatial AnnData](user/legacy_anndata.md#import-an-older-spatial-anndata) with its locations and library images. |
+| A SpatialData Zarr store | Open it with [`read_zarr`](user/first-conversion.md#write-and-reopen-the-experiment) and inspect its [tables](user/tables.md) and [coordinates](user/coordinates.md). |
+
+## Try a conversion
+
+[Install spatialdata-io](user/installation.md), then choose a walkthrough.
+
+- [Convert a small Xenium experiment](user/first-conversion.md). Match expression rows to segmented cells and check the counts after saving.
+- [Convert a two-channel image](user/first-image.md). Create the TIFF locally and verify a row of pixels. No dataset download is needed.
+- [Convert from the command line](cli.md). Select a table and its mask, write a store and check the result in Python.
+
+If a read or write fails, [troubleshoot the conversion](user/troubleshooting.md).
+For analysis and visualization after conversion, see the
+[SpatialData documentation](https://spatialdata.scverse.org/en/stable/).
+
+## About the project
 
 If you use SpatialData in your work, please cite {cite:t}`marconatoSpatialDataOpenUniversal2024`.
+spatialdata-io is part of [scverse](https://scverse.org/about/roles)
+{cite:p}`Virshup_2023` and is fiscally sponsored by
+[NumFOCUS](https://numfocus.org/project/scverse). To contribute a format,
+see the [reader submission guide](contributing_io.md).
 
 ```{toctree}
 :caption: Getting started
 :hidden:
 :maxdepth: 1
 
+user/installation
 user/first-conversion
 user/first-image
 ```
 
 ```{toctree}
-:caption: How-to guides
+:caption: Read and convert
 :hidden:
-:maxdepth: 1
+:maxdepth: 2
 
-user/rasters
+readers/index
+cli
 user/paths
+user/rasters
 user/legacy_anndata
 ```
 
 ```{toctree}
-:caption: Understanding reader output
+:caption: Understand the result
 :hidden:
 :maxdepth: 1
 
-user/coordinates
 user/tables
+user/coordinates
+user/troubleshooting
 ```
 
 ```{toctree}
 :caption: Reference
 :hidden:
-:maxdepth: 2
+:maxdepth: 1
 
-readers/index
 api
-cli
+changelog
+references
 ```
 
 ```{toctree}
-:caption: Project
+:caption: Contributing
 :hidden:
 :maxdepth: 2
 
 development/index
-changelog
-references
 ```

@@ -1,8 +1,10 @@
 """Validate Steinbock acquisition declarations, object IDs and measured features.
 
-The H5AD concatenation label identifies the original image. The object part
-of the compound index must still carry the segmentation ID. A panel, when
-present, supplies both parts of the marker name used by the OME exporter.
+The H5AD index ``Object <id> in <image>`` must agree with the literal TIFF
+filename in ``obs["Image"]``. The decimal object ID identifies a positive
+label in that mask's integer range. If a panel is present, joining the
+``channel`` and ``name`` fields with an underscore reproduces the OME
+marker labels without splitting embedded underscores.
 
 References
 ----------
@@ -79,6 +81,7 @@ def _declaration(
     context: ReaderErrorContext,
     path: ArtifactFile,
 ) -> ImageMetadata:
+    """Convert paired acquisition extents to XY spacing using native width and height."""
     width, height, count = dimensions
     spacing = None
     if extents is not None:
@@ -148,6 +151,7 @@ def _real(column: pd.Series) -> bool:
 
 
 def _embedded_fields(obs: pd.DataFrame, path: ArtifactFile) -> list[str]:
+    """Require positive integer dimensions whenever H5AD rows include acquisition extents."""
     extents = _complete(obs, EMBEDDED_EXTENTS, path)
     if not _complete(obs, EMBEDDED_DIMENSIONS, path):
         if extents:
@@ -229,6 +233,7 @@ def validate_table(table: ad.AnnData, path: ArtifactFile) -> tuple[pd.DataFrame,
 
 
 def _check_destinations(table: ad.AnnData, path: ArtifactFile) -> None:
+    """Reserve the position and linkage fields while allowing one original spatial embedding."""
     for key in table.obsm:
         if (
             key.lower() == "spatial_pixels"

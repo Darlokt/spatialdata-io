@@ -6,16 +6,27 @@ the instrument segmentation or replace it with a Vizgen Post-processing Tool
 
 ## Input
 
-Pass the region directory. A default read requires `cell_by_gene.csv`,
-`cell_metadata.csv`, `cell_boundaries.parquet`, `detected_transcripts.csv`
-and the mosaic TIFFs in `images/`. The image calibration is optional.
+Pass the instrument region directory. For expression and cell outlines,
+supply `cell_by_gene.csv`, `cell_metadata.csv` and `cell_boundaries.parquet`.
+Select the linked pair and find the first cell's footprint by ID.
 
 ```python
 from spatialdata_io import merscope
 
-sdata = merscope("slide/region")
+sdata = merscope("slide/region", elements=("table", "cell_boundaries"))
 table = sdata.tables["table"]
+first_id = table.obs["EntityID"].iloc[0]
+footprint = sdata.shapes["cell_boundaries"].loc[first_id]
 ```
+
+A footprint projects the cell across all occupied planes. For a single
+plane, request [boundary slices](#cell-boundaries). For expression alone
+use `elements=("table",)`, which needs just the two CSVs.
+
+The default `merscope("slide/region")` also requires `detected_transcripts.csv`
+and the mosaic TIFFs in `images/`. To overlay the mosaics with cells, include
+the [calibration file](#coordinates-and-transformations). For replacement
+cells, keep the same region path and [select the VPT directory](#vpt).
 
 ## Output
 
@@ -116,17 +127,21 @@ Cellpose uses `cellpose_micron_space.parquet` and Watershed uses
 product requires exactly one supported micron-space file. Mosaic-space
 exports are ignored.
 
-A VPT event file uses the VPT count header. Only an absent reassignment
-file selects the original instrument events and count header. In that case
-`analysis` is `vpt` and `event_origin` is `instrument`. A dangling symlink,
-malformed file or missing paired header fails the read or deferred computation.
+Check `sdata.attrs["merscope"]["event_origin"]` before joining transcripts
+to VPT cells. A VPT event file uses the VPT count header. If that file is
+absent, the reader uses the original instrument events and their count
+header. In that case `analysis` is `vpt` and `event_origin` is `instrument`.
+The original assignments in `original_cell_id`, when available, refer to
+the instrument segmentation. A dangling symlink, malformed file or missing
+paired header fails the read or deferred computation.
 
 ## Selecting elements
 
 The default requires `table`, `cell_boundaries`, `transcripts` and `mosaics`.
 A nonempty sequence replaces the defaults. Every requested output is required.
 For example, read VPT cells, their source outlines at z2 and the DAPI mosaic
-at z0.
+at z0. The table still links to the all-plane footprints. The two
+independent plane choices yield `cell_boundaries_z2` and `mosaic_z0`.
 
 ```python
 from spatialdata_io import merscope
@@ -262,20 +277,19 @@ outlines alone cannot establish that population.
 
 ## Performance and memory
 
-Counts, metadata and boundaries are eager. Each count record must fit a
-1 MiB source block. A batch can include a partial record from the preceding
-block, so its uint64 payload can reach 8 MiB before parser buffers, dense
-batch conversion and accumulating sparse storage. Only a selected table
-reads the count body. Boundaries use projected batches of 4,096 rows.
-Plane-only reads select rows before decoding WKB.
+The reader loads selected counts, metadata and boundaries into memory.
+Each count record must fit in 1 MiB. Only a table requires the body of
+the count file. To limit geometry memory, request just the slices you need
+and omit `cell_boundaries`. Computing footprints needs all occupied planes.
 
-Transcript partitions target 8 MiB. A long physical record can exceed that
-target. Each mosaic TIFF supplies one full-resolution grayscale plane. Selected
-planes share a spatial shape and dtype. Decoding follows native tiles or strips.
-A single compressed strip may require decoding the entire plane. See
-[raster options](../user/rasters.md) for output chunks and pyramids.
-Construction executes no transcript or pixel tasks. Keep the CSV and TIFFs
-available until computing or writing the lazy products.
+Transcripts and mosaic pixels load on demand. Keep their CSV and TIFF files
+available through computation or writing. Transcript partitions target
+8 MiB and can grow to fit a long record.
+
+Each mosaic TIFF supplies one full-resolution grayscale plane. Selected
+planes must share a shape and dtype. A crop reads the intersecting tiles
+or strips and can decode an entire plane stored in a single compressed
+strip. See [raster options](../user/rasters.md) for output chunks and pyramids.
 
 ## CLI examples
 

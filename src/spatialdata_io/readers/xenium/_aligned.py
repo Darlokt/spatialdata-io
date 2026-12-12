@@ -59,7 +59,7 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     Parameters
     ----------
     image_file
-        Pyramidal OME-TIFF; level 0 of its first series is read lazily.
+        TIFF or OME-TIFF. The reader uses level 0 of the first series and loads pixels on demand.
     alignment_file
         Xenium Explorer ``*_imagealignment.csv`` containing a 3 x 3 row-major
         affine matrix from image pixels to full-resolution DAPI pixels.
@@ -131,6 +131,24 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         If the image, its declared axes, its OME channels or the alignment
         inputs are malformed or degenerate, or if calibration gives a
         nonfinite or singular image-to-micrometre transform.
+
+    Notes
+    -----
+    Keep the TIFF available until computation or writing finishes. See the
+    :doc:`Xenium guide </readers/xenium>` for landmark fits and how to locate
+    a cell in a registered image.
+
+    References
+    ----------
+    - `10x Genomics, Xenium Explorer image alignment
+      <https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment>`_
+
+    Examples
+    --------
+    Use the morphology pixel size from the matching experiment manifest.
+
+    >>> from spatialdata_io import xenium_aligned_image
+    >>> image = xenium_aligned_image("he_image.ome.tif", "he_imagealignment.csv", pixel_size=0.2125)  # doctest: +SKIP
     """
     if isinstance(pixel_size, bool) or not isinstance(pixel_size, int | float):
         message = "pixel_size must be a number of micrometres."

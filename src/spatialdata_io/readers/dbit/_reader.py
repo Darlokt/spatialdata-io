@@ -1,7 +1,8 @@
 """Assemble selected DBiT products with separate grid and image frames.
 
-Inspect selected raster metadata before allocating the eager spot table.
-An explicit registration assertion connects the two native frames.
+Spots link the eager H5AD to squares on the barcode grid. Images keep
+their own native pixel coordinates unless the caller confirms that the
+oriented grid fills the image. No physical spacing is inferred.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ def _elements(value: Sequence[Element] | None) -> frozenset[Element] | None:
 
 
 def _validate_options(dataset_id: str | None, image_alignment: str, spot_inset: float) -> float:
-    """Validate acquisition identity and the two scientific choices before I/O."""
+    """Check the frame identifier and alignment mode and return the validated grid inset."""
     if dataset_id is not None:
         validate_element_name(dataset_id, parameter="dataset_id")
     if not isinstance(image_alignment, str):
@@ -86,6 +87,9 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
     """Read one prepared DBiT acquisition with optional tissue imaging.
+
+    For spots, pair a barcode-indexed H5AD with the two-column axis map
+    described in the :doc:`DBiT-seq guide </readers/dbit>`.
 
     Parameters
     ----------
@@ -125,7 +129,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         Generated pyramid factors, ``"auto"`` from image chunks by default.
         Pass an empty sequence for the native grid only.
     chunks
-        Spatial tile edge or (c, y, x), default (1, 1024, 1024).
+        One size for all axes or a (c, y, x) tuple, default (1, 1024, 1024).
     path_policy
         ``"strict"`` keeps dataset links inside the root. ``"relaxed"`` allows
         staged symlinks to external artifacts.
@@ -149,8 +153,16 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     ReaderFormatError
         A selected layout, map, identifier or annotation is ambiguous or malformed.
 
+    Warns
+    -----
+    UserWarning
+        A derived name needs repair or duplicate sparse entries are summed.
+
     Notes
     -----
+    Keep image files available until computation or writing finishes.
+    PNG and JPEG reads decode the whole frame, even for small crops.
+
     Earlier reads used X=A and Y=B and sorted rows. This profile uses X=B
     and Y=A, with centres half a cell below the one-based ordinals. Join
     by full observation ID and check off-diagonal landmarks before overlay.
@@ -159,7 +171,16 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
 
     References
     ----------
-    - https://github.com/MingyuYang-Yale/DBiT-seq/tree/4487131b0ecfb1e490bf16829d7376ea5fbe1c9e
+    - `DBiT-seq preprocessing and barcode maps
+      <https://github.com/MingyuYang-Yale/DBiT-seq/tree/4487131b0ecfb1e490bf16829d7376ea5fbe1c9e>`_
+
+    Examples
+    --------
+    Read the spots alone and inspect the first few grid centres in H5AD order.
+
+    >>> from spatialdata_io import dbit
+    >>> sdata = dbit("dataset", elements=("spots",))  # doctest: +SKIP
+    >>> centres = sdata.tables["table"].obsm["spatial_grid"][:3]  # doctest: +SKIP
     """
     selected = _elements(elements)
     inset = _validate_options(dataset_id, image_alignment, spot_inset)

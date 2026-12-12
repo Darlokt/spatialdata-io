@@ -13,8 +13,9 @@ Transcripts have signed int64 ``Z_pixels`` and float64 XY pixel coordinates.
 Counts enter as uint64 and cell volumes must be nonnegative.
 
 The GeoParquet projection requires ``cell_id``, signed int64 ``ZIndex``, binary
-``geometry`` and, for plane shapes only, boolean ``Border``, ``FOV`` and ``ROI``. The geometry reader
-interprets WKB and checks cell-plane membership after these field checks.
+``geometry`` and, for plane shapes only, boolean ``Border`` and string
+``FOV`` and ``ROI``. The geometry reader checks the WKB and requires a
+unique combination of cell ID and plane.
 
 References
 ----------
@@ -165,7 +166,7 @@ def _bind_projected(path: ArtifactFile, schema: pa.Schema, context: ReaderErrorC
 def bind_metadata(
     path: ArtifactFile, *, schema: pa.Schema = METADATA_TYPES, version: str | None = None
 ) -> TabularSource:
-    """Bind the primary cell metadata fields."""
+    """Select cell IDs alone, paired centroid coordinates or full cell annotations."""
     return _bind_projected(path, schema, replace(METADATA_CONTEXT, detected_version=version))
 
 

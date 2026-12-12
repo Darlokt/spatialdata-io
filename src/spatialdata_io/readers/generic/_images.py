@@ -1,8 +1,9 @@
 """Build a lazy image from caller-declared storage axes and a selected raster.
 
-Read TIFF tiles or strips through shared inspection and decode PNG and JPEG
-as whole frames. Only complete base-level OME sizes on unchanged spatial
-axes establish a transform from native pixels to micrometres.
+Normalize the caller's storage axes to CYX or CZYX, adding a singleton
+channel when needed. TIFF tasks read tiles or strips from the selected
+series and level. PNG and JPEG tasks decode whole frames. A transform to
+micrometres requires complete base-level OME sizes on unchanged spatial axes.
 
 References
 ----------
@@ -155,6 +156,7 @@ class ImageInput:
     context = _CONTEXT
 
     def _read_raster(self, file: ArtifactFile, chunks: Mapping[str, int]) -> LazyRaster | TiffRaster:
+        """Choose the lazy decoder and size TIFF row reads in the caller's storage axes."""
         if self.image_format == "tiff":
             metadata = inspect_tiff(file, context=_CONTEXT)
             selection = select_level(metadata, self.series, self.level, context=_CONTEXT, option="tiff_series")
@@ -164,7 +166,7 @@ class ImageInput:
         return read_jpeg(file, context=_CONTEXT)
 
     def read(self, file: ArtifactFile) -> DataArray | DataTree:
-        """Build a model without decoding any pixels."""
+        """Build a lazy CYX or CZYX image with channel labels and a pixel or micrometre transform."""
         source_axes = self.axes
         target_axes = _CANONICAL_AXES[frozenset(source_axes)]
         chunks_by_axis = self.options.image_chunks(volume="z" in source_axes)

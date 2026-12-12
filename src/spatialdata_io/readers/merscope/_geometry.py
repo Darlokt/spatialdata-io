@@ -1,7 +1,7 @@
 """Build XY cell footprints and selected source slices from boundary Parquet.
 
 Instrument ``cell_boundaries.parquet`` and VPT ``*_micron_space.parquet`` list
-one WKB Polygon or MultiPolygon per cell and z slice, in micrometres. A cell's
+one WKB Polygon or MultiPolygon per row in micrometres. A cell's
 footprint is the union of all its slices, so cells absent from z0, holes and
 disconnected components survive. A requested z plane keeps its source rows,
 including multiple rows for one cell. Both products use the micrometre
@@ -286,7 +286,7 @@ def _plane_shapes(
     boundary_z_layers: tuple[int, ...],
     policy: InvalidGeometryPolicy,
 ) -> dict[int, gpd.GeoDataFrame]:
-    """Return occupied source rows in each requested plane, with its own topology policy."""
+    """Apply the topology policy per occupied row and preserve source order within each plane."""
     planes: dict[int, gpd.GeoDataFrame] = {}
     rows_by_plane = slices.groupby("ZIndex", sort=False).indices
     for plane in boundary_z_layers:
@@ -322,7 +322,11 @@ def read_boundaries(
     policy: InvalidGeometryPolicy,
     table_ids: pd.Index | None = None,
 ) -> BoundaryProducts:
-    """Build the requested products from one geometry decode and validity check per consumed row."""
+    """Reconcile owners before discarding empty or invalid slices.
+
+    With a table, footprints must cover its complete population. Selected
+    planes may contain a subset. Plane filtering never removes a table row.
+    """
     slices = _read_slices(path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers)
     # An owner's first source row can be empty, ahead of other cells' occupied slices.
     owners = pd.Index(slices["EntityID"]).unique() if include_footprints or table_ids is not None else None

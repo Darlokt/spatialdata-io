@@ -10,7 +10,7 @@ including features absent from the points.
 
 Map ``X_um``, ``Y_um`` and ``Z_um`` to NumPy float64 ``x``, ``y`` and ``z``
 in the identity ``global`` frame. Keep native pixel coordinates, ROI, FOV and
-the original ``cell_id``. IDs ending in ``_-1`` mark unassigned molecules.
+the original ``cell_id``. IDs ending in ``_-1`` mark unassigned molecules (``assigned=False``).
 Every other assignment must identify a cell in the paired metadata. A late
 unknown gene or cell therefore fails when its partition is read.
 
@@ -56,7 +56,7 @@ def _normalize_partition(
     cell_ids: pd.Index,
     source: TabularSource,
 ) -> pd.DataFrame:
-    """Validate exact assignments and transform one owned Arrow partition for PointsModel."""
+    """Check each gene and assigned cell ID while preserving all coincident transcript rows."""
     validate_transcript_rows(frame, source.path, source.context)
     genes = categorize_features(frame["Gene"], features)
     if genes is None:

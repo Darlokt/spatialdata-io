@@ -105,6 +105,7 @@ class Raster:
 
 
 def _inspect(path: ArtifactFile, name: str, frame: str, *, labels: bool) -> Raster:
+    """Read the native YX grid and OME spacing, permitting only singleton extra axes."""
     context = _LABELS_CONTEXT if labels else _IMAGE_CONTEXT
     metadata = inspect_tiff(path, context=context)
     level = select_level(metadata, None, 0, context=context)
@@ -131,6 +132,7 @@ def _inspect(path: ArtifactFile, name: str, frame: str, *, labels: bool) -> Rast
 
 
 def _agree(source: Raster, grid: ImageGrid, owner: str) -> None:
+    """Compare overlapping XY declarations, allowing an inherited Backsub rewrite."""
     sizes = source.grid.declared_sizes_um
     if grid.rewritten is not None and sizes == grid.rewritten:
         return
@@ -145,6 +147,7 @@ def _agree(source: Raster, grid: ImageGrid, owner: str) -> None:
 
 
 def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", "nf_core"] | None) -> ImageGrid:
+    """Retain the parent spacing for unresampled crops and full-size corrected images."""
     grid = source.grid
     reference = parent.grid
     if backsub and grid.shape != reference.shape:
@@ -182,7 +185,7 @@ def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel ident
     parent: Raster | None = None,
     backsub: Literal["labsyspharm", "nf_core"] | None = None,
 ) -> Raster:
-    """Validate native extent, calibration and channel identity even for an omitted image."""
+    """Check native extent and spacing, plus channel identity when a panel is available."""
     source = _inspect(path, name, frame, labels=False)
     if parent:
         source = Raster(source.level, _derived(source, parent, backsub=backsub))
@@ -244,7 +247,7 @@ def read_image(source: Raster, channels: tuple[str, ...], options: RasterOptions
 
 
 def read_labels(source: Raster, options: RasterOptions) -> DataArray | DataTree:
-    """Construct only emitted YX labels, preserving the inspected integer dtype."""
+    """Build lazy YX labels in the original integer dtype."""
     raster = read_tiff(source.level, context=_LABELS_CONTEXT)
     labels = normalize_raster_axes(raster.data, raster.axes, target_axes=_LABEL_AXES)
     return Labels2DModel.parse(

@@ -16,8 +16,9 @@ as canonical CSR; the dense expression matrix is never allocated. ``area``
 ``obsm["spatial"]``, and the cell ID becomes ``obs["instance_id"]``.
 Observation names are positional strings starting at ``"0"``.
 
-Points alone consume the feature header and, for assigned events, the ID
-column. No expression array is allocated for these projections.
+Transcript-only reads use the feature header. If the event CSV has a
+``cell`` column, the original CellxGene IDs are also needed to check
+assignments. Neither projection allocates expression.
 
 References
 ----------
@@ -77,7 +78,7 @@ class Counts:
 
 
 def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matrix"]) -> Counts:
-    """Skip rows entirely for unassigned events and skip values for owner validation."""
+    """Read the feature header alone, the original ID column or the full sparse matrix."""
     ids: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
     with open_csv_stream(path, context=COUNTS_CONTEXT, compressed=False) as stream:
@@ -169,7 +170,7 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
     region: str | None,
     target: pd.Index | None,
 ) -> ad.AnnData:
-    """Apply the common row selection to CSR and original row numbers, then link once."""
+    """Keep original observation numbers after filtering and link only the chosen target."""
     expression = counts.expression
     if expression is None:
         message = "A table requires the matrix projection."

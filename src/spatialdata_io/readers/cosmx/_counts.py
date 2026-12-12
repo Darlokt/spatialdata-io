@@ -1,8 +1,14 @@
-"""Stream CosMx wide counts in source order for tables or transcript ownership.
+"""Read CosMx expression or the cell identities needed to verify transcripts.
 
-Every record must fit a 1 MiB source block. A table requests all targets and
-converts positive rows to CSR immediately. Points alone still require the
-complete identity population and record width, but skip count conversion.
+The matrix identifies cells by ``(fov, cell_ID)``. A zero cell ID marks
+background, even when the row has counts. A table read checks every count
+and keeps all positive IDs, including cells with zero counts. Transcript-only
+reads project the two identifiers and take feature names from the header.
+Each record must fit a 1 MiB source block.
+
+References
+----------
+https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-file-exports/flat-files-compare.html
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ _PARSE = pacsv.ParseOptions(newlines_in_values=True)
 
 @dataclass(frozen=True, slots=True)
 class Counts:
-    """Own sparse positive-cell counts, their exact keys, and the feature vocabulary."""
+    """Cell keys and feature names in source order, with optional sparse expression."""
 
     path: ArtifactFile
     expression: sparse.csr_array | None
@@ -46,7 +52,7 @@ class Counts:
 
 
 def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool) -> Counts:
-    """Stream unsigned counts to CSR after validating and removing background rows."""
+    """Return unique nonbackground keys and, when requested, their counts in CSR form."""
     path = source.path
     context = ReaderErrorContext("cosmx", COUNTS)
     types = count_types(features if expression else ())

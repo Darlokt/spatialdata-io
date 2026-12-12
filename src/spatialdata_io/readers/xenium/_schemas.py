@@ -307,7 +307,7 @@ def _text_storage(kind: pa.DataType) -> bool:
 
 
 def _compatible_parquet_type(stored: pa.DataType, field: pa.Field) -> bool:
-    """Use the case-specific representation rules used by the value decoders."""
+    """Check whether the stored Parquet type can be decoded as the declared field."""
     if stored == field.type:
         return True
     if pa.types.is_string(field.type):
@@ -391,7 +391,7 @@ def decimal_ids(
 
 
 def arrow_series(column: pa.Array | pa.ChunkedArray) -> pd.Series:
-    """View Arrow values as an Arrow-backed pandas series without copying them."""
+    """Preserve the Arrow dtype when exposing values as a pandas series."""
     return pd.Series(pd.arrays.ArrowExtensionArray(column))
 
 
@@ -447,7 +447,7 @@ def require_finite(
 def normalize_cell_table(
     table: pa.Table, declared: pa.Schema, *, required: Sequence[str], path: Path, context: ReaderErrorContext
 ) -> tuple[pa.Table, pd.Index]:
-    """Check cell annotation domains and preserve the complete Arrow table order."""
+    """Normalize cell fields in source order, treating null nucleus areas as NaN."""
     for field in declared:
         index = table.schema.get_field_index(field.name)
         if index == -1 or field.name == CELL_ID:

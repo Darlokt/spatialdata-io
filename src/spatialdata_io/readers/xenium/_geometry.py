@@ -246,7 +246,12 @@ def _polygon_labels(  # noqa: PLR0913 - The source identities, available referen
     path: Path,
     context: ReaderErrorContext,
 ) -> NDArray[np.uint32] | None:
-    """Validate owners against a complete population and use the family's label convention."""
+    """Resolve mask labels, checking polygon owners against available cell IDs.
+
+    XOA 1.3-1.9 nucleus labels require the native store. For XOA 2.0 and
+    later, a nucleus label indexes its own set, whose owner must agree with
+    the boundary file when the store is present.
+    """
     if store is None:
         if population is not None and not cell_ids.isin(population).all():
             raise ReaderFormatError(
@@ -362,7 +367,7 @@ def make_nucleus_polygons(polygons: Polygons, kept: NDArray[np.bool_], pixel_siz
 
 
 def make_circles(cells: Cells, kept: NDArray[np.bool_] | None) -> gpd.GeoDataFrame:
-    """Return centroid circles whose area equals the exact mask ``cell_area``."""
+    """Return circles centred on the reported centroids with area ``cell_area`` in square micrometres."""
     frame = cells.frame if kept is None else cells.frame.iloc[kept]
     centres = frame[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)
     radius = np.sqrt(frame["cell_area"].to_numpy(dtype=np.float64) / np.pi)
@@ -381,7 +386,11 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
     circles: bool,
     policy: InvalidGeometryPolicy,
 ) -> tuple[dict[str, gpd.GeoDataFrame], NDArray[np.bool_] | None]:
-    """Apply the invalid-geometry policy once; an invalid cell polygon drops its whole entity."""
+    """Build selected shapes and return the cell filter for table rows.
+
+    Dropping a cell boundary also removes its circle and nucleus polygons.
+    Dropping a nucleus boundary leaves the owning cell intact.
+    """
     family, pixel_size = layout.experiment.family, layout.experiment.pixel_size
     elements: dict[str, gpd.GeoDataFrame] = {}
     dropped = pd.Index([])

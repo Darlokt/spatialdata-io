@@ -5,8 +5,8 @@ fields directly to their declared widths; identities and unknown annotations
 remain exact text. Semantic validation follows typed ingestion.
 
 ``cell_by_gene.csv``
-    A positional cell-identity column, unnamed or named (``cell``), followed
-    by one column per feature in source order. Values are nonnegative
+    The first column holds the cell ID regardless of its header, which may
+    be empty. Each subsequent column is a feature. Counts are nonnegative
     uint64 integers under Arrow's typed CSV grammar. Features named
     ``Blank-<positive integer>`` are negative controls.
 
@@ -14,15 +14,16 @@ remain exact text. Semantic validation follows typed ingestion.
     Named columns in any order: ``EntityID``, ``center_x`` and ``center_y``
     (micrometres) are required. Known physical fields (``volume``, bounds,
     shape descriptors) become float64. ``fov`` and ``transcript_count`` are
-    nullable integers: VPT writes them through pandas, which prints ``12.0``
-    beside an empty field for a missing value (a merged entity has no FOV;
-    entity metadata derived without counts has no transcript count), so
-    they are validated as decimal text before checked uint64 conversion. Other fields stay text.
+    nullable integers. VPT can write ``12.0`` alongside missing values.
+    Decimal integers with a zero fraction convert directly to uint64.
+    Empty fields denote missing values, for example when a merged cell
+    has no FOV. Other fields stay text.
 
 ``cell_boundaries.parquet``, ``{cellpose,cellpose2,watershed}_micron_space.parquet``
-    One row per cell and z slice: ``EntityID`` (integer or text), ``ZIndex``
-    (nullable stack index) and ``Geometry`` (WKB Polygon or MultiPolygon in
-    micrometres), plus an optional ``Type`` identifying cell boundaries.
+    Each row gives ``EntityID`` (integer or text), ``ZIndex`` (nullable
+    stack index) and ``Geometry`` (WKB Polygon or MultiPolygon in µm).
+    A cell can have several rows at the same plane. Optional ``Type``
+    identifies cell boundaries.
     Plane shapes also preserve the optional nullable ``ZLevel`` in micrometres.
 
 ``detected_transcripts.csv``
@@ -143,7 +144,7 @@ def count_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema:
 
 
 def metadata_types(columns: Sequence[str], path: ArtifactFile) -> dict[str, pa.DataType]:
-    """Declare known numeric fields and keep every other annotation as text."""
+    """Parse physical fields as float64 and preserve nullable integer spellings for validation."""
     return {name: pa.float64() if name in _METADATA_FLOATS else pa.string() for name in metadata_columns(columns, path)}
 
 

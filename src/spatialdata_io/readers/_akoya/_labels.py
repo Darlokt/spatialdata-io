@@ -10,10 +10,9 @@ Full-resolution label values remain lazy and zero denotes background. Neither
 registration nor CODEX table linkage requires decoding the mask to enumerate
 cell IDs. The original files must remain accessible during later computations.
 
-A single-series TIFF contributes its base level. Compare OME sizes in
-micrometres with the norms of the composed transform columns. Equal extents
-are a caller assertion. Dimension ratios alone cannot establish registration.
-The shared TIFF tasks reopen the selected file on demand.
+Use the base level of a single-series TIFF. On a calibrated grid, check
+declared OME sizes against the lengths of the transformed pixel axes.
+Equal extents alone cannot establish registration.
 
 References
 ----------

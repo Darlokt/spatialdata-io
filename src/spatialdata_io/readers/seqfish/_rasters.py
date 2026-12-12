@@ -14,12 +14,12 @@ Both rasters are single-series TIFFs read at full resolution:
 
 Both are mapped into the ROI's micrometre frame by shifting pixel centres
 to integer indices and applying the DAPI pixel scale.
-Pixels are not read: the label dtype is checked against the largest available cell
-ID instead of scanning label values. A non-singleton samples axis (RGB) is
-rejected, because DAPI and labels are single-component rasters.
+The largest available cell ID must fit the label dtype before any geometry
+drops. This check needs no pixel scan. Both returned rasters reject a
+non-singleton samples axis, including RGB.
 
 Reference-only reads inspect native dimensions, calibration and orientation
-without imposing an image channel model. A returned graph owns paths only.
+without imposing an image channel model. Lazy tasks reopen the original TIFFs.
 
 References
 ----------
@@ -136,7 +136,7 @@ def read_image(dapi: DapiGrid, *, frame: str, options: RasterOptions) -> DataArr
 
 
 def inspect_labels(path: ArtifactFile, reference: DapiGrid) -> TiffLevelSelection:
-    """Check the native grid before decoding any counts or constructing mask tasks."""
+    """Require integer labels, matching spatial extent and compatible declared spacing."""
     selection, shape = _inspect(path, _SEGMENTATION_CONTEXT)
     metadata = selection.metadata
     if shape != reference.shape:

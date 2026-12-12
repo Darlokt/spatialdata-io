@@ -6,8 +6,8 @@ contain text references. The XY pixel spacing and the Z step are in
 micrometres. Artifact discovery requests these fields for selected products
 and resolves the references against the ROI directory.
 
-Read ``experiment.spatial`` as a bounded UTF-8 object and keep the release
-only if it is a single identifier. From the open primary matrix, project known
+Read at most 1 MiB of UTF-8 JSON from ``experiment.spatial``. A supplied
+release must be a single identifier. From the open primary matrix, project known
 fields of ``clusterings`` and ``cell_annotations``. Parse the embedded
 ``hyperparameters`` JSON separately. Drop unfamiliar fields at every depth
 before serializing descriptors for ``uns["atera"]``.
@@ -96,7 +96,7 @@ class Manifest:
 
 
 def read_manifest(path: ArtifactFile) -> Manifest:
-    """Read and validate the bounded native manifest identity once."""
+    """Validate the manifest version, Atera chemistry and optional producer release."""
     context = ReaderErrorContext("atera", "experiment.spatial")
     with path.open("rb") as stream:
         raw = stream.read(_MANIFEST_LIMIT + 1)

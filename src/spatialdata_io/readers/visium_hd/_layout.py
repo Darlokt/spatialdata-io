@@ -1,4 +1,4 @@
-"""Discover the requested products of one Space Ranger HD output directory once.
+"""Resolve the selected Space Ranger HD products and their calibration sources.
 
 Space Ranger 3.0 and 3.1 write binned outputs::
 
@@ -321,7 +321,7 @@ def _segmentation(
 
 
 def _images(root: DatasetRoot, base: ArtifactDirectory, selection: Selection) -> ImageLayout | None:
-    """Prefer root previews independently. Preserve the supplied suffix through symlinks."""
+    """Resolve each image independently, preserving the original image's logical suffix."""
     items = selection.elements
     original = None
     if selection.fullres_image_file is not None:
@@ -334,6 +334,7 @@ def _images(root: DatasetRoot, base: ArtifactDirectory, selection: Selection) ->
     spatial = root.optional_directory("spatial", context=_context("image directory"))
 
     def image(key: Element, filename: str) -> ArtifactFile | None:
+        """Skip unselected images and require each explicitly requested image."""
         if items is not None and key not in items:
             return None
         return _image_file(

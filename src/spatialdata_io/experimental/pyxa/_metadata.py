@@ -7,8 +7,9 @@ wrapper. The supported axes are TCZYX with one time point. Image selection
 also validates unsigned sample dtype and ordered OMERO channel names.
 
 Each level declares its own scale and translation in ZYX micrometres.
-The vendor's translation denotes the physical centre of voxel zero,
-including in public crops with implicit axis units. SpatialData's first
+For this profile the reader interprets translation as the physical centre
+of voxel zero and assumes micrometres for omitted spatial units, as in the
+public crops. SpatialData's first
 centre is at intrinsic coordinate 0.5, so the transform applies the
 stored scale followed by ``translation - scale / 2``.
 
@@ -181,7 +182,7 @@ def _json(raw: bytes, path: Path) -> dict[str, object]:
 
 
 def _zip_grids(archive: ZipFile, selected: MosaicSource) -> dict[int, MosaicGrid]:
-    """Inspect selected grids in stored ZIP members beneath the unique group root."""
+    """Require unique, unencrypted, stored ZIP members for selected headers and image data."""
     roots = [
         p
         for p in archive.namelist()

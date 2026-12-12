@@ -1,7 +1,14 @@
 """Select products from one CosMx acquisition and assemble a SpatialData object.
 
-Metadata supplies the acquisition identity and local and global cell centres.
-Only spatial overlays require evidence for a common placement.
+The CSV prefix identifies the acquisition. Every selection needs metadata
+for the cell centres. A table alone preserves the reported coordinates
+without testing registration. Transcripts require a signed translation
+for each populated field of view. Rasters require positive signs on both
+axes, even when selected without a table.
+
+References
+----------
+https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-file-exports/flat-files-compare.html
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ if TYPE_CHECKING:
 
 
 def _selection(elements: Sequence[Element] | None) -> frozenset[Element] | None:
+    """Preserve ``None`` so discovery can distinguish optional rasters from required ones."""
     if elements is None:
         return None
     if (
@@ -49,6 +57,7 @@ def _selection(elements: Sequence[Element] | None) -> frozenset[Element] | None:
 
 
 def _pixel_size(value: float | None) -> float | None:
+    """Accept a finite positive micrometre scale or leave global coordinates in pixels."""
     if value is None:
         return None
     msg = "pixel_size_um must be a positive finite number or None."
@@ -75,23 +84,15 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
 ) -> SpatialData:
     """Read a CosMx Spatial Molecular Imager flat-file export.
 
-    The 2021 and AtoMx flat-file profiles are recognized by their columns.
-    No version label is read. Each CSV may use ``.csv`` or ``.csv.gz``::
-
-        export/
-        ├── <prefix>_exprMat_file.csv
-        ├── <prefix>_metadata_file.csv
-        ├── <prefix>_fov_positions_file.csv      # optional
-        ├── <prefix>_tx_file.csv                 # with transcripts
-        ├── CellComposite/<any>_F<fov>.jpg       # optional; .jpeg, .png or .tif
-        └── CellLabels/<any>_F<fov>.tif          # optional; .tiff
-
-    Polygon, overlay, compartment and morphology files are not read.
+    Use ``elements=("table",)`` to inspect cell counts without registering
+    fields of view.
 
     Parameters
     ----------
     path
-        Export directory.
+        Flat-file directory with ``<prefix>_metadata_file.csv`` and the files
+        for your selection. Both 2021 and AtoMx profiles are recognized by
+        their columns. Each CSV can be plain or gzip compressed.
     elements
         By default require ``"table"`` and ``"transcripts"`` and include
         ``"composite_images"`` and ``"cell_labels"`` when present. An explicit
@@ -123,39 +124,26 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     Returns
     -------
     spatialdata.SpatialData
-        Selected products, with the prefix and any calibration in ``attrs["cosmx"]``.
+        Selected products, with the prefix and calibration in ``attrs["cosmx"]``.
 
-        - ``tables["table"]``: one row per metadata cell, in metadata order.
-          ``X`` is an eager canonical CSR count array, float32 through 2**24 and
-          otherwise float64 through 2**53. Features are every count column except ``fov`` and
-          ``cell_ID``, in source order, including negative and system controls.
-          The per-FOV background rows (``cell_ID`` 0) are removed, and the
-          remaining count and metadata populations must be identical.
-          Observation names are the vendor ``cell`` IDs when present, else row
-          positions ``"0"``, ``"1"``, ...
-        - ``obs``: uint64 ``fov`` and ``cell_ID``; nullable float64 ``Area``,
-          ``Area.um2``, ``AspectRatio``, ``Width``, ``Height`` and
-          ``Mean.*``/``Max.*``; every other metadata column as text (an exact
-          AtoMx ``cell_id`` copy of ``cell`` is dropped); categorical
-          ``region`` (``fov_<n>_cell_labels``) and ``spatial_pixel_frame`` (the FOV's
-          local frame ``fov_<n>_pixels``, categories in FOV order). With labels, the table links each cell to
-          ``fov_<n>_cell_labels`` by ``cell_ID``; IDs must fit that FOV's label dtype.
-          Without labels the table is unlinked and has no ``region`` column.
-        - ``obsm``: ``spatial_pixels`` local cell centres and
-          ``spatial_global_pixels`` global cell centres, both float64 pixels;
-          with ``pixel_size_um`` also ``spatial``, global centres in
-          micrometres. ``uns["spatialdata_io_positions"]`` declares their units
-          and frames.
-        - ``images["fov_<n>_composite_image"]``: lazy ``(c, y, x)`` composite with source
-          pixels and dtype. Channels are ``r, g, b(, a)`` when the file declares
-          RGB(A) samples. Other channels use OME names when available or positions.
-        - ``labels["fov_<n>_cell_labels"]``: lazy integer ``(y, x)`` labels on the
-          image grid.
-        - ``points["transcripts"]``: lazy points at the global
-          pixel position, with categorical ``target`` (categories are the count
-          features), uint64 ``fov`` and ``cell_ID`` (0 for unassigned), float64
-          ``x_local`` and ``y_local``, and, when present, int64 ``z_raw`` (the
-          vendor's slice number), text ``CellComp`` and ``cell``.
+        - ``tables["table"]`` follows metadata cell order. Its eager CSR counts
+          follow the matrix feature order, including controls. Integer counts
+          use float32 through ``2**24`` and float64 through ``2**53``. After
+          excluding matrix background rows (``cell_ID`` zero), counts and
+          metadata must describe the same cells.
+        - ``obs`` holds uint64 ``fov`` and ``cell_ID``. With masks, ``region``
+          identifies the target ``fov_<n>_cell_labels``, where ``cell_ID`` is
+          the label value. Observation names use vendor ``cell`` IDs when
+          present and row positions otherwise.
+        - ``obsm`` holds float64 XY centres in ``spatial_pixels`` (local) and
+          ``spatial_global_pixels`` (global). Supplying ``pixel_size_um`` adds
+          ``spatial`` in micrometres.
+        - ``images["fov_<n>_composite_image"]`` and ``labels["fov_<n>_cell_labels"]``
+          are lazy CYX images and YX masks with source dtypes and orientation.
+        - ``points["transcripts"]`` contains lazy global pixel positions with
+          categorical ``target`` in matrix order, uint64 ``fov`` and ``cell_ID``
+          (zero for unassigned), and local coordinates. Optional ``z_raw``
+          is a slice number.
 
     Raises
     ------
@@ -166,7 +154,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
         coordinate nonfinite.
     FileNotFoundError, NotADirectoryError, IsADirectoryError
         If a required artifact is missing or has the wrong filesystem kind.
-    spatialdata_io.readers._utils.errors.ReaderFormatError
+    ReaderFormatError
         If the layout, a schema, a value, the cell populations, the label
         coverage or the FOV placement violates the supported contract. Values
         in transcript partitions fail when the partition is computed.
@@ -178,54 +166,22 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
 
     Notes
     -----
-    The reader uses the following coordinate systems.
+    A table alone needs no FOV registration. Transcripts and rasters
+    require a consistent offset between local and global coordinates on
+    each axis, allowing for sign and printed precision. The observed AtoMx
+    3.10.5 pancreas export fails this check. For a supported reversed axis,
+    select ``elements=("table", "transcripts")`` to omit rasters.
 
-    - ``fov_<n>_pixels`` (for example ``"fov_2_pixels"``): each FOV's local
-      pixel frame. The vertical axis is reversed. The pixel at row ``r`` and
-      column ``c`` of an ``H``-row FOV is at ``(c, H - r)``, as measured on the
-      2021 release and an AtoMx export. Raster pixels are returned unflipped.
-    - ``global_pixels`` without ``pixel_size_um``, or ``global`` with it:
-      the export's global frame in pixels or micrometres. ``global`` always
-      means micrometres, so an uncalibrated read has no ``global``.
+    Rasters require positive axis signs. In the local ``fov_<n>_pixels``
+    frame, row ``r``, column ``c`` of an H-row image maps to ``(c, H - r)``.
+    Supply masks and images from the same acquisition. The reader checks
+    ID range without scanning the mask pixels for membership.
 
-    Each FOV's local-to-global map is ``global = ±local + offset`` per axis,
-    derived from every metadata cell and accepted only when one offset lies
-    within all printed rounding bounds. Pixel FOV
-    positions must agree with the cells. When both axis signs are positive,
-    pixel positions also place FOVs without cells or rasters. Wholly
-    cell-empty exports cannot determine the axis signs and are unsupported.
-    For exports with a reversed global axis, read counts and transcripts
-    with ``elements=("table", "transcripts")``. The raster orientation
-    has only been established for exports with positive axes.
-    The observed AtoMx 3.10.5 pancreas grid fails this registration test.
-    No scale is inferred from
-    stage positions, millimetre fields or TIFF metadata.
-
-    A table alone skips placement and the positions file. Transcripts
-    require a scan of the two matrix keys even without a table. Positive
-    assignments must match a metadata pair and, when shared, its literal
-    ``cell`` value. Zero IDs remain unassigned. Raster-only selections
-    skip the matrix. Stage matching composite and segmentation files
-    from the same acquisition. Label pixels are never scanned for IDs.
-
-    Counts and identifiers use typed uint64 CSV ingestion and reject values
-    outside uint64. Transcript ``z`` remains signed int64. Integers accept
-    hexadecimal and surrounding spaces or tabs, and reject decimal/exponent
-    spellings and leading plus signs. Arrow reads hexadecimal ``z`` spellings
-    above ``0x7fffffffffffffff`` as wrapped negative values
-    (``0xffffffffffffffff`` is -1), which a signed field cannot detect.
-    Floats round directly to float64; coordinates must be finite. Only empty
-    fields and ``NA`` in optional numeric metadata are missing. Text
-    annotations remain literal. Cell-centre and pixel FOV position spellings
-    remain decimal text to preserve their printed rounding intervals.
-
-    Building the result reads the transcript header and no pixel or transcript
-    task runs. Plain transcript CSV partitions hold about 8 MiB of records.
-    Each transcript record occupies one physical line and has paired quotes.
-    Gzip transcripts are read sequentially as concatenated record-aligned
-    members with verified CRCs. A single gzip stream forms one nonempty
-    partition. JPEG and PNG composites decode their whole frame for any
-    selection. Keep source files available until computation or writing finishes.
+    Keep sources available until writing or computation finishes. Each
+    transcript must occupy one physical line. A single gzip member loads
+    as one partition. JPEG and PNG crops decode the whole frame. See the
+    :doc:`CosMx guide </readers/cosmx>` for file layouts, numeric spellings,
+    annotation types and registration requirements.
 
     References
     ----------
@@ -234,6 +190,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     Examples
     --------
     >>> from spatialdata_io import cosmx
+    >>> counts = cosmx("export", elements=("table",))
     >>> cells = cosmx("export", elements=("table", "cell_labels"), file_prefix="Lung 5")
     """
     selected = _selection(elements)

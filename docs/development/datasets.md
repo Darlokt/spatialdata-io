@@ -35,6 +35,10 @@ hatch test -- tests/integration/readers/xenium/test_data.py -k 'morphology_focus
 ::::
 :::::
 
+To follow the [first conversion](../user/first-conversion.md) with this
+download, substitute `data/Xenium_Prime_Mouse_Ileum_tiny_outs` for
+`mouse-ileum` when running the reader from the repository root.
+
 | Task | Downloader options |
 | --- | --- |
 | Fetch one dataset | `--dataset xenium_prime_mouse_ileum` |

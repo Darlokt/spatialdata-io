@@ -3,7 +3,8 @@
 The sample directory contains one ``<sample>_anndata.h5ad``. Its logical
 prefix identifies the companions even when files are staged via links.
 The manual lists the files without an artifact-level version marker.
-Requiring the complete quartet for analysis is reader policy.
+With analysis enabled, the reader requires all four reports with the same
+prefix. Otherwise it leaves the reports unopened.
 
 References
 ----------

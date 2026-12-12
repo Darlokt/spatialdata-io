@@ -1,6 +1,8 @@
 """Resolve selected files for a single prepared, unversioned DBiT acquisition.
 
-Only the H5AD needs directory discovery. The two sidecar names are exact.
+Spots require a unique top-level H5AD or an explicit table file, plus
+``barcode_list.txt`` by default. An image-only selection skips both. The
+default image name is ``tissue_lowres_image.png``.
 Relative overrides use the dataset root. Logical suffixes select encodings
 even when staged links point to extensionless files.
 """
@@ -95,7 +97,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
     image_override: tuple[str | Path, ImageKind] | None,
     path_policy: PathPolicy,
 ) -> SpotsLayout | ImageOnlyLayout:
-    """Resolve just the selected products and their common acquisition ID."""
+    """Resolve required products and use the canonical directory name as the default frame ID."""
     root = DatasetRoot.open(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
     if dataset_id is None:
         dataset_id = sanitize_element_name(root.path.name, source="dbit: dataset directory", parameter="dataset_id")

@@ -6,9 +6,53 @@ cells or nuclei. Some tables contain only channel metadata, and an image-only
 read can have no table. The [reader guides](../readers/index.md) identify each
 table, its measured population, feature order, annotations and spatial targets.
 
-For [ISS](../readers/iss.md), `obs["label_id"]` links rows to `cell_labels`.
-The mask can also contain cells omitted from expression. The caller verifies
-membership because reading the table leaves mask pixels lazy.
+Open the [tutorial store](first-conversion.md#write-and-reopen-the-experiment)
+to see the cells and the first few gene names. For another dataset, choose
+one of the keys printed by `list(sdata.tables)`.
+
+```python
+from spatialdata import read_zarr
+
+sdata = read_zarr("mouse-ileum.zarr")
+print(list(sdata.tables))
+table = sdata.tables["table"]
+print(table.shape)
+print(table.var_names[:4].tolist())
+```
+
+This table has 23 cells and 5,006 features. Its first four genes are
+`A1cf`, `A2m`, `Aatf` and `Abca1`.
+
+## Which spatial element does a row describe?
+
+A linked row identifies an object by **region and instance ID together**.
+The region names the target element. The instance ID is a value in a label
+image or an index in a collection of shapes or points. Use
+`get_table_keys()` with a linked table to find the relevant columns.
+
+```python
+from spatialdata.models import get_table_keys
+
+target, region_key, instance_key = get_table_keys(table)
+print(target)
+print(table.obs[[region_key, instance_key]].head(3))
+```
+
+For the tutorial, the target is `cell_labels`. The first cell has
+`label_id` 1. [Locate its centroid in the mask](coordinates.md#locate-a-cell-in-its-mask)
+to see how the ID relates to the pixel values.
+
+A table without a link can still contain useful measurements and positions.
+Check the reader's output before looking up an instance. Keep string IDs
+such as `"007"` and `"7"` distinct. Numeric IDs can repeat in different regions.
+
+| Reader | What to match |
+| --- | --- |
+| [Curio](../readers/curio.md) and [DBiT](../readers/dbit.md) | Match `bead_id` to `spot_circles` or the complete `spot_id`, including its suffix, to `spot_squares`. |
+| [CosMx](../readers/cosmx.md) | A linked `cell_ID` is local to a field of view. Select `table` and `cell_labels` together for mask linkage. |
+| [seqFISH](../readers/seqfish.md#anndata-tables) | `instance_id` identifies an object in the selected ROI labels, boundaries or circles. With `table_target=None`, the table retains IDs and physical centroids without a region link. |
+| [Pyxa](../readers/pyxa.md) | The expression table links to `cell_centroids`. A `cell_id` can occur on many slice polygons or molecules. With derived labels, use `label_id` for voxel values. |
+| [ISS](../readers/iss.md) and [Steinbock](../readers/steinbock.md) | Choose the H5AD and the mask from the same segmentation. Readers leave pixels lazy, so they cannot confirm every ID is present. ISS masks can include extra cells. |
 
 ## Where to find annotations and positions
 
@@ -41,11 +85,6 @@ A vendor total in `obs` can cover a different population or feature set from
 Check the reader guide before using a source summary as a library size.
 ```
 
-[seqFISH](../readers/seqfish.md#anndata-tables) links each ROI table by
-`instance_id` to its selected labels, boundaries or circles. With
-`table_target=None` it keeps the original IDs and physical centroids
-without a region link.
-
 ### Raw-count precision
 
 For seqFISH, MERSCOPE, CosMx, Pyxa, raw Stereo-seq and the 10x-backed readers,
@@ -62,50 +101,6 @@ dtype that preserves all values exactly. A warning identifies affected inputs
 and dtype changes. Processed expression keeps its scientific meaning even
 when its values are signed or fractional.
 
-[DBiT](../readers/dbit.md) preserves H5AD row order. Match each row to
-`spot_squares` by its full `spot_id`, including any suffix. The discrete
-`array_B` and `array_A` columns are one-based. The `spatial_grid` embedding
-holds the corresponding XY centres.
-
-## Which spatial element does a row describe?
-
-For a linked table, `table.uns["spatialdata_attrs"]` identifies the region and
-instance columns. The region names the target element, for example a label
-image. The instance ID selects the object within it, for example a label
-value. The **pair** identifies the object. Two samples can use the same numeric
-label in different images. Keep source string identifiers as strings so that
-values such as `"007"` remain distinct from `"7"`.
-
-For [Steinbock](../readers/steinbock.md#selecting-elements), choose the H5AD
-and the segmentation that produced it together. Pixel membership is unchecked.
-
-In [Curio Seeker](../readers/curio.md), `bead_id` links each expression row
-to one capture bead in `spot_circles`. Optional analysis adds annotations
-without changing the bead order or target.
-
-In [CosMx](../readers/cosmx.md), `cell_ID` can repeat across fields of view.
-Select `table` and `cell_labels` together to link each row to its FOV mask.
-A table without masks keeps `fov` and `cell_ID` and omits `region`.
-
-In a [Stellaromics Pyxa region](../readers/pyxa.md), the unique index of the 3D
-`cell_centroids` points is the expression table's target. The `cell_id` on
-slice polygons and transcript points can occur many times. Use it to look up
-the source cell for each geometry or molecule. When both `cells` and `cell_labels` are selected,
-`table.obs["label_id"]` maps positive raster values to those same cells.
-
-Inspect a linked table in Python:
-
-```python
-table = next(iter(sdata.tables.values()))
-linkage = table.uns["spatialdata_attrs"]
-print(table.obs[[linkage["region_key"], linkage["instance_key"]]].head())
-```
-
-A target name establishes linkage. Distance measurements also require
-[coordinate units and frames](coordinates.md). Group rows by the declared
-frame when analysing independent samples. Label pixels remain lazy, so reading
-the table does not enumerate IDs by scanning a label image.
-
 (persistence-ownership-and-numerical-limits)=
 ## Saving a table
 
@@ -115,7 +110,7 @@ transformations together. An H5AD file stores the table, annotations and
 embeddings. Any retained region names still refer to the source targets.
 ```
 
-Deserialization can return a SciPy sparse matrix instead of the sparse array
+Reopening a store can return a SciPy sparse matrix instead of the sparse array
 returned by the reader. Reading back categorical text can also change its
 missing-value sentinel while preserving category membership and order.
 

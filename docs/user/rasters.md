@@ -5,11 +5,18 @@ Use `scale_factors` to add lower-resolution levels for viewing a whole slide.
 Both options apply when converting the source. Write the result to Zarr to reuse
 that layout across sessions.
 
-For example, given a Xenium output directory called `run`, create two additional
-pyramid levels and store image channels separately in 512 × 512 pixel tiles:
+| Goal | Python | CLI |
+| --- | --- | --- |
+| Let the reader choose levels for viewing | `scale_factors="auto"` | Omit `--scale-factors` |
+| Keep just the selected source resolution | `scale_factors=()` | `--scale-factors none` |
+| Add half- and quarter-resolution levels | `scale_factors=(2, 2)` | `--scale-factors 2 --scale-factors 2` |
+| Store one image channel per 512 × 512 tile | `chunks=(1, 512, 512)` | `--chunks 1 --chunks 512 --chunks 512` |
+
+For example, given the [extracted Xenium sample](first-conversion.md#get-the-experiment),
+write two additional pyramid levels and store channels separately.
 
 ```bash
-python -m spatialdata_io xenium --input run --output run.zarr \
+python -m spatialdata_io xenium --input mouse-ileum --output pyramid.zarr \
   --scale-factors 2 --scale-factors 2 \
   --chunks 1 --chunks 512 --chunks 512
 ```
@@ -17,29 +24,36 @@ python -m spatialdata_io xenium --input run --output run.zarr \
 In Python the same options are `scale_factors=(2, 2)` and `chunks=(1, 512, 512)`.
 Each factor of two halves the size of the preceding level along the spatial axes.
 
-For [Pyxa](../readers/pyxa.md), select `mosaic_image` or `cell_labels` with
-`elements`. Each defaults to native level 0. Use `image_level` to refine the
-image selection. The image keeps the selected level's voxel spacing and origin.
-Use `label_level` to derive cell labels on an independently selected native grid.
+Keep the source files accessible until the write finishes. To read small
+windows repeatedly, reopen the Zarr store.
 
-For Atera, select `morphology_focus` or `morphology_3d` with `elements`.
-Use `morphology_focus_level` and `morphology_3d_level` to select their
-stored XY resolutions independently, starting at zero. The stack
-retains every Z plane at each stored level.
-[Atera image selections](../readers/atera.md#coordinates-and-transformations)
+## Select the base array
 
-For either Atera or Pyxa, add `scale_factors=(2, 2)` to return a pyramid for
-each selected image and mask. On the CLI use `--scale-factors 2 --scale-factors 2`.
-The selected native resolution becomes `scale0`. The two additional
-levels have one half and one quarter of its size along each spatial axis,
-rounded down. This includes Z for generated volumes. A factor must leave at
-least one voxel on every spatial axis of every selected raster. For example,
-a five-plane native stack can generate levels of depth two and one.
+Use the native grid for quantitative label lookups, measurements and precise
+overlays. A single-scale raster is an xarray `DataArray`. A multiscale
+raster is a `DataTree`, with the selected source resolution at `scale0`.
+The same pattern works for images and labels.
+
+```python
+from spatialdata import read_zarr
+from xarray import DataTree
+
+sdata = read_zarr("mouse-ileum.zarr")
+mask = sdata.labels["cell_labels"]
+pixels = mask["scale0"]["image"] if isinstance(mask, DataTree) else mask
+window = pixels.isel(y=slice(1300, 1400), x=slice(1900, 2000)).to_numpy()
+print(window.shape)
+```
+
+This reads a 100 × 100 window from the [first tutorial store](first-conversion.md).
+Use `pyramid.zarr` instead if you ran the command above. For a volume, also
+select a plane with `z=0`. For an image, use `c=0` to select the first channel.
 
 ```{warning}
-With SpatialData 0.8.0, generated image levels can place averaged pixels
-incorrectly when downsampling trims an axis. Use a single native level for
-precise overlays on such grids.
+Coarser levels are useful for display. A small object can disappear when
+sampling a label image. In SpatialData 0.8.0, changing the chunks can change
+which label is sampled at a coarse pixel. Generated images can also be
+misaligned when downsampling trims an axis. Use the base array for analysis.
 ```
 
 ## Choose chunk sizes
@@ -64,7 +78,9 @@ tiles for Atera, Pyxa or Generic volumes.
 Smaller spatial chunks can help if you repeatedly read small windows. A single
 channel per chunk lets you read a channel independently. The original file's
 encoding still determines how much data each read decodes. A TIFF can supply
-tiles or full-width strips. PNG and JPEG require decoding the whole frame.
+tiles or full-width strips. For ISS and Generic TIFF images the output
+chunk height also limits whole-row reads. A compressed strip must be
+decoded together. PNG and JPEG require decoding the whole frame.
 
 ## Choose resolutions
 
@@ -86,8 +102,11 @@ for 3D rasters. Images and labels that support pyramid generation get the same
 level shapes when they share a spatial grid and output chunk sizes. Native
 level selections can give the image and labels different starting grids.
 
-Generated image levels use averaging and label levels use nearest
-neighbour, preserving label IDs.
+Generated image levels average intensities. Generated labels sample
+a nearest neighbour. An explicit factor must leave at least one pixel or
+voxel on every spatial axis of each selected raster, including Z. For
+example, reducing a five-plane stack by two twice produces depths of
+two and then one.
 
 ```{important}
 Automatic sizing keeps 64-bit labels single-scale to preserve their IDs.
@@ -97,33 +116,14 @@ image-only reads use the image grid independently. Explicit
 factors for 64-bit labels raise an error.
 ```
 
-For classic Visium and Visium HD, the factors apply to the full-resolution
-tissue image. Space Ranger hires and lowres images are separate single-scale
-elements.
-For ISS and generic TIFF images, the output chunk size along the physical
-row axis also limits whole-row reads. A compressed strip remains indivisible.
+## Choose a resolution stored in the input
 
-For generic TIFF and DBiT inputs, `tiff_level` selects a resolution already
-stored in the TIFF. Any generated levels start from that selection.
-[DBiT](../readers/dbit.md) gives each stored series and level a distinct
-pixel frame. A generated pyramid keeps the selected native frame.
+Some readers let you start from a lower resolution already in the source.
+Any generated pyramid starts from the level you select.
 
-Reading a dataset and constructing its pyramids leave the pixels lazy. Keep the
-source files in place until you compute the data or finish writing the store.
-
-### Select the base array
-
-A raster with generated levels returns a `DataTree` whose `scale0` contains
-the selected source resolution. A single-scale raster returns a `DataArray`.
-Use the base array for native pixel or voxel indices. For example, with
-`region` from the Pyxa reader:
-
-```python
-from xarray import DataTree
-
-labels = region.labels["cell_labels"]
-if isinstance(labels, DataTree):
-    labels = labels["scale0"].to_dataset()["image"]
-
-window = labels.isel(z=0, y=slice(0, 128), x=slice(0, 128)).to_numpy()
-```
+| Reader | How to select a native level |
+| --- | --- |
+| [Atera](../readers/atera.md#coordinates-and-transformations) | Use `morphology_focus_level` or `morphology_3d_level` for the corresponding image. Stored levels change XY resolution and keep all Z planes. |
+| [Pyxa](../readers/pyxa.md) | Use `image_level` for the mosaic and `label_level` for the grid used to derive labels. Both start at level 0 and can be set independently. |
+| [Generic](../readers/generic.md) and [DBiT](../readers/dbit.md) | Use `tiff_level` for a stored TIFF resolution. DBiT assigns each series and level a distinct pixel frame. |
+| [Visium](../readers/visium.md) and [Visium HD](../readers/visium_hd.md) | Space Ranger hires and lowres images are separate single-scale elements. Pyramid factors apply to the full-resolution tissue image. |

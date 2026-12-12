@@ -78,9 +78,9 @@ class Cells:
 def read_cells(source: TabularSource, *, context: ReaderErrorContext, circles_only: bool = False) -> Cells:
     """Read ``cells.parquet`` or its CSV twin as validated, Arrow-backed annotations.
 
-    Columns are cast to their declared types; a CSV twin is parsed into them
-    directly, with an empty field as the missing value and other columns as
-    text. Circle-only reads project just the cell ID, centroids and area.
+    CSV fields use the declared types, with extra columns kept as text.
+    Empty numeric fields are missing, while empty strings stay literal.
+    Circle-only reads project just the cell ID, centroids and area.
 
     Raises
     ------
@@ -127,7 +127,7 @@ def reconcile_cells(
     *,
     experiment: Experiment,
 ) -> pd.Index | None:
-    """Check every available complete population before constructing any shapes or filtering."""
+    """Require identical cell IDs in order across available sources and compare shared nucleus counts."""
     if axes is not None:
         context = experiment.context("cell-feature matrix")
         path = axes.barcode_path
@@ -191,7 +191,7 @@ class TableData:
         target: TableTarget | None,
         shapes: Mapping[str, GeoDataFrame],
     ) -> ad.AnnData:
-        """Align optional analysis and link the filtered table exactly once."""
+        """Align analysis to all barcodes before filtering rows and checking any requested target."""
         context = experiment.context
         analysis = self.analysis
         extra = (
@@ -299,7 +299,7 @@ def _add_analysis(
 def link_table(
     table: ad.AnnData, target: TableTarget | None, expected: pd.Index | None, *, context: ReaderErrorContext
 ) -> ad.AnnData:
-    """Convert annotations once and link the final table to its target element."""
+    """Prepare annotations in place and link by mask label or shape cell ID when requested."""
     obs = cast("pd.DataFrame", table.obs)
     if target is not None:
         region: str = target

@@ -22,9 +22,10 @@ both encoding and compensation, including when it links to a differently
 named file. An equivalent CSV/FCS pair in the same folder is read from CSV.
 QPI scan names follow the QPI layout rules.
 
-Unnumbered CIM scans use their complete stems. Rank them before filtering.
-Only winning references are inspected. Keep sidecars conditional on missing
-embedded names and retain the reference grid even for a mask-only read.
+Unnumbered CIM scans use their complete stems. Their ranks come from the
+full inventory so a subset keeps the same keys. Only selected references
+need TIFF inspection. A mask alone requires its reference grid. An emitted
+montage needs a sidecar only when embedded labels are incomplete.
 
 References
 ----------
@@ -138,6 +139,7 @@ class CodexLayout:
 
 
 def _regional_name(raw: str, path: Path) -> str:
+    """Normalize a positive region number to a reg prefix and at least three decimal digits."""
     digits = raw[3:].lstrip("0")
     if not digits:
         raise ReaderFormatError(context=_LAYOUT_CONTEXT, path=path, found=raw, expected="a positive region number")
@@ -309,6 +311,7 @@ def is_region_selector(name: str) -> bool:
 
 
 def _scan_region(group: ScanGroup) -> str:
+    """Use a single region token when present, otherwise the complete portable CIM stem."""
     stem = group.stem
     tokens = re.findall(r"(?<![a-z0-9])reg[0-9]+(?![a-z0-9])", stem, re.IGNORECASE)
     if len(tokens) > 1 or stem.lower() == "flat" or not _portable_name(stem):
@@ -359,6 +362,7 @@ def _image_entries(
 
 
 def _marker_region(path: Path, match: re.Match[str]) -> str:
+    """Require the marker filename and any numbered parent directory to identify the same region."""
     region = _regional_name(match[1], path)
     if _REGION.fullmatch(path.parent.name) and _regional_name(path.parent.name, path) != region:
         raise ReaderFormatError(
@@ -424,6 +428,7 @@ def _rank_images(images: dict[str, _Images], scans: list[Path], explicit: Path |
 
 
 def _sidecar(root: DatasetRoot, path: Path, names: tuple[Path, ...] | None) -> ArtifactFile | None:
+    """Look for the nearest channelNames.txt without crossing the dataset root."""
     for folder in path.parents:
         if not folder.is_relative_to(root.path):
             break
@@ -439,7 +444,7 @@ def _sidecar(root: DatasetRoot, path: Path, names: tuple[Path, ...] | None) -> A
 
 
 def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
-    """Detect symlinks and hard links without resolving unselected candidates."""
+    """Reject multiple uses of one physical file, including symlink and hard-link aliases."""
     stat = path.stat()
     key = (stat.st_dev, stat.st_ino)
     if key in used:
@@ -453,6 +458,7 @@ def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
 
 
 def _marker_planes(root: DatasetRoot, choices: _Images) -> tuple[list[Path], tuple[tuple[int, int, str], ...]]:
+    """Order one region by numeric cycle and channel, rejecting duplicate acquisitions."""
     ordered = sorted((_marker_id(p, m), p) for p, m in choices.markers)
     paths = [p for _, p in ordered]
     if len({p.parent for p in paths}) != 1:
@@ -712,7 +718,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
     tiff_series: int | None = None,
     path_policy: PathPolicy = "strict",
 ) -> CodexLayout:
-    """Resolve the selected population, inventory ranks and closed reference grids."""
+    """Resolve selected regions and inspect their reference grids without loading pixels."""
     cells = elements is None or bool(elements & {"cell_circles", "table"})
     emit = elements is None or "fullres_image" in elements
     supplied = Path(path).expanduser()

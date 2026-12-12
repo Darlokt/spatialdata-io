@@ -12,7 +12,8 @@ blocks of about 8 MiB, its default.
 
 Gzip sources (``.csv.gz``) are read member by member. AtoMx writes
 concatenated, independently compressed members, each ending at a record
-boundary; the first may hold only the header or the header and rows::
+boundary. Each member must be nonempty and end in a newline. The first
+may hold only the header or the header and rows::
 
     byte 0                                                            EOF
     | member: header [+ rows] | member: rows | member: rows | ... |
@@ -29,6 +30,10 @@ member and forms one nonempty partition with all its rows.
 Coordinate systems: ``global_pixels`` (identity) without ``pixel_size_um``, or
 ``global`` (scale to micrometres) with it, and every placed FOV's local pixel frame
 ``fov_<n>_pixels`` through the inverse of its placement.
+
+References
+----------
+https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-file-exports/flat-files-compare.html
 """
 
 from __future__ import annotations
@@ -91,7 +96,7 @@ def assignment_index(metadata: CellMetadata, features: tuple[str, ...]) -> Assig
 
 
 def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> pd.DataFrame:
-    """Check assignments without coercing either unsigned key to float."""
+    """Check each positive assignment against its FOV, cell ID and any shared vendor ID."""
     validate_events(frame, path)
     assigned = frame[CELL_ID].ne(0)
     pairs = pd.MultiIndex.from_arrays([frame.loc[assigned, FOV].array, frame.loc[assigned, CELL_ID].array])
@@ -132,7 +137,7 @@ def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> 
 def _decode_member(
     handle: BinaryIO, offset: int, path: ArtifactFile, payload: bytearray, pending: bytes
 ) -> tuple[int, bytes]:
-    """Append one member from an exact boundary, verifying its CRC and trailer."""
+    """Verify one complete gzip member and retain read-ahead bytes for the next member."""
     # Reuse bounded compressed read-ahead across members within the same owned task.
     handle.seek(offset + len(pending))
     decoder = zlib.decompressobj(31)

@@ -1,4 +1,13 @@
-"""Read one Seeker primary sample and record its logical identity and provenance."""
+"""Read a Seeker sample as an expression table linked to capture bead circles.
+
+The H5AD defines bead identity and order. The filename prefix identifies
+the sample and its optional analysis reports. The result is eager and
+independent of the source files.
+
+References
+----------
+https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13
+"""
 
 from __future__ import annotations
 
@@ -27,8 +36,9 @@ def curio(
         One sample directory containing exactly one ``<sample>_anndata.h5ad``
         from the Seeker Primary Analysis Pipeline. The prefix identifies the sample.
     analysis
-        Add the four external reports from that sample and run. By default
-        only the H5AD is read, including any embedded analysis.
+        Set to ``True`` to require cluster assignments, metrics, cluster
+        features and Moran statistics for this sample. The default reads
+        only the H5AD, including any embedded analysis.
     path_policy
         ``"strict"`` requires resolved artifacts to stay within the sample
         directory. ``"relaxed"`` permits external symlink targets for staged inputs.
@@ -48,8 +58,8 @@ def curio(
         float64 XY micrometres in ``obsm["spatial"]``. The nominal radius is
         5 µm. Circles depict capture locations.
 
-        With analysis, ``obs["cluster"]`` is categorical in first-appearance
-        order and ``var`` gains float64 Moran statistics with NaN for unlisted
+        With analysis, ``obs["cluster"]`` categories follow first appearance
+        in H5AD bead order. ``var`` gains float64 Moran statistics with NaN for unlisted
         features. ``uns["curio_metrics"]`` and ``uns["curio_cluster_features"]``
         are ordered text DataFrames.
 
@@ -76,7 +86,8 @@ def curio(
     All data are eager. The reader owns the loaded table and preserves other
     layers, raw and embeddings. The optional source ``spatial`` must equal
     ``X_spatial`` exactly. Only primary Seeker pixels have the stated calibration.
-    See the reader guide for the supported analysis schemas and storage limits.
+    See the :doc:`Curio guide </readers/curio>` for supported analysis
+    schemas and storage limits.
 
     References
     ----------

@@ -1,7 +1,9 @@
 """Resolve the selected files for one processed ISS field.
 
-The default names come from a published dataset. They imply neither a
-vendor directory convention nor a format version. Discovery owns no handles.
+The Cartana example supplies the default names ``raw.ome.tif``,
+``label.ome.tif`` and ``iss.h5ad``. These filenames carry no version
+information. Each requested role can use a caller-supplied path. Image
+and mask must resolve to distinct files. A table always requires a mask.
 
 References
 ----------
@@ -50,7 +52,7 @@ def discover_layout(  # noqa: PLR0913, RUF100
     table_file: str | Path | None,
     path_policy: PathPolicy,
 ) -> ImageOnly | SegmentedField:
-    """Check all caller spellings before resolving only the required artifacts."""
+    """Validate overrides for the selected roles and resolve paths without opening payloads."""
     for role, value in (("fullres_image", fullres_image_file), (LABELS, cell_labels_file), ("table", table_file)):
         if value is None:
             continue

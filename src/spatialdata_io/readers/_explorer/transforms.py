@@ -36,7 +36,7 @@ _XY_DIMENSIONS = 2
 
 
 def invertible_xy(matrix: NDArray[np.float64]) -> bool:
-    """Test the four finite XY coefficients exactly, including subnormal scales."""
+    """Test whether the finite XY linear part has a nonzero determinant using exact arithmetic."""
     # An extreme scale can overflow or underflow a floating-point determinant
     # even when the two columns are identical.
     a, b, c, d = (Fraction(float(value)) for value in matrix[:2, :2].flat)
@@ -121,25 +121,11 @@ def fit_keypoints(
 
 
 def physical_transform(matrix: NDArray[np.float64], *, pixel_size: float) -> Affine:
-    """Scale an owned pixel registration in place and verify its physical XY map.
+    """Convert image pixels to morphology micrometres in XY order.
 
-    Parameters
-    ----------
-    matrix
-        Owned homogeneous transform from image pixels to morphology pixels.
-        The first two rows are consumed even on failure.
-    pixel_size
-        Morphology pixel size in micrometres.
-
-    Returns
-    -------
-    spatialdata.transformations.Affine
-        Image pixels to morphology micrometres, in XY order.
-
-    Raises
-    ------
-    numpy.linalg.LinAlgError
-        If scaling produces nonfinite coefficients or a singular XY map.
+    Scale both the linear part and translation by the morphology pixel size.
+    The first two rows of the supplied matrix are modified even if a singular
+    or nonfinite result raises ``numpy.linalg.LinAlgError``.
     """
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         matrix[:2] *= pixel_size

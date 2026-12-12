@@ -1,9 +1,8 @@
 """Assemble the selected Spatial Genomics seqFISH ROIs into one SpatialData object.
 
-One ROI defines one physical frame. Build independent outputs from the
-selected sources and attach the original feature order to the result.
-Check cell populations before filtering. Only final targets participate
-in table linkage.
+Each ROI has its own physical frame and transcript vocabulary. Geometry
+drops apply to aligned polygons, circles and table rows. The source mask
+and transcript assignments retain their original cell IDs.
 
 References
 ----------
@@ -56,7 +55,7 @@ class _Elements:
 
 
 def _selection[T: str](values: Sequence[T], name: str) -> tuple[T, ...]:
-    """Own and validate ordered string selections before opening the dataset."""
+    """Require a nonempty sequence of distinct names in caller order."""
     if isinstance(values, str | bytes) or not isinstance(values, Sequence):
         message = f"{name} must be a sequence of strings."
         raise TypeError(message)
@@ -123,21 +122,15 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     This reader expects pixel-index polygons. Some GenePS exports with the
     same filenames already use micrometres for polygons. Reading those files
     here would apply calibration twice. Filenames cannot distinguish them.
+    See the :doc:`seqFISH guide </readers/seqfish>` for calibration and
+    table linkage options.
 
     Parameters
     ----------
     path
-        Directory with case-sensitive files for each ROI. A complete export
-        follows this layout::
-
-            dataset/
-                Roi1_CellxGene.csv
-                Roi1_CellCoordinates.csv
-                Roi1_DAPI.tiff
-                Roi1_Segmentation.tiff
-                Roi1_TranscriptList.csv
-                Roi1_Boundaries.geojson
-
+        Directory containing the selected ROIs. Filenames are case-sensitive.
+        For example, a standalone table for ``Roi1`` requires
+        ``Roi1_CellxGene.csv`` and ``Roi1_CellCoordinates.csv``.
     elements
         By default require ``table``, ``dapi_image``, ``cell_labels``,
         ``transcripts`` and ``cell_boundaries``. An explicit selection
@@ -177,8 +170,8 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
         - ``table`` uses both cell CSVs. The eager CSR array follows count
           row and feature header order, with exact float32 through 2**24
           and float64 through 2**53. Positional observation names retain
-          gaps after drops. Observations hold area (µm²), uint64
-          ``instance_id`` and categorical ``region`` when linked.
+          gaps after drops. Observations always hold area (µm²) and uint64
+          ``instance_id``. A linked table also has categorical ``region``.
           ``obsm["spatial"]`` holds float64 XY centroids in µm.
         - ``dapi_image`` is lazy CYX in the source dtype with OME channel
           names or IDs. ``cell_labels`` is lazy integer YX on the DAPI
@@ -189,7 +182,8 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
           Optional ``z_raw`` is an uncalibrated uint64 plane index.
         - ``cell_boundaries`` retains GeoJSON polygons and nullable scalar
           annotations. ``cell_circles`` uses CellCoordinates centroids and
-          radius ``sqrt(area / pi)``. Shapes are indexed by positive cell ID
+          radius ``sqrt(area / pi)``. Each retained circle requires positive
+          area. Shapes are indexed by positive cell ID
           in table order, otherwise coordinate order for circles and shared
           boundaries, otherwise source boundary order.
 
@@ -232,6 +226,7 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     Examples
     --------
     >>> from spatialdata_io import seqfish
+    >>> counts = seqfish("dataset", elements=("table",), rois=("Roi1",), table_target=None)
     >>> cells = seqfish("dataset", elements=("table", "cell_circles"), rois=("Roi1",), table_target="cell_circles")
     """
     selected = frozenset(DEFAULT_ELEMENTS if elements is None else _selection(elements, "elements"))
@@ -319,7 +314,7 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
 
 
 def _read_expression(roi: RoiLayout, files: TableFiles | EventFiles, output: _Elements) -> Counts:
-    """Select the smallest count projection that covers the requested products."""
+    """Read the full matrix for tables, otherwise only features and any required owner IDs."""
     events = inspect_transcripts(files.events) if files.events is not None else None
     if isinstance(files, TableFiles):
         counts = read_counts(files.counts, "matrix")

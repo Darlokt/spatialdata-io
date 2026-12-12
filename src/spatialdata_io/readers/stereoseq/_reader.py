@@ -1,9 +1,10 @@
-"""Read one chip's SAW products into a calibrated SpatialData object.
+"""Read one chip's SAW products, preserving the native grid and available calibration.
 
 A plain read selects the original cell population. Each raw population
-and each independent H5AD has one linked target. Validate all analysis
-memberships before filtering any original or expanded cell contours.
-TIFFs remain lazy and contribute no table identities.
+and each independent H5AD has one linked target. Analysis membership is
+checked before filtering cell contours. TIFFs remain lazy and contribute
+no table identities. Without a physical pitch, standalone rasters keep
+their own pixel frame.
 
 References
 ----------
@@ -179,16 +180,17 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
 
     Supported layouts include compact numbered outputs, SAW 7.0 and 7.1
     numbered runs, SAW 8.0 through 8.2 task or ``outs`` directories and flat
-    exports. The Stereo-seq reader guide lists the file trees. Each selected
-    raw population needs its own GEF. A flat export needs explicit count paths.
+    exports. Each raw population needs its own GEF. A flat export needs
+    explicit count paths. See the :doc:`Stereo-seq guide </readers/stereoseq>`
+    for file trees and examples.
 
     Parameters
     ----------
     path
         Dataset root. Relative caller paths resolve under this directory.
     elements
-        Default to ``("cells",)``, requiring the original cell table and
-        centroids. An explicit nonempty sequence replaces the default.
+        The default ``("cells",)`` reads the original cell GEF as a table
+        and centroid points. An explicit sequence replaces the default.
         Select ``bins``, ``cells``, ``adjusted_cells``, ``analyses``,
         ``registered_images``, ``cell_masks``, ``tissue_masks``, ``distance_masks``,
         ``expression_image`` or ``expression_tissue_mask``. Require every product.
@@ -198,7 +200,8 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
         Required for bins only. Distinct positive stored side lengths in DNA
         nanoball grid units or ``"all"``. Output order is numeric.
     square_counts_file
-        Square GEF override. Whole-chip raw GEFs require this option.
+        Select a square GEF explicitly for whole-chip raw counts, a flat
+        export or a choice between multiple tissue or full GEFs.
     cell_counts_file
         Original ``*.cellbin.gef`` override.
     adjusted_cell_counts_file
@@ -207,10 +210,11 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
         Distinct native clustering H5AD paths, required only for analyses.
         Absolute caller paths can be outside the dataset.
     cell_geometry
-        Represent raw cells as centroid points or literal polygon contours.
+        Choose ``"centroid"`` (default) or ``"polygon"`` for each selected cell population.
     invalid_geometries
-        Keep invalid polygons, raise, or drop each affected raw cell and
-        its linked row. Analyses, other populations and masks are independent.
+        For polygons, ``"keep"`` (default) preserves invalid topology,
+        ``"raise"`` fails and ``"drop"`` removes each affected cell and its
+        linked row. Analyses, other populations and masks are independent.
     scale_factors
         Pyramid factors for images and labels. Use ``"auto"`` for chunk-based
         levels, an empty sequence for one scale or integer factors of at least two.
@@ -228,25 +232,10 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
         ID to ``cell_centroids`` or ``cell_boundaries``. Expanded cells use
         the ``adjusted_`` prefix. Each ``<population>_analysis[_r<resolution>]``
         has its own ``_table`` and ``_points`` linked by H5AD observation name.
+        Here ``<population>`` is ``cell``, ``adjusted_cell`` or ``bin_<N>``.
         Registered stains yield ``<stain>_registered_image`` and selected
         ``_cell_mask``, ``_tissue_mask`` or ``_distance_mask_<distance>`` labels.
         Unstained files omit the prefix. Expression rasters use their selectors.
-
-    Notes
-    -----
-    Counts are eager canonical CSR sparse arrays with source feature order.
-    Native X and exons use float32 through 2²⁴ and float64 through 2⁵³.
-    Square repeats sum exactly. Native cell duplicates fail. H5AD rows,
-    feature order, unrelated layers and embeddings remain independent.
-    Analysis expression layers ``counts``, ``exon`` and ``log1p`` become CSR.
-
-    Points and polygons store native XY. Their ``global`` transform uses
-    micrometres per grid site. Tables retain source ``obsm["spatial_grid"]``
-    and float64 micrometre ``obsm["spatial"]``. Pixel centres align to grid
-    sites. Uncalibrated standalone rasters use ``image_pixels``.
-    Images are lazy CYX in source order and dtype. Masks are lazy boolean
-    or integer YX labels. Keep inputs accessible for deferred tile or strip reads.
-    Caller-owned sequences are unchanged. Only owned tables are mutated.
 
     Raises
     ------
@@ -262,6 +251,30 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     UserWarning
         For repaired annotation or stain names, duplicate analysis sparse
         entries and inconsistent declared GEF versions.
+
+    Notes
+    -----
+    Counts are eager canonical CSR sparse arrays with source feature order.
+    Native X and exons use float32 through 2²⁴ and float64 through 2⁵³.
+    Repeated square counts for a feature at one site sum exactly. Repeated
+    feature records for one native cell fail. H5AD rows,
+    feature order, unrelated layers and embeddings remain independent.
+    Analysis expression layers ``counts``, ``exon`` and ``log1p`` become CSR.
+
+    Square points mark the stored upper-left bin positions. Points and
+    polygons store native XY. Their ``global`` transform uses
+    micrometres per grid site. Tables retain source ``obsm["spatial_grid"]``
+    and float64 micrometre ``obsm["spatial"]``. Pixel centres align to grid
+    sites. Uncalibrated standalone rasters use ``image_pixels``.
+    Images are lazy CYX in source order and dtype. Masks are lazy boolean
+    or integer YX labels. Keep inputs accessible for deferred tile or strip reads.
+    Use the native mask or ``scale0`` for measurements. A coarser scale can
+    omit small objects. Mask values have no inferred link to cell IDs.
+
+    References
+    ----------
+    https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs
+    https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format
 
     Examples
     --------

@@ -1,5 +1,16 @@
 # Work with AnnData tables
 
+Choose the task that matches your starting point.
+
+- **SpatialData**. [Use a table directly](#use-or-save-a-reader-table) or
+  [export a copy with positions](#export-stored-positions-or-linked-element-centroids).
+- **AnnData**. [Import a legacy spatial library](#import-an-older-spatial-anndata)
+  with its original images and locations.
+
+The examples below cover different datasets. For the first example, use the
+`sdata` object from the [Xenium tutorial](first-conversion.md) or any dataset
+with a table called `table`.
+
 ## Use or save a reader table
 
 Choose a table from `sdata.tables`. You can use it directly with AnnData
@@ -12,7 +23,7 @@ independent = table.copy()
 ```
 
 To save a standalone H5AD without references to external spatial elements,
-remove the linkage declaration on a copy:
+remove the linkage declaration on a copy.
 
 ```python
 standalone = sdata.tables["table"].copy()
@@ -28,7 +39,8 @@ transformations together with the table. See [What a reader table contains](tabl
 Inspect `table.uns["spatialdata_io_positions"]` before treating XY values as
 physical distances. Canonical reader `obsm["spatial"]` is in micrometres. A
 scalar `frame` describes a single frame. When the declaration uses `frame_key`,
-select rows from one frame before computing distances or neighbourhoods:
+select rows from one frame before computing distances or neighbourhoods.
+The next example requires a table with a `frame_key`.
 
 ```python
 description = table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]
@@ -61,7 +73,7 @@ exporter copies existing legacy image-library metadata with the table. Images
 held as SpatialData elements stay in SpatialData.
 
 To calculate positions from the current transformations of linked shapes,
-labels or points, select a frame with known units:
+labels or points, select a frame with known units.
 
 ```python
 centroids = to_legacy_anndata(
@@ -105,7 +117,7 @@ observation order, feature order and the original position snapshots.
 
 ## Import an older spatial AnnData
 
-Start with an in-memory AnnData object. For a single library:
+Start with an in-memory AnnData object called `adata` containing a single library.
 
 ```python
 from spatialdata_io.converters.legacy_anndata import from_legacy_anndata
@@ -121,7 +133,7 @@ tables remain unlinked. Both converters preserve feature order, layers and
 `raw` on the copy, with canonical sparse CSR `X` when expression is present.
 
 To select one of several libraries, supply its ID and the observation column
-that associates rows with libraries:
+that associates rows with libraries.
 
 ```python
 imported = from_legacy_anndata(

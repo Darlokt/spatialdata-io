@@ -7,7 +7,7 @@ accept any order and additional columns, with unique nonempty names without NUL.
 
 Schemas (``<prefix>_<suffix>.csv`` or ``.csv.gz``)::
 
-    exprMat_file         fov, cell_ID, then one count column per feature
+    exprMat_file         fov, cell_ID and one count column per feature
                          (genes, negative probes, system controls) in source order
     metadata_file        fov, cell_ID, CenterX_local_px, CenterY_local_px,
                          CenterX_global_px, CenterY_global_px, any annotations
@@ -35,9 +35,10 @@ Values:
   negative. Arrow reads its hexadecimal spellings above
   ``0x7fffffffffffffff`` as wrapped negative values, which cannot be detected.
 
-The vendor-affiliated `flat-file comparison
-<https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-file-exports/flat-files-compare.html>`_
-documents how these columns differ between releases.
+References
+----------
+Comparison of the 2021 and AtoMx export columns.
+https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-file-exports/flat-files-compare.html
 """
 
 from __future__ import annotations
@@ -142,7 +143,7 @@ def _require(columns: Sequence[str], required: Sequence[str], path: ArtifactFile
 
 
 def count_features(columns: Sequence[str], path: ArtifactFile) -> tuple[str, ...]:
-    """Declare every field except the two identifiers as expression, in source order."""
+    """Reject known annotation fields and preserve all remaining non-ID columns as targets."""
     _require(columns, (FOV, CELL_ID), path, COUNTS)
     features = tuple(name for name in columns if name not in {FOV, CELL_ID})
     for name in features:
@@ -163,7 +164,7 @@ def count_types(features: Sequence[str]) -> pa.Schema:
 def metadata_types(
     columns: Sequence[str], path: ArtifactFile, *, table: bool = True, points: bool = False
 ) -> pa.Schema:
-    """Declare numeric annotations and retain only placement coordinates as source text."""
+    """Keep printed centres and text annotations literal while typing IDs and measurements."""
     _require(columns, (FOV, CELL_ID, *CENTERS), path, METADATA)
     if not table:
         common = {FOV, CELL_ID, *CENTERS, _SLIDE, _SEGMENTATION}
@@ -239,7 +240,7 @@ def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.D
 
 
 def fov_position_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema | None:
-    """Return the FOV and pixel-position fields, or None for an evidenced stage pair."""
+    """Return the pixel coordinate schema or ``None`` for a stage-only header."""
     _validate_columns(columns, path, POSITIONS)
     identifiers = [name for name in (FOV, "FOV") if name in columns]
     if len(identifiers) != 1:

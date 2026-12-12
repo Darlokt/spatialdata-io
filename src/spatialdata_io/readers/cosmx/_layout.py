@@ -11,8 +11,8 @@ version label is read)::
     ├── CellComposite/<any>_F<fov>.jpg      # optional; .jpeg, .png, .tif or .tiff
     └── CellLabels/<any>_F<fov>.tif         # optional; .tiff
 
-Every flat file may be gzip-compressed instead (``.csv.gz``), but not exist in
-both spellings. The file prefix is the caller's ``file_prefix`` or, by default,
+Each selected CSV must have exactly one spelling, ``.csv`` or ``.csv.gz``.
+The file prefix is the caller's ``file_prefix`` or, by default,
 the prefix of the only ``*_metadata_file.csv[.gz]`` in the directory; it may
 contain any character except path separators and NUL, including spaces. The
 reader uses fixed product names independent of this prefix.
@@ -22,13 +22,14 @@ identify the owner of the raster directories when several exports share a root.
 FOV numbers come from the ``_F<number>`` raster suffix (positive uint64, with
 leading zeros permitted, so ``F002`` and ``F2`` are the same FOV) and are
 returned in numeric order. Dot files are ignored; any other unexpected file in
-a raster directory fails. An empty ``CellComposite`` directory is accepted; a
-``CellLabels`` directory must contain at least one raster, even if only labels are selected.
+a selected raster directory fails. Only a default read permits an empty
+``CellComposite`` directory. Selected ``CellLabels`` directories always need a mask.
 Polygon, overlay, compartment and morphology files are ignored.
 
-The vendor `human-brain release README
-<https://www.brukerspatialbiology.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html>`_
-describes the flat files and their local and global frames.
+References
+----------
+CosMx Human Brain Release README, flat files and coordinate frames.
+https://www.brukerspatialbiology.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html
 """
 
 from __future__ import annotations
@@ -200,7 +201,7 @@ def inspect_positions(source: CsvFile) -> ProjectedCsv | None:
 def _fov_files(
     root: DatasetRoot, name: str, artifact: str, suffixes: frozenset[str], *, required: bool
 ) -> tuple[ArtifactDirectory, tuple[FovFile, ...]] | None:
-    """Return a present raster directory with one raster per FOV in numeric order."""
+    """Index each available FOV once in numeric order, allowing an absent optional directory."""
     context = ReaderErrorContext("cosmx", artifact)
     directory = root.directory(name, context=context) if required else root.optional_directory(name, context=context)
     if directory is None:
@@ -245,7 +246,7 @@ def discover_layout(
     elements: frozenset[Element] | None,
     path_policy: PathPolicy = "strict",
 ) -> CosmxLayout:
-    """Inventory once, resolving only dependencies of the selected products."""
+    """Match the CSV prefix and bind the columns and rasters needed for this selection."""
     root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     names = [entry.name for entry in list_directory(root.path, context=_ROOT_CONTEXT)]
     files: dict[tuple[str, str], list[str]] = {}
@@ -265,6 +266,7 @@ def discover_layout(
     prefix = file_prefix
 
     def csv(artifact: CsvRole) -> CsvFile:
+        """Resolve the selected role using its logical filename for gzip detection."""
         suffix = _SUFFIXES[artifact]
         matches = files.get((prefix, suffix), [])
         if len(matches) > 1:

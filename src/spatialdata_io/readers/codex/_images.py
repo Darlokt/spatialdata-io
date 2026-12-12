@@ -18,10 +18,10 @@ The sidecar holds one nonblank name per plane and is limited to 1 MiB.
 
 A flat TIFF declares RGB samples with ``PhotometricInterpretation`` RGB (or
 JPEG-compressed YCbCr), and a fourth alpha sample with ``ExtraSamples``. OME
-declares an interleaved image as one ``Channel`` with ``SamplesPerPixel="3"``;
-when the channels come from samples the TIFF does not declare RGB, each sample
-is named ``<name or ID>:sample:<index>``, for example ``Channel:0:0:sample:0``
-to ``Channel:0:0:sample:2``. Otherwise flat channels use unique OME names,
+can declare an interleaved image as one ``Channel`` with ``SamplesPerPixel="3"``.
+When samples supply the channels without an RGB declaration, the reader
+names each sample ``<name or ID>:sample:<index>``, for example
+``Channel:0:0:sample:0`` to ``Channel:0:0:sample:2``. Otherwise flat channels use unique OME names,
 OME IDs, or positional indexes.
 
 An OME scale requires both physical XY sizes for the stored axes. Marker
@@ -29,13 +29,10 @@ planes must agree wherever multiple files declare the same scale. Each image
 retains its own grid and channel order. The caller supplies ``image_to_table``
 to register the raster to a cell table, including a downsampled montage.
 
-Axes the file declares that cannot be normalized raise ``ReaderFormatError``;
-axes from ``data_axes`` that do not fit the file
-raise ``ValueError`` with a note naming the image.
-
-Closed selections supply grid facts before any intensity graph exists.
-A label-only read uses just those facts. The montage sidecar follows
-source-plane order, including under an axis override.
+Unsupported file axes raise ``ReaderFormatError``. An incompatible
+``data_axes`` override raises ``ValueError`` with the image path. Montage
+labels follow the source planes through any axis permutation. A labels-only
+read needs the reference grid but builds no intensity graph.
 
 References
 ----------
@@ -289,7 +286,7 @@ def _read_montage(source: Montage, sidecar: ArtifactFile | None) -> tuple[da.Arr
 def read_image(
     image: TiffImage | QpiScan, placement: Placement, raster: RasterOptions, *, sidecar: ArtifactFile | None = None
 ) -> DataArray | DataTree:
-    """Build the selected CYX graph once in its final coordinate system."""
+    """Build a lazy CYX image with channel labels in the order of the output planes."""
     if isinstance(image, QpiScan):
         return read_scan(
             image, options=raster, channel_names=image.channel_ids, placement=placement, context=_IMAGE_CONTEXT

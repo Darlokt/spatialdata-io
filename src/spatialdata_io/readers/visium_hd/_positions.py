@@ -20,18 +20,15 @@ writes ``H(k * col, k * row) + (H(k - 1, k - 1) - H(0, 0)) / 2``: the image
 position of the bin's first spot, shifted by half the image displacement across
 one full bin. Partial edge bins use the same offset.
 
-The reader takes ``H`` from the feature slice when available and fits it from
-the 2 µm positions otherwise. It validates the map against every 2 µm row
-and, for each selected coarser size, every row of that file
-(selected or not). The tolerance ``MAX_PROJECTIVE_ERROR_PX = 1e-9`` pixels is
-absolute: refitting the vendor matrix reproduces real 2 µm positions to about
-1e-12 pixels, and float64 resolves full-resolution coordinates (below 10^5
-pixels) to about 1e-11 pixels, so any larger residual means the files disagree
-rather than rounding. Physical coordinates come from the manufactured grid,
-not from ``pxl_*``; the pixel columns are returned in ``obs`` for traceability.
+Use the declared microscope homography when available, otherwise fit
+one from native positions. Check every position in the native and selected
+coarser grids, including bins absent from the matrix. The absolute tolerance
+of 1e-9 pixels accommodates the roughly 1e-12 pixel residual observed on
+real native grids and float64 rounding at full-resolution image extents.
 
-Files are read in projected batches of ``POSITION_BATCH_SIZE`` rows; only one
-boolean per grid square (coverage) and the selected rows' values are kept.
+Physical positions come from the manufactured grid. Retain the source
+pixel columns in ``obs`` for traceability. Read Parquet in projected batches,
+tracking grid coverage and collecting values only for selected rows.
 
 References
 ----------
@@ -354,7 +351,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
 
     A centered covariance reduction fits the affine using every source bin.
     The first scan verifies the complete grid and fills any selected matrix
-    rows. It checks a declared homography, or samples nine well-spread
+    rows. It checks a declared homography, or samples up to nine well-spread
     correspondences to fit one. The second scan checks the fitted homography
     when needed and measures the affine residual, using the same open Parquet
     source and only the four coordinate columns.
@@ -396,7 +393,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
 def _check_domain(
     homography: NDArray[np.float64], shape: tuple[int, int], path: ArtifactFile, context: ReaderErrorContext
 ) -> None:
-    """Check the continuous slide beyond the sampled pixel centres."""
+    """Reject a projective horizon anywhere in the slide, including the outer half-pitch."""
     # Native coordinates name centres. The continuous slide extends half
     # a pitch beyond the first and last centres, including at the edges.
     height, width = shape
@@ -508,7 +505,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
 def _orient_frame(
     linear: NDArray[np.float64], origin: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Remove fitted rotation/reflection while keeping exact physical distances."""
+    """Orient the physical grid like the image, retaining any reflection and all slide distances."""
     left, _, right = np.linalg.svd(linear)
     # Keep reflections: changing the determinant would mirror the tissue relative to its image.
     orthogonal = left @ right

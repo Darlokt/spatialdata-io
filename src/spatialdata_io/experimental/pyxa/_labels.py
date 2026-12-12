@@ -8,7 +8,8 @@ polygon components, including outer and hole boundaries. Hole interiors are
 uncovered unless a different polygon covers them.
 
 A tile decodes its candidate groups, skips excluded cells and keeps the
-highest covering cell rank at each centre. Zero denotes background.
+highest covering cell rank at each centre. The rank is one-based in
+lexicographic cell ID order across all metadata rows. Zero denotes background.
 Output planes in the same tile that sample the same native slab share the
 result. Computing a viewport needs only its tiles and their in-memory inputs.
 The selected level supplies the global transform for ``cell_labels``.
@@ -162,7 +163,7 @@ def make_labels(
     scale_factors: list[int | dict[str, int]] | None,
     chunks: dict[str, int],
 ) -> DataArray | DataTree:
-    """Freeze the final exclusions and register the path-free label volume."""
+    """Register the lazy volume on the selected mosaic grid using only in-memory candidates."""
     return Labels3DModel.parse(
         _label_array(builder, excluded),
         dims=("z", "y", "x"),

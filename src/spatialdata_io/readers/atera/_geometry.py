@@ -167,6 +167,7 @@ def _polygon_arrays(polygons: Group, source: BoundarySource, context: ReaderErro
 
 
 def _polygon_set(group: Group, source: BoundarySource, kind: str, context: ReaderErrorContext) -> Group:
+    """Resolve the numbered polygon group by its declared cell or nucleus role."""
     try:
         set_index = source.names.index(kind)
     except ValueError as error:
@@ -275,7 +276,7 @@ def read_boundaries(
 def check_cell_order(
     owners: NDArray[np.uint32], start: int, source: BoundarySource, context: ReaderErrorContext
 ) -> None:
-    """Full cell records, including empty outlines, occupy their native label ordinal."""
+    """Require one record per cell in mask order, including placeholders for absent outlines."""
     if not np.array_equal(owners, np.arange(start, start + len(owners), dtype=np.uint32)):
         raise ReaderFormatError(
             context=context,
@@ -323,7 +324,7 @@ def register_boundaries(
     context: ReaderErrorContext,
     policy: Literal["keep", "drop", "raise"],
 ) -> GeoDataFrame:
-    """Apply geometry policy and move native vertices into the mask frame."""
+    """Apply the validity policy and attach the half-pixel translation without changing vertices."""
     if policy != "keep":
         invalid = invalid_geometry_mask(frame.geometry.to_numpy())
         if policy == "raise":

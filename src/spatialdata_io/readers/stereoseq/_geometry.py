@@ -47,7 +47,7 @@ _MIN_VERTICES = 3
 def make_points(
     coordinates: NDArray[np.int64], index: pd.Index, *, transformations: Mapping[str, BaseTransformation]
 ) -> dd.DataFrame:
-    """Wrap eager count/analysis positions in the required points model without computing tasks."""
+    """Keep native integer XY and the table index in observation order."""
     # Keep numerical coordinates native: PointsModel's pandas path converts
     # Arrow columns to object arrays. Its ndarray boundary preserves int64.
     return PointsModel.parse(
@@ -64,7 +64,7 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
     policy: InvalidGeometryPolicy,
     transformations: Mapping[str, BaseTransformation],
 ) -> gpd.GeoDataFrame:
-    """Decode literal centroid-relative pairs and apply the selected topology policy."""
+    """Require any padding to consist of terminal pairs before checking polygon topology."""
     context = ReaderErrorContext("stereoseq", "cell borders")
     if index.empty:
         raise ReaderFormatError(

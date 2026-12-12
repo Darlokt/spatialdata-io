@@ -2,15 +2,33 @@
 
 ## Input
 
-{func}`spatialdata_io.codex` reads processed CODEX acquisitions. Pass the
-directory containing an image, a cell table or both. A single supported file
-selects only that file and any companions you specify.
+{func}`spatialdata_io.codex` reads processed images, cell measurements
+or both. For [Akoya Processor output](#akoya-processor-images-and-tables)
+with a compensated table for `reg001`, start with the cells. This selection
+needs no image or segmentation mask.
 
 ```python
 from spatialdata_io import codex
 
-sdata = codex("run")
+sdata = codex(
+    "run",
+    elements=("table", "cell_circles"),
+    regions=("reg001",),
+    compensation="compensated",
+)
+table = sdata.tables["reg001_table"]
+centres = table.obs[["cell_id", "x", "y"]]
 ```
+
+The centres are in native table pixels. The table annotates
+`reg001_cell_circles`. To query actual cell extents,
+[link the table to a registered mask](#link-segmented-cells-to-a-mask).
+
+For a directory with one unambiguous export, `codex("run")` returns the
+available images and tables with their circles. If both signal variants
+are present, choose `compensation="compensated"` or `"uncompensated"`.
+Passing a single supported file selects only that file and companions you
+specify. For a standalone Akoya scan, see [PhenoCycler](phenocycler.md).
 
 Relative overrides resolve under the input directory or the direct file's
 parent. Absolute overrides may point elsewhere. Use `path_policy="relaxed"`
@@ -50,7 +68,6 @@ independent of this version.
 | `obs["x"]`, `obs["y"]`, `obsm["spatial"]` | Native cell positions in table pixels, plus XY micrometres in `obsm["spatial"]` when calibrated. |
 | `obs["size"]` | If present, the Processor's voxel count per segmented cell. Other non-expression source fields remain in `obs`. |
 | `var_names`, `var["marker"]` | Cycle/channel field names, with Akoya long labels or FCS `$PnS` marker labels in `marker` when available. Image channel names are independent of these marker labels. |
-
 
 The feature axis preserves source order, including repeated marker labels.
 `uns["spatialdata_io_source_region"]` retains the source spelling, even
@@ -136,10 +153,9 @@ Direct files and external overrides form one-file inventories. Numbered
 scans such as `Sample_reg002.qptiff` use `reg002` independently of those
 ranks. For other QPI generations see [PhenoCycler](phenocycler.md).
 
-Fixtures cover these processed layouts, including FCS 3.1 float32 events,
-a public Akoya tonsil CSV, a public CIM scan and experiment declarations
-with releases 1.5.0.38 and 1.7.0.6. Processor layouts are recognized by
-their artifacts. An experiment release alone cannot identify the layout.
+The supported layouts include FCS 3.1 float32 events, Akoya tonsil CSV,
+CIM scans and experiment declarations from releases 1.5.0.38 and 1.7.0.6.
+Identify the layout by its files. The experiment release alone is insufficient.
 
 ## Selecting elements
 
@@ -166,7 +182,8 @@ keys exactly.
 
 This example reads the numbered Processor layout above. The supplied mask,
 image and cell pixels are known to coincide, so the registration is identity.
-Only `reg001_table` and `reg001_cell_labels` are returned.
+The table pixel size is 0.5 µm. Replace the registration and spacing with
+your measured values. Only `reg001_table` and `reg001_cell_labels` are returned.
 
 ```python
 import numpy as np
@@ -186,7 +203,11 @@ sdata = codex(
     table_target="cell_labels",
     scale_factors=(),
 )
+instances = sdata.tables["reg001_table"].obs[["region", "cell_id"]]
 ```
+
+Each row of `instances` pairs the mask key `reg001_cell_labels` with the
+integer label for that cell.
 
 ### Link segmented cells to a mask
 
@@ -231,11 +252,11 @@ and matching dimensions alone cannot establish cell registration.
 
 ## Format-specific behavior
 
-- Choose a `compensation` suffix for every selected table region or leave
-  both eligible. Discovery checks names in both signal directories so a
-  missing requested variant cannot hide a region. A same-folder CSV/FCS
-  pair with matching stem uses CSV. Other competing exports fail. A malformed
-  winner fails without retrying another encoding.
+- Use either `compensation` or `cell_table_file`. A requested signal must
+  exist in every selected table region. Without a signal choice both
+  variants are eligible. For a CSV/FCS pair with the same directory and
+  stem, the reader uses CSV and reports any errors in it. Other competing
+  exports require an explicit choice.
 - An anonymous counterpart needs one unambiguous owner. With several possible
   owners select one region and give an explicit file override. Conflicting
   numbered claims always fail. Use an explicit table companion for a direct
@@ -271,22 +292,24 @@ and matching dimensions alone cannot establish cell registration.
 
 ## Performance and memory
 
-CSV expression is converted to sparse arrays in batches with a 1 MiB
-source block. Every record must fit a block. A float64 field uses eight bytes
-even for a single digit. Allow space for typed batches, conversion buffers,
-annotations and the final CSR array. Circle-only CSV reads skip intensity
-and extra annotation values. FCS event decoding is eager in either mode.
+Allow memory for the complete annotations and sparse intensity array.
+Each CSV record must fit in 1 MiB. Selecting only circles skips CSV
+intensities and extra annotations. FCS events are read in full in either mode.
 
-Raster construction reads metadata and defers pixels. Reference-only
-reads build no intensity graph. TIFF crops may decode complete native
-tiles or strip groups of up to 16 MiB, or a full frame for a single
-whole-frame strip. Rechunking may increase the area read. The default
-`chunks=(1, 1024, 1024)` uses YX sizes for labels. Automatic pyramids
-use SpatialData models. Set `scale_factors=()` for native resolution only.
+Raster metadata is read immediately. Pixels stay lazy. A reference used
+only to place a mask requires no intensity pixels. TIFF crops may decode
+complete native tiles or strip groups of up to 16 MiB, or a full frame
+for a single whole-frame strip. Rechunking may increase the area read.
+
+The default CYX chunks are `(1, 1024, 1024)`. Labels use the YX pair.
+The default `scale_factors="auto"` generates a pyramid based on chunk
+size. Use `scale_factors=()` for native resolution only. For quantitative
+label lookups, use the [native grid](../user/rasters.md).
 
 ## CLI examples
 
-Run the same selection from a shell. Each affine supplies the first two
+To save the [registered mask and table](#selecting-elements), choose
+a fresh output directory. Each affine supplies the first two
 rows in XY order. Repeat `--label-files REGION FILE` and
 `--labels-to-image REGION A B C D E F` for multiple masks.
 

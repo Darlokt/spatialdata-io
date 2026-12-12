@@ -1,14 +1,13 @@
-"""Read Visium HD count matrices and link the final tables to their elements.
+"""Link Visium HD count tables to bin grids or segmentation polygons.
 
-Bin and cell matrices are 10x HDF5 feature-barcode matrices read through the
-shared 10x HDF5 reader, in source observation and feature order. A bin table
-holds::
+Selected matrices arrive as sparse counts and aligned annotations in
+source observation and feature order. A bin table holds::
 
     X                  canonical float32 or float64 CSR sparse array of counts
     obs                in_tissue, array_row, array_col, pxl_row_in_fullres,
                        pxl_col_in_fullres (aligned positions), region, instance_id
     obs_names          s_<size:03d>um_<row:05d>_<col:05d>-1 barcodes
-    var                gene_ids, feature_types, genome; var_names are gene symbols
+    var                source annotations, indexed by feature name or raw probe ID
     obsm["spatial"]    float64 nominal bin centres in global micrometres
 
 ``instance_id`` numbers the bins from one in table order and supplies the
@@ -114,7 +113,7 @@ def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and
     version: str | None,
     make_var_names_unique: bool,
 ) -> AnnData:
-    """Finish owned annotation frames before constructing and linking one table."""
+    """Finalize owned annotations and link rows by instance ID, adding physical centres when supplied."""
     context = ReaderErrorContext("visium_hd", "count matrix", version)
     if make_var_names_unique:
         var.index = make_index_unique(var.index)

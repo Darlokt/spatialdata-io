@@ -11,10 +11,11 @@ or a historical ``*.cluster.h5ad``) is a derived table written by Stereopy::
     uns["resolution"] physical pitch in nm per grid unit
     uns["sn"]        one-row DataFrame with the chip serial in column "sn"
 
-``<r>`` in the filename is the clustering resolution, not the pitch. The table
-keeps its values, row and feature order, annotations, embeddings and ``raw``;
-when the matching raw GEF population is selected, every analysis feature,
-coordinate and cell ID must belong to it. ``obs`` and ``var`` column names and
+The filename's ``<r>`` describes clustering. A matching selected GEF can
+supply missing pitch. The analysis retains its own row and feature order,
+annotations, embeddings and ``raw`` snapshot. When paired with a raw GEF,
+every analysis feature, coordinate and cell ID must belong to it, even for
+a filtered analysis. ``obs`` and ``var`` column names and
 top-level ``uns`` keys that SpatialData rejects are sanitized with one warning
 per frame or mapping; the names the reader reads or adds keep their spelling,
 and ``uns`` values, their order and nested keys stay as stored.
@@ -77,7 +78,7 @@ def read_analyses(
     counts: Mapping[Population, SquareCounts | CellCounts],
     resolution: int | None,
 ) -> tuple[tuple[AnalysisResult, ...], int | None]:
-    """Read independent analyses and reconcile their normalized names and pitch.
+    """Return analyses in output-name order with one common physical pitch.
 
     Returns the analyses and the common pitch in nm, starting from the raw
     products' ``resolution`` when known.
@@ -189,7 +190,7 @@ def population_stem(population: Population) -> str:
 
 
 def _population(source: AnalysisSource, schema: _schemas.AnalysisSchema) -> Population:
-    """Reconcile filename evidence with native population metadata once."""
+    """Require native bin type and size for historical square filenames that omit them."""
     population = source.population
     if population is None:
         if schema.bin_type != "bins" or schema.bin_size is None:
@@ -222,7 +223,7 @@ def _match_counts(
     source: AnalysisSource,
     identities: pd.MultiIndex | tuple[str, ...],
 ) -> None:
-    """Compare filtered/reordered native identities against independent raw targets."""
+    """Require feature and site membership, using cell IDs to disambiguate coincident centres."""
     coordinates = matching.coordinates
     if isinstance(identities, tuple):
         # Integer centroids may coincide. Explicit semantic cell IDs identify

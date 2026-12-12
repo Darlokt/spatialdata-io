@@ -16,7 +16,7 @@ gathers selected annotations.
 A full CSR read fills the result in bounded batches. For projections, count
 retained entries before allocating the final buffers. Use slices for dense
 runs and gather scattered entries in one request per batch. Check every
-decoded row for duplicate coordinates before filtering its columns. The owned
+selected CSR row for duplicate coordinates before filtering its columns. The owned
 canonical CSR array keeps native integer values and source axis order after
 both stores close.
 
@@ -238,7 +238,7 @@ def _read_csr(source: MatrixSource) -> csr_array:
 def _row_entries(
     pointers: NDArray[np.int64], rows: NDArray[np.intp] | None, start: int, stop: int
 ) -> slice | NDArray[np.int64]:
-    """Gather scattered entries in one Zarr request so each touched chunk is decoded once per batch."""
+    """Return a slice for contiguous CSR rows or the stored entry indices for scattered rows."""
     if rows is None:
         return slice(int(pointers[start]), int(pointers[stop]))
     batch = rows[start:stop]
@@ -366,7 +366,12 @@ def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, ReaderEr
 def read_column(
     source: FrameSource, name: str, *, size: int | None = None, selected: NDArray[np.intp] | None = None
 ) -> NDArray[np.generic] | pd.Categorical:
-    """Read an annotation in source order. Validate its full extent before projection."""
+    """Read an annotation in source order, preserving the full categorical vocabulary.
+
+    Validate the declared length before selecting values. Numeric values
+    and category codes support indexed reads. Text arrays are decoded in
+    full before subsetting to handle short final UTF-8 chunks.
+    """
     node = source.group.get(name)
     if isinstance(node, zarr.Group) and anndata_encoding(node) == CATEGORICAL_ENCODING:
         codes, categories, ordered = category_arrays(node, source.artifact)
@@ -471,7 +476,7 @@ def open_counts(source: CountSource) -> Generator[Counts]:
 
 
 def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
-    """Read from the discovered source after checking both ordered identity axes."""
+    """Read selected counts, requiring the optional CSC to match the primary axes and dtype."""
     artifact = counts.csc
     if artifact is None:
         return read_expression(counts.csr, counts.columns, rows=rows)

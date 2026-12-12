@@ -1,7 +1,9 @@
 """Validate ISS observation identities and H5AD storage keys.
 
-Rows can be a subset of the segmentation. Each must name a positive value
-representable by the native mask. Preserve unrelated columns and embeddings.
+Each row identifies a positive label from a decimal observation name or
+an integer annotation. Check the native mask range before converting IDs
+to unsigned integers of at least 16 bits. Rows may cover a subset of the
+mask. Validate storage keys to avoid overwriting imported annotations.
 
 References
 ----------
@@ -79,7 +81,7 @@ def validate_storage_key(frame: pd.DataFrame, *, slot: str, path: ArtifactFile) 
 def label_ids(
     obs: pd.DataFrame, *, column: str | None, label_dtype: np.dtype[np.integer], path: ArtifactFile
 ) -> pd.Series:
-    """Resolve literal source names before sanitization and bound IDs before narrowing."""
+    """Parse observation names or a literal source column and check IDs against the mask dtype."""
     maximum = np.iinfo(label_dtype).max
     expected = f"positive label IDs representable by {label_dtype}, with zero reserved for background"
     if column is None:

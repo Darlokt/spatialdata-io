@@ -85,7 +85,7 @@ def _aggregate_counts(  # noqa: PLR0913, RUF100 - Explicit operands, target size
     *,
     version: str | None,
 ) -> csr_array:
-    """Choose floating arithmetic that preserves every nonnegative partial sum."""
+    """Sum raw bin rows by nucleus, rejecting bounds that cannot guarantee exact integer sums."""
     if not rows.size:
         return csr_array((observations, counts.shape[1]), dtype=np.float32)
 
@@ -136,7 +136,12 @@ def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction
     *,
     version: str | None,
 ) -> csr_array:
-    """Borrow raw CSR and ordered axes, returning only the new sparse counts."""
+    """Sum assigned raw bins in retained nucleus order without modifying either matrix.
+
+    Every raw barcode must occur once in the mapping. Check assignments
+    against all source nucleus IDs, including excluded cells. Only bins
+    marked ``in_nucleus`` for a retained cell contribute to its expression.
+    """
     context = ReaderErrorContext("visium_hd", "nucleus aggregation", version)
     mapping_context = ReaderErrorContext("visium_hd", "barcode mappings", version)
     cell_var = population.var
@@ -289,7 +294,12 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
     make_var_names_unique: bool,
     version: str | None,
 ) -> tuple[dict[str, gpd.GeoDataFrame], dict[str, AnnData]]:
-    """Select cells and nuclei by ID, then create independently owned tables."""
+    """Match cell and nucleus polygons to the chosen matrix before applying geometry drops.
+
+    A dropped cell removes its nuclei. Dropping a nucleus leaves the cell
+    intact. A standalone nucleus layer keeps file order, while linked shapes
+    and their tables follow the retained cell barcodes.
+    """
     shapes: dict[str, gpd.GeoDataFrame] = {}
     tables: dict[str, AnnData] = {}
     if isinstance(source, NucleusBoundaries):

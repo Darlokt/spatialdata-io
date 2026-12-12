@@ -10,9 +10,9 @@ flags in submission order. These annotations leave the image channels intact.
 Each sidecar is read once with a 4 MiB limit and closed before parsing.
 The result contains only the selected protocol summaries or annotation fields.
 
-Count label-free and repeated measurements toward HuBMAP row cardinality.
-Only genuine target or band names contribute to marker agreement. The
-Fusion JSON interpretation follows the observed well and item structure.
+Label-free and repeated measurements each require a HuBMAP row. Only
+distinct measured marker names count towards marker agreement. The Fusion
+JSON interpretation follows the observed well and item structure.
 
 References
 ----------

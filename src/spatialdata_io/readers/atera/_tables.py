@@ -69,7 +69,7 @@ _EMBEDDING_DIMENSIONS = 2
 
 
 def match_cells(counts: Counts, cell_ids: pd.Index, path: ArtifactFile) -> NDArray[np.intp]:
-    """Reconcile complete populations before cell selection or geometry filtering."""
+    """Match all matrix cells to zero-based archive positions before any row or geometry filtering."""
     positions = cell_ids.get_indexer(counts.cells)
     if len(positions) != len(cell_ids) or (positions < 0).any():
         missing = counts.cells[positions < 0][:5].tolist()
@@ -211,7 +211,12 @@ def _select_rows(ids: pd.Index, selected_cells: pd.Index | None) -> NDArray[np.i
 
 
 def _table_rows(counts: Counts, cells: Cells | None) -> tuple[NDArray[np.intp] | None, pd.Index | None]:
-    """Resolve the final matrix order and independently derive link targets."""
+    """Return matrix row positions and independent expected target IDs.
+
+    Boundary links intersect the requested cells with surviving shapes.
+    Label links keep the original mask ordinals, even if a projection
+    skips cells or the matrix order differs from segmentation order.
+    """
     target = counts.query.target
     requested = (
         pd.Index(counts.query.cell_ids, dtype="int64")
@@ -246,7 +251,7 @@ def _table_rows(counts: Counts, cells: Cells | None) -> tuple[NDArray[np.intp] |
 
 
 def read_table(counts: Counts, cells: Cells | None) -> AnnData:
-    """Gather all final slots in primary order and link the finished table once."""
+    """Build the projected table in matrix order and link it only when a target is selected."""
     target = counts.query.target
     rows, expected = _table_rows(counts, cells)
     root, csr = counts.root, counts.csr.artifact

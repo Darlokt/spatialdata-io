@@ -1,7 +1,9 @@
 """Construct display squares in a grid whose X is B and Y is A.
 
-Grid edges run from zero to the full map side. Y increases down the image.
-Only an explicit whole-grid alignment adds a second transform to pixels.
+The two barcode axes have the same number N of positions. Grid edges
+span 0 to N even if only a subset of spots was observed. An explicit
+whole-grid alignment scales X by width/N and Y by height/N. This assumes
+the image spans the grid edge to edge, with Y increasing downwards.
 
 References
 ----------
@@ -35,7 +37,11 @@ def make_grid(  # noqa: PLR0913 - Independent native grid and representation par
     spot_inset: float,
     aligned_image: ImageGrid | None,
 ) -> tuple[gpd.GeoDataFrame, npt.NDArray[np.float64]]:
-    """Return observed squares and their exact native XY centres in source order."""
+    """Return squares and XY centres in H5AD order, preserving full spot IDs.
+
+    Subtract half a cell from each one-based ordinal. The display inset
+    changes the edges only and must leave the centre strictly inside.
+    """
     centres = np.column_stack(ordinals).astype(np.float64) - 0.5
     radius = 0.5 - spot_inset
     lower, upper = centres - radius, centres + radius

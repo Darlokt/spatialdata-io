@@ -5,23 +5,34 @@ You can read a single product, such as a mask or molecule positions, without con
 
 ## Input
 
+To read counts and cell centres for one ROI, pass the directory containing
+`Roi1_CellxGene.csv` and `Roi1_CellCoordinates.csv`. Replace `Roi1` with the
+exact filename prefix. Use `table_target=None` for a standalone table.
+
 ```python
 from spatialdata_io import seqfish
 
-sdata = seqfish("dataset")
+sdata = seqfish("dataset", elements=("table",), rois=("Roi1",), table_target=None)
+table = sdata.tables["table_Roi1"]
+print(table.obs["instance_id"].head())
 ```
 
-The default read requires the two cell CSVs, DAPI image, segmentation,
-transcript list and boundary polygons for every ROI.
+Use `instance_id` to identify cells within this ROI. Observation names are
+row numbers. To link counts to shapes using just these two files, select
+[cell circles](#selecting-elements).
 
 ```{warning}
-Check the coordinate convention of your export. This reader expects **DAPI
-pixel indices for polygons**, physical XY in µm for cells and transcripts,
-and areas in µm². Some GenePS workflows use the same filenames for
-polygons already in µm. Reading those boundaries here would apply the
-pixel scale twice. Neither filenames nor the range of coordinates can
-identify the units reliably.
+Check the coordinate convention before reading polygons. The reader expects
+**DAPI pixel indices for polygons**, physical XY in µm for cells and
+transcripts, and areas in µm². Some GenePS workflows use the same filenames
+for polygons already in µm. Reading those boundaries here would apply the
+pixel scale twice. Neither filenames nor coordinate ranges reliably identify
+the units.
 ```
+
+The default `seqfish("dataset")` requires the two cell CSVs, DAPI image,
+segmentation, transcript list and boundary polygons for every ROI.
+It links each table to its segmentation mask.
 
 ## Output
 
@@ -105,17 +116,23 @@ do not create extra outputs.
 | `cell_boundaries` | `Boundaries.geojson` | DAPI grid metadata |
 | `cell_circles` | `CellCoordinates.csv` | None |
 
+For a cell table linked to circles, each retained cell must have a positive
+area. The circle has the same area as the measured cell. Use `instance_id`
+to find it in the shapes index.
+
 ```python
 from spatialdata_io import seqfish
 
 cells = seqfish("dataset", elements=("table", "cell_circles"), rois=("Roi1",), table_target="cell_circles")
-cells.write("cells.zarr")
+first_id = cells.tables["table_Roi1"].obs["instance_id"].iloc[0]
+circle = cells.shapes["cell_circles_Roi1"].loc[first_id]
+cells.write("python-cells.zarr")
 ```
 
 The store contains only `table_Roi1` and `cell_circles_Roi1`. The other
 link targets are `cell_labels` (default) and `cell_boundaries`. A shape
-target requires a table. To read only the counts and physical measurements,
-use `seqfish("dataset", elements=("table",), table_target=None)`.
+target requires a table. For a mask lookup use the
+[native grid](../user/rasters.md#select-the-base-array).
 
 ## Coordinates and transformations
 
@@ -142,8 +159,7 @@ has no physical calibration.
 On the example crop, assigning transcript XY to the nearest pixel centre
 reproduces all 744 matrix entries for 62 cells and 12 features. Of 9,051
 events, 3,588 land on cells. All 1,147 non-closing boundary vertices land
-on their own labels. The optional `cell` column and multiple independent
-ROIs are tested with synthetic fixtures.
+on their own labels. This crop contains a single ROI and no `cell` column.
 
 ## Format-specific behavior
 
@@ -187,11 +203,9 @@ ROIs are tested with synthetic fixtures.
 ## Performance and memory
 
 Tables and shapes are eager. Boundary construction reads the full GeoJSON
-document. Counts use 1 MiB source blocks and sparse stacking. The header
-including its line ending must fit one block. Keep each data record within
-one block too. A batch spanning two blocks can carry up to 8 MiB of typed
-uint64 counts, plus parser, conversion and sparse storage. Points without
-a table skip count values. Without `cell` they skip all count rows.
+document. The count header including its line ending and each count record
+must each fit in 1 MiB. A transcript-only read skips count values. Without a
+`cell` column it needs only the count header.
 
 Images, masks and transcript partitions stay lazy. Keep input files
 available until computation or writing finishes. Bad event records can
@@ -208,8 +222,11 @@ read the whole plane. For smaller crops on the example grid, try
 
 ## CLI examples
 
+As an alternative to the Python conversion, write the linked circles and
+table for `Roi1` to a new store.
+
 ```bash
-python -m spatialdata_io seqfish -i dataset -o cells.zarr \
+python -m spatialdata_io seqfish -i dataset -o cli-cells.zarr \
     --elements table --elements cell_circles --rois Roi1 --table-target cell_circles
 ```
 

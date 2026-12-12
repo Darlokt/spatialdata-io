@@ -2,8 +2,14 @@
 
 Boundaries, transcripts and cell centroids are natively in micrometres and
 always use ``global`` with identity. Mosaics join ``global`` only through the
-region's micron-to-mosaic calibration; without it they stay in
-``mosaic_pixels``, so no registration is claimed that the data do not give.
+region's micron-to-mosaic calibration. Without it they stay in
+``mosaic_pixels``. A VPT reanalysis replaces the cell population, but
+instrument events keep their original assignments when VPT supplies no
+reassigned events.
+
+References
+----------
+https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_heart_dataset_cellpose2.html
 """
 
 from __future__ import annotations
@@ -108,7 +114,7 @@ def _validate_stains(stains: Sequence[str] | None) -> frozenset[str] | None:
 
 
 def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, options: RasterOptions) -> SpatialData:
-    """Build selected products from the validated sources, retaining original IDs for events."""
+    """Retain the complete population for deferred assignment checks, even after footprint drops."""
     images = {} if layout.images is None else read_images(layout.images, options=options)
     source = layout.transcripts
     events = None
@@ -178,22 +184,11 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
 ) -> SpatialData:
     """Read a Vizgen MERSCOPE region and, optionally, its VPT re-segmentation.
 
-    Supported layouts (trees in the MERSCOPE guide):
-
-    - instrument output of one region: ``cell_by_gene.csv``,
-      ``cell_metadata.csv``, ``cell_boundaries.parquet``,
-      ``detected_transcripts.csv`` and ``images/`` with
-      ``mosaic_<stain>_z<index>.tif`` and an optional
-      ``micron_to_mosaic_pixel_transform.csv``;
-    - Vizgen Post-processing Tool (VPT) output with Cellpose, Cellpose2 or Watershed
-      segmentation in ``vpt_directory``: ``cell_by_gene.csv``,
-      ``cell_metadata.csv``, exactly one of ``cellpose_micron_space.parquet``,
-      ``cellpose2_micron_space.parquet`` and
-      ``watershed_micron_space.parquet``, and optionally reassigned
-      ``detected_transcripts.csv``. Mosaics still come from the region.
-
-    Only the artifacts of selected products are required. File names establish
-    no software release, so no format version is detected.
+    Start with one instrument region. To use Cellpose, Cellpose2 or Watershed
+    re-segmentation, specify a Vizgen Post-processing Tool (VPT) directory.
+    Mosaics still come from the instrument region. Only selected products and
+    their dependencies are required. See the :doc:`MERSCOPE guide </readers/merscope>`
+    for both layouts. File names do not establish a software release.
 
     Parameters
     ----------
@@ -217,12 +212,12 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
         Required only with ``cell_boundary_slices``. Unique uint64 plane
         indices in output order. Each must contain an occupied slice.
     invalid_geometries
-        Cells with an invalid boundary slice: ``"keep"`` returns all their
-        source polygons unchanged as one MultiPolygon; ``"drop"`` removes the
-        cell from the footprints and its row from the table (transcript
-        assignments are retained); ``"raise"`` fails. The policy applies
-        separately to requested plane shapes, where ``"drop"`` removes invalid
-        slice rows. Dropping every geometry of a requested element fails.
+        For footprints, one invalid slice affects the entire cell. The
+        default ``"keep"`` collects its source polygons in a MultiPolygon.
+        ``"drop"`` removes the footprint and corresponding table row but
+        preserves transcript assignments. ``"raise"`` rejects invalid slices.
+        For plane shapes the policy applies to each slice independently.
+        Every requested shape element must retain an occupied geometry.
         A nondefault policy requires footprints or slices.
     mosaic_z_layers
         Unique nonnegative indices in output order. Defaults to all planes
@@ -238,14 +233,9 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     chunks
         One positive size for every image axis, or ``(c, y, x)`` sizes.
     path_policy
-        How symlinks inside the dataset directory are treated. ``"strict"``
-        requires every discovered artifact and relative file option to resolve
-        inside the directory. ``"relaxed"`` also accepts symlinks to targets
-        stored elsewhere, as in git-annex or DVC datasets. Relative paths may
-        not leave the directory with ``..`` in either mode, and absolute file
-        options may point anywhere. File options keep the name the caller
-        gave, and relaxed reads keep each artifact's own name rather than that
-        of its link target.
+        ``"strict"`` keeps discovered paths and relative overrides inside the
+        dataset. ``"relaxed"`` allows symlinks to external targets. Absolute
+        overrides may point elsewhere. Relative paths cannot escape via ``..``.
 
     Returns
     -------
@@ -282,8 +272,8 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
           float64 through 2**53. ``obsm["spatial"]`` holds float64
           micrometre centroids; ``obs`` holds the cell metadata (``fov`` and
           ``transcript_count`` as nullable uint64), text
-          ``EntityID`` and categorical ``region``, ``slide`` and
-          ``dataset_id``. Metadata column names that a SpatialData table
+          ``EntityID`` and, when available, categorical ``region``, ``slide``
+          and ``dataset_id``. Metadata column names that a SpatialData table
           does not accept (``cell type``) are sanitized with a warning
           (``cell_type``; a name that then collides, ignoring letter case,
           gets a ``_1``, ``_2``, ... suffix). The table links to the
@@ -306,8 +296,8 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
         footprint cell populations disagree, a requested polygon plane is
         absent or has no occupied slices, a footprint cell has no occupied
         slice, or a value is invalid (for example a count above 2**53).
-        Malformed transcript rows and unknown genes or assigned cells raise
-        when their partition is computed.
+        Transcript errors, including unknown genes and violations of the
+        assignment rules below, surface when a partition is computed.
 
     Warns
     -----
@@ -316,15 +306,16 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
 
     Notes
     -----
-    Building the result runs no pixel or transcript task, and the lazy
-    elements keep reading the source files: keep them available until the
-    data are computed or written. Counts, cell metadata and boundaries are
-    read eagerly; counts in bounded batches. Current transcript assignments
-    are checked against the complete footprint population (before ``"drop"``)
-    or against the table when footprints are disabled. The returned
-    containers are owned by the caller. See the MERSCOPE guide for the complete
-    source schemas. Selected slice owners must belong to the original table
-    when read together, even for empty or dropped slices.
+    Counts, cell metadata and boundaries are eager. Keep the sources available
+    until you compute or write the lazy transcripts and mosaics. The returned
+    containers belong to the caller.
+
+    Current transcript assignments are checked against the original footprint
+    population or, when footprints are omitted, the original table. If neither
+    is requested, there is no population to check. Instrument assignments
+    retained beside VPT cells use ``original_cell_id`` and refer to the
+    instrument segmentation. When reading slices with a table, even empty
+    or dropped slices must belong to cells in the original table.
 
     References
     ----------

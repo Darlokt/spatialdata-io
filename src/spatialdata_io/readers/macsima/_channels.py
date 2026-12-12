@@ -1,4 +1,4 @@
-"""Reconcile region identity and order MACSima measurements before branching.
+"""Order MACSima channels and identify nuclear stains within a single region.
 
 Every known experiment, plate, well and ROI declaration constrains its whole
 region. Within requested cycles, cycle number, marker (including the bleach
@@ -43,6 +43,7 @@ class Channel:
 
 
 def _reconcile(headers: Sequence[Header]) -> None:
+    """Reject reused file UUIDs and inconsistent region identities even in omitted cycles."""
     documents: dict[str, Path] = {}
     for source in headers:
         if source.file_uuid is not None:
@@ -77,7 +78,7 @@ def select_channels(
     channel_names: Literal["marker", "cycle_marker"],
     nuclei_marker: str | None,
 ) -> tuple[tuple[Channel, ...], tuple[int, ...]]:
-    """Return one ordered population and its nuclear positions on C."""
+    """Return ordered channels and the positions of matching nuclear stains within that order."""
     _reconcile(headers)
     if cycles and (missing := cycles.difference(h.cycle for h in headers)):
         message = f"macsima: cycles {sorted(missing)} missing in region containing {headers[0].path}."
@@ -101,6 +102,7 @@ def select_channels(
 
 
 def _number_repeats(selected: Sequence[Channel]) -> tuple[Channel, ...]:
+    """Add ordinal suffixes to all repeated labels before selecting the nuclear subset."""
     counts = Counter(c.name for c in selected)
     seen: Counter[str] = Counter()
     channels = []

@@ -14,11 +14,12 @@ registers the grid to the microscope image with one homography ``H``
 ``global`` is grid micrometres, rigidly rotated (and, if the image is mirrored
 relative to the slide, reflected) so that the tissue appears as in the
 microscope image, with its origin at the fitted position of image pixel
-``(0, 0)``. Distances and areas in ``global`` are therefore exact slide
-micrometres. Image pixels reach ``global`` exactly through ``H^-1`` (vectors)
-or approximately through the least-squares affine of ``SlideFrame`` (rasters,
-whose residual is recorded). All maps act on homogeneous ``(x, y, 1)``
-columns; SpatialData's pixel-corner convention is used throughout.
+``(0, 0)``. The rigid map preserves distances in micrometres and areas in
+square micrometres. For vertices, invert ``H`` to recover spot indices,
+convert to grid micrometres and apply the rigid map. Microscope rasters
+use a least-squares affine approximation with a recorded residual.
+All maps act on homogeneous ``(x, y, 1)`` columns in SpatialData's
+pixel-corner convention.
 
 References
 ----------

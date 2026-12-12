@@ -77,7 +77,7 @@ def _bbox(
 
 
 def _cell_ids(values: Sequence[int] | None) -> tuple[int, ...] | None:
-    """Freeze distinct packed int64 identifiers and exclude the unassigned sentinel."""
+    """Require distinct packed int64 cell IDs and reject the unassigned sentinel."""
     if values is None:
         return None
     if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
@@ -94,7 +94,7 @@ def _cell_ids(values: Sequence[int] | None) -> tuple[int, ...] | None:
 
 
 def _names(values: Sequence[str] | None, option: str) -> tuple[str, ...] | None:
-    """Freeze a sequence of distinct literal names without changing their spelling."""
+    """Keep distinct nonempty names in caller order with their original spelling."""
     if values is None:
         return None
     if (
@@ -163,7 +163,7 @@ def _table_query(  # noqa: PLR0913
     feature_types: Sequence[str] | Literal["all"] | None,
     feature_ids: Sequence[str] | None,
 ) -> TableQuery | None:
-    """Freeze independent row and column selections for one requested table."""
+    """Resolve table linkage and allow at most one row filter and one feature filter."""
     if target is not None and not isinstance(target, str):
         message = "table_target requires a target name or None."
         raise TypeError(message)
@@ -247,6 +247,10 @@ def atera(  # noqa: PLR0913
 ) -> SpatialData:
     """Read one native 10x Genomics Atera ROI into SpatialData.
 
+    The default read pairs a 2D focus image with a cell mask. See the
+    :doc:`Atera guide </readers/atera>` for the native ROI layout and how
+    to select cells, expression features and transcripts independently.
+
     Parameters
     ----------
     path
@@ -271,10 +275,10 @@ def atera(  # noqa: PLR0913
         ``"affine"`` for a general fit from matching keypoints, even if a matrix exists.
         An explicit fit requires ``he_image`` and usable keypoints.
     feature_types
-        Select source feature types. The default selects Gene Expression. The string "all" retains controls.
+        Select Gene Expression by default. Pass ``"all"`` to retain every type, including controls.
         An explicit selection of only control feature types can use the optional CSC archive when reading all rows.
     feature_ids
-        Select distinct stable feature IDs in source order. Mutually exclusive with feature_types.
+        Select stable feature IDs. Columns keep matrix order. Mutually exclusive with ``feature_types``.
     transcript_feature_names
         Exact source feature names to read from transcript tiles independently of the count table.
     table_target
@@ -347,8 +351,8 @@ def atera(  # noqa: PLR0913
     The manifest identifies the selected artifacts. The result records its
     declared format as ``spatialdata_io_format_version`` and its producer label,
     when present, as ``atera_analysis_sw_version``. Counts and shapes are
-    materialized during the call. Lazy images, masks and transcripts reopen
-    their source files when computed.
+    materialized during the call. Keep source files available until lazy
+    images, masks and transcripts have been computed or written.
 
     References
     ----------
@@ -359,8 +363,11 @@ def atera(  # noqa: PLR0913
 
     Examples
     --------
+    For an ROI containing TOX3, read one expression column linked to the mask.
+
     >>> from spatialdata_io import atera
-    >>> sdata = atera("roi", elements=["table", "cell_labels"], feature_ids=["ENSG00000103460"])  # doctest: +SKIP
+    >>> sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))  # doctest: +SKIP
+    >>> ids = sdata.tables["table"].obs[["cell_id", "label_id"]]  # doctest: +SKIP
     """
     selected = _elements(elements)
     table = _table_query(

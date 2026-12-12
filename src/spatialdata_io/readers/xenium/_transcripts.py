@@ -5,19 +5,21 @@ partitions carry a global, monotonic row index with known divisions. A plain CSV
 is split into newline-aligned blocks with a 64 MiB target.
 Each block assigns unique row labels using its file-order ordinal; divisions
 remain unknown. Every numeric field must hold a number, so an empty one is a
-malformed record. Integer cell IDs (XOA 1.0-1.2) are signed to
-keep ``-1``; they are read as text and must be decimal digits or ``-1``,
-because Arrow's grammar would wrap hexadecimal ``0xffffffffffffffff`` to ``-1``.
+malformed record. Integer cell IDs (XOA 1.0-1.2) are signed to keep ``-1``.
+The CSV reader checks for decimal digits or ``-1`` before casting, because
+Arrow's grammar would wrap hexadecimal ``0xffffffffffffffff`` to ``-1``.
 Discovery requires a seekable source. A plain transcript CSV takes precedence
 over its gzip companion when both are present.
 
-Every task opens its source, reads only the documented columns of its partition
-with their declared Arrow types, and validates it when computed: no nulls,
-finite floating-point values (coordinates, ``qv``, ``nucleus_distance``),
-binary ``overlaps_nucleus``, features from the count matrix, and cell IDs from the cell population or the
-unassigned sentinel (``UNASSIGNED``; ``-1`` with integer IDs). Rows keep their
-source order and every ``qv``; the vendor count matrix uses only assigned
-transcripts with ``qv >= 20``. Columns stay Arrow-backed, except the NumPy
+Tasks read the documented fields and validate each partition on demand.
+Values must be non-null, floating-point measurements finite and
+``overlaps_nucleus`` binary. Features and assigned cells are checked against
+the full matrix axes even when the returned table is filtered. Unassigned
+transcripts carry ``UNASSIGNED`` or, for integer IDs, ``-1``.
+
+Points retain source order and all quality scores. To compare with gene
+counts, select ``qv >= 20`` and match both the cell and the gene to the
+returned table. Columns stay Arrow-backed, except the NumPy
 coordinates ``x``, ``y``, ``z`` and the categorical ``feature_name`` that
 :class:`~spatialdata.models.PointsModel` requires.
 

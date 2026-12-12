@@ -86,6 +86,9 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
 ) -> SpatialData:
     """Read CODEX cell populations and stitched acquisitions into linked spatial elements.
 
+    See the :doc:`CODEX guide </readers/codex>` for Processor tables,
+    Uploader montages and registering masks to measured cells.
+
     Parameters
     ----------
     path
@@ -98,7 +101,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         Include the selected target with a table. Masks are opt-in.
     regions
         Distinct selectors in output order. Defaults to lexical order.
-        Use flat for anonymous files, reg001 etc. for numbered regions,
+        Use ``flat`` for anonymous files, ``reg001`` for region 1,
         or complete unnumbered scan stems including any scan suffix.
     cell_table_file
         One CSV or FCS override. Absolute caller paths may be external.
@@ -106,14 +109,15 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         One stitched TIFF-family file or specific CIM encoding.
     label_files
         Integer mask TIFFs keyed by reference selector. Required with
-        cell_labels. Masks alone select these keys and read only reference
+        ``cell_labels``. Masks alone select these keys and read only reference
         metadata. The caller asserts correspondence to cell IDs.
     experiment_file
         Associated Akoya experiment JSON declaring xyResolution in nm
         per native cell pixel, zPitch, tileWidth and tileHeight.
     compensation
         Require this signal suffix in each selected table region. Both are
-        eligible by default. Choose CSV over equivalent same-folder FCS.
+        eligible by default. Omit when using ``cell_table_file``. An equivalent
+        CSV takes precedence over FCS in the same directory.
     pixel_size_um
         Positive micrometres per table pixel. Must agree with any experiment.
     image_to_table
@@ -123,8 +127,8 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         Mask-to-reference XY affines by mask key. Omitted entries assert
         coincident grids of equal size.
     table_target
-        Annotate cell_circles by default. Targeting cell_labels requires an
-        explicit mask and image_to_table for exactly one region.
+        Annotate ``cell_circles`` by default. Targeting ``cell_labels``
+        requires an explicit mask and ``image_to_table`` for one region.
     data_axes
         TIFF storage axes override including Y and X. S denotes channels.
     tiff_series
@@ -139,17 +143,20 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Returns
     -------
     SpatialData
-        Lazy CYX fullres_image and YX cell_labels, eager cell_circles
-        and a table linked by region and uint64 cell_id. Numbered products
+        Lazy CYX ``fullres_image`` and YX ``cell_labels``, eager ``cell_circles``
+        and a table linked by ``region`` and uint64 ``cell_id``. Numbered products
         use a ``regNNN_`` prefix. Multiple unnumbered CIM acquisitions use
-        ``scan_NNN_`` in directory order. Labels follow images and circles
-        follow tables. Each product records its source in attrs["akoya"].
+        ``scan_NNN_`` in lexical inventory order. Labels use the image prefix
+        and circles use the table prefix. See ``attrs["akoya"]`` for sources.
 
     Raises
     ------
     TypeError, ValueError
-        Invalid choices, inconsistent registration or a malformed source
-        (ReaderFormatError). Missing and wrong-kind paths retain OS errors.
+        Invalid choices or inconsistent registration.
+    ReaderFormatError, RasterFormatError
+        Malformed or ambiguous source data.
+    OSError
+        A required file is missing, inaccessible or of the wrong kind.
     IndexError
         Series outside the selected TIFF.
 
@@ -165,7 +172,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     range. Keep input rasters available until persisted. CSV uses bounded
     float64 batches and FCS uses native event values. Expression is a CSR
     array in source order. Circles have radius one native pixel. Calibrated
-    cell coordinates are also stored in micrometres in obsm["spatial"].
+    cell coordinates are also stored in micrometres in ``obsm["spatial"]``.
     Image and cell frames remain independent without registration.
 
     References
@@ -176,7 +183,10 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Examples
     --------
     >>> from spatialdata_io import codex
-    >>> sdata = codex("run", elements=("table", "cell_circles"), regions=("reg001",))
+    >>> sdata = codex(  # doctest: +SKIP
+    ...     "run", elements=("table", "cell_circles"), regions=("reg001",), compensation="compensated"
+    ... )
+    >>> centres = sdata.tables["reg001_table"].obs[["cell_id", "x", "y"]]  # doctest: +SKIP
     """
     names = _names(regions, "regions")
     selected = _names(elements, "elements")
@@ -291,6 +301,7 @@ def _validate_selection(
     files: Mapping[str, str | Path] | None,
     registration: Affine | None,
 ) -> None:
+    """Require the chosen table target and an explicit mask for each requested label product."""
     if regions and not all(map(is_region_selector, regions)):
         msg = "regions must contain flat, canonical positive region names or portable scan stems."
         raise ValueError(msg)
@@ -319,6 +330,7 @@ def _validate_selection(
 
 
 def _validate_masks(files: Mapping[str, str | Path] | None, registrations: Mapping[str, Affine] | None) -> None:
+    """Match each optional mask-to-image affine to a supplied segmentation."""
     for option, mapping in (("label_files", files), ("labels_to_image", registrations)):
         if mapping is None:
             continue
@@ -342,6 +354,7 @@ def _validate_masks(files: Mapping[str, str | Path] | None, registrations: Mappi
 def _check_dependencies(
     *, cells: bool, images: bool, need_cells: bool, need_raster: bool, registration: Affine | None
 ) -> None:
+    """Check options against explicit products or the populations and grids found by default."""
     if registration is not None and not (cells and images):
         msg = "image_to_table requires one selected region with both a table and an image reference."
         raise ValueError(msg)

@@ -1,8 +1,12 @@
 """Reconcile the concatenated H5AD with selected acquisitions and link it once.
 
-The eager AnnData is owned here. Object identity comes from the compound
-index. Regionprops centroids are optional zero-based pixel centres, ordered
-row, column in the source. Never scan lazy masks to infer membership.
+The eager AnnData retains its export order. Each mask requires observations,
+and each row links to one mask via its original image name and object ID.
+Mask pixels remain lazy, so correspondence is a caller assertion.
+
+Optional regionprops centroids use zero-based row and column indices.
+Store them in XY order and add half a pixel before scaling to micrometres
+when every acquisition has a complete calibration.
 
 References
 ----------
@@ -169,6 +173,7 @@ def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row grou
     *,
     calibrated: bool,
 ) -> None:
+    """Validate centroids on each native grid and store the results in original observation order."""
     physical = np.empty_like(native) if calibrated else None
     evidence = {}
     frames = {}

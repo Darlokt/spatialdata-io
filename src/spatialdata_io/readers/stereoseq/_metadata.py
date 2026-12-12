@@ -76,7 +76,7 @@ class CellSource:
 
 @contextmanager
 def open_gef(source: ArtifactFile | SquareSource | CellSource) -> Generator[tuple[h5py.File, str | None]]:
-    """Read the version on inspection and reuse it for payload diagnostics."""
+    """Keep a GEF open for one inspection or read, attaching its version to format errors."""
     inspected = isinstance(source, (SquareSource, CellSource))
     path = source.file if inspected else source
     version = source.version if inspected else None
@@ -117,10 +117,12 @@ def _identity(
 
 
 def _pitch(node: h5py.File | h5py.Dataset, path: ArtifactFile) -> int:
+    """Read the positive grid pitch in nanometres from the GEF resolution attribute."""
     return _schemas.integer_attribute(node.attrs, "resolution", path, node.name, positive=True)
 
 
 def _grid(node: h5py.File | h5py.Dataset, path: ArtifactFile, prefix: str) -> Grid:
+    """Pair square minima or cell offsets with the pitch of the same source."""
     x = _schemas.integer_attribute(node.attrs, prefix + "X", path, node.name)
     y = _schemas.integer_attribute(node.attrs, prefix + "Y", path, node.name)
     return Grid((x, y), _pitch(node, path))
@@ -225,7 +227,7 @@ def image_pitch(path: ArtifactFile, *, dataset_id: str, cell: bool) -> int:
 
 
 def reconcile_counts(sources: tuple[SquareSource | CellSource, ...]) -> tuple[int | None, str | None]:
-    """Reject a conflicting origin or pitch and retain a common declared version."""
+    """Require one grid and report a version only when every selected GEF declares it."""
     if not sources:
         return None, None
     first = sources[0]

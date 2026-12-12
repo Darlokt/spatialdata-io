@@ -34,7 +34,7 @@ def physical_positions(native: npt.NDArray[np.integer | np.floating], pitch_nm: 
 
 
 def transformations(pitch_nm: int | None, *, raster: bool = False) -> dict[str, BaseTransformation]:
-    """Map DNB indices or registered raster centres to micrometres."""
+    """Map native sites to micrometres or keep uncalibrated rasters in image pixels."""
     if pitch_nm is None:
         return {"image_pixels": Identity()}
     scale = Scale([pitch_nm / 1000, pitch_nm / 1000], axes=("x", "y"))

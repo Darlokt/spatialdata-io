@@ -1,20 +1,32 @@
 # Python API reference
 
-Use the [reader guides](readers/index.md) to identify a supported input layout,
-then select a function below for its parameters and return values. Dataset
-readers take a local input directory as `path` and return a SpatialData
-object. CODEX and PhenoCycler also accept individual files and resolve
-relative file options against the selected file's parent directory. See
-[dataset paths](user/paths.md), [raster options](user/rasters.md) and
-[AnnData table conventions](user/tables.md) for behavior shared across readers.
-
-```{eval-rst}
-.. module:: spatialdata_io
-```
+Choose a [reader by file layout](readers/index.md) or look up a function
+below. Pass the input as `path` and supply additional options by keyword.
 
 ## Technology readers
 
+```{py:module} spatialdata_io
+```
+
+Import these functions from `spatialdata_io`. Each returns a SpatialData
+object. For example, select the expression table and cell mask from the
+[tutorial experiment](user/first-conversion.md#get-the-experiment).
+
+```python
+from spatialdata_io import xenium
+
+sdata = xenium("mouse-ileum", elements=("table", "cell_labels"))
+print(sdata)
+```
+
+Most readers take a directory. CODEX and PhenoCycler also accept an
+individual scan and resolve relative file options from its parent directory.
+See [dataset paths](user/paths.md), [raster options](user/rasters.md) and
+[table conventions](user/tables.md) for shared behavior.
+
 ```{eval-rst}
+.. currentmodule:: spatialdata_io
+
 .. autosummary::
     :toctree: generated
 
@@ -66,9 +78,11 @@ include lazy 3D cell labels. Import these functions from `spatialdata_io.experim
 
 ## Conversion functions
 
-For direct table access, explicit table/centroid position selection and importing
-legacy image libraries, see [AnnData access and legacy conversion](user/legacy_anndata.md).
-The exporter returns one coordinate frame per call and does not export images.
+Use [the AnnData converters](user/legacy_anndata.md) to import legacy library
+images or export a table with stored positions or recalculated centroids.
+The exporter returns one coordinate frame per call and leaves images in
+SpatialData. Use [Generic](readers/generic.md) to save an individual image
+or polygon file to Zarr.
 
 ```{eval-rst}
 .. currentmodule:: spatialdata_io
@@ -83,6 +97,9 @@ The exporter returns one coordinate frame per call and does not export images.
 
 ## Xenium images and selections
 
+Use these functions to add a registered image or interpret a region exported
+from Xenium Explorer. See the [Xenium guide](readers/xenium.md) for examples.
+
 ```{eval-rst}
 .. currentmodule:: spatialdata_io
 
@@ -95,6 +112,10 @@ The exporter returns one coordinate frame per call and does not export images.
 
 ## Format errors
 
+If a read fails, compare the reported path with the layout expected by the
+reader. See [troubleshooting](user/troubleshooting.md) for missing inputs,
+incompatible selections and errors that surface during a write.
+
 ```{eval-rst}
 .. currentmodule:: spatialdata_io.readers._utils.errors
 
@@ -104,4 +125,11 @@ The exporter returns one coordinate frame per call and does not export images.
    requirements. The message identifies the reader and artifact, what the
    reader expected and what it found. When available, it includes the file
    path and detected format version.
+
+.. py:exception:: RasterFormatError
+
+   A :exc:`ValueError` raised for malformed or unsupported image metadata
+   or encoded pixels. For a multi-file TIFF, check that all referenced
+   images are present together. A pixel decoding error can first appear
+   when computing a selection or writing the store.
 ```

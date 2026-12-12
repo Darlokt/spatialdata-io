@@ -6,16 +6,25 @@ to the segmentation. Supply files from the same registered field.
 
 ## Input
 
-The default call requires an intensity image, an integer cell mask and an
-AnnData table. The filenames match [Tong Li's Cartana example](https://zenodo.org/records/10887810).
-For other exports, set `fullres_image_file`, `cell_labels_file` and
-`table_file` as needed.
+Place `raw.ome.tif` (intensities), `label.ome.tif` (integer cell mask)
+and `iss.h5ad` (expression) in one field directory. These default names
+match [Tong Li's Cartana example](https://zenodo.org/records/10887810).
+By default each H5AD observation name must be a positive decimal mask ID.
+If the IDs are in a column, pass its exact name as `label_id_column`.
 
 ```python
 from spatialdata_io.experimental import iss
 
 sdata = iss("field")
+table = sdata.tables["table"]
+links = table.obs[["region", "label_id"]].head()
 ```
+
+Each row of `links` identifies an object in `sdata.labels["cell_labels"]`.
+Verify that those IDs belong to the intended cells. The mask can contain
+more cells than the table. For different filenames, set
+`fullres_image_file`, `cell_labels_file` and `table_file` as needed.
+To read a subset, see [selecting elements](#selecting-elements).
 
 ## Output
 
@@ -46,8 +55,8 @@ remain in the mask.
 - `obs["region"]` is categorical and contains `cell_labels`.
   `obs["label_id"]` contains unique positive integers within the mask's
   range, stored as unsigned integers of the mask width with a 16-bit minimum.
-  **You must establish that each ID occurs in the mask and identifies the
-  intended cell.** Reading the table never triggers a pixel scan.
+  The reader checks the ID range without scanning the mask. Verify
+  membership on the [native grid](../user/rasters.md).
 - Keep the two generated names free in `obs`, including the index name.
   To reuse an existing `label_id` column, select it explicitly with
   `label_id_column="label_id"`. Its dtype is normalized in place.
@@ -166,7 +175,7 @@ single-scale in automatic mode and disallows explicit nonempty factors.
 
 ## CLI examples
 
-The matching conversion reads only the mask and table.
+To convert only the mask and linked table, choose a fresh destination.
 
 ```bash
 python -m spatialdata_io iss --input field --output cells.zarr \

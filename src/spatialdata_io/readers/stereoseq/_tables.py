@@ -114,7 +114,7 @@ def select_cells(table: ad.AnnData, retained: pd.Index, *, context: ReaderErrorC
 def finalize_positions(  # noqa: PLR0913 - position meaning and error context are separate inputs.
     table: ad.AnnData, pitch_nm: int, position: str, *, calibration: str, context: ReaderErrorContext, path: Path
 ) -> None:
-    """Add micrometre positions to an owned table without copying expression."""
+    """Preserve the native XY array and describe both grid and physical coordinates."""
     if "spatial_grid" in table.obsm or POSITIONS_KEY in table.uns:
         raise ReaderFormatError(
             context=context,
@@ -192,7 +192,7 @@ def link_table(
 def analysis_table(
     analysis: AnalysisResult, target: str, *, from_gef: bool, duplicate_sums: list[SparseDuplicateSummary]
 ) -> ad.AnnData:
-    """Normalize only expression layers on an independently owned analysis."""
+    """Calibrate and link an analysis, normalizing X and its recognized expression layers."""
     source = analysis.source
     context = ReaderErrorContext("stereoseq", "analysis table")
     population = analysis.population

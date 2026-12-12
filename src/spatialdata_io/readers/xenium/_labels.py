@@ -61,7 +61,7 @@ def read_labels(
 def build_labels(
     layout: XeniumLayout, masks: Mapping[MaskRole, ZarrArraySource], elements: frozenset[Element], raster: RasterOptions
 ) -> dict[str, DataArray | DataTree]:
-    """Wrap requested masks in the calibrated pixel grid and reject unusable selections."""
+    """Register each requested mask in micrometres and reject missing or placeholder masks."""
     labels: dict[str, DataArray | DataTree] = {}
     for role, requested in (("cell", "cell_labels" in elements), ("nucleus", "nucleus_labels" in elements)):
         if not requested:

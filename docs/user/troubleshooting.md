@@ -1,0 +1,87 @@
+# Troubleshoot a conversion
+
+Start with the command or Python call that failed. For a file error, look for
+the path and the expected input in the exception. For an unexpected result,
+check which elements and coordinate systems the reader returned.
+
+## Check the active environment
+
+If a reader, keyword or command is missing, check the interpreter,
+installed version and available options in the same environment as your
+analysis. Replace `xenium` with your command.
+
+```bash
+python -c "import sys, spatialdata_io as io; print(sys.executable, io.__version__)"
+python -m spatialdata_io --help
+python -m spatialdata_io xenium --help
+```
+
+Check the [installation instructions](installation.md) if the version differs
+from your documentation. Import ISS and Pyxa from
+`spatialdata_io.experimental`. In the CLI, Python names such as `visium_hd`
+become `visium-hd`. Values such as `cell_labels` retain their underscores.
+
+## The reader cannot open my data
+
+| Symptom | What to check |
+| --- | --- |
+| Missing file or directory | Compare your input with the file tree in the [reader guide](../readers/index.md). For Xenium, pass the directory containing `experiment.xenium`. Leave the inner Zarr ZIPs intact. |
+| Several matching files or samples | Select one acquisition, pass the documented sample ID or give the exact file option. Check for both compressed and uncompressed copies. |
+| A relative file option cannot be found | Resolve it from the dataset directory. If you mean a file elsewhere, pass its absolute path where supported. |
+| A symlink points outside the dataset | Check the target. For a trusted staged dataset, follow the [symlink guide](paths.md). Keep related OME-TIFF files together. |
+| A selected table needs a target | Include the mask, shapes or points it annotates. For example, Xenium accepts `elements=("table", "cell_labels")`. See [how rows identify spatial objects](tables.md#which-spatial-element-does-a-row-describe). |
+| Unknown layout or missing columns | Compare the producer version and export settings with the supported layouts. Check that the selected files come from the same run and segmentation. |
+
+## Reading succeeded but writing failed
+
+Images, masks and some point collections load on demand. A read can succeed
+before a missing image tile or malformed transcript record is accessed.
+Keep source files, linked targets and mounted storage available until the
+write finishes. Check the original error, destination permissions and free
+space before retrying.
+
+Use a new output directory. A failed write can leave a partial store.
+In scripts, check the command's exit status before publishing a result.
+If you intended to add one image or shape element to an existing store,
+see [appending with Generic](../readers/generic.md#coordinate-systems-and-stores).
+
+## Check a saved result
+
+Open the store from the [first conversion](first-conversion.md) or replace
+the path with your own. The summary shows element names, shapes and
+coordinate systems.
+
+```python
+from spatialdata import read_zarr
+
+stored = read_zarr("mouse-ileum.zarr")
+print(stored)
+print(stored.attrs.get("spatialdata_io_reader"))
+print(stored.attrs.get("spatialdata_io_software_version"))
+print(stored.attrs.get("spatialdata_io_format_version"))
+```
+
+The software version identifies the spatialdata-io package used for the
+conversion. A reader also records the on-disk format version when it can
+identify one. The two versions can differ from the vendor's software release.
+For example, the tutorial uses Xenium Onboard Analysis 3.0 data with file
+format version `5.0.0`. A missing attribute prints `None`.
+
+- **Missing table or image.** Check the selected elements and the optional
+  files present at conversion time. An explicit selection replaces the defaults.
+- **Unexpected counts.** Check the table's population, feature selection and
+  units. A vendor summary may include features absent from the returned
+  [expression matrix](tables.md#expression-and-counts).
+- **Shifted overlay or wrong distances.** Compare [frames and units](coordinates.md).
+  Inspect the [native image or mask](rasters.md#select-the-base-array) before
+  measuring. Two samples called `global` can have different origins.
+- **Slow viewing.** Open the saved Zarr store for repeated analysis. For large
+  images, [choose chunks and pyramid levels](rasters.md) to suit your viewer.
+
+## Get help
+
+Ask usage questions on [scverse Discourse](https://discourse.scverse.org/)
+or [report a reproducible problem](https://github.com/scverse/spatialdata-io/issues).
+Include the package and producer versions, a short directory tree, your
+selection, the error message and the result you expected. Remove identifying
+sample data, private paths and credentials before sharing.

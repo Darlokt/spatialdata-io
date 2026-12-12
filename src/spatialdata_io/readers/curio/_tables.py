@@ -4,6 +4,10 @@ Read expression and selected analysis eagerly. Cluster assignments enumerate
 the entire bead axis. Moran rows describe a subset of feature IDs. Metrics
 and defining features retain report order independently. Only the completed
 table is normalized and linked to its materialized circle index.
+
+References
+----------
+https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13
 """
 
 from __future__ import annotations
@@ -79,6 +83,7 @@ def _read_report(
 
 
 def _read_metrics(path: ArtifactFile) -> pd.DataFrame:
+    """Keep the three named metric columns in report order, including empty values."""
     columns = csv_header(path, context=METRICS)
     data = _read_report(path, METRICS, metric_types(columns, path), dialect="csv")
     frame = data.select(METRIC_COLUMNS).to_pandas(types_mapper=pd.ArrowDtype)
@@ -87,13 +92,14 @@ def _read_metrics(path: ArtifactFile) -> pd.DataFrame:
 
 
 def _read_cluster_features(path: ArtifactFile) -> pd.DataFrame:
+    """Keep all report columns as text and interpret empty fields as missing."""
     columns = csv_header(path, context=CLUSTER_FEATURES, delimiter="\t")
     data = _read_report(path, CLUSTER_FEATURES, cluster_feature_types(columns, path), nullable=True)
     return data.to_pandas(types_mapper=pd.ArrowDtype)
 
 
 def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
-    """Gather exactly one assignment per bead without sorting the H5AD."""
+    """Require one assignment per bead and order the categories by first use in the H5AD."""
     data = _read_report(path, CLUSTERS, CLUSTER_TYPES, dialect="headerless_tsv")
     frame = data.to_pandas(types_mapper=pd.ArrowDtype)
     ids = pd.Index(frame["bead_id"])
@@ -147,7 +153,7 @@ def _add_moran(var: pd.DataFrame, original: pd.Index, path: ArtifactFile) -> Non
 
 
 def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[SparseDuplicateSummary]]:
-    """Read, enrich and link one owned expression table and its complete target."""
+    """Link every bead to its circle and return any duplicate expression summaries."""
     path = layout.h5ad
     try:
         table = ad.read_h5ad(path)

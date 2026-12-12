@@ -40,13 +40,10 @@ def generic(  # noqa: PLR0913, RUF100
 ) -> DataArray | DataTree | GeoDataFrame:
     """Read one image or GeoJSON file as a SpatialData element.
 
-    The case-insensitive suffix selects the element:
-
-    - ``.tif``, ``.tiff``, ``.btf``, ``.png``, ``.jpg``, ``.jpeg``: a lazy
-      image read by :func:`image`.
-    - ``.geojson``: eager polygon shapes read by :func:`geojson`.
-
-    No filename convention or software version is inferred.
+    The suffix selects the reader, ignoring case. TIFF, BTF, PNG and JPEG
+    files produce a lazy image via :func:`image`. A ``.geojson`` file produces
+    eager polygon shapes via :func:`geojson`. Use :func:`generic_to_zarr` to
+    create a store or append one element.
 
     Parameters
     ----------
@@ -57,29 +54,30 @@ def generic(  # noqa: PLR0913, RUF100
         Calibrated images use micrometres, other images use pixels and GeoJSON
         retains source units. Naming a frame does not register the data.
     use_feature_ids
-        GeoJSON only: use each feature's top-level ``id`` as its index, as
-        described in :func:`geojson`. The default uses positional IDs.
+        For GeoJSON, use each feature's unique top-level ``id`` as its
+        index. The default uses positional IDs.
     invalid_geometries
-        GeoJSON only: ``"keep"`` preserves invalid polygons, ``"drop"`` removes
+        For GeoJSON, ``"keep"`` preserves invalid polygons, ``"drop"`` removes
         their rows without renumbering and ``"raise"`` fails.
     data_axes
-        Image only, required: the axes of the decoded array as one string, a
+        Required for images. Give the decoded axes as one string, a
         case-insensitive permutation of ``yx``, ``cyx``, ``zyx`` or ``czyx``
         such as ``"cyx"``.
     tiff_series
-        Image only: zero-based TIFF series. ``None`` reads the only series and
+        Zero-based TIFF series. ``None`` reads the only series and
         fails for a TIFF with several.
     tiff_level
         Image only. Zero-based stored TIFF pyramid level. Use zero for PNG and JPEG.
     scale_factors
-        Image only: integer factors of at least two, one per generated pyramid
+        For images, integer factors of at least two, one per generated pyramid
         level. Pass an empty sequence for a single scale.
         The default ``"auto"`` sizes the pyramid from the output chunks.
         GeoJSON accepts only the default.
     chunks
         One size for every axis or a tuple in canonical CYX or CZYX order.
         A CYX tuple gives a volume depth of eight. Four sizes require Z.
-        The defaults are (1, 1024, 1024) for CYX and (1, 8, 256, 256) for CZYX.
+        The defaults are ``(1, 1024, 1024)`` for CYX and ``(1, 8, 256, 256)``
+        for CZYX. Leave as ``None`` for GeoJSON.
 
     Returns
     -------
@@ -98,6 +96,30 @@ def generic(  # noqa: PLR0913, RUF100
         compares equal to its default on the GeoJSON route.
     IndexError, FileNotFoundError, IsADirectoryError
         As raised by :func:`image` or :func:`geojson`.
+
+    Notes
+    -----
+    Keep all image files available until computation or writing finishes.
+    PNG and JPEG reads decode the whole frame. TIFF reads can use tiles
+    or strips. For OME calibration and GeoJSON coordinate conventions, see
+    the :doc:`single-file guide </readers/generic>`.
+
+    References
+    ----------
+    - `OME-TIFF specification <https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html>`_
+    - `GeoJSON FeatureCollection <https://www.rfc-editor.org/rfc/rfc7946.html#section-3.3>`_
+
+    Examples
+    --------
+    Read one channel window from a calibrated CYX image. Keep the original
+    feature IDs of polygons drawn in a separate pixel frame.
+
+    >>> from spatialdata_io import generic
+    >>> slide = generic(  # doctest: +SKIP
+    ...     "slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=()
+    ... )
+    >>> window = slide.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()  # doctest: +SKIP
+    >>> regions = generic("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)  # doctest: +SKIP
     """
     source = prepare_input(
         path,
@@ -125,86 +147,90 @@ def image(  # noqa: PLR0913, RUF100
 ) -> DataArray | DataTree:
     """Read a TIFF, PNG or JPEG file as a lazy SpatialData image.
 
-    Supported inputs are TIFF, OME-TIFF and BigTIFF (``.tif``, ``.tiff``,
-    ``.btf``), PNG (``.png``) and JPEG (``.jpg``, ``.jpeg``), selected by the
-    case-insensitive suffix.
+    The case-insensitive file suffix selects the decoder. See the
+    :doc:`single-file guide </readers/generic>` for axis examples and
+    coordinate conventions.
 
     Parameters
     ----------
     path
-        Raster file to read. ``~`` is expanded.
+        TIFF, OME-TIFF or BigTIFF (``.tif``, ``.tiff``, ``.btf``), PNG
+        (``.png``) or JPEG (``.jpg``, ``.jpeg``). Python expands ``~``.
     coordinate_system
-        Required literal frame name with at least one non-whitespace character.
-        Calibrated images use micrometres, other images use pixels and GeoJSON
-        retains source units. Naming a frame does not register the data.
+        Literal frame name containing at least one non-whitespace character.
+        Units are micrometres when calibrated and pixels otherwise.
     data_axes
-        A case-insensitive permutation of ``yx``, ``cyx``, ``zyx`` or ``czyx`` in
-        decoded storage order. Name the samples axis ``c``, as in ``"yxc"``
-        for interleaved RGB. No display orientation correction is applied.
+        Case-insensitive permutation of ``yx``, ``cyx``, ``zyx`` or ``czyx``
+        in decoded storage order. Name the samples axis ``c``, as in
+        ``"yxc"`` for interleaved RGB. No display orientation correction is applied.
     tiff_series
-        Zero-based TIFF series. ``None`` reads the only series and fails for a
-        file with several. Must be ``None`` for PNG and JPEG.
+        Zero-based series index. Required for TIFFs with several series.
+        Leave as ``None`` for PNG and JPEG.
     tiff_level
-        Zero-based stored pyramid level of the selected series. Must be zero
-        for PNG and JPEG.
+        Zero-based stored pyramid level. Use zero for PNG and JPEG.
     scale_factors
-        Integer factors of at least two, one per pyramid level generated from
-        the selected source level; empty for a single scale.
-        The default ``"auto"`` sizes the pyramid from the output chunks.
-        GeoJSON accepts only the default.
+        Integer factors of at least two for successive pyramid levels generated
+        from the selected source level. Pass ``()`` for a single scale. The
+        default ``"auto"`` sizes the pyramid from the output chunks.
     chunks
         One size for every axis or a tuple in canonical CYX or CZYX order.
         A CYX tuple gives a volume depth of eight. Four sizes require Z.
-        The defaults are (1, 1024, 1024) for CYX and (1, 8, 256, 256) for CZYX.
+        The defaults are ``(1, 1024, 1024)`` for CYX and ``(1, 8, 256, 256)`` for CZYX.
 
     Returns
     -------
     xarray.DataArray or xarray.DataTree
-        A 2D ``(c, y, x)`` or 3D ``(c, z, y, x)`` image. A ``DataTree``
-        is returned when at least one coarser level is generated.
-
-        - Values, dtype and channel order are those of the source; grayscale
-          data receives a singleton channel.
-        - Channel coordinates: ``r, g, b`` (``r, g, b, a`` with declared
-          alpha) when the caller's ``c`` axis is the file's samples axis and
-          the file declares them RGB: TIFF ``PhotometricInterpretation`` RGB
-          or JPEG-compressed YCbCr, PNG colour types 2, 3 and 6, and
-          three-component JPEG. Otherwise OME channel names (or IDs when
-          names are missing or repeated) when the caller's ``c`` axis is the
-          declared OME channel axis, where the samples of one OME channel are
-          named ``<name or ID>:sample:<k>``. Otherwise, including non-OME
-          TIFFs, grayscale PNG and reinterpreted channel axes, the positional
-          indexes ``0, 1, ...``.
-        - Coordinates: complete level-zero OME physical sizes of every retained
-          spatial axis give a ``Scale`` into micrometres. Otherwise, including
-          nonzero stored levels, partial calibration and reinterpreted spatial
-          axes, an ``Identity`` keeps source pixels. No origin is inferred.
-        - Laziness: construction decodes no pixels. A computed TIFF region
-          decodes the source tiles or strips its chunks intersect; a PNG or
-          JPEG computation decodes the whole frame.
+        A 2D ``(c, y, x)`` or 3D ``(c, z, y, x)`` image. Generating coarser
+        levels returns a ``DataTree``. A single level returns a ``DataArray``.
+        The selected level retains source values, dtype and channel order.
+        Grayscale data gains a singleton channel.
 
     Raises
     ------
     TypeError
-        If ``data_axes`` or ``coordinate_system`` is not a string, or the TIFF
-        selection, scale factors or chunk sizes have the wrong type, including
-        irregular per-axis chunk partitions.
+        An option has the wrong type, including irregular chunk partitions.
     ValueError
-        If the suffix, axes, coordinate system name, TIFF selection, scale
-        factors or chunks are invalid, or the axes do not match the decoded
-        array (with a note naming the image). Malformed files raise the
-        subclasses ``ReaderFormatError`` or ``RasterFormatError`` with the
-        reader context, including a TIFF with several series and no
-        ``tiff_series``, and OME channel records that disagree with the raster
-        channels.
+        Unsupported suffix, invalid frame, incompatible axes, TIFF selection,
+        scale factors or chunks.
+    ReaderFormatError, RasterFormatError
+        A source is malformed or ambiguous, including a multi-series TIFF
+        without ``tiff_series`` or OME channel records that disagree with the raster.
     IndexError
-        If the TIFF series or level does not exist.
+        The TIFF series or level does not exist.
     FileNotFoundError, IsADirectoryError
-        If ``path`` does not name an existing regular file.
+        The input file is missing or is a directory.
 
     Notes
     -----
-    TIFF metadata inspection is eager and bounded. Caller-owned sequences are not mutated.
+    For an RGB samples axis declared as ``c``, channel names are ``r, g, b``
+    with ``a`` for declared alpha. RGB sources include TIFF RGB or
+    JPEG-compressed YCbCr, PNG colour types 2, 3 and 6, and three-component
+    JPEG. Other OME channels use their names or, for incomplete or repeated
+    names, their IDs. Samples of a single OME channel use
+    ``<name or ID>:sample:<k>``. Other channels, including reinterpreted
+    axes, use positional indices.
+
+    Complete level-zero OME physical sizes for all retained spatial axes give
+    a ``Scale`` to micrometres. Nonzero stored levels, partial calibration
+    and reinterpreted spatial axes keep an ``Identity`` in pixels. No origin
+    is inferred.
+
+    Metadata inspection is eager. Pixel reads are lazy and require the source
+    files to remain available. A TIFF crop reads tiles or strips intersecting
+    the requested chunks. PNG and JPEG reads decode whole frames. Caller-owned
+    sequences remain unchanged.
+
+    References
+    ----------
+    - `OME-TIFF specification <https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html>`_
+
+    Examples
+    --------
+    Read a window from the first channel at native resolution.
+
+    >>> from spatialdata_io import image
+    >>> slide = image("slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=())  # doctest: +SKIP
+    >>> window = slide.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()  # doctest: +SKIP
     """
     _validate_frame(coordinate_system)
     source = prepare_image(
@@ -228,59 +254,70 @@ def geojson(
 ) -> GeoDataFrame:
     """Read GeoJSON polygons as a SpatialData shapes element.
 
-    ``FeatureCollection`` and ``GeometryCollection`` documents of 2D
-    ``Polygon`` and ``MultiPolygon`` geometries are supported; a single
-    geometry or ``Feature`` document is not.
+    Supply a ``FeatureCollection`` or ``GeometryCollection`` of 2D
+    ``Polygon`` or ``MultiPolygon`` geometries. See the
+    :doc:`single-file guide </readers/generic>` for examples and the
+    supported GeoJSON subset.
 
     Parameters
     ----------
     path
-        GeoJSON file with any suffix. ``~`` is expanded.
+        GeoJSON file with any suffix. Python expands ``~``.
     coordinate_system
-        Name of the coordinate system of the source coordinates, preserved
-        literally; it must contain a non-whitespace character.
+        Literal name of the source frame, containing at least one
+        non-whitespace character.
     use_feature_ids
         Use top-level ``id`` values from a ``FeatureCollection`` as the index.
-        Every feature must have a unique ID, and IDs must all be nonempty UTF-8
-        strings or all be JSON integers in the signed 64-bit range. Text is preserved
-        literally and integers are stored as ``int64``. IDs are validated before
-        any invalid geometry is dropped. The default uses positional IDs.
+        Every feature must have a unique ID. Use either nonempty UTF-8 strings
+        throughout or JSON integers in the signed 64-bit range. Text is preserved
+        literally and integers are stored as ``int64``. The default uses
+        zero-based row positions.
     invalid_geometries
-        Policy for polygons that are not valid by ``shapely.is_valid``, such
-        as self-intersecting rings: ``"keep"`` preserves them unchanged,
-        ``"drop"`` removes their entire rows without renumbering the others,
-        and ``"raise"`` fails. Dropping every row fails.
+        For invalid topology such as self-intersection, ``"keep"`` preserves
+        the polygon unchanged, ``"drop"`` removes its row without renumbering
+        the others and ``"raise"`` fails. Dropping every row fails.
 
     Returns
     -------
     geopandas.GeoDataFrame
-        Eager shapes with a single ``geometry`` column, one row per feature or
-        geometry in source order, and the selected index.
-
-        - Vertices become float64; holes and multipart order follow the source.
-          Nothing is closed or repaired.
-        - Every Feature requires object or null ``properties``. Properties and ``crs`` are discarded.
-        - Coordinates: an ``Identity`` to ``coordinate_system``; the units are
-          those of the source and geographic coordinates are not reprojected.
+        Eager shapes with one ``geometry`` column and one row per retained
+        feature or geometry in source order. Vertices use float64. Holes and
+        multipart order follow the source. An ``Identity`` transform preserves
+        the source coordinates and units in ``coordinate_system``.
 
     Raises
     ------
     TypeError
-        If ``coordinate_system`` or ``invalid_geometries`` is not a string,
-        or ``use_feature_ids`` is not a boolean.
+        A frame or policy is not a string, or ``use_feature_ids`` is not boolean.
     ValueError
-        If ``coordinate_system`` or ``invalid_geometries`` has an invalid value.
+        The frame name or policy is invalid.
     ReaderFormatError
-        Under every policy, if the file is not strict UTF-8 JSON, the document
-        is not a nonempty supported collection, or a geometry is missing,
-        empty, nonpolygonal, nonplanar or nonfinite, or has an open or short
-        ring.
-        Also if ``use_feature_ids=True`` and a collection or its IDs violate
-        the Feature ID contract.
-        Also for invalid geometries under ``"raise"`` and when ``"drop"``
-        removes every row.
+        Invalid UTF-8 JSON, unsupported or empty collection, malformed feature,
+        invalid required IDs or malformed polygon coordinates. Also raised
+        for invalid topology under ``"raise"`` or when ``"drop"`` removes all rows.
     FileNotFoundError, IsADirectoryError
-        If ``path`` does not name an existing regular file.
+        The input file is missing or is a directory.
+
+    Notes
+    -----
+    Each feature requires an object or null ``properties``. Properties and
+    ``crs`` are discarded without reprojection. All requested IDs are validated
+    before topology filtering. Every policy requires nonempty polygons with
+    finite 2D coordinates and closed rings of at least four positions. The
+    reader never closes or repairs a ring.
+
+    References
+    ----------
+    - `GeoJSON polygons <https://www.rfc-editor.org/rfc/rfc7946.html#section-3.1.6>`_
+    - `GeoJSON features <https://www.rfc-editor.org/rfc/rfc7946.html#section-3.2>`_
+
+    Examples
+    --------
+    Keep the feature IDs of polygons drawn in source pixels.
+
+    >>> from spatialdata_io import geojson
+    >>> regions = geojson("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)  # doctest: +SKIP
+    >>> region_ids = regions.index.tolist()  # doctest: +SKIP
     """
     _validate_frame(coordinate_system)
     source = _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)
@@ -322,7 +359,7 @@ def prepare_input(  # noqa: PLR0913
     scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
 ) -> ImageInput | PolygonInput:
-    """Select and validate a single read before the converter checks its destination."""
+    """Select the parser by logical suffix and reject options belonging to the other input kind."""
     _validate_frame(coordinate_system)
     suffix = Path(path).suffix.lower()
     if suffix == ".geojson":

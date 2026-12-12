@@ -12,13 +12,13 @@ groups all its slices by literal cell ID and unions them in native XY. Pair
 adjacent slices in source order, retrying in sequential order if GEOS fails
 on an intermediate overlay. If touching boundaries produce a collection,
 retain every areal component and its holes in the projected footprint.
-Footprints follow the cells' first occurrence in the segmentation. Large
-footprint requests that omit per-plane shapes group WKB in a temporary
-SQLite store so that only one cell's polygons are needed for its union.
+Footprints follow the cells' first occurrence in the segmentation.
+Large footprint requests that omit plane shapes use a temporary SQLite
+store to group WKB without retaining all source polygons in memory.
 
 Invalidity is evaluated in the native geometry. ``drop`` excludes every
-plane of the affected cell from the requested segmentation products. ``keep`` retains the
-source planes, and requesting a footprint whose polygonal union fails raises
+plane of the affected cell from the requested segmentation products.
+``keep`` retains the source planes. A failed footprint union raises
 with the cell and plane indices. These policies never filter expression.
 
 When labels are requested, the same decoded batches feed the tile builder.
@@ -154,7 +154,7 @@ def open_boundary_batches(
 def decode_boundary_batch(
     batch: pa.RecordBatch, cell_ids: pd.Index, source: BoundarySource, *, classify_topology: bool
 ) -> BoundaryBatch:
-    """Decode structural invariants, resolve cell IDs, and classify topology when needed."""
+    """Require known owners and finite, nonempty 2D polygons before any topology filtering."""
     validate_boundary_batch(batch, source)
     identifiers = pd.Index(batch.column("cell_id").to_pandas(types_mapper=pd.ArrowDtype))
     codes = cell_ids.get_indexer(identifiers)
@@ -302,7 +302,7 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
     policy: InvalidGeometryPolicy,
     label_tiles: LabelTileBuilder | None = None,
 ) -> tuple[dict[str, gpd.GeoDataFrame], NDArray[np.bool_]]:
-    """Validate every plane and propagate one final cell exclusion mask to all products."""
+    """Apply whole-cell exclusions across requested plane shapes, footprints and labels."""
     classify_topology = policy != "keep" or label_tiles is not None
     excluded = np.zeros(len(cell_ids), dtype=bool)
     with ExitStack() as scratch:

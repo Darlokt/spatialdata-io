@@ -44,7 +44,7 @@ class Counts:
 
 
 def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Literal["cell"] = "cell") -> Counts:
-    """Read shared sparse counts and validate the selected HD population."""
+    """Read nonempty counts with unique barcodes, indexing raw probes by their stable IDs."""
     probe_counts = role == "raw_probe"
     context = ReaderErrorContext("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
     counts, obs, var = read_10x_h5(path, context=context)

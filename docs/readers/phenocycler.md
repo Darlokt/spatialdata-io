@@ -7,6 +7,10 @@ of scans, or a single inForm component TIFF. A directory can contain several
 independent acquisitions. For CODEX Processor cell tables and stitched
 marker planes, see [CODEX](codex.md).
 
+Pass a file to select that exact encoding. The following example reads
+a 16 × 16 pixel window across all channels of the ordinary scan. Setting
+`scale_factors=()` gives a single native scale for direct pixel indexing.
+
 ```python
 from spatialdata_io import phenocycler
 
@@ -14,6 +18,10 @@ sdata = phenocycler("scans/Tonsil_Scan1.qptiff", scale_factors=())
 image = sdata.images["fullres_image"]
 window = image.isel(y=slice(8, 24), x=slice(16, 32)).compute()
 ```
+
+Passing the directory instead selects every acquisition and prefers the
+extended-range `.er.qptiff` when available. To compare both encodings
+or use a supplied segmentation, see [selecting elements](#selecting-elements).
 
 ## Output
 
@@ -104,11 +112,11 @@ components/
 └── Sample.tif
 ```
 
-The public fixtures cover Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager
-(CIM), Vectra Polaris brightfield and inForm components. Synthetic fixtures
-also exercise PhenoImager HT fluorescence, paired encodings, HuBMAP panels
-and compatible later Fusion declarations. A producer release and the QPI
-XML description version are separate facts.
+Public examples include Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager
+(CIM), Vectra Polaris brightfield and inForm components. Support for
+PhenoImager HT fluorescence, paired encodings, HuBMAP panels and compatible
+later Fusion declarations has also been checked with synthetic data.
+The producer release and QPI XML description version can differ.
 
 ## Selecting elements
 
@@ -127,10 +135,12 @@ sets of measurements. In a mixed directory use `regions` to select the
 paired acquisitions. Images may cover more regions than the mask mapping.
 With labels alone, the mapping selects the regions. An explicit `regions`
 sequence must then match its keys exactly. A labels-only request skips
-panels, reagent JSON and intensity pixel graphs.
+panels, reagent metadata and intensity pixels.
 
-This example uses a 32 × 48 reference and a 16 × 24 mask whose measured
-registration includes a 180° rotation. Replace the matrix with the measured
+For this example, put both `Tonsil_Scan1.er.qptiff` and
+`Tonsil_Scan1.qptiff` in `scans/` alongside `cells.tif`. The reference
+has 32 rows and 48 columns. The mask has 16 rows and 24 columns, with a
+measured 180° rotation. Replace the mask-to-image matrix with the measured
 mapping for your own data.
 
 ```python
@@ -157,7 +167,8 @@ sdata = phenocycler(
 ## Coordinates and transformations
 
 Akoya describes resolution in pixels per centimetre and position at the
-upper-left corner of a measured image. The reader divides 10,000 by each
+upper-left corner of a measured image. Calibration requires positive X
+and Y resolutions corresponding to square pixels. Divide 10,000 by each
 resolution to obtain XY spacing in micrometres. Pixel centre (column
 `j`, row `i`) maps to the stage origin plus the spacing times
 `(j + 0.5, i + 0.5)`. An absent origin leaves the scale at the local
@@ -215,18 +226,18 @@ In the example above, mask centre (5.5, 9.5) lands at reference coordinates
 
 ## Performance and memory
 
-TIFF declarations are read eagerly and each selected sidecar is bounded
-to 4 MiB. The shared TIFF tasks reopen the source on demand. Keep files
-available until the computation or write completes. Native tiles or strips
-bound initial reads. A compressed strip may require decoding the entire
-strip. Requested chunks can span many tiles. The default CYX chunks are
-`(1, 1024, 1024)`. Labels use the YX pair. See [raster options](../user/rasters.md)
-for automatic levels, generated pyramids and odd-sized images.
+The reader inspects TIFF metadata immediately. Each selected sidecar must
+fit in 4 MiB. Pixels stay lazy. Keep the sources available until computation
+or writing finishes. Even a narrow crop can decode an entire compressed
+strip or several tiles. The default CYX chunks are `(1, 1024, 1024)`.
+Labels use the YX pair. The default `scale_factors="auto"` generates
+levels according to chunk size. Use the [native grid](../user/rasters.md)
+for label lookups.
 
 ## CLI examples
 
 The command below performs the same selection and registration as the
-Python example. Each `--label-files` takes a region and path. The six
+paired-scan Python example. Choose a fresh destination. Each `--label-files` takes a region and path. The six
 numbers after a `--labels-to-image` region give the first two matrix rows.
 
 ```bash

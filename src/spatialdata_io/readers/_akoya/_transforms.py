@@ -13,8 +13,8 @@ invertible XY affines with a finite float64 inverse.
 
 TIFF ResolutionUnit 3 uses centimetres for the corner and pixels per
 centimetre for resolution. The reader rejects conflicting measured grids.
-A 96 dpi declaration supplies no physical scale. Placement uses closed
-metadata only and carries units explicitly to the mask reader.
+A 96 dpi declaration supplies no physical scale. Placement uses only the
+inspected metadata and supplies the grid units to the mask reader.
 
 References
 ----------
@@ -130,7 +130,7 @@ def matching_pixel_sizes(first: tuple[float, float], second: tuple[float, float]
 
 
 def matching_stage_positions(first: tuple[float, float], second: tuple[float, float]) -> bool:
-    """Compare micrometre positions while allowing subnanometre rounding."""
+    """Allow stage positions to differ by at most one nanometre per axis."""
     return all(
         math.isclose(a, b, rel_tol=0.0, abs_tol=_TIFF_POSITION_TOLERANCE_UM) for a, b in zip(first, second, strict=True)
     )

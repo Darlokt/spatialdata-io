@@ -4,11 +4,16 @@ Each ``images/mosaic_<stain>_z<index>.tif`` holds one full-resolution
 grayscale plane (singleton extra axes are allowed). The stains of one plane
 are stacked in lexical order as channels named by the stain, keeping the
 source dtype. All selected planes must share one spatial shape and dtype.
+Only the TIFF headers are needed to check the grid. Pixels remain lazy.
 
 With ``micron_to_mosaic_pixel_transform.csv`` the images join the micrometre
 ``global`` frame through the inverse of that affine. Without it there is no
 calibration, so the images keep their own ``mosaic_pixels`` frame (identity)
 and no ``global`` transformation.
+
+References
+----------
+https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_heart_dataset_cellpose2.html
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ _GRID_CONTEXT = ReaderErrorContext("merscope", "mosaic image grid")
 
 
 def _read_channel(path: ArtifactFile) -> Array:
-    """Create one source graph from one inspected full-resolution grayscale plane."""
+    """Require a single numeric YX plane after removing singleton axes."""
     metadata = inspect_tiff(path, context=_CHANNEL_CONTEXT)
     selection = select_level(metadata, None, 0, context=_CHANNEL_CONTEXT)
     raster = read_tiff(selection, context=_CHANNEL_CONTEXT)

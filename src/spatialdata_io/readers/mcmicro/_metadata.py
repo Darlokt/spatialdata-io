@@ -5,8 +5,8 @@ Read ``workflow.tma`` and ``workflow.background`` from ``qc/params.yml`` or
 declared tool options needed for mask identity and MCQuant column roles.
 Compose YAML into inert nodes so unrelated module commands and recursive
 aliases are never evaluated. Only the options needed for selected products
-are interpreted. The nf-core MultiQC marker report is a long TSV in numeric
-input row order. Its diagnostic symbols do not determine channel identity.
+are interpreted. The nf-core MultiQC marker report is a long TSV. Reconstruct plane order
+from numeric ``row_id`` values and ignore its diagnostic symbols.
 
 References
 ----------
@@ -64,6 +64,7 @@ def _error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
 
 
 def _yaml(path: ArtifactFile) -> yaml.Node:
+    """Parse one parameter document as inert YAML nodes without constructing tagged objects."""
     try:
         with path.open(encoding="utf-8-sig") as source:
             node = yaml.compose(source, Loader=yaml.SafeLoader)
@@ -80,6 +81,7 @@ def _yaml(path: ArtifactFile) -> yaml.Node:
 
 
 def _member(node: yaml.Node | None, key: str, path: ArtifactFile, *, required: bool = False) -> yaml.Node | None:
+    """Reject duplicate declarations before interpreting a selected workflow key."""
     if node is None and not required:
         return None
     if not isinstance(node, yaml.MappingNode):
@@ -91,6 +93,7 @@ def _member(node: yaml.Node | None, key: str, path: ArtifactFile, *, required: b
 
 
 def _flag(node: yaml.Node | None, key: str, path: ArtifactFile) -> bool:
+    """Require a YAML boolean for TMA mode and treat omitted optional flags as false."""
     flag = _member(node, key, path, required=key == "tma")
     if flag is None:
         return False

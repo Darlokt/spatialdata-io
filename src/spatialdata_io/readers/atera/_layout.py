@@ -12,8 +12,8 @@ shares its TIFF's stem through ``he_image`` or ``if_image``. H&E keypoints can
 use the image stem or the sample stem. Reject competing landmark files. In
 auto mode an exported matrix takes precedence over a fit. The manifest's
 full-resolution XY spacing applies regardless of which morphology levels are
-requested. The immutable layout holds paths and calibration only. Archive
-metadata and pixel payloads are owned by their element readers.
+requested. The layout records selected sources, queries, versions and calibration.
+It contains no open archives or pixel arrays.
 
 References
 ----------
@@ -84,7 +84,11 @@ class TableQuery:
     feature_ids: tuple[str, ...] | None = None
 
     def use_csc(self, grid: GriddedCellSelection | None) -> bool:
-        """Only all-row ID and control-type projections use a column index."""
+        """Allow CSC for feature IDs or control types when no row filter is requested.
+
+        A boundary window filters expression only if the table targets
+        those boundaries. Other boundary selections leave the row query unchanged.
+        """
         if self.cell_ids is not None or self.bbox is not None:
             return False
         if self.target == "cell_boundaries" and grid is not None and grid.bbox is not None:
@@ -149,7 +153,7 @@ class RegisteredStain:
 
 @dataclass(frozen=True, slots=True)
 class AteraLayout:
-    """Closed manifest and selected native sources for one ROI."""
+    """Manifest versions and selected artifact, calibration and query details for one ROI."""
 
     root: DatasetRoot
     version: str

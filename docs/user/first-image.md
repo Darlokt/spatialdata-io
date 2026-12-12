@@ -4,16 +4,8 @@ In this tutorial you will create a small two-channel TIFF, load it as a SpatialD
 image, and save it in a Zarr store. Use an empty working directory so the
 example has a fresh destination.
 
-## Install spatialdata-io
-
-Use a Python 3.12 or newer environment. To install the published release, run:
-
-```bash
-python -m pip install spatialdata-io
-```
-
-If you are following the documentation for a development checkout, install that
-checkout with `python -m pip install -e .` from the repository root.
+[Install spatialdata-io](installation.md) before starting. This walkthrough
+creates all its input files locally.
 
 ## Create and read the image
 
@@ -40,7 +32,7 @@ image = generic("slide.tif", coordinate_system="slide_pixels", data_axes="cyx")
 print(image.dims, image.shape)
 ```
 
-You should see `('c', 'y', 'x') (2, 3, 4)`. Each channel has the
+The result is `('c', 'y', 'x') (2, 3, 4)`. Each channel has the
 original three rows and four columns. You can inspect the shape and dtype
 before loading any pixels.
 
@@ -70,4 +62,5 @@ sessions can open `slide.zarr` directly.
 For an instrument export, use the [reader for that technology](../readers/index.md).
 Dataset readers return a SpatialData object containing the selected products,
 so you can call its `write()` method directly. To convert files from a shell,
-see the [command-line reference](../cli.md).
+see the [command-line reference](../cli.md). If reading or writing fails,
+[check the input and destination](troubleshooting.md).

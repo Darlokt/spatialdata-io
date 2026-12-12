@@ -13,8 +13,12 @@ maps the micrometre position ``(2, 2)`` to the pixel ``(14.5, -1)``.
 
 Mosaics are pixel grids, so their ``global`` (micrometre) transformation is the
 inverse of this matrix. Scale, anisotropy, shear, reflection and translation
-are kept as given; pixels are never resampled. Coefficients are parsed with
-Python's ``float`` and must be finite.
+are preserved without resampling. The matrix and its inverse must both
+be finite.
+
+References
+----------
+https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_heart_dataset_cellpose2.html
 """
 
 from __future__ import annotations

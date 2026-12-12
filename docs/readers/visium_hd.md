@@ -2,21 +2,35 @@
 
 {func}`spatialdata_io.visium_hd` reads one Space Ranger HD output directory.
 Use `elements` to choose the products for a workflow. Every returned element
-maps to the same `global` slide frame in micrometres.
+maps to the same `global` slide frame in micrometres. For a classic library
+with spot positions in a CSV file, use [Visium](visium.md).
 
 ## Input
 
-Pass the `outs/` directory. Every selection needs the native 2 µm positions
-and scale factors for calibration. Each requested bin size needs its own
-matrix, positions and scale factors. See [Supported layouts](#supported-layouts)
-for the additional inputs used by segmentation and imaging.
+Pass the directory containing `binned_outputs/`. Keep the native
+`square_002um/spatial/` positions and scale factors for calibration even
+when you only need larger bins. See [supported layouts](#supported-layouts)
+for the Space Ranger 3.0, 3.1, 4.0 and 4.1 file trees.
+
+To start with 8 and 16 µm bins, supply `filtered_feature_bc_matrix.h5`,
+`spatial/tissue_positions.parquet` and `spatial/scalefactors_json.json`
+in both `square_008um/` and `square_016um/`.
 
 ```python
 from spatialdata_io import visium_hd
 
 sdata = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))
 table = sdata.tables["square_008um_table"]
+print(table.obs[["region", "instance_id"]].head())
 ```
+
+This returns two label grids and their count tables. The printed rows
+refer to `square_008um`. Their positive `instance_id` values identify bins
+in that grid. Zero means background.
+
+For other workflows, [choose products](#selecting-elements),
+[derive nucleus counts](#derived-nucleus-counts) or
+[query bins with a QuPath annotation](#query-bins-with-a-qupath-annotation).
 
 ## Output
 
@@ -104,40 +118,41 @@ Loose downloads may prefix `feature_slice.h5`, `hd_feature_slice.h5` and
 and the indicated directories. Multiple candidates for a required file raise.
 See the [dataset path policy](../user/paths.md) for staging and symlinks.
 
-The 2 µm positions and scale factors calibrate every read, even if only larger
-bins or segmentations are returned. Grid dimensions come from feature-slice
-metadata when present, otherwise from the position columns, followed by exact
-coverage validation. An explicit `bin_sizes` selection validates those
-directories and the native 2 µm directory. With `bin_sizes="all"`, discovery
-validates every bin directory. A selection without cell or nucleus products skips the segmentation directory.
+### Files to keep for each selection
 
-Identity is reconciled during discovery, before calibration, from every
-distinct selected bin and cell matrix, the raw 2 µm matrix needed for nucleus
-counts, and any feature slice whose metadata is consumed. `attrs["visium_hd"]`
-records the known producer label as `spaceranger_version`, with a leading
-`spaceranger-` prefix removed when present, and retains the sorted distinct
-literal labels as `source_software_versions`. All declared labels must agree
-after prefix removal, including labels with a prerelease or vendor suffix.
-Probe matrices can omit producer labels and library IDs. Missing producer labels do not take part. Known `library_ids` must also agree,
-and the sole known library ID is retained regardless of selection order.
-HDF5 text attributes must be nonempty UTF-8, whether stored as fixed- or
-variable-length strings.
+- Every selection needs the native 2 µm positions and scale factors. The grid
+  must be complete. Its dimensions come from the feature slice if available,
+  otherwise from the position columns.
+- Keep the chosen bin directories. With `bin_sizes="all"`, all bin
+  directories must be valid. If you skip cell and nucleus products, the
+  segmentation directory is ignored.
+- Keep a feature slice when selecting CytAssist or when selecting no counts,
+  including images alone or nucleus boundaries alone. Other workflows may
+  omit it. The reader uses `nrows`, `ncols`, `spot_pitch` and
+  `transform_matrices` from its JSON metadata. Other keys such as `sample_id`
+  and `hd_layout_json` are ignored.
 
-Layout discovery uses the filenames and fields present, including the feature
-slice filename, the segmentation directory and centroid properties. The
-individual HDF5 `version` attributes have separate scopes. `attrs["visium_hd"]`
-records the sorted distinct positive integer declarations from the selected
-count matrices as `count_matrix_format_versions` and the feature slice's text
-declaration as `feature_slice_format_version`. Each key appears when its
-source declares a value. [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518), [10x feature-slice writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/hd_feature_slice/src/io.rs#L121-L137)
+### Check the source versions
 
-With no count product selected, a feature slice is required,
-including images-only and nucleus-boundary-only reads. Unselected raw or
-filtered matrices are never used as identity fallbacks. A selected count
-workflow can omit the feature slice unless CytAssist is requested.
-Feature-slice metadata validates the outer JSON and the consumed grid and
-transform fields (`nrows`, `ncols`, `spot_pitch`, `transform_matrices`); other
-keys such as `sample_id` and `hd_layout_json` are ignored.
+All selected matrices and any feature slice in use must agree on their
+declared software version and library ID. This includes raw 2 µm counts
+for nucleus tables. Probe matrices can omit both values. Missing values
+are ignored. Text attributes must be nonempty UTF-8. Unselected matrices
+do not supply missing metadata.
+
+Inspect `sdata.attrs["visium_hd"]` for available identifiers.
+
+| Field | Meaning |
+| --- | --- |
+| `library_id` | Common library ID, or `None` if no selected source declares one. |
+| `spaceranger_version` | Common producer label after removing a leading `spaceranger-`. Any prerelease or vendor suffix must agree. |
+| `source_software_versions` | Sorted distinct literal producer labels. |
+| `count_matrix_format_versions` | Sorted distinct positive integer HDF5 format versions of selected matrices. |
+| `feature_slice_format_version` | Separate text declaration from the feature slice. |
+
+The reader identifies the layout from filenames and fields. The two HDF5
+format versions have distinct meanings. See the [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518)
+and [10x feature-slice writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/hd_feature_slice/src/io.rs#L121-L137).
 
 The reader checks the declared microscope registration against the 2 µm
 positions. When the feature slice is absent or its microscope matrix pair is
@@ -159,6 +174,9 @@ An explicit sequence replaces the defaults. Every product listed is required.
 Use distinct names and at least one product. To skip bins, omit `"bins"` from
 the sequence. With bins selected, use `bin_sizes="all"` or a sequence of
 distinct positive even sizes. The reader uses stored resolutions only.
+
+Choose one example for your assay. The first requires a probe matrix.
+The others require segmentation outputs and [nucleus inputs](#nucleus-matrix-validation).
 
 ```python
 # A native probe matrix with linked 2 µm labels.
@@ -223,10 +241,8 @@ row or column. They can extend beyond the captured barcodes (for example 4 µm
 at the 16 µm edge of a 3350-square grid). Labels encode the same nominal squares:
 zero is background and table-order instance IDs start at one. Their lazy
 uint32 grids carry exact scale and rigid orientation transforms, without a
-half-bin shift. Each chunk generates its own pixels when computed. The graph
-stores local offsets and IDs for selected observations, with storage
-proportional to the number of selected rows. For a complete row-major matrix,
-each chunk derives the instance IDs from its position in the grid.
+half-bin shift. Use the labels for large grids and select `bin_geometry="squares"`
+when you need polygon operations.
 
 Segmentation vertices and vendor centroids are reprojected through the inverse
 microscope homography. The reader checks the declared or fitted homography
@@ -313,7 +329,8 @@ feature matrix. The nested target-set membership is available in the source file
 mask, in the selected cell population's order. Returned counts follow the
 [completed-count dtype policy](../user/tables.md#raw-count-precision).
 The raw 2 µm matrix and its barcode annotations stay in memory until
-aggregation finishes.
+aggregation finishes. Check [matrix compatibility and precision](#nucleus-matrix-validation)
+before combining raw bin and cell counts.
 
 `invalid_geometries="keep"` preserves source topology. `"drop"` removes an invalid
 returned cell polygon with its cell table row and associated nucleus. An invalid
@@ -326,18 +343,16 @@ population raises an error.
 
 ### Nucleus matrix validation
 
-Both matrices must provide `gene_ids`, `genome`, and `feature_types` in their
-feature annotations. A missing column raises an error that identifies its
-matrix. The feature identity values must match in source order.
-Duplicate HDF5 entries for one barcode and feature fail. Counts must be
-finite, nonnegative and integer-valued.
-Nucleus reconstruction accumulates decoded bins without converting them to
-integers. Before addition, the precision bound (maximum decoded count times
-maximum contributing bins) selects float32 arithmetic when at most 2**24,
-otherwise float64 when at most 2**53. This keeps partial sums exact. Exceeding the bound raises a precision error
-even if the completed sums would fit.
-Completed nucleus values use float32 through 2²⁴ and float64 above that threshold.
-Linkage uses the returned shape indexes or derived grid-label IDs after filtering.
+The cell and raw 2 µm feature matrices must have matching `gene_ids`,
+`genome` and `feature_types` in the same order. Counts must be finite,
+nonnegative integers. Duplicate barcode-feature entries fail.
+
+```{note}
+To keep integer sums exact, the maximum decoded count times the maximum
+number of contributing bins must be at most 2⁵³. The reader rejects larger
+bounds even when the final sums would fit. Completed counts use float32
+through 2²⁴ and float64 above that threshold.
+```
 
 Every raw barcode must occur once in the mapping. Reordered mapping rows are
 matched by barcode. Missing cell assignments are allowed. Unassigned bins and
@@ -373,9 +388,8 @@ All images use `(c, y, x)`, preserve source channel order and dtype, and use the
 shared [raster options](../user/rasters.md). `scale_factors` applies only to the
 full-resolution image and must not reduce it below one pixel. `chunks` controls
 image chunks and the spatial chunks of labels. TIFF tasks decode overlapping
-tiles/strips; PNG/JPEG may decode the whole encoded frame. Returned lazy
-sources must remain at their source paths. The reader never mutates caller
-containers or process-global decoder settings.
+tiles or strips. PNG and JPEG decode the whole frame. Keep the original
+files available until computation or writing finishes.
 
 Channel coordinates follow one rule for every image:
 
@@ -412,6 +426,11 @@ graph construction. Check the registration and increase the spatial chunk
 sizes if needed. Keep all image inputs available until computation or writing.
 
 ## CLI examples
+
+The first command writes the two grids and tables from the opening example.
+The second requires segmentation outputs, the raw cell matrix, raw 2 µm
+feature counts and barcode mappings. It writes the cell and nucleus tables
+with their polygons. Use a new destination for each command.
 
 Repeat `--elements` once per product and `--bin-sizes` once per resolution.
 Omit `--bin-sizes` or pass `all` on its own for all stored sizes.

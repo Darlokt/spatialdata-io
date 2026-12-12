@@ -49,41 +49,45 @@ def generic_to_zarr(  # noqa: PLR0913
     raster_compressor: dict[Literal["lz4", "zstd"], int] | None = None,
     shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None = None,
 ) -> None:
-    """Read one element with the scientific contract of :func:`spatialdata_io.generic`.
+    """Write an image or polygon file to a new or existing SpatialData Zarr store.
+
+    Use :func:`spatialdata_io.generic` to work with the element in memory.
+    See the :doc:`single-file guide </readers/generic>` for axis conventions,
+    coordinate systems and examples of appending to an existing store.
 
     Parameters
     ----------
     path
-        TIFF, PNG, JPEG or GeoJSON input.
+        TIFF (including BTF), PNG, JPEG or polygonal GeoJSON input.
     output
-        Destination path. Creation requires an absent path.
+        Choose a new directory unless you set ``append=True``.
     name
         Unused element key, unique across all kinds ignoring case.
         Defaults to ``image`` for a raster and ``shapes`` for GeoJSON.
     append
-        Add one element to a SpatialData 0.2 store on Zarr 3.
+        Set to ``True`` to add one element to a SpatialData format 0.2 store on Zarr 3.
         Existing elements and dataset provenance are preserved.
     coordinate_system
-        Required literal frame name with at least one non-whitespace character.
+        Required, nonblank frame name.
         Calibrated images use micrometres, other images use pixels and GeoJSON
         retains source units. Naming a frame does not register the data.
     use_feature_ids
-        GeoJSON only: use each feature's top-level ``id`` as its index, as
+        For GeoJSON, use each feature's top-level ``id`` as its index, as
         described in :func:`spatialdata_io.geojson`. The default uses positional IDs.
     invalid_geometries
-        GeoJSON only: ``"keep"`` preserves invalid polygons, ``"drop"`` removes
+        For GeoJSON, ``"keep"`` preserves invalid polygons, ``"drop"`` removes
         their rows without renumbering and ``"raise"`` fails.
     data_axes
-        Image only, required: the axes of the decoded array as one string, a
-        case-insensitive permutation of ``yx``, ``cyx``, ``zyx`` or ``czyx``
+        Required for images. Give the decoded axes as a case-insensitive
+        permutation of ``yx``, ``cyx``, ``zyx`` or ``czyx``
         such as ``"cyx"``.
     tiff_series
-        Image only: zero-based TIFF series. ``None`` reads the only series and
+        Zero-based TIFF series. ``None`` reads the only series and
         fails for a TIFF with several.
     tiff_level
         Image only. Zero-based stored TIFF pyramid level. Use zero for PNG and JPEG.
     scale_factors
-        Image only: integer factors of at least two, one per generated pyramid
+        For images, integer factors of at least two, one per generated pyramid
         level. Pass an empty sequence for a single scale.
         The default ``"auto"`` sizes the pyramid from the output chunks.
         GeoJSON accepts only the default.
@@ -100,21 +104,36 @@ def generic_to_zarr(  # noqa: PLR0913
         ``None`` uses the SpatialData writer default (WKB). GeoArrow can
         promote polygons to multipolygons in a mixed geometry column.
 
+    Returns
+    -------
+    None
+        Open the completed store with ``spatialdata.read_zarr(output)``.
+
     Raises
     ------
     FileExistsError
         If the destination already exists during creation.
     FileNotFoundError, NotADirectoryError
-        If the append destination is absent or not a directory.
+        If the input is missing or the append destination is missing or not a directory.
     ReaderFormatError
-        If the store hierarchy, version or consolidated index is invalid.
+        If the input format, store hierarchy, version or consolidated index is invalid.
     TypeError, ValueError
         For invalid options, incompatible encodings or a name collision.
 
     Notes
     -----
-    Requires exclusive access. Writing is not transactional. The function
-    returns silently on success and propagates reader and writer errors.
+    Keep the input available and give the writer exclusive access to the
+    destination. A failed write can leave partial output.
+
+    Examples
+    --------
+    Save a two-channel TIFF from the :doc:`image tutorial </user/first-image>`
+    under the key ``slide``.
+
+    >>> from spatialdata_io import generic_to_zarr
+    >>> generic_to_zarr(  # doctest: +SKIP
+    ...     "slide.tif", output="slide.zarr", name="slide", coordinate_system="slide_pixels", data_axes="cyx"
+    ... )
     """
     source = prepare_input(
         path,
@@ -177,7 +196,7 @@ def _namespace(root: zarr.Group) -> dict[str, set[str]]:
 
 
 def _live_names(destination: Path) -> list[str]:
-    """Read the actual hierarchy even if a stale consolidated root hides elements."""
+    """Reject stale consolidated element names and case-insensitive collisions across groups."""
     with LocalStore(destination, read_only=True) as store:
         live = zarr.open_group(store, mode="r", use_consolidated=False)
         attrs = live.attrs.get("spatialdata_attrs")
@@ -223,7 +242,7 @@ def _validate_write_options(
     *,
     is_image: bool,
 ) -> None:
-    """Apply the same public checks before creating a store or appending an element."""
+    """Validate the encoding for the selected element kind before writing."""
     if raster_compressor is not None:
         if not is_image:
             message = "raster_compressor is only applicable to image inputs."

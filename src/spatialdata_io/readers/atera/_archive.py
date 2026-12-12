@@ -104,7 +104,7 @@ def array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
 
 
 def checked_array(node: zarr.Array[ArrayMetadata]) -> zarr.Array[ArrayMetadata]:
-    """Enforce missing-chunk semantics without a second read or a global configuration change."""
+    """Require stored chunks when the array declares no fill value."""
     validate_codecs(node)
     if node.metadata.fill_value is None:
         # Zarr overloads require a concrete array type even after the metadata check.
@@ -125,7 +125,7 @@ def group_at(group: zarr.Group, name: str) -> zarr.Group:
 
 
 def matrix_error(artifact: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
-    """Describe a failed matrix artifact contract."""
+    """Identify the matrix archive and its invalid field or encoding."""
     return ReaderFormatError(
         context=ReaderErrorContext("atera", artifact.name), path=artifact, found=found, expected=expected
     )

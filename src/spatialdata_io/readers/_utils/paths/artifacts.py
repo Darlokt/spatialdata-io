@@ -1,27 +1,20 @@
-"""Deterministic local-filesystem primitives for private reader layouts.
+"""Resolve local reader inputs according to who supplied each path.
 
-Every artifact that a reader resolves from, or discovers under, a dataset root
-obeys the root's path policy, chosen once per reader call:
+Dataset names, discovered entries and paths from metadata must lie inside
+the dataset root before following symlinks. Strict mode also checks the
+resolved target and returns its canonical path. Relaxed mode permits external
+targets and keeps the staged name. If the parent resolves outside the root,
+the path keeps its original spelling so sibling discovery stays rooted.
 
-- ``"strict"``: the artifact must resolve, symlinks followed, to a target
-  inside the dataset root. Otherwise :class:`ReaderFormatError` is raised.
-- ``"relaxed"``: the artifact may be a symlink whose target lies anywhere, as in
-  git-annex and DVC datasets.
+Explicit caller options expand ``~`` first. Relative options follow the same
+containment checks as dataset paths. Absolute options may point anywhere.
+Both return the supplied filename under its resolved parent.
 
-Paths have three origins:
-
-- Dataset paths (a reader-owned name, a discovered entry, or a value read from
-  metadata) must be lexically inside the root in both modes: an absolute path
-  elsewhere or a ``..`` escape is rejected before any filesystem access. Their
-  targets then follow the policy. A strict root returns the canonical target.
-- Relative caller paths are joined to the root and follow the same rules,
-  except that ``~`` is expanded first.
-- Absolute caller paths may point anywhere under both policies.
-
-Caller paths and relaxed dataset paths keep their final name. The validator
-joins that name to the resolved parent. If that would put a relaxed dataset
-path outside the root, it keeps the original spelling under the root so
-readers can continue resolving related paths.
+A missing required path or dangling symlink raises ``FileNotFoundError``.
+A directory in place of a file raises ``IsADirectoryError``, and a regular
+file in place of a directory raises ``NotADirectoryError``. Containment
+violations and special files raise ``ReaderFormatError``. Filesystem failures
+carry reader and path context.
 """
 
 from __future__ import annotations
@@ -45,17 +38,11 @@ _EXPECTED_KIND: dict[_PathKind, str] = {"file": "an existing regular file", "dir
 
 @dataclass(frozen=True, slots=True)
 class DatasetRoot:
-    """A canonical dataset directory and the path policy of its artifacts.
+    """A validated dataset directory and its symlink policy.
 
-    Use :meth:`open` to validate the directory and policy together.
-
-    Attributes
-    ----------
-    path
-        Canonical absolute dataset directory.
-    path_policy
-        ``"strict"`` if every dataset artifact must resolve inside ``path``;
-        ``"relaxed"`` if dataset artifacts may be symlinks to targets elsewhere.
+    Use :meth:`open` to resolve the root once. Use ``caller_file`` and
+    ``caller_directory`` only for explicit overrides. Paths from metadata
+    always go through the dataset methods, even when they are absolute.
     """
 
     path: ArtifactDirectory
@@ -70,41 +57,10 @@ class DatasetRoot:
         context: ReaderErrorContext,
         path_policy: PathPolicy,
     ) -> DatasetRoot:
-        """Return a canonical existing dataset directory and its path policy.
+        """Expand ``~`` and resolve a dataset directory to its canonical target.
 
-        Parameters
-        ----------
-        path
-            Local dataset-root path. User expansion and strict symlink resolution
-            are applied before validating the directory kind.
-        context
-            Reader context included in failures.
-        path_policy
-            Public reader option deciding whether dataset artifacts must resolve
-            inside the root (``"strict"``) or may be symlinks to targets elsewhere
-            (``"relaxed"``). It is validated before any filesystem access.
-
-        Returns
-        -------
-        DatasetRoot
-            Canonical absolute directory with the validated policy. Every
-            root-relative validator below reads the policy from this value.
-
-        Raises
-        ------
-        TypeError
-            If ``path_policy`` is not a string.
-        ValueError
-            If ``path_policy`` is neither ``"strict"`` nor ``"relaxed"``.
-        FileNotFoundError
-            If the root or a symlink target is missing.
-        NotADirectoryError
-            If the root resolves to a regular file.
-        ReaderFormatError
-            If the root resolves to another unsupported filesystem kind.
-        OSError
-            If another filesystem operation fails. The original exception is
-            retained with reader context.
+        Validate ``path_policy`` before accessing the filesystem. Only the strings
+        ``"strict"`` and ``"relaxed"`` are accepted.
         """
         policy = _validate_path_policy(path_policy, context=context)
         directory = _require_kind(Path(path).expanduser(), context=context, kind="directory")
@@ -117,36 +73,7 @@ class DatasetRoot:
         *,
         context: ReaderErrorContext,
     ) -> ArtifactFile:
-        """Resolve a dataset-determined file path under ``root`` with the root's path policy.
-
-        Parameters
-        ----------
-        path
-            Reader-owned name, discovered entry, or literal value read from
-            metadata. User expansion is not applied. Relative values join
-            ``root``; relative and absolute values must be lexically inside it.
-        context
-            Reader context included in failures.
-
-        Returns
-        -------
-        ArtifactFile
-            For a strict root, the canonical target inside ``root``. For a relaxed
-            root, the resolved parent joined with the artifact's own name, or the
-            original path under ``root`` if the parent resolves outside it.
-
-        Raises
-        ------
-        FileNotFoundError
-            If the path or a symlink target is missing.
-        IsADirectoryError
-            If the path resolves to a directory.
-        ReaderFormatError
-            If the path is lexically outside ``root``, a strict root's artifact
-            resolves outside it, or the target has an unsupported filesystem kind.
-        OSError
-            If another filesystem operation fails.
-        """
+        """Resolve a required file named by the reader or dataset under this root."""
         lexical = self._lexical(path, context=context)
         return ArtifactFile(self._artifact(lexical, context=context, kind="file"))
 
@@ -157,37 +84,7 @@ class DatasetRoot:
         *,
         context: ReaderErrorContext,
     ) -> ArtifactDirectory:
-        """Resolve a dataset-determined directory path under ``root`` with the root's path policy.
-
-        Parameters
-        ----------
-        path
-            Reader-owned name, discovered entry, or literal value read from
-            metadata. User expansion is not applied. Relative values join
-            ``root``; relative and absolute values must be lexically inside it.
-        context
-            Reader context included in failures.
-
-        Returns
-        -------
-        ArtifactDirectory
-            For a strict root, the canonical target inside ``root``. For a relaxed
-            root, the resolved parent joined with the directory's own name, or
-            the original path under ``root`` if the parent resolves outside it.
-            Its contents are not scanned.
-
-        Raises
-        ------
-        FileNotFoundError
-            If the path or a symlink target is missing.
-        NotADirectoryError
-            If the path resolves to a regular file.
-        ReaderFormatError
-            If the path is lexically outside ``root``, a strict root's artifact
-            resolves outside it, or the target has an unsupported filesystem kind.
-        OSError
-            If another filesystem operation fails.
-        """
+        """Resolve a required directory named by the reader or dataset under this root."""
         lexical = self._lexical(path, context=context)
         return ArtifactDirectory(self._artifact(lexical, context=context, kind="directory"))
 
@@ -198,37 +95,10 @@ class DatasetRoot:
         *,
         context: ReaderErrorContext,
     ) -> ArtifactFile | None:
-        """Resolve an optional dataset-determined file, or return ``None`` for an absent leaf.
+        """Resolve a dataset file or return ``None`` for a missing final entry.
 
-        Parameters
-        ----------
-        path
-            Path accepted by :meth:`file`. Only the final path
-            component is optional; its parent must be an existing directory that
-            satisfies the root's path policy.
-        context
-            Reader context included in failures.
-
-        Returns
-        -------
-        ArtifactFile | None
-            The value :meth:`file` returns, or ``None`` when only
-            the final path component is absent.
-
-        Raises
-        ------
-        FileNotFoundError
-            If a parent is missing or dangling, or an existing leaf is a dangling
-            symlink.
-        NotADirectoryError
-            If the leaf's parent is not a directory.
-        IsADirectoryError
-            If the leaf resolves to a directory.
-        ReaderFormatError
-            Under the conditions of :meth:`file`, or if an
-            absent leaf's parent resolves outside a strict root.
-        OSError
-            If another filesystem operation fails.
+        The parent must exist and satisfy the root policy. A dangling symlink
+        or an existing entry of the wrong kind is an error.
         """
         result = self._optional(path, context=context, kind="file")
         return None if result is None else ArtifactFile(result)
@@ -240,35 +110,9 @@ class DatasetRoot:
         *,
         context: ReaderErrorContext,
     ) -> ArtifactDirectory | None:
-        """Resolve an optional dataset-determined directory, or return ``None`` for an absent leaf.
+        """Resolve a dataset directory or return ``None`` for a missing final entry.
 
-        Parameters
-        ----------
-        path
-            Path accepted by :meth:`directory`. Only the final
-            path component is optional; its parent must be an existing directory
-            that satisfies the root's path policy.
-        context
-            Reader context included in failures.
-
-        Returns
-        -------
-        ArtifactDirectory | None
-            The value :meth:`directory` returns, or ``None`` when
-            only the final path component is absent. Contents are not scanned.
-
-        Raises
-        ------
-        FileNotFoundError
-            If a parent is missing or dangling, or an existing leaf is a dangling
-            symlink.
-        NotADirectoryError
-            If the leaf or its parent resolves to a regular file.
-        ReaderFormatError
-            Under the conditions of :meth:`directory`, or if an
-            absent leaf's parent resolves outside a strict root.
-        OSError
-            If another filesystem operation fails.
+        The same parent, symlink and entry checks apply as in :meth:`optional_file`.
         """
         result = self._optional(path, context=context, kind="directory")
         return None if result is None else ArtifactDirectory(result)
@@ -280,36 +124,9 @@ class DatasetRoot:
         *,
         context: ReaderErrorContext,
     ) -> ArtifactFile:
-        """Resolve and validate a caller-provided regular file.
+        """Validate a file override, preserving the caller's filename and suffix.
 
-        Parameters
-        ----------
-        path
-            Caller-provided path. User expansion is applied. Relative paths join
-            ``root``, must be lexically inside it, and follow its path policy: a
-            strict root requires the target to resolve inside it. Absolute paths
-            may point anywhere under both policies.
-        context
-            Reader context included in failures.
-
-        Returns
-        -------
-        ArtifactFile
-            The resolved parent directory joined with the final name the caller
-            gave, so its name and suffix are the caller's, not a link target's.
-
-        Raises
-        ------
-        FileNotFoundError
-            If the path or a symlink target is missing.
-        IsADirectoryError
-            If the path resolves to a directory.
-        ReaderFormatError
-            If a relative path is lexically outside ``root``, a strict root's
-            relative path resolves outside it, or the target has an unsupported
-            filesystem kind.
-        OSError
-            If another filesystem operation fails.
+        Only absolute overrides may bypass the dataset root's containment checks.
         """
         return ArtifactFile(self._caller(path, context=context, kind="file"))
 
@@ -320,37 +137,9 @@ class DatasetRoot:
         *,
         context: ReaderErrorContext,
     ) -> ArtifactDirectory:
-        """Resolve and validate a caller-provided directory.
+        """Validate a directory override, preserving the caller's final path component.
 
-        Parameters
-        ----------
-        path
-            Caller-provided path. User expansion is applied. Relative paths join
-            ``root``, must be lexically inside it, and follow its path policy: a
-            strict root requires the target to resolve inside it. Absolute paths
-            may point anywhere under both policies.
-        context
-            Reader context included in failures.
-
-        Returns
-        -------
-        ArtifactDirectory
-            The resolved parent directory joined with the final name the caller
-            gave, so its name and suffix are the caller's, not a link target's. Its contents are
-            not scanned.
-
-        Raises
-        ------
-        FileNotFoundError
-            If the path or a symlink target is missing.
-        NotADirectoryError
-            If the path resolves to a regular file.
-        ReaderFormatError
-            If a relative path is lexically outside ``root``, a strict root's
-            relative path resolves outside it, or the target has an unsupported
-            filesystem kind.
-        OSError
-            If another filesystem operation fails.
+        Only absolute overrides may bypass the dataset root's containment checks.
         """
         return ArtifactDirectory(self._caller(path, context=context, kind="directory"))
 
@@ -443,68 +232,12 @@ class DatasetRoot:
 
 
 def require_file(path: Path, /, *, context: ReaderErrorContext) -> ArtifactFile:
-    """Return the canonical target of a required regular file outside any dataset root.
-
-    Use it for a single caller-selected file without a dataset root or for a
-    file inside a reader-created directory. Artifacts under a dataset root use
-    the root-relative validators, which apply the root's path policy.
-
-    Parameters
-    ----------
-    path
-        Local file path. User expansion is not applied.
-    context
-        Reader context included in failures.
-
-    Returns
-    -------
-    ArtifactFile
-        Canonical absolute path to the validated regular file.
-
-    Raises
-    ------
-    FileNotFoundError
-        If the path or a symlink target is missing.
-    IsADirectoryError
-        If the path resolves to a directory.
-    ReaderFormatError
-        If the path resolves to another unsupported filesystem kind.
-    OSError
-        If another filesystem operation fails.
-    """
+    """Resolve a standalone regular file to its canonical target without dataset containment."""
     return ArtifactFile(_require_kind(path, context=context, kind="file"))
 
 
 def require_directory(path: Path, /, *, context: ReaderErrorContext) -> ArtifactDirectory:
-    """Return the canonical target of a required directory outside any dataset root.
-
-    Use it for a reader-created directory such as an extraction target.
-    Directories under a dataset root use the root-relative validators.
-
-    Parameters
-    ----------
-    path
-        Local directory path. User expansion is not applied.
-    context
-        Reader context included in failures.
-
-    Returns
-    -------
-    ArtifactDirectory
-        Canonical absolute path to the validated directory. Its contents are
-        not scanned.
-
-    Raises
-    ------
-    FileNotFoundError
-        If the path or a symlink target is missing.
-    NotADirectoryError
-        If the path resolves to a regular file.
-    ReaderFormatError
-        If the path resolves to another unsupported filesystem kind.
-    OSError
-        If another filesystem operation fails.
-    """
+    """Resolve a standalone directory to its canonical target without dataset containment."""
     return ArtifactDirectory(_require_kind(path, context=context, kind="directory"))
 
 

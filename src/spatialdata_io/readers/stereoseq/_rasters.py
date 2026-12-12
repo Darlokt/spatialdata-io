@@ -1,7 +1,7 @@
 """Read SAW registered images and masks lazily through the shared TIFF boundary.
 
-SAW writes every image product as a single-series TIFF registered to the DNB
-expression grid. When calibrated, the raster transform aligns the centre of
+The reader requires a single-series TIFF for each product registered to
+the DNB expression grid. When calibrated, the raster transform aligns the centre of
 each pixel to its bin-1 grid position in the count products.
 
 - ``<stain>_regist.tif`` (registered microscopy) and ``bin1_img.tif``
@@ -14,12 +14,10 @@ each pixel to its bin-1 grid position in the count products.
   ``bin1_img_tissue_cut.tif`` become ``(y, x)`` labels with the source boolean
   or integer values. A non-singleton channel or samples axis fails.
 
-Declared axes that cannot become these axes (a non-singleton extra axis, or a
-channel or samples axis in a mask) are malformed content and raise a
-contextual ``ReaderFormatError``.
-
-Only the first full-resolution level is read; pyramids are generated from
-``scale_factors``, by nearest neighbour for labels.
+Extra axes must be singleton. Only the first full-resolution level
+provides source pixels. The model generates coarser levels using
+``scale_factors``. Use the base grid to measure a mask, as downsampling
+can omit small objects.
 
 References
 ----------
@@ -64,7 +62,7 @@ def _read(source: ImageSource) -> TiffRaster:
 def _normalize(
     lazy: TiffRaster, source: ImageSource, axes: tuple[str, ...], *, target: tuple[str, ...], expected: str
 ) -> Array:
-    """Normalize declared axes to ``target``; a failure is malformed content of the file."""
+    """Report incompatible TIFF axes with the source path and expected product dimensions."""
     try:
         return normalize_raster_axes(lazy.data, axes, target_axes=target, add_missing=("c",) if "c" in target else ())
     except ValueError as error:

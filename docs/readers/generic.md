@@ -6,10 +6,11 @@ one element per call. Use them to build a SpatialData store incrementally.
 
 ## Input
 
-Pass the path first and all other Python arguments by keyword. Give each
-acquisition an explicit `coordinate_system`. A frame name is preserved
-literally and must contain a non-whitespace character. For a calibrated
-image whose decoded axes are channel, row and column, read a window as follows.
+For an image, supply its decoded axis order and a coordinate frame.
+For example, use `"cyx"` for a stack of channel planes, `"yxc"` for an
+interleaved RGB image or `"yx"` for a grayscale plane. Here the OME-TIFF
+has channel, row and column axes and complete micrometre calibration.
+Read a window of the first channel at native resolution.
 
 ```python
 from spatialdata_io import generic
@@ -17,6 +18,21 @@ from spatialdata_io import generic
 slide = generic("slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=())
 window = slide.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()
 ```
+
+For [polygon annotations](#geojson), supply a coordinate frame and leave
+out image options. This example keeps the unique IDs from a GeoJSON
+FeatureCollection drawn in source pixels.
+
+```python
+from spatialdata_io import generic
+
+regions = generic("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)
+region_ids = regions.index.tolist()
+```
+
+A frame name is literal and must contain a non-whitespace character.
+Sharing a name asserts that the coordinates already correspond. See
+[writing a store](#coordinate-systems-and-stores) to save both elements.
 
 The suffix of the supplied path selects the parser, ignoring case. This also
 works for a symlink to a file without an extension. Python expands `~`.
@@ -51,20 +67,20 @@ Repeat `--chunks` in the same order on the command line.
 
 ## Images
 
-Supply `data_axes` as a case-insensitive
-permutation of `yx`, `cyx`, `zyx` or `czyx` naming every axis of the decoded
-array, such as `"yxc"`. The axes refer to decoded storage order. The reader
-does not rotate to display orientation or apply EXIF corrections. The rank must
-match the decoded array. Images keep
-source values, dtype and channel order in canonical `c, y, x` or `c, z, y, x`
-order, with a singleton channel for grayscale. `tiff_series` selects a TIFF
-series. When omitted, the only series is read and a file with several series
-fails instead of silently returning the first. `tiff_level` selects a stored
-pyramid level (default `0`). Neither applies to PNG or JPEG. Pixel decoding
-remains lazy. TIFF selection reads source tiles or
-strips. PNG and JPEG computations decode the whole encoded frame. Chunking and
-generated pyramids follow the [raster options](../user/rasters.md). Generated
-levels must retain at least one sample on every spatial axis, including Z.
+Use a case-insensitive permutation of `yx`, `cyx`, `zyx` or `czyx` for
+`data_axes`. Name every axis in decoded storage order. The reader keeps
+source values, dtype and channel order, without applying display rotations
+or EXIF corrections. Output axes are `c, y, x` or `c, z, y, x`. A grayscale
+plane gains a singleton channel.
+
+For a TIFF with several series, select one with the zero-based
+`tiff_series` index. Use `tiff_level` to choose a stored pyramid level
+(default `0`). Both options apply only to TIFF. To generate additional
+levels, follow the [raster options](../user/rasters.md). Each generated
+level must retain at least one sample on every spatial axis, including Z.
+
+Pixels stay lazy. TIFF crops read source tiles or strips. Computing
+even a small PNG or JPEG crop decodes the whole frame.
 
 During inspection, the OME spatial dimensions must agree with the stored
 base grid, including linked TIFF files. This check also applies when you
@@ -137,15 +153,14 @@ invalid feature rows and keeps the surviving IDs. `"raise"` reports the IDs of
 invalid geometries. Feature IDs are validated before dropping any geometry.
 Missing, empty, nonpolygon, nonfinite, nonplanar or malformed
 geometries fail under every mode. Open rings are rejected, never closed or
-repaired. Dropping every feature also fails. Coordinates are stored as float64,
-so integers beyond `2**53` may round.
+repaired. Dropping every feature also fails.
 
 ## Coordinate systems and stores
 
-Choose distinct frames for unrelated acquisitions. Reusing a name asserts
-that the coordinates already correspond. In this example the OME image has
-verified micrometre calibration. The annotations stay in a separate pixel
-frame. Both workflows start with an absent destination.
+Choose either Python or the CLI. Each workflow creates a fresh store
+from the calibrated image and appends the polygons under `regions`.
+The annotations stay in a separate pixel frame until you establish how
+they map to the image's micrometres.
 
 ```python
 from spatialdata_io import generic_to_zarr
@@ -160,6 +175,11 @@ generic_to_zarr(
     use_feature_ids=True,
 )
 ```
+
+## CLI examples
+
+To perform the same two writes in a shell, use a fresh destination for
+the first command and the same store with `--append` for the second.
 
 ```bash
 python -m spatialdata_io generic -i slide.ome.tif -o cli.zarr \

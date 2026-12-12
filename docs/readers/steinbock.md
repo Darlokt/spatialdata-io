@@ -10,12 +10,20 @@ The default call requires exported OME images in `ome/`, instance masks in
 `masks/` and a concatenated `cells.h5ad`. Keep `images.csv` with the project
 when available. It can supply physical calibration even for masks alone.
 
+**Use the segmentation that produced the measurements.** For example,
+the published DeepCell and Ilastik masks share names and shapes but describe
+different objects. Check the pairing before reading the table. For a different
+mask directory or H5AD filename, [supply both paths](#selecting-elements).
+
 ```python
 from spatialdata_io import steinbock
 
 sdata = steinbock("project")
 cells_per_mask = sdata.tables["table"].obs["region"].value_counts()
 ```
+
+The counts are table rows per mask. They exclude unmeasured objects.
+For masks without a table use `elements=("cell_labels",)`.
 
 ## Output
 
@@ -71,8 +79,8 @@ separately. No reliable project format version marker is available.
 
 ## Supported layouts
 
-The same unversioned layout covers the published Steinbock 0.16.0 IMC
-example and synthetic fixtures based on 0.16.5 exports.
+The published Steinbock 0.16.0 IMC example and 0.16.5-style exports use
+the same unversioned layout.
 
 ```text
 project/
@@ -106,7 +114,9 @@ List each product at most once. All selected acquisitions are read.
 
 Selecting `table` always includes `cell_labels`. Listing both emits the
 targets once. To read the published DeepCell measurements without `ome/`,
-place the extracted masks and H5AD under `project/` and use the following call.
+place the extracted masks in `project/masks_deepcell/` and the matching
+H5AD at `project/cells.h5ad`. Use a fresh destination or run the
+[equivalent command](#cli-examples).
 
 ```python
 from spatialdata_io import steinbock
@@ -117,15 +127,15 @@ sdata = steinbock(
     mask_directory="masks_deepcell",
     table_file="cells.h5ad",
 )
-sdata.write("result.zarr")
+cells_per_mask = sdata.tables["table"].obs["region"].value_counts()
+sdata.write("deepcell-python.zarr")
 ```
 
-**Verify which segmentation produced the measurements.** For a linked read,
-supply both overrides or omit both. This choice asserts the pairing. Matching
-filenames, shapes and in-range IDs cannot prove it. The published DeepCell
-and Ilastik masks share names and shapes but describe different objects.
-The reader never computes masks to test pixel membership. A selection without
-a table accepts `mask_directory` alone.
+For a linked read, supply both overrides or omit both, even if one of
+them uses its default name. A selection without a table accepts
+`mask_directory` alone. The reader checks the ID range without scanning
+mask pixels. To verify membership, look up each ID in the
+[native grid](../user/rasters.md) of its own mask.
 
 Relative overrides resolve under the project independently of the working
 directory. Absolute overrides may point elsewhere. Strict containment applies
@@ -206,11 +216,12 @@ to disable generated pyramids. See [raster options](../user/rasters.md).
 
 ## CLI examples
 
-The matching conversion reads the same relative paths from the project root.
+As an alternative to the Python write, convert the same measurements and
+masks to a fresh store. Relative paths start at the project root.
 Repeat `--elements` for each requested product.
 
 ```bash
-python -m spatialdata_io steinbock -i project -o result.zarr \
+python -m spatialdata_io steinbock -i project -o deepcell-cli.zarr \
     --elements table \
     --mask-directory masks_deepcell --table-file cells.h5ad
 ```

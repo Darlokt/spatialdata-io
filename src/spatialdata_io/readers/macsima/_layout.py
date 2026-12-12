@@ -4,7 +4,9 @@ A single region can span nested directories. Multiple regions occupy
 immediate subdirectories. Number the visible directories in lexical order
 before selection, so an independent region keeps its own frame even when
 read alone. Preserve logical entry names for ordering and diagnostics.
-The layout holds closed selections, never pixel graphs or open TIFFs.
+An empty folder still occupies its ordinal. The reader skips it with a
+warning during automatic discovery and rejects it if explicitly selected.
+The layout retains TIFF metadata without open handles or pixel graphs.
 
 References
 ----------
@@ -66,6 +68,7 @@ def _visible(path: Path) -> bool:
 
 
 def _candidates(directory: ArtifactDirectory) -> list[Path]:
+    """Find visible TIFF files in logical path order without descending into directory symlinks."""
     pending: list[Path] = [directory]
     files = []
     while pending:
@@ -81,6 +84,7 @@ def _candidates(directory: ArtifactDirectory) -> list[Path]:
 
 
 def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files: list[Path]) -> list[Header]:
+    """Reject aliases within a region and retain only processed OME measurements."""
     headers = []
     seen: dict[tuple[int, int], Path] = {}
     for path in files:

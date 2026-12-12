@@ -1,16 +1,18 @@
 """Reconcile CosMx metadata with matrix identities and finalize table annotations.
 
-The reader owns the metadata frame and keeps its row order. Only a table
-with selected labels receives regions. Native pixel centres are independent
-of both the fitted placement and the optional caller calibration.
-
-The table follows metadata row order. Counts are aligned to it by the exact
-``(fov, cell_ID)`` keys, and both populations must be identical. Coordinates::
+Positive matrix keys ``(fov, cell_ID)`` must match the metadata population.
+The table follows metadata order and receives a region only when masks
+are selected. It retains the reported cell centres independently of the
+translations used for overlay. Coordinates::
 
     obsm["spatial_pixels"]          local cell centres, pixels, frame per FOV
     obsm["spatial_global_pixels"]   global cell centres, pixels, frame global_pixels
     obsm["spatial"]                 global cell centres, micrometres, frame global
                                     (only with pixel_size_um)
+
+References
+----------
+https://www.brukerspatialbiology.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html
 """
 
 from __future__ import annotations
@@ -100,6 +102,7 @@ def read_metadata(source: ProjectedCsv) -> CellMetadata:
     global_ = np.empty_like(local)
 
     def axis_samples(axis: int, local_name: str, global_name: str) -> AxisSamples:
+        """Pair local and global centres with the error bounds from their printed precision."""
         local[:, axis], local_half = placement_values(records[local_name], path, METADATA, local_name)
         global_[:, axis], global_half = placement_values(records[global_name], path, METADATA, global_name)
         return AxisSamples(local[:, axis], global_[:, axis], local_half, global_half)
@@ -148,7 +151,7 @@ def _positions(
 
 
 def align_counts(counts: Counts, metadata: CellMetadata) -> sparse.csr_array | None:
-    """Check both complete populations once and gather only a requested CSR."""
+    """Match the full cell populations and place any expression rows in metadata order."""
     order = counts.keys.get_indexer(metadata.keys)
     if len(counts.keys) != len(order) or (order < 0).any():
         missing = metadata.keys[order < 0][:3].tolist()
@@ -174,7 +177,7 @@ def build_table(
     regions: tuple[str, ...],
     pixel_size_um: float | None = None,
 ) -> ad.AnnData:
-    """Finalize the owned annotations in place and link once to the emitted targets."""
+    """Add frame and position metadata, linking cell IDs to their FOV masks when present."""
     arrays, descriptions = _positions(metadata, pixel_size_um)
 
     obs = metadata.obs

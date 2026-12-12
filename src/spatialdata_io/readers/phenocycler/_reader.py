@@ -2,7 +2,7 @@
 
 One inventory fixes scan keys. Metadata-only references establish calibration
 for masks and identity for alternate bit depths. Only emitted rasters build
-pixel graphs. Their source files must remain available until conversion.
+pixel graphs. Keep their source files available until pixel computation finishes.
 
 An extended-range reference and an ordinary 8-bit encoding are products of
 one region. A supplied integer segmentation can stand alone on its measured
@@ -93,6 +93,7 @@ def _selection(
     registrations: Mapping[str, Affine] | None,
     channel_names: Sequence[str] | None,
 ) -> tuple[tuple[Element, ...], tuple[str, ...] | None]:
+    """Use the supplied mask keys as the full region selection for labels-only reads."""
     selected: tuple[Element, ...] = _names(elements, "elements") or ("fullres_image",)
     chosen = _names(regions, "regions")
     if unknown := set(selected).difference(get_args(Element)):
@@ -122,6 +123,7 @@ def _selection(
 
 
 def _intensities(region: Region, elements: tuple[Element, ...]) -> dict[str, QpiScan]:
+    """Exclude reference scans needed only to verify a companion or register a mask."""
     scans = {}
     if "fullres_image" in elements:
         scans["fullres_image"] = region.reference
@@ -131,6 +133,7 @@ def _intensities(region: Region, elements: tuple[Element, ...]) -> dict[str, Qpi
 
 
 def _region_attributes(region: Region, grid: Placement) -> dict[str, object]:
+    """Record the reference grid and compare sidecars with measured channel identities."""
     scan = region.reference
     reference: dict[str, object] = {"role": region.role, "shape_yx": list(grid.shape)}
     if scan.format_version is not None:
@@ -159,6 +162,7 @@ def _region_attributes(region: Region, grid: Placement) -> dict[str, object]:
 def _assemble(
     regions: tuple[Region, ...], elements: tuple[Element, ...], names: tuple[str, ...] | None, raster: RasterOptions
 ) -> SpatialData:
+    """Place each region's requested encodings and masks in the reference scan's frame."""
     grids = scan_placements({region.prefix.removesuffix("_"): region.reference for region in regions})
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
@@ -213,14 +217,8 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
     Manager, Vectra brightfield, PhenoImager fluorescence and inForm components.
     For a HuBMAP deposit, pass the parent of both ``raw/images`` and
     ``lab_processed/images`` to include processed channel annotations.
-    Directory discovery groups ordinary and extended variants by complete
-    stem. For example, a single paired acquisition can contain::
-
-        scans/
-        ├── Tonsil_Scan1.er.qptiff
-        ├── Tonsil_Scan1.qptiff
-        ├── Tonsil_Scan1.xpd
-        └── cells.tif
+    See the :doc:`PhenoCycler guide </readers/phenocycler>` for paired
+    encodings and mask registration.
 
     Parameters
     ----------
@@ -231,7 +229,7 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
         Default requires only ``fullres_image`` per selected region. Explicit
         choices replace defaults. ``companion_image`` requires a matching
         ordinary uint8 encoding of every extended reference.
-        ``instance_labels`` requires all masks in ``label_files``.
+        ``instance_labels`` emits a mask for each entry in ``label_files``.
     regions
         Exact scan stems including any scan suffix. Default selects all,
         or the mapped regions alone for a labels-only request.
@@ -270,8 +268,9 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
     TypeError
         An option has the wrong type.
     ValueError
-        A selection or registration is invalid, or the source is malformed,
-        ambiguous or inconsistent (ReaderFormatError).
+        A selection or registration is invalid.
+    ReaderFormatError, RasterFormatError
+        A source is malformed, ambiguous or inconsistent.
     FileNotFoundError
         A required path is missing.
 
@@ -282,12 +281,13 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
 
     Notes
     -----
-    Positive square TIFF pixels per centimetre establish micrometres.
+    Matching positive TIFF X and Y resolutions in pixels per centimetre
+    establish a square pixel size in micrometres.
     Calibrated scans share ``global`` only with a common known slide and
     stage origins, or when selected alone. Otherwise frames are regional
     or ``image_pixels`` for a single uncalibrated scan. Metadata is eager.
-    A calibrated pixel centre maps to stage origin plus pixel spacing
-    times (column + 0.5, row + 0.5). The label transform applies the
+    A calibrated pixel centre maps to pixel spacing times
+    ``(column + 0.5, row + 0.5)`` plus the stage origin when present. The label transform applies the
     supplied registration first. Shape ratios never establish registration.
     Keep inputs available until all requested pixels have been computed.
     A compressed strip can require decoding the entire strip even for a
@@ -300,7 +300,9 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
     Examples
     --------
     >>> from spatialdata_io import phenocycler
-    >>> sdata = phenocycler("scans", elements=["fullres_image"], regions=["Tonsil_Scan1"])  # doctest: +SKIP
+    >>> sdata = phenocycler("scans/Tonsil_Scan1.qptiff", scale_factors=())  # doctest: +SKIP
+    >>> image = sdata.images["fullres_image"]  # doctest: +SKIP
+    >>> window = image.isel(y=slice(8, 24), x=slice(16, 32)).compute()  # doctest: +SKIP
     """
     selected, chosen = _selection(elements, regions, label_files, labels_to_image, channel_names)
     names = _names(channel_names, "channel_names")

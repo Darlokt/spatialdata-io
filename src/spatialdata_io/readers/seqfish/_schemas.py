@@ -17,9 +17,9 @@ types declared here:
   optional ``cell`` (the assigned cell ID as ``uint64``, ``0`` when
   unassigned); additional columns are ignored.
 
-Read numeric fields cannot be empty; ignored annotations may be. Numbers follow
-Arrow's CSV grammar: surrounding spaces are trimmed and integers may be hexadecimal (``0x10``), but ``2.0`` or ``+1``
-is not an integer; floats are correctly rounded, so ``1e-400`` reads as 0.
+Projected numeric fields must be nonempty. Arrow trims surrounding spaces
+and accepts hexadecimal integers (``0x10``), while ``2.0`` and ``+1`` fail
+integer parsing. Float64 rounding can turn ``1e-400`` into zero.
 Header names must be unique; CellxGene feature names must also be nonempty and
 free of NUL characters, because they name the table's features.
 
@@ -228,7 +228,7 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
 def boundary_properties(
     features: list[BoundaryFeature], path: ArtifactFile
 ) -> dict[str, pd.arrays.ArrowExtensionArray]:
-    """Type each property before pandas can promote a nullable integer to float."""
+    """Preserve nullable integer properties without rounding through floating point."""
     rows = [feature["properties"] or {} for feature in features]
     columns = {}
     for name in dict.fromkeys(key for row in rows for key in row):

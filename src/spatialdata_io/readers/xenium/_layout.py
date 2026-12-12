@@ -1,4 +1,4 @@
-"""Discover one Xenium bundle: family, selected sources, twins, images and aligned files.
+"""Resolve the Xenium format family and files needed for the selected elements.
 
 Discovery reads ``experiment.xenium`` once and resolves only the artifacts that
 the selected products need. Parquet files are preferred over their CSV twins;
@@ -105,7 +105,7 @@ DEFAULT_ELEMENTS: frozenset[Element] = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class TabularSource:
-    """A parquet file or one CSV twin with an identical header, and the declared types of its columns."""
+    """A selected Parquet or CSV file with its family-specific column types."""
 
     file: ArtifactFile
     kind: TabularKind
@@ -255,7 +255,7 @@ def _counts(root: DatasetRoot, context: ReaderErrorContext) -> CountSource:
 
 
 def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: str) -> MorphologyImage:
-    """Resolve an ``images`` entry; a dedicated directory must hold only its linked set."""
+    """Resolve a declared image and list the OME-TIFF names to check against its linked set."""
     context = experiment.context(purpose)
     declared = experiment.images.get(key)
     if declared is None:
@@ -397,7 +397,7 @@ def discover_layout(
     he_alignment: HeAlignment = "auto",
     path_policy: PathPolicy = "strict",
 ) -> XeniumLayout:
-    """Resolve the artifacts of one read without touching unselected products.
+    """Resolve selected products and any available run metrics and panel metadata.
 
     Raises
     ------

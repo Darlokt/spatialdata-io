@@ -13,8 +13,8 @@ its calibration to locate those positions in micrometres.
 If both calibrations are given they must agree exactly. The caller's
 ``image_to_table`` affine relates the stitched image grid to table pixels.
 
-Read the selected JSON declaration once. Only the resulting numerical
-scale and producer version survive into assembly.
+The table scale applies after registration. Without registration, images
+retain their own spatial calibration even when cell positions are calibrated.
 
 References
 ----------
@@ -176,7 +176,7 @@ def image_placement(  # noqa: PLR0913 - Distinguish local frames, scan placement
     registration: Affine | None,
     calibration: Calibration | None,
 ) -> Placement:
-    """Give the intensity and its segmentation the same final reference grid."""
+    """Map reference pixels into the registered table frame or the image's own frame."""
     if registration is not None:
         return Placement(
             image.shape,

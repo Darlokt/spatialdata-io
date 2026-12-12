@@ -326,10 +326,26 @@ def xenium_explorer_selection(
         If ``invalid_geometries`` or ``image_to_global`` is invalid.
     FileNotFoundError, IsADirectoryError
         If the file is missing or a directory.
-    ValueError
-        A contextual ``ReaderFormatError`` if the file is malformed, a
-        CSV selection's rows are not contiguous or have fewer than three
+    ReaderFormatError
+        If the file is malformed, a CSV selection's rows are not contiguous or have fewer than three
         distinct vertices, invalid geometry is rejected, or no selection remains.
+
+    Notes
+    -----
+    The result contains selection polygons. See the :doc:`Xenium guide
+    </readers/xenium>` for a query that finds cells fully inside a selection.
+
+    References
+    ----------
+    - `10x Genomics, Selecting multiple regions of interest
+      <https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-selecting-multiple-regions-of-interest>`_
+
+    Examples
+    --------
+    Read selections exported in Xenium morphology coordinates.
+
+    >>> from spatialdata_io import xenium_explorer_selection
+    >>> regions = xenium_explorer_selection("selections.csv")  # doctest: +SKIP
     """
     policy = validate_invalid_geometry_policy(invalid_geometries)
     source = Path(path).expanduser()

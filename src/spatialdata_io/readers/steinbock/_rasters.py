@@ -1,7 +1,10 @@
 """Inspect native grids once and build lazy scientific images and integer labels.
 
-The mask controls paired pyramid eligibility. The OME exporter composes
-channel names from the panel. Only complete unique names identify markers.
+Read level zero of the only TIFF series as lazy CYX intensities or integer
+YX labels. Paired rasters share their native shape, transform and spatial
+chunks. The mask determines whether the pair can be downsampled safely.
+Complete, unique OME channel names permit a check against the measured
+panel. Fallback channel IDs label the image without implying marker identity.
 
 References
 ----------
@@ -96,6 +99,7 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
 
 
 def _image(source: ImageSource, data: Array, tiff: TiffMetadata, grid: Grid) -> Image:
+    """Check the image against its acquisition grid and distinguish marker names from fallback IDs."""
     if data.shape[-2:] != grid.shape:
         raise ReaderFormatError(
             context=_IMAGE_CONTEXT,

@@ -1,4 +1,10 @@
-"""Discover candidate paths without interpreting format or artifact kind."""
+"""List local paths and select unique candidates before artifact validation.
+
+Readers filter the names by format. Selection consumes each iterable once
+and returns the original path without checking its kind or resolving links.
+Multiple matches raise ``ReaderFormatError`` listing conflicts in lexical order.
+Listing errors propagate with the reader and search path attached.
+"""
 
 from __future__ import annotations
 
@@ -46,7 +52,7 @@ def _raise(error: OSError) -> None:
 
 
 def _walk(directory: Path, *, enter_hidden_directories: bool) -> Iterator[Path]:
-    """Yield every entry below ``directory``, without following directory symlinks."""
+    """Walk entries below the root, skipping AppleDouble names and never following directory links."""
     for parent, directories, files in os.walk(directory, onerror=_raise):
         # Pruning in place stops the walk from descending into AppleDouble entries.
         directories[:] = [name for name in directories if not name.startswith(_APPLE_DOUBLE_PREFIX)]
@@ -66,46 +72,12 @@ def list_directory(
     recursive: bool = False,
     enter_hidden_directories: bool = True,
 ) -> tuple[Path, ...]:
-    """List the entries of one directory in deterministic lexical order.
+    """List entry paths in POSIX lexical order, omitting AppleDouble names (``._*``).
 
-    macOS AppleDouble companions, entries whose name starts with ``._``, are
-    left out: macOS writes one beside every file it copies to a volume
-    without extended attributes, and they hold metadata, never data. Other
-    hidden entries are listed.
-
-    Parameters
-    ----------
-    directory
-        Directory to list. Readers pass a validated artifact directory.
-    context
-        Reader context added to listing failures.
-    recursive
-        Whether to list the entries of every subdirectory too. Symlinked
-        subdirectories are listed but not entered, and AppleDouble
-        directories are not entered.
-    enter_hidden_directories
-        With ``recursive``, whether to enter subdirectories whose name starts
-        with ``.``. ``False`` still lists such a directory but none of its
-        entries, so an unreadable hidden directory (a cache, a ``.git``
-        folder) cannot fail a reader that ignores hidden paths anyway.
-        ``directory`` itself is always listed, and hidden files are
-        unaffected.
-
-    Returns
-    -------
-    tuple[Path, ...]
-        Entry paths (``directory / name``), files and directories alike,
-        sorted by POSIX lexical spelling. They are not resolved, accessed or
-        filtered by kind.
-
-    Raises
-    ------
-    ValueError
-        If ``enter_hidden_directories`` is ``False`` without ``recursive``.
-    OSError
-        If ``directory`` or, with ``recursive``, an entered subdirectory
-        cannot be listed. The original exception is retained with reader and
-        directory context; no entered directory is skipped silently.
+    Recursive searches list symlinked directories without descending into them.
+    Set ``enter_hidden_directories=False`` to apply the same rule to hidden
+    directories. This option requires ``recursive=True``. Hidden files remain
+    visible in all visited directories.
     """
     if not (recursive or enter_hidden_directories):
         message = "enter_hidden_directories=False requires recursive=True."
@@ -128,35 +100,9 @@ def require_unique_path(
     context: ReaderErrorContext,
     search_path: Path,
 ) -> Path:
-    """Return exactly one reader-filtered candidate.
+    """Return the only candidate or raise ``FileNotFoundError`` if none match.
 
-    Parameters
-    ----------
-    paths
-        Reader-filtered candidates. The iterable is consumed exactly once.
-        Candidates may be files or directories; selection is kind-agnostic.
-    context
-        Reader context included in failures.
-    search_path
-        Directory or tree root that was searched. It is diagnostic context
-        only and is not accessed or validated here.
-
-    Returns
-    -------
-    Path
-        Sole candidate without resolution or kind validation. Successful
-        selection does not sort.
-
-    Raises
-    ------
-    FileNotFoundError
-        If there are no candidates.
-    ReaderFormatError
-        If there are multiple candidates. All conflicts are reported in
-        deterministic lexical order.
-    OSError
-        If materializing a filesystem-backed iterable fails. The original
-        exception is retained with reader and search-path context.
+    Use ``search_path`` as the reported location for missing or ambiguous inputs.
     """
     candidate = _unique_candidate(paths, context=context, search_path=search_path, expected="exactly one candidate")
     if candidate is None:
@@ -176,32 +122,5 @@ def optional_unique_path(
     context: ReaderErrorContext,
     search_path: Path,
 ) -> Path | None:
-    """Return zero or one reader-filtered candidate.
-
-    Parameters
-    ----------
-    paths
-        Reader-filtered candidates. The iterable is consumed exactly once.
-        Candidates may be files or directories; selection is kind-agnostic.
-    context
-        Reader context included in failures.
-    search_path
-        Directory or tree root that was searched. It is diagnostic context
-        only and is not accessed or validated here.
-
-    Returns
-    -------
-    Path | None
-        ``None`` for no candidates or the sole candidate without resolution or
-        kind validation. Successful selection does not sort.
-
-    Raises
-    ------
-    ReaderFormatError
-        If there are multiple candidates. All conflicts are reported in
-        deterministic lexical order.
-    OSError
-        If materializing a filesystem-backed iterable fails. The original
-        exception is retained with reader and search-path context.
-    """
+    """Return the only candidate or ``None`` if none match. Ambiguity is an error."""
     return _unique_candidate(paths, context=context, search_path=search_path, expected="zero or one candidate")

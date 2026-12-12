@@ -3,11 +3,8 @@
 The matrix barcodes determine the observations and their order. Each must
 have exactly one position row. Unmatched position rows are dropped. Known
 filtered matrices require ``in_tissue=1`` for each barcode. Raw matrices keep
-spots outside tissue::
-
-    counts barcodes   b  a            positions   a  b  c
-                      |  |                        |  |  |
-    obs               b  a  <-------------------- a  b     (c has no counts)
+spots outside tissue. For example, matrix barcodes B, A select the second
+and first rows of a position file ordered A, B, C.
 
 The table gains the grid fields as ``obs`` columns, the spot centre as
 ``obsm["spatial_pixels"]`` in ``x, y`` order (``pxl_col_in_fullres``,
@@ -80,7 +77,7 @@ if TYPE_CHECKING:
 
 
 def read_positions(layout: SpotSource) -> pd.DataFrame:
-    """Read the six typed position fields with complete record widths and validate them."""
+    """Read and validate all six position fields, including rows absent from the count matrix."""
     context = ReaderErrorContext("visium", "tissue positions", layout.version)
     try:
         with layout.positions.open("rb") as source, csv_errors(context=context, path=layout.positions):
@@ -192,7 +189,7 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
 
 
 def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) -> tuple[GeoDataFrame, AnnData]:
-    """Align the sparse population, build its target and link the finished table."""
+    """Return the count table and barcode-indexed circles in the same matrix order."""
     positions = read_positions(source)
     context = ReaderErrorContext("visium", "count matrix", source.version)
     matrix = source.counts

@@ -5,9 +5,12 @@ Analysis Pipeline. Each expression row describes a capture bead.
 
 ## Input
 
-Pass the sample directory containing one `<sample>_anndata.h5ad`. The
-default read keeps the analysis embedded in the H5AD and ignores external
-reports, even if they are present or malformed.
+Pass a sample directory containing one `<sample>_anndata.h5ad` from the
+primary pipeline. Check that `obsm["X_spatial"]` still holds the original XY
+pixels. A later processing step can change the origin or units while keeping
+the same key, which would invalidate the [calibration](#coordinates-and-transformations).
+
+Use the bead ID to find the capture circle for an expression row.
 
 ```python
 from spatialdata_io import curio
@@ -15,11 +18,13 @@ from spatialdata_io import curio
 sdata = curio("sample")
 table = sdata.tables["table"]
 first_bead = sdata.shapes["spot_circles"].loc[table.obs["bead_id"].iloc[0]]
+print(table.obsm["spatial"][0])
 ```
 
-Use the primary export with its original pixel coordinates. The reader
-cannot tell whether a later processing step changed the units or origin
-while retaining the same embedding name.
+The printed pair gives the first bead's centre in micrometres. The circle
+itself uses native pixels. The default keeps embedded H5AD analysis and
+skips all external reports, even malformed ones. To include cluster assignments
+and metrics, [select all four reports](#selecting-elements).
 
 ## Output
 
@@ -86,7 +91,7 @@ from spatialdata_io import curio
 
 sdata = curio("sample", analysis=True)
 table = sdata.tables["table"]
-assert table.obs["bead_id"].tolist() == sdata.shapes["spot_circles"].index.tolist()
+print(table.obs[["bead_id", "cluster"]].head())
 print(table.uns["curio_metrics"])
 ```
 
@@ -124,9 +129,9 @@ fail if neither can preserve the values.
 
 ### External reports
 
-The manufacturer lists the four files. The following field conventions
-are tested with synthetic exports. They have yet to be verified together
-on a complete manufacturer export.
+Check each report against the fields below before enabling `analysis=True`.
+The manufacturer lists these four files. Their combined schemas have been
+verified only on synthetic exports so far.
 
 | Report | Required fields and interpretation |
 | --- | --- |
@@ -174,8 +179,9 @@ owns the loaded table and leaves input files unchanged.
 
 ## CLI examples
 
-Read the primary H5AD alone, or include all four matching reports as in
-the Python selection above.
+Choose the first command for the primary H5AD alone. Use the second
+when you have all four reports from the same run. Each command writes
+a new store with both the table and circles.
 
 ```bash
 python -m spatialdata_io curio --input sample --output primary.zarr

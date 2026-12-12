@@ -3,19 +3,34 @@
 ## Input
 
 {func}`spatialdata_io.cosmx` reads one CosMx Spatial Molecular Imager acquisition.
-The default RNA workflow needs matching cell metadata, a count matrix and
-transcripts. It also reads available composite images and cell masks.
+For cell expression, put the matching `<prefix>_metadata_file.csv` and
+`<prefix>_exprMat_file.csv` in one directory. Start with the table to inspect
+counts and cell centres without registering fields of view (FOVs).
 
 ```python
 from spatialdata_io import cosmx
 
-sdata = cosmx("export")
+sdata = cosmx("export", elements=("table",))
+table = sdata.tables["table"]
+print(table.obs[["fov", "cell_ID"]].head())
 ```
 
-Every selection requires cell metadata. Use `elements=("table",)` for an
-export without transcripts. For rasters, stage composites from the same
-acquisition and masks from the segmentation that produced the cell IDs.
-A matching grid and label dtype cannot establish the segmentation revision.
+Use the **pair** `(fov, cell_ID)` to identify a cell. The same number can
+refer to different cells in different fields.
+
+Choose a [selection](#selecting-elements) that fits your export.
+
+- **Table only** works without a transcript file or an FOV transform.
+  Use it for the observed AtoMx 3.10.5 pancreas grid, whose local and global
+  centres cannot be related by the supported [registration](#coordinates-and-transformations).
+- **Table and events** with `elements=("table", "transcripts")` requires
+  `<prefix>_tx_file.csv` and a translation for each FOV, allowing an axis
+  reversal shared by all fields. This selection skips images and masks.
+- **Default** `cosmx("export")` requires the table and transcripts and includes
+  available composites and cell masks. Rasters require positive directions
+  on both axes. Supply composites from the same acquisition and masks from
+  the segmentation that produced the IDs. Matching grid dimensions and
+  label types alone cannot verify the segmentation.
 
 ## Output
 
@@ -23,7 +38,7 @@ A matching grid and label dtype cannot establish the segmentation revision.
 | --- | --- | --- |
 | `table` | `tables["table"]` | Eager cell-by-target AnnData with pixel centres and optional micrometre positions |
 | `transcripts` | `points["transcripts"]` | Lazy XY events in global pixels with a categorical `target` |
-| `composite_images` | `images["fov_<n>_composite_image"]` | Lazy CYX image per available field of view (FOV), native pixels and dtype |
+| `composite_images` | `images["fov_<n>_composite_image"]` | Lazy CYX image per available FOV, native pixels and dtype |
 | `cell_labels` | `labels["fov_<n>_cell_labels"]` | Lazy YX integer mask per available FOV, background zero |
 
 FOV numbers are positive uint64 values. The reader emits the families in
@@ -58,9 +73,9 @@ match the complete metadata population.
 
 ## Supported layouts
 
-The synthetic fixtures cover two column profiles of the same flat-file layout.
-There is no reliable producer version field. The reader selects columns by
-name and makes no general compatibility claim for other exports.
+Look for matching filename prefixes and check the position columns.
+These files have no reliable producer version field. The same filename
+pattern can represent different coordinate conventions.
 
 ```text
 export/
@@ -72,10 +87,10 @@ export/
 └── CellLabels/<name>_F002.tif
 ```
 
-| Profile | Position evidence in the fixture | Products exercised |
+| Observed export | How to recognize it | Supported products with these coordinates |
 | --- | --- | --- |
 | 2021 flat files | Positive axes and `fov,x_px,y_px` | Counts, events, composites and masks |
-| AtoMx flat files | Reversed Y, vendor `cell`, stage-only `FOV,X_mm,Y_mm` | Counts and events |
+| AtoMx flat files | Reversed Y, vendor `cell`, stage-only `FOV,X_mm,Y_mm` | Counts and, where a signed translation holds, events |
 
 Each CSV may independently use `.csv.gz`. Both spellings for a selected
 file are ambiguous. Composite suffixes are `.jpg`, `.jpeg`, `.png`, `.tif`
@@ -109,12 +124,17 @@ If another recognized prefix shares the root, even a partial export makes
 the unscoped raster directories ambiguous. Select only flat-file products
 or stage one acquisition per root.
 
-For example, to write just the table and linked masks for `Lung 5`, run
+For a positive-axis export called `Lung 5` with a mask for every cell-bearing
+FOV, write the table and linked masks to a new store. The first row shows
+which mask to open and which integer value identifies that cell.
 
 ```python
 from spatialdata_io import cosmx
 
 sdata = cosmx("export", elements=("table", "cell_labels"), file_prefix="Lung 5")
+first = sdata.tables["table"].obs.iloc[0]
+mask = sdata.labels[first["region"]]
+print(first["region"], first["cell_ID"])
 sdata.write("python-cells.zarr")
 ```
 
@@ -131,8 +151,6 @@ intervals with a float64 round-off allowance. One dataset-wide sign must
 work for each axis. A single cell can use signs established by other FOVs.
 Ambiguity, inconsistent evidence and nonfinite transforms fail. Reversed axes
 are supported for points. The raster convention requires two positive signs.
-The observed AtoMx 3.10.5 pancreas grid fails the translation test. A table
-alone can retain native finite centres without establishing an overlay.
 
 A positions header needs exactly one `fov` or `FOV` field and at least one
 complete XY pair. It may have one pixel pair (`x_px,y_px` or
@@ -213,20 +231,16 @@ for a printed zero.
 
 ## Performance and memory
 
-Metadata is eager. The matrix reader streams 1 MiB source blocks. Each record
-must fit one block. The uint64 data for a batch can occupy up to eight times
-the source target, plus parser buffers, conversion workspace and final sparse
-storage. Points alone still require a linear matrix scan to reconcile keys.
-They skip count conversion and CSR construction.
+Cell metadata and selected counts are loaded into memory. Each matrix record
+must fit in 1 MiB. Allow space for parsing wide rows as well as the final
+sparse array. A transcript-only read still scans the two matrix ID columns
+to match cells, skipping expression values.
 
-Plain transcript partitions target 8 MiB and extend to record boundaries.
-Gzip tasks sequentially verify whole members starting in each 8 MiB compressed
-range, including CRC and trailer. Members must be nonempty and end at a
-newline. Computing a later range requires decoding earlier members. A single
-gzip stream puts all events into one nonempty partition. Oversized records
-or members can exceed the target. Construction reads the header without
-executing pixel or event tasks. Keep inputs accessible until computation
-or writing finishes.
+Events and pixels load on demand. Keep their files available until computing
+or writing finishes. Plain CSV partitions target 8 MiB but can grow to fit a
+long record. Gzip members must be nonempty and end at a newline. Accessing a
+later member requires decoding earlier ones. A single gzip stream puts all
+events into one partition, so plan for the entire decoded event table in memory.
 
 TIFF reads select the full-resolution level of a single series. RGB(A)
 samples use `r,g,b` and optional `a`. Other channels use OME names or IDs
@@ -235,7 +249,9 @@ and masks for the same FOV must share their YX grid. TIFF crops read the
 necessary tiles or strips. PNG and JPEG decode a whole frame per selection.
 The default `chunks=(1, 1024, 1024)` applies spatial sizes to masks.
 `scale_factors="auto"` sizes generated pyramids from the chunks.
-Use `scale_factors=()` for a single scale.
+Use `scale_factors=()` for a single scale. Look up cell IDs on the
+[native mask](../user/rasters.md#select-the-base-array), where small objects
+remain visible.
 
 ## CLI examples
 

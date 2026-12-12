@@ -111,7 +111,7 @@ def _source_path(source: CountSource) -> Path:
 def _extract_archive(
     file: ArtifactFile, destination: Path, *, context: ReaderErrorContext, metadata_only: bool = False
 ) -> ArtifactDirectory:
-    """Validate required members once and extract only the selected, contained products."""
+    """Require all three MEX members and skip matrix extraction for transcript-only reads."""
     try:
         with tarfile.open(file, "r:gz") as archive:
             members = [
@@ -162,7 +162,7 @@ def _read_matrix(
 
 
 def _protein_scaling(source: CountSource, context: ReaderErrorContext) -> int:
-    """Read and validate the HDF5 root protein attributes."""
+    """Return the positive HDF5 divisor for the supported protein intensity metric."""
     if not isinstance(source, H5Counts):
         raise ReaderFormatError(
             context=context,
@@ -270,14 +270,17 @@ def read_counts(
     context: ReaderErrorContext,
     gene_panel: GenePanel | None = None,
 ) -> Counts:
-    """Read, select and scale expression; source feature and barcode order are kept.
+    """Select features in matrix order and scale only the protein entries.
+
+    The full feature and barcode indexes remain available for transcript
+    validation. A divisor that needs float64 widens the entire CSR array.
 
     Raises
     ------
     ReaderFormatError
         If feature names or barcodes repeat, count values are malformed,
         an explicit feature type is absent, protein is selected
-        without a valid HDF5 factor and metric, a protein lacks a panel entry,
+        without a valid HDF5 factor and metric, a supplied panel omits a protein,
         or source columns conflict with the added panel annotations.
     """
     matrix, source_obs, source_var = _read_matrix(source, context)

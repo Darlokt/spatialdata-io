@@ -1,8 +1,9 @@
 """Discover selected regional QPI measurements and their native grids.
 
-Directory names define an inventory before paths are resolved. An explicit
-file fixes one reference. HuBMAP panels are eligible only within the input
-deposit. A mask never changes a scan's role, rank or annotations.
+A directory contributes one region per scan stem. A direct file fixes the
+reference for one region. When both encodings are requested, the ordinary
+uint8 image must match the extended-range scan's grid, slide and ordered
+measurements. Mask selection leaves the reference and its rank unchanged.
 
 For ``raw/images/A.qptiff``, check the scan directory first and then
 ``lab_processed/images`` under the same deposit. An unqualified panel
@@ -117,6 +118,7 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
 
 
 def _processed_dir(group: ScanGroup, root: DatasetRoot) -> Path | None:
+    """Find the sibling HuBMAP panel directory only when the deposit lies within the input root."""
     raw = group.parent.parent
     if group.parent.name == "images" and raw.name == "raw" and raw.parent.is_relative_to(root.path):
         return raw.parent / "lab_processed" / "images"
@@ -207,6 +209,7 @@ def _channel_conflict(high: QpiChannel, low: QpiChannel) -> str | None:
 
 
 def _pair_conflict(high: QpiScan, low: QpiScan) -> str | None:
+    """Identify the first mismatch that prevents treating two encodings as one acquisition."""
     if high.dtype.kind != "u" or high.dtype.itemsize <= 1 or low.dtype.name != "uint8":
         return "dtype (require an unsigned extended-range image and unsigned 8-bit companion)"
     for label, equal in (
@@ -231,6 +234,7 @@ def _pair_conflict(high: QpiScan, low: QpiScan) -> str | None:
 
 
 def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_only: bool) -> QpiScan | ScanPair:
+    """Validate paired scans before accepting the ordinary image as an alternate encoding."""
     primary = inspect_scan(reference, context=_IMAGE, grid_only=grid_only)
     if ordinary is None:
         return primary
@@ -246,6 +250,7 @@ def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_onl
 
 
 def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root: DatasetRoot) -> tuple[ScanGroup, ...]:
+    """Keep inventory order and require a unique case-insensitive match for each exact stem."""
     if not groups:
         raise ReaderFormatError(
             context=_LAYOUT, path=root.path, found="no processed QPTIFF scans", expected="at least one .qptiff scan"
@@ -278,6 +283,7 @@ def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root
 def _inventory(
     source: Path, root: DatasetRoot, *, direct: bool, companion: bool
 ) -> tuple[tuple[Path, ...], tuple[ScanGroup, ...]]:
+    """Group directory scans or restrict a direct input to its explicitly requested pair."""
     if not direct:
         entries = _visible_entries(root)
         return entries, group_scans(path for path in entries if is_qptiff(path))
@@ -315,7 +321,7 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
     labels_to_image: Mapping[str, Affine],
     path_policy: PathPolicy,
 ) -> QpiLayout:
-    """Select by lexical role, verify identity and inspect each required scan once."""
+    """Resolve selected scans and reject files reused across regions or product roles."""
     source = Path(path).expanduser()
     direct = not source.is_dir()
     root = DatasetRoot.open(source.parent if direct else source, context=_LAYOUT, path_policy=path_policy)

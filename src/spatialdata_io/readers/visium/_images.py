@@ -8,7 +8,7 @@ pixels. The declared factors, never the rounded dimensions, set the transforms.
 Only TIFF level zero has the original registration. Use its OME spacing
 when both spatial axes retain their meaning and the sizes agree. Select
 the decoder by the supplied filename. TIFF segments are lazy, while PNG
-and JPEG decode a whole frame on first computation. Only the original can
+and JPEG require whole-frame decoding even for a small window. Only the original can
 receive a generated pyramid.
 
 References
@@ -123,7 +123,7 @@ def _parse(
     raster: RasterOptions,
     scale_factors: list[int | dict[str, int]] | None = None,
 ) -> DataArray | DataTree:
-    """Build the image model with explicit channel names and chunks."""
+    """Build a CYX image with the source channel interpretation and requested chunks."""
     return Image2DModel.parse(
         image,
         dims=_IMAGE_AXES,
@@ -142,7 +142,7 @@ def read_fullres(
     frame: str,
     version: str | None,
 ) -> tuple[DataArray | DataTree, tuple[int, int], float | None]:
-    """Read bounded metadata of the full-resolution image and build it without pixel tasks."""
+    """Return the lazy original, its (width, height) in pixels and any verified µm per pixel."""
     context = ReaderErrorContext("visium", "full-resolution image", version)
     path, kind = original.path, original.kind
     selection = None

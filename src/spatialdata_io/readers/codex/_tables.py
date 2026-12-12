@@ -1,10 +1,12 @@
-"""Finalize CODEX table linkage to masks or circles. Build radius-one circles at the native cell positions.
+"""Link each CODEX cell table to centroid circles or a registered segmentation.
 
-The cell table has positions but no segmentation boundaries, so each cell is a
-circle of radius one native pixel centred at its ``x, y``, indexed by its
-uint64 cell ID. The circles are display geometry, not measured cells; their
-coordinates stay native and the transformation maps them to the output frame.
-Only the chosen target supplies table membership.
+A circle marks the measured ``x, y`` centroid with a display radius of one
+native pixel. Its index is the uint64 cell ID. Calibration maps native
+positions into micrometres without changing the circle coordinates.
+
+For circles the index provides an independent membership check. For masks
+the caller asserts correspondence. The reader checks the ID range against
+the mask dtype without scanning label pixels.
 """
 
 from __future__ import annotations

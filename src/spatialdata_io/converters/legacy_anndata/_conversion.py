@@ -1,4 +1,4 @@
-"""Export explicit position snapshots and import legacy spatial AnnData."""
+"""Convert between SpatialData and in-memory AnnData while preserving coordinate units."""
 
 from __future__ import annotations
 
@@ -135,15 +135,17 @@ def to_legacy_anndata(
     position_source: Literal["table", "centroids"] = "table",
     coordinate_system_units: Literal["micrometer", "pixel", "grid"] | None = None,
 ) -> AnnData:
-    """Export an owned AnnData with an explicit position source.
+    """Copy a SpatialData table to AnnData with stored positions or recalculated centroids.
+
+    To use the table directly, access ``sdata.tables[table_name]``. Use this
+    function for an independent copy or to export positions after registration.
 
     Parameters
     ----------
     sdata
-        SpatialData containing an eager in-memory table. Spatial elements remain
-        borrowed and are never modified.
+        SpatialData containing an in-memory table. The input remains unchanged.
     table_name
-        Table to export; inferred only when exactly one table exists.
+        Table to export. You can omit this if there is only one table.
     coordinate_system
         Destination frame. Inferred only for a single observed table frame.
         A frame declared by the table selects its rows in their original order.
@@ -166,12 +168,12 @@ def to_legacy_anndata(
     Returns
     -------
     anndata.AnnData
-        Independent table with canonical CSR sparse-array ``X``. Canonical
-        ``spatial`` exists only for established finite float64 XY micrometres.
+        Independent table with a CSR sparse array for ``X`` when present.
+        ``obsm['spatial']`` holds only verified float64 XY positions in micrometres.
         Native ``spatial_pixels``, ``spatial_grid`` and ``spatial_source`` stay
         intact. Replaced physical positions and their declaration are preserved
-        as ``spatial_original``; native derived centres use ``spatial_centroids``.
-        Images are not exported. Other layers and ``raw`` retain source storage.
+        as ``spatial_original``. Native derived centres use ``spatial_centroids``.
+        SpatialData images stay separate. Other layers and ``raw`` retain source storage.
 
     Raises
     ------
@@ -183,12 +185,17 @@ def to_legacy_anndata(
 
     Notes
     -----
-    Positions are snapshots. Geometry centres differ from vendor cell centres;
-    deriving them after registration does not refresh the vendor definition.
-    Equal frame names do not register independent datasets. For ordinary
-    analysis, use ``sdata.tables[table_name]`` directly and copy only to establish
-    independent mutation ownership. Legacy image-library metadata is preserved
-    as metadata and does not establish physical calibration.
+    Geometry centroids can differ from vendor cell centres. Stored positions
+    stay fixed when you register an image or shape. A shared frame name alone
+    cannot establish registration. Legacy image metadata stays with the copy.
+
+    Examples
+    --------
+    Export stored positions from the :doc:`tutorial dataset </user/first-conversion>`.
+    See :doc:`working with AnnData </user/legacy_anndata>` for centroid export.
+
+    >>> from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
+    >>> exported = to_legacy_anndata(sdata, table_name="table")  # doctest: +SKIP
     """
     if position_source not in ("table", "centroids"):
         message = "position_source must be 'table' or 'centroids'."
@@ -231,19 +238,19 @@ def from_legacy_anndata(
     library_key: str | None = None,
     rgb: bool | None = None,
 ) -> SpatialData:
-    """Import one legacy image library and its observation-aligned positions.
+    """Import a spatial AnnData table and the images from one legacy library.
 
     Parameters
     ----------
     adata
-        Borrowed eager in-memory AnnData. Plain legacy ``spatial`` means
-        full-resolution pixel-index XY; it moves exactly to ``spatial_pixels``.
+        In-memory AnnData. Undeclared ``obsm['spatial']`` gives XY pixel indices
+        at full resolution and moves unchanged to ``obsm['spatial_pixels']``.
         A valid single-frame physical declaration is retained without images.
     library_id
-        Selected legacy library; inferred only when unambiguous.
+        Library in ``adata.uns['spatial']``. Required for multiple libraries.
     library_key
         Observation column associating rows with libraries. Required when
-        choosing among multiple libraries; always validated when supplied.
+        choosing among multiple libraries. Only matching rows are imported.
     rgb
         Interpret three/four-channel images as RGB(A) when ``None``. Pass
         ``False`` for arbitrary numerical channels or ``True`` for RGB(A).
@@ -251,13 +258,13 @@ def from_legacy_anndata(
     Returns
     -------
     spatialdata.SpatialData
-        Owned ``table``, existing selected-library images at stored resolution,
-        and a ``locations`` Points element when nonempty positions exist.
-        New ``spatialdata_region``/``spatialdata_instance_id`` columns link
-        original-row ordinal IDs without changing original identifiers.
-        Canonical ``spatial`` is absent without physical calibration. ``X`` is
-        a canonical CSR sparse array; other layers and ``raw`` are preserved.
-        Empty/positionless tables remain unlinked. No footprints are invented.
+        An independent ``table`` and any images named ``<library_id>_<image>``.
+        Images keep their original resolution. Rows with positions link to
+        ``locations`` points via ``spatialdata_region`` and ``spatialdata_instance_id``.
+        The instance IDs are zero-based row numbers in the original table.
+        Observation names are preserved. Empty tables and tables without
+        positions remain unlinked. Expression in ``X`` becomes a CSR sparse
+        array. Layers and ``raw`` retain their source storage.
 
     Raises
     ------
@@ -271,9 +278,16 @@ def from_legacy_anndata(
     -----
     Images are not resampled. For a legacy scale ``s``, their intrinsic raster
     centres map to legacy pixel indices as ``(intrinsic_xy - 0.5) / s``. Scale
-    factors describe relative pixel resolution, not micrometre calibration.
-    Physical coordinates with legacy images require an independently established
-    mapping and are unsupported here. Caller buffers and metadata are unchanged.
+    factors describe relative pixel resolution. Importing physical coordinates
+    with legacy images is unsupported. The input remains unchanged.
+
+    Examples
+    --------
+    Import a single library from an AnnData object named ``adata``.
+    See :doc:`working with AnnData </user/legacy_anndata>` for multiple libraries.
+
+    >>> from spatialdata_io.converters.legacy_anndata import from_legacy_anndata
+    >>> imported = from_legacy_anndata(adata)  # doctest: +SKIP
     """
     if rgb is not None and not isinstance(rgb, bool):
         message = "rgb must be a boolean or None."

@@ -89,8 +89,9 @@ def iss(  # noqa: PLR0913, RUF100
 ) -> SpatialData:
     """Read an experimental 2D in situ sequencing field.
 
-    The caller supplies registered rasters and establishes that table IDs
-    correspond to the intended cells. The mask can contain extra cells.
+    Supply registered rasters and verify that the table IDs correspond
+    to the intended cells. The mask can contain extra cells. See the
+    :doc:`ISS guide </readers/iss>` for field layout and label identifiers.
 
     Parameters
     ----------
@@ -100,14 +101,14 @@ def iss(  # noqa: PLR0913, RUF100
     elements
         By default require all three products. A nonempty sequence replaces
         the default and requires exactly those keys. Choose ``fullres_image``,
-        ``cell_labels`` and/or ``table``. A table requires explicit cell labels.
+        ``cell_labels`` or ``table``. Include ``cell_labels`` with ``table``.
     fullres_image_file
         Intensity TIFF. Defaults to ``raw.ome.tif``.
     cell_labels_file
         Integer segmentation TIFF. Defaults to ``label.ome.tif``. Zero is
         background. Both TIFF options accept .tif, .tiff or .btf.
     table_file
-        AnnData .h5ad containing expression X. Defaults to ``iss.h5ad``.
+        AnnData ``.h5ad`` containing expression ``X``. Defaults to ``iss.h5ad``.
     make_var_names_unique
         By default suffix repeated feature names in order. False keeps
         duplicates and AnnData's warning.
@@ -126,7 +127,7 @@ def iss(  # noqa: PLR0913, RUF100
         With 64-bit masks only automatic single scale or empty factors work.
     chunks
         Positive integer or CYX tuple, default ``(1, 1024, 1024)``.
-        Labels use YX. Whole-row source tasks respect strip boundaries.
+        Labels use YX. A small crop may require a full-width strip.
     path_policy
         Strict confines relative artifacts to the dataset root. Relaxed
         permits staged symlinks to external files. Neither permits relative
@@ -142,7 +143,7 @@ def iss(  # noqa: PLR0913, RUF100
         - ``labels["cell_labels"]`` holds lazy integer YX values.
         - ``tables["table"]`` holds eager expression linked by categorical
           ``region`` and unsigned ``label_id`` (mask width, minimum 16 bits).
-          X and optional counts become canonical CSR arrays. Imported
+          ``X`` and optional ``layers["counts"]`` become canonical CSR arrays. Imported
           ``obsm["spatial"]`` moves unchanged to ``spatial_source`` without
           inferred units. Other layers and annotations retain source values.
 
@@ -153,8 +154,10 @@ def iss(  # noqa: PLR0913, RUF100
     Raises
     ------
     TypeError, ValueError
-        Invalid options or malformed input, including incompatible grids,
-        unsupported mask encoding, conflicting storage keys and invalid IDs.
+        Invalid options or incompatible selections.
+    ReaderFormatError, RasterFormatError
+        Malformed input, including incompatible grids, unsupported mask
+        encoding, conflicting storage keys and invalid IDs.
     FileNotFoundError, NotADirectoryError, IsADirectoryError
         A required path is missing or of the wrong kind.
 
@@ -167,8 +170,8 @@ def iss(  # noqa: PLR0913, RUF100
     Notes
     -----
     Each TIFF must have one series with top-left orientation. Only level
-    zero supplies pixels. Files close after inspection and tasks reopen
-    them on demand. Keep sources available until computation or writing.
+    zero supplies pixels. Keep sources available until computation or
+    writing finishes.
 
     References
     ----------
@@ -178,6 +181,7 @@ def iss(  # noqa: PLR0913, RUF100
     --------
     >>> from spatialdata_io.experimental import iss
     >>> sdata = iss("field", elements=("cell_labels", "table"))  # doctest: +SKIP
+    >>> links = sdata.tables["table"].obs[["region", "label_id"]].head()  # doctest: +SKIP
     """
     selected = _selection(
         elements, label_id_column=label_id_column, make_var_names_unique=make_var_names_unique, data_axes=data_axes

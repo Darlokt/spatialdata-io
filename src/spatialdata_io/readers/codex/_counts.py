@@ -11,12 +11,13 @@ CSV
     is checked for finite intensities and converted to CSR before reading the
     next batch. Each record must fit in one source block for reliable parsing.
 FCS
-    Decoded eagerly by readfcs. ``$PnN`` keywords are the field names and
-    available ``$PnS`` keywords the marker labels of expression channels
-    (https://help.codex.bio/codex/processor/technical-notes/fcs-format).
+    The readfcs decoder loads all events eagerly. ``$PnN`` keywords name
+    the fields and optional ``$PnS`` keywords label expression markers.
 
 Full and geometry-only reads share the same identity and position validation.
-Only full reads retain the annotations and construct expression.
+A circles-only CSV read projects just cell ID, region and XY. FCS decoding
+still materializes every event field. Only a table request retains extra
+annotations and constructs expression.
 
 References
 ----------

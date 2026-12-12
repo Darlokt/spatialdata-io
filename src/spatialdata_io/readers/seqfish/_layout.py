@@ -1,7 +1,8 @@
 """Resolve the flat, unversioned Spatial Genomics export in one directory listing.
 
-Only primary files of requested products identify candidate ROIs. A calibration
-or vocabulary file alone does not imply the presence of a mask or events.
+Automatic discovery uses only the primary files of requested products. A
+calibration or vocabulary file alone does not establish a mask or events.
+Explicit ROI prefixes are checked against all recognized filenames.
 
 References
 ----------
@@ -80,7 +81,7 @@ class RoiLayout:
     pixels: PixelFiles | None
 
     def key(self, element: Element) -> str:
-        """Return the same product key for every subset of ROIs."""
+        """Keep the ROI suffix on each product key even in a single-ROI read."""
         return f"{element}_{self.discriminator}"
 
 
@@ -140,6 +141,7 @@ def _roi_layout(root: DatasetRoot, prefix: str, elements: frozenset[Element], *,
     """Resolve each required artifact exactly once, without following unrelated links."""
 
     def artifact(suffix: str) -> ArtifactFile:
+        """Resolve a case-sensitive filename using the original ROI prefix."""
         role = suffix[1:].split(".", maxsplit=1)[0]
         return root.file(prefix + suffix, context=ReaderErrorContext("seqfish", role))
 

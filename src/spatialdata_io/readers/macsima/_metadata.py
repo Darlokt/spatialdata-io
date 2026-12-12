@@ -1,4 +1,4 @@
-"""Bind one closed TIFF level to the OME owners of its acquisition annotations.
+"""Resolve the acquisition annotations for one self-contained MACSima OME-TIFF plane.
 
 MACS iQ View emits some IDs that ome-types repairs. Project the original
 references from the bounded page description, keeping the parsed model for
@@ -159,6 +159,7 @@ def _uuid(element: ET.Element | None) -> UUID | None:
 def _owner(
     root: ET.Element, kind: str, path: Path, context: ReaderErrorContext, *, image: ET.Element | None = None
 ) -> ET.Element | None:
+    """Follow an explicit image reference or require at most one possible metadata owner."""
     owners = root.findall(kind)
     if image is not None and (refs := image.findall(f"{kind}Ref")):
         if len(refs) == 1:
@@ -195,6 +196,7 @@ def _maps(root: ET.Element, ome: OME, path: Path) -> dict[str, Fields]:
 
 
 def _fields(owner: ET.Element | None, maps: dict[str, Fields], path: Path, context: ReaderErrorContext) -> Fields:
+    """Collect only the annotation maps referenced by the specified OME element."""
     if owner is None:
         return ()
     values: list[tuple[str, str]] = []
@@ -214,6 +216,7 @@ def _fields(owner: ET.Element | None, maps: dict[str, Fields], path: Path, conte
 def _identity(  # noqa: PLR0913 - Original IDs and the typed well declaration come from the same document.
     root: ET.Element, ome: OME, *, profile: AcquisitionProfile, roi: int | None, path: Path, context: ReaderErrorContext
 ) -> Acquisition:
+    """Combine vendor UUIDs with well coordinates and ROI for region-wide consistency checks."""
     experiment = _owner(root, "Experiment", path, context, image=root.find("Image"))
     plate = _owner(root, "Plate", path, context)
     well = _owner(root, "Plate/Well", path, context)
@@ -231,6 +234,7 @@ def _identity(  # noqa: PLR0913 - Original IDs and the typed well declaration co
 
 
 def _cycle(image: Fields, channel: Fields, profile: AcquisitionProfile, path: Path, context: ReaderErrorContext) -> int:
+    """Require the Image and Channel maps to agree on a single numeric cycle."""
     image_key = "MICS cycle ID" if profile == "MICS cycle type" else "Cycle"
     cycles = {
         identifier(v, k, context=context, path=path)
@@ -246,6 +250,7 @@ def _cycle(image: Fields, channel: Fields, profile: AcquisitionProfile, path: Pa
 
 
 def _software(instrument: Fields, path: Path, context: ReaderErrorContext) -> str | None:
+    """Compare both instrument version fields while allowing an optional leading v."""
     versions = [v for key in ("SoftwareVersion", "Software version") if (v := _value(instrument, key, path, context))]
     if len({re.sub(r"^[vV](?=[0-9])", "", v.strip()) for v in versions}) > 1:
         raise ReaderFormatError(
@@ -255,6 +260,7 @@ def _software(instrument: Fields, path: Path, context: ReaderErrorContext) -> st
 
 
 def _check_plane(pixels: Pixels, level: TiffLevelSelection, path: Path, context: ReaderErrorContext) -> None:
+    """Require one single-sample YX measurement with matching OME and TIFF pixel types."""
     storage = level.storage
     if (pixels.size_c, pixels.size_z, pixels.size_t) != (1, 1, 1) or storage.axes != ("Y", "X"):
         raise ReaderFormatError(
@@ -281,6 +287,7 @@ def _check_plane(pixels: Pixels, level: TiffLevelSelection, path: Path, context:
 
 
 def _local_plane(ome: OME, level: TiffLevelSelection, path: Path, context: ReaderErrorContext) -> None:
+    """Require the sole OME plane to map to IFD 0 of this file in top-left orientation."""
     pages = level.metadata.pages
     if not pages or len(pages) != 1 or pages[0].orientation not in (None, 1):
         raise ReaderFormatError(
@@ -306,6 +313,7 @@ def _local_plane(ome: OME, level: TiffLevelSelection, path: Path, context: Reade
 
 
 def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -> Header:
+    """Select the annotation vocabulary from the Image's cycle type or ScanType field."""
     image = root.find("Image")
     if image is None:
         raise ReaderFormatError(context=_CONTEXT, path=path, found="missing Image", expected="one OME Image")

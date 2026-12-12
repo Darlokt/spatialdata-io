@@ -1,4 +1,9 @@
-"""Select Steinbock exports, reconcile acquisition grids and assemble SpatialData.
+"""Read processed Steinbock image, mask and cell exports.
+
+Each acquisition has a local origin. Metadata from the optional H5AD can
+supply missing calibration, so the final transforms depend on the selected
+exports. Only after resolving these grids can the table and lazy rasters
+share a physical frame.
 
 References
 ----------
@@ -38,6 +43,10 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
 ) -> SpatialData:
     """Read selected images, segmentations and measured objects from one Steinbock project.
 
+    Use the masks that produced the H5AD measurements. Matching filenames
+    and grid sizes alone cannot establish that pairing. See the
+    :doc:`Steinbock guide </readers/steinbock>` for the expected exports.
+
     Parameters
     ----------
     path
@@ -71,13 +80,16 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
         Lazy scientific CYX images and YX labels named by product. Multiple
         acquisitions append ``_<sanitized stem>`` to each raster key. The eager
         ``table`` keeps H5AD order, CSR expression, ``Image`` and links via
-        categorical ``region`` and unsigned ``cell_id``. Acquisition names,
+        categorical ``region`` and unsigned ``cell_id``. Each mask must have
+        at least one observation. Acquisition names,
         frames, calibration and pairing are recorded in ``attrs["steinbock"]``.
 
     Raises
     ------
     TypeError, ValueError
-        Invalid choices or incompatible, malformed or conflicting exports.
+        Invalid choices or incompatible options.
+    ReaderFormatError, RasterFormatError
+        Malformed or conflicting exports.
     FileNotFoundError, NotADirectoryError, IsADirectoryError
         A required artifact is missing or has the wrong kind.
 
@@ -89,7 +101,8 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     Notes
     -----
     ``images.csv``, selected H5AD acquisition extents and selected image OME
-    sizes supply XY calibration in that order. Independent fields use
+    sizes supply XY calibration in that order. Mask OME spacing is checked
+    for agreement but cannot establish calibration. Independent fields use
     ``um_<stem>`` (one calibrated field uses ``global``) or ``pixels_<stem>``.
     Regionprops XY centres in ``spatial_pixels`` use zero-based indices.
     With complete calibration ``spatial`` is ``(xy + 0.5) * spacing`` in µm.
@@ -104,8 +117,10 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     Examples
     --------
     >>> from spatialdata_io import steinbock
-    >>> sdata = steinbock("project", elements=("table",), mask_directory="masks_deepcell", table_file="cells.h5ad")
-    >>> sdata.write("result.zarr")
+    >>> sdata = steinbock(  # doctest: +SKIP
+    ...     "project", elements=("table",), mask_directory="masks_deepcell", table_file="cells.h5ad"
+    ... )
+    >>> cells_per_mask = sdata.tables["table"].obs["region"].value_counts()  # doctest: +SKIP
     """
     selected = select_elements(elements, mask_directory, table_file)
     options = make_raster_options(scale_factors, chunks)
@@ -126,6 +141,7 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
 def _attributes(
     layout: ImageLayout | MaskLayout, rasters: Mapping[str, Rasters], *, explicit: bool
 ) -> dict[str, object]:
+    """Record each acquisition's frame and spacing and how the table was paired with its masks."""
     acquisitions = {}
     for name, item in rasters.items():
         grid = item.grid

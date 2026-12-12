@@ -1,7 +1,8 @@
 """Construct the lazy CZYX image from one inspected Pyxa mosaic grid.
 
-Drop the singleton T axis and retain source channel order, unsigned sample
-dtype. Read native logical chunks, including inner chunks of sharded arrays.
+The image omits the singleton time axis and preserves source channel order
+and unsigned sample dtype. Native reads use logical chunks, including the
+inner chunks of sharded arrays.
 The shared Zarr reader opens and closes the source for each computed chunk.
 The SpatialData image model optionally builds coarser scales from this grid.
 

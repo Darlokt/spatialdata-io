@@ -109,7 +109,7 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
     count: int,
     source: BoundarySource,
 ) -> tuple[NDArray[np.uint32], NDArray[np.object_]] | None:
-    """Validate tile ownership and decode the selected nonempty quantized rings."""
+    """Check all owners against earlier tiles before decoding selected nonempty rings."""
     context = ReaderErrorContext("atera", group.path, source.version)
     owner_source = array(group, "cell_index")
     if owner_source.shape != (count,) or owner_source.dtype != np.uint32:
@@ -216,7 +216,7 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
     selection: GriddedCellSelection,
     policy: Literal["keep", "drop", "raise"],
 ) -> GeoDataFrame:
-    """Return one native cell outline detail level and optionally select owners by box."""
+    """Read one stored outline level, selecting whole cells by box overlap without clipping vertices."""
     context = ReaderErrorContext("atera", "gridded cell boundaries", source.version)
     if "cell" not in source.names:
         raise ReaderFormatError(

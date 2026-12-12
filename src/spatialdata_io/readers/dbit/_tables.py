@@ -1,8 +1,9 @@
 """Read the prepared map and eager H5AD and link its rows to observed squares.
 
-Read the small positional TSV in 4 KiB Arrow batches. Each record must fit
-a block. Only X and the optional counts layer undergo CSR normalization.
-Keep source order throughout, including raw, pairwise arrays and embeddings.
+The headerless axis map binds the B-then-A prefix of each observation to a
+grid centre. The full ID, including any suffix, links the row to its square.
+The owned table retains H5AD order and any imported positions move to
+``spatial_source``. Only ``X`` and the optional ``counts`` layer become CSR arrays.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ SQUARES = "spot_squares"
 
 
 def read_barcodes(path: ArtifactFile) -> Barcodes:
-    """Stop at the first batch exceeding the maximum two-axis map."""
+    """Read at most 100 axis records, each fitting one 4 KiB CSV block."""
     with (
         open_csv_stream(path, compressed=False, context=BARCODE_CONTEXT) as stream,
         csv_errors(context=BARCODE_CONTEXT, path=path),
@@ -82,7 +83,7 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
 
 
 def _read_h5ad(path: ArtifactFile) -> ad.AnnData:
-    """Keep AnnData's original decoding exception, including registry failures."""
+    """Read an owned table and annotate AnnData decoding errors with the source path."""
     try:
         return ad.read_h5ad(path)
     except Exception as error:
@@ -96,7 +97,7 @@ def read_spots(
     spot_inset: float,
     aligned_image: ImageGrid | None,
 ) -> tuple[ad.AnnData, gpd.GeoDataFrame, int, list[SparseDuplicateSummary]]:
-    """Construct one linked table and target against the same source-order IDs."""
+    """Return the linked table, squares, full map side and any sparse duplicate summaries."""
     barcodes = read_barcodes(layout.barcode_positions)
     side = len(barcodes.a)
     path = layout.table

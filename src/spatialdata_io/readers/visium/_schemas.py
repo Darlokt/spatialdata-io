@@ -69,10 +69,11 @@ SPOT_ID_DTYPE = pd.ArrowDtype(pa.string())
 
 
 def classify_position_row(columns: Sequence[str], *, path: Path, context: ReaderErrorContext) -> PositionFormat:
-    """Recognize named fields before CSV parsers can repair duplicate headers.
+    """Classify the first logical record without mistaking a literal barcode for a header.
 
-    Named fields may be reordered and extended. Additional fields are projected
-    away. Headerless input retains exactly six positional fields.
+    At width six, a recognized name only in the first field can be the
+    barcode of a headerless row. A header may reorder or extend the six
+    required fields, but every column must have a unique, nonempty name.
     """
     positional_width = len(columns) == len(POSITION_COLUMNS)
     # A literal barcode in the first positional field may also be a column name.

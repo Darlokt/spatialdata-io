@@ -83,7 +83,7 @@ class LabelTileBuilder:
     """Collect compressed candidate blocks without retaining source GEOS objects."""
 
     def __init__(self, grid: SamplingGrid, chunks: tuple[int, int, int], *, ranks: NDArray[np.uint32]) -> None:
-        """Prepare exact axis lookups and retain ranks in metadata order."""
+        """Index sample centres and keep each cell rank aligned to its metadata row."""
         self.grid = grid
         self.chunks = chunks
         self.ranks = ranks
@@ -162,7 +162,7 @@ class LabelTileBuilder:
             self._flush(next(iter(self._pending)))
 
     def _flush(self, span: TileSpan) -> None:
-        """Compress one whole group and release its raw buffers."""
+        """Pack the candidates sharing a tile range into one compressed block."""
         block = self._pending.pop(span)
         self._pending_size -= block.size
         with pa.BufferOutputStream() as stream:

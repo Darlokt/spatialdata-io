@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
 
 def _bin_sizes(values: object) -> tuple[int, ...] | Literal["all"]:
-    """Validate the public bin selection and own its deterministic order."""
+    """Normalize the bin selection to all stored sizes or distinct ascending even sizes."""
     if isinstance(values, str):
         if values == "all":
             return "all"
@@ -232,37 +232,11 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
 ) -> SpatialData:
     """Read one Space Ranger Visium HD output directory in slide micrometres.
 
-    Space Ranger 3.0 and 3.1 write binned outputs. Versions 4.0 and 4.1 also
-    support segmentation::
-
-        outs/
-        ├── feature_slice.h5                   # 3.0: hd_feature_slice.h5
-        ├── barcode_mappings.parquet           # 4.x; or inside segmented_outputs/
-        ├── binned_outputs/
-        │   ├── square_002um/                  # always required: calibrates every read
-        │   │   ├── filtered_feature_bc_matrix.h5
-        │   │   ├── raw_feature_bc_matrix.h5
-        │   │   ├── raw_probe_bc_matrix.h5     # probe-based assays, 2 µm only
-        │   │   └── spatial/
-        │   │       ├── tissue_positions.parquet
-        │   │       ├── scalefactors_json.json
-        │   │       ├── tissue_hires_image.png  # optional
-        │   │       ├── tissue_lowres_image.png # optional
-        │   │       └── cytassist_image.tiff    # optional
-        │   └── square_008um/, square_016um/, ...  # same structure, any stored even size
-        ├── segmented_outputs/                 # 4.x
-        │   ├── filtered_feature_cell_matrix.h5
-        │   ├── raw_feature_cell_matrix.h5
-        │   ├── cell_segmentations.geojson
-        │   └── nucleus_segmentations.geojson
-        └── spatial/                           # optional root images take precedence
-
-    10x sample downloads may prefix the root files with a dataset name. The
-    layout is recognized from the artifacts present and their fields. Known
-    ``software_version`` producer labels must agree across the consumed
-    HDF5 sources after removing any leading ``spaceranger-`` prefix. At most
-    one distinct ``library_ids`` entry may occur. The format guide describes
-    discovery in detail.
+    Read stored bin sizes from Space Ranger 3.0, 3.1, 4.0 or 4.1.
+    Versions 4.0 and 4.1 also support segmentation. Keep the 2 µm positions
+    and scale factors even for larger bins. See the
+    :doc:`Visium HD guide </readers/visium_hd>` for file layouts, source
+    identity checks and a worked example using QuPath annotations.
 
     Parameters
     ----------
@@ -306,7 +280,7 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
         Generated pyramid for the original. Use ``"auto"`` for chunk-based
         levels, an empty sequence for one scale or integer factors of at least two.
     chunks
-        Positive scalar or C, Y, X sizes. Labels use the spatial sizes.
+        One positive size or C, Y, X sizes, default (1, 1024, 1024). Labels use the spatial sizes.
     path_policy
         Strict discovery confines relative inputs to the root. Relaxed discovery
         allows external symlink targets.
@@ -357,8 +331,11 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
 
     Examples
     --------
+    Read two stored bin sizes and inspect the 8 µm table's label IDs.
+
     >>> from spatialdata_io import visium_hd
     >>> slide = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))  # doctest: +SKIP
+    >>> ids = slide.tables["square_008um_table"].obs["instance_id"]  # doctest: +SKIP
     """
     selection = _selection(
         elements,

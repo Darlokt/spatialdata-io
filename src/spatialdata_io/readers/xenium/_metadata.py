@@ -5,7 +5,9 @@ paths. Only recognized run and panel fields are eligible for dataset attributes.
 Image paths, Ranger commands and nested producer payloads stay out of the store.
 
 The one-row metrics CSV has a 1 MiB limit. Known numeric columns use explicit
-Arrow types and unknown columns retain their text, including leading zeros.
+Arrow types. Unknown columns retain their text, including leading zeros.
+Empty fields become ``None``. Absolute paths in metric names or values
+exclude that metric from the published summary.
 Panel identities describe the run even when expression is omitted. Target
 annotations are decoded only for the requested feature types.
 
@@ -273,7 +275,7 @@ def _payload(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str,
 
 
 def _panel_identity(panel: dict[str, object], path: ArtifactFile, context: ReaderErrorContext) -> dict[str, object]:
-    """Keep the scalar identity fields of a panel; per-target entries stay unread."""
+    """Keep recognized scalar panel fields without interpreting target annotations."""
     identity = _object(panel.get("identity", {}), "panel.identity", path, context)
     values = {
         key: identity[key]
@@ -352,12 +354,12 @@ def read_gene_panel(path: ArtifactFile, *, include_coverage: bool, context: Read
 def read_protein_panel(
     path: ArtifactFile, *, context: ReaderErrorContext, include_targets: bool = True
 ) -> ProteinPanel:
-    """Return the protein panel identity and a 1:1 ``public_id`` target map.
+    """Return the protein panel identity and, when requested, targets keyed by ``public_id``.
 
     Raises
     ------
     ReaderFormatError
-        If targets are malformed or a ``public_id`` repeats.
+        If requested targets are malformed or a ``public_id`` repeats.
     """
     _, panel = _payload(path, context)
     if not include_targets:

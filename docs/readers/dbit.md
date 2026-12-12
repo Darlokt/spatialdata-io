@@ -6,17 +6,25 @@ can also be read independently.
 
 ```{warning}
 Earlier reads used X=A and Y=B. Even an unchanged `dbit(path)` now uses
-**X=B and Y=A**, returns rows in H5AD order and stores cell centres in
+**X=B and Y=A**, returns rows in H5AD order and stores spot centres in
 `spatial_grid`. Compare previous results by complete observation ID. Check
 off-diagonal landmarks against the map and image before enabling an overlay.
 ```
 
 ## Input
 
-The table and map must describe the same acquisition. Matching sequences
-alone cannot verify this. The published E10 coordinate-indexed H5AD, the
-authors' three-column paired map and AtlasXBrowser directories require
-separate preparation. Raw reads and combined acquisitions are unsupported.
+Place one H5AD and a headerless `barcode_list.txt` in the same directory.
+Each observation name must start with an eight-base B barcode followed by
+an eight-base A barcode. The [axis map](#axis-map-and-identifiers) pairs
+each position with its eight-base sequence. Use files from one acquisition.
+Matching sequences alone cannot establish that they belong together.
+
+The published E10 coordinate-indexed H5AD, the authors' three-column paired
+map and AtlasXBrowser directories require separate preparation. Raw reads
+and combined acquisitions are unsupported.
+
+This example matches the first expression row to its square. It also opens
+`tissue_lowres_image.png` if present, in a separate pixel frame.
 
 ```python
 from spatialdata_io import dbit
@@ -33,6 +41,14 @@ first = sdata.shapes["spot_squares"].loc[table.obs["spot_id"].iloc[0]]
 | `tables["table"]` | Eager AnnData in source observation and feature order |
 | `shapes["spot_squares"]` | One display polygon per observed spot, indexed by full `spot_id` |
 | `images["tissue_image"]` | Lazy CYX image in native pixels, optionally with a generated pyramid |
+
+### AnnData tables
+
+`X` keeps the supplied expression values, which may have been processed.
+The optional `counts` layer and `X` are sparse CSR arrays. Use
+`obsm["spatial_grid"]` for XY grid centres in H5AD order. The reader keeps
+any imported `obsm["spatial"]` in `obsm["spatial_source"]` with its original
+units and meaning unverified.
 
 The table links `obs["region"]` (categorical `spot_squares`) and
 `obs["spot_id"]` (the complete observation name, including case and suffix)
@@ -72,6 +88,16 @@ files. Neither policy allows relative traversal outside the dataset.
 | `("spots",)` | Table and squares | — |
 | `("tissue_image",)` | Image | — |
 | `("spots", "tissue_image")` | All three elements | — |
+
+For an image without expression files, point to the dataset directory
+and select the image alone.
+
+```python
+image_only = dbit("dataset", elements=("tissue_image",), tissue_image_file="crop.tif")
+```
+
+This returns `images["tissue_image"]` in pixels. To overlay a grid, check
+the [alignment assumptions](#coordinates-and-transformations) first.
 
 An explicit sequence replaces the defaults. Order is immaterial. Empty,
 repeated or unknown choices, bare strings and options for excluded products
@@ -165,11 +191,9 @@ The selected image retains its native dtype.
 
 ## Performance and memory
 
-The map reader uses 4 KiB Arrow blocks. Each record must fit one block.
-It rejects the first batch taking the total above 100 rows. This bounds
-retained rows even if blank lines increase the bytes scanned. The entire
-H5AD is read into memory, including dense expression before CSR conversion.
-Only observed polygons are built.
+The map accepts at most 100 records of up to 4 KiB each. Allow enough
+memory for the entire H5AD, including any dense expression before sparse
+conversion. The reader builds polygons only for observed spots.
 
 Raster construction reads metadata and leaves pixel tasks deferred. Keep
 sources available until computing or writing. PNG and JPEG decode a whole
@@ -181,7 +205,9 @@ An empty sequence disables [generated levels](../user/rasters.md).
 ## CLI examples
 
 For this example, `dataset/crop.tif` already fills the oriented grid.
-Both calls resolve `crop.tif` from `dataset/` and require both products.
+Choose either Python or the CLI and use a new output directory. Both read
+`crop.tif` from `dataset/` and write the image, table and squares. The squares
+fill their grid cells and map to the image's pixel frame.
 
 ```python
 from spatialdata_io import dbit

@@ -59,7 +59,7 @@ def _elements(value: Sequence[Element] | None) -> frozenset[Element] | None:
 
 
 def _feature_types(value: object) -> FeatureSelection:
-    """Freeze explicit feature names while retaining the default and all-feature selectors."""
+    """Validate feature types, preserving the distinct meanings of ``None`` and ``"all"``."""
     if value is None or (isinstance(value, str) and value == "all"):
         return value
     if isinstance(value, str) or not isinstance(value, Sequence):
@@ -112,7 +112,7 @@ def _validate_selection(
 
 
 def _segmentation(layout: XeniumLayout, requested: frozenset[Element]) -> Segmentation:
-    """Select the smallest native projection that covers the requested elements."""
+    """Read mask metadata, adding cell IDs for cross-checks and summary columns for tables."""
     if layout.cells_store is None:
         return Segmentation({}, None)
     mode: Literal["masks", "identities", "table"] = "masks"
@@ -145,14 +145,10 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 ) -> SpatialData:
     """Read a 10x Genomics Xenium output bundle.
 
-    Supports Xenium Onboard Analysis (XOA) 1.0 to 4.x bundles and Xenium Ranger
-    outputs, in three families selected by the ``experiment.xenium`` format
-    version: integer cell IDs (XOA 1.0-1.2), hexadecimal cell IDs with
-    ``seg_mask_value`` (1.3-1.9) and polygon sets (2.0 onwards). Stripped
-    deposits with CSV twins and MatrixMarket counts are read too. The Xenium
-    format guide has the directory trees and examples. See also
-    `10x Genomics, Understanding Xenium outputs
-    <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_.
+    Use the directory containing ``experiment.xenium``. The
+    :doc:`Xenium guide </readers/xenium>` shows the supported Xenium Onboard
+    Analysis (XOA) 1.0 to 4.x and Xenium Ranger layouts, including partial
+    deposits with CSV files and Matrix Market counts.
 
     Parameters
     ----------
@@ -169,32 +165,29 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         the native cell identities against the selected sources.
     feature_types
         Feature types in ``X``. ``None`` selects Gene Expression and, when
-        present, Protein Expression; ``"all"`` keeps every type; a sequence
+        present, Protein Expression. ``"all"`` keeps every type. A sequence
         selects exactly those types, each of which must exist. Order follows
         the source matrix. A nondefault selection requires ``table``.
     table_target
         Element the table annotates: ``"cell_labels"`` (instance column
         ``label_id``), ``"cell_boundaries"`` or ``"cell_circles"`` (instance
-        column ``cell_id``); ``None`` returns an unlinked table. The target must
+        column ``cell_id``). ``None`` returns an unlinked table. The target must
         be returned. Without a table only the default or None is accepted.
     invalid_geometries
         Boundary polygons are simplified by 10x and some are not valid
-        geometries. The policy applies to the returned polygons. ``"keep"``
-        returns them unchanged; ``"drop"`` removes a cell whose polygon is
-        invalid together with its circle, nucleus polygons and table row, and an
-        invalid nucleus polygon alone; ``"raise"`` rejects them. Without
-        ``cell_boundaries`` no cell is dropped. Rings with fewer than four
-        coordinates (Xenium Ranger imports) cannot be represented and require
-        ``"drop"``. Labels and transcripts are never modified.
+        geometries. ``"keep"`` preserves invalid polygons and ``"raise"``
+        rejects them. With ``"drop"``, an invalid cell boundary removes that
+        cell's polygon, circle, nucleus polygons and table row. An invalid
+        nucleus boundary removes only that polygon. Only selected boundaries
+        are checked. Rings with fewer than four coordinates require ``"drop"``.
+        Each selected boundary layer must retain at least one polygon.
+        Labels and transcripts keep their original values.
     he_alignment
-        ``"auto"`` uses the H&E matrix when present and fits a similarity when only
-        keypoints are available. For ``<sample>_he_image.ome.tif``, the reader accepts
-        ``<sample>_he_imagealignment.csv`` as a matrix or a named keypoint table,
-        ``<sample>_he_alignment.csv`` as a matrix, and ``<sample>_keypoints.csv``
-        as a keypoint table. Choose ``"similarity"`` for a 10x Explorer-style fit
-        or ``"affine"`` for a general fit from matching keypoints, even if a
-        matrix exists. An explicit fit requires ``he_image``,
-        an H&E TIFF and usable keypoints.
+        ``"auto"`` uses the supplied H&E matrix when present and fits a
+        similarity when only keypoints are available.
+        Choose ``"similarity"`` or ``"affine"`` to fit from keypoints even when
+        a matrix exists. An explicit fit requires ``he_image``, an H&E TIFF
+        and usable keypoints.
     analysis
         Require a table and add 10x secondary analysis from ``analysis/``
         or ``analysis.tar.gz``. Clusterings become categorical ``obs`` columns
@@ -234,21 +227,16 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
           half-pixel ``Translation``.
         - Shapes ``cell_circles``: index ``cell_id``, column ``radius``,
           ``Identity()``.
-        - Points ``transcripts``: lazy, ``Identity()``, with NumPy ``x, y, z``
-          (float32 µm), categorical ``feature_name`` (count-matrix features in
-          source order), ``cell_id`` with the vendor unassigned sentinel,
-          ``qv`` and the other documented columns, all Arrow-backed
-          (``uint64[pyarrow]`` ``transcript_id``, ``float[pyarrow]`` ``qv``,
-          ...).
-        - Table ``table``: see below.
+        - Points ``transcripts``: lazy float32 XYZ positions in micrometres,
+          with categorical ``feature_name`` in matrix order, source ``cell_id``
+          including unassigned molecules, ``qv`` and other annotations.
+        - Table ``table`` with the selected features and cell annotations.
 
-        Shape cell-ID indexes and annotations retain Arrow integer or text
-        storage; nucleus mask-label indexes retain their NumPy integer type.
-
-        The table has an eager canonical CSR ``X`` in source feature order,
-        float32 through 2**24, otherwise float64 through 2**53; already decoded
-        floating values are not widened. Duplicate HDF5 entries fail.
-        ``obs_names`` are the matrix barcodes.
+        The table has an eager CSR array ``X`` in source feature order and
+        matrix barcodes as ``obs_names``. Integer counts use float32 through
+        ``2**24`` and float64 up to ``2**53``. Protein scaling can promote
+        ``X`` to float64 to represent the divisor exactly. Duplicate HDF5
+        entries raise an error.
 
         - ``obs``: the cells-table columns in source order, plus ``label_id``
           (uint32) and the nucleus centroids when ``cells.zarr.zip`` is
@@ -258,18 +246,19 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
           ``uns["spatialdata_io_positions"]``.
         - ``var``: every selected source feature annotation, such as
           ``gene_ids``, ``feature_types`` and ``genome``. Feature names must
-          be unique; unusable annotation names are renamed with a warning.
-          Selected protein features add ``long_name``, ``clone``
-          and ``codeword_index`` from ``protein_panel.json``; source columns
-          with those names raise instead of being overwritten. A supported
+          be unique. Unusable annotation names are renamed with a warning.
+          When present, ``protein_panel.json`` adds ``long_name``, ``clone``
+          and ``codeword_index`` for selected proteins. Conflicting source
+          columns raise an error. A supported
           ``gene_panel.json`` adds ``gene_coverage_base`` and
           ``gene_coverage_current`` for gene features, matched by ID and name.
 
         ``attrs["xenium"]`` contains selected experiment fields, optional
         metrics and panel identities, and the applied protein scaling.
-        Unknown metrics retain their literal text. Provenance records the
-        format version when known. Pixels and transcripts stay lazy. The
-        table and shapes are eager.
+        Unknown metrics retain their text, with empty fields stored as
+        ``None`` and absolute paths excluded. Provenance records the format
+        version when known. Tables and shapes are eager. Pixel reads and
+        transcript row validation run when you compute or write the data.
 
     Raises
     ------
@@ -281,8 +270,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         If the bundle violates its documented contract, including unsupported
         versions, ambiguous twins, gzip-only transcripts,
         identity or label mismatches, malformed tables, geometry or images, or
-        protein without the HDF5 scaling factor. Its context names the detected
-        format version.
+        protein without the HDF5 scaling factor. The error includes the format
+        version when known.
 
     Warns
     -----
@@ -295,11 +284,27 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     Notes
     -----
-    Protein Expression values are the mean stain intensity per cell after the
-    100-count offset was removed, divided once by the value of the HDF5
-    ``protein_scaling_factor``. The count matrix
-    contains assigned transcripts with ``qv >= 20``; filter points with
-    ``points[points.qv >= 20]`` to match.
+    To compare transcript points with Gene Expression counts, keep rows
+    with ``qv >= 20`` whose assigned cell ID and gene name occur in the
+    selected table. Count by cell and feature in table order. See
+    :ref:`Comparing transcripts with counts <xenium-transcripts>`.
+
+    Protein Expression measures mean stain intensity per cell after removal
+    of the 100-count offset. The reader divides once by the HDF5
+    ``protein_scaling_factor``. Transcript points cannot recover that intensity.
+
+    References
+    ----------
+    - `10x Genomics, Understanding Xenium outputs
+      <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_
+
+    Examples
+    --------
+    Read counts linked to the cell mask without loading the other products.
+
+    >>> from spatialdata_io import xenium
+    >>> sdata = xenium("outs", elements=("table", "cell_labels"))  # doctest: +SKIP
+    >>> cells = sdata.tables["table"].obs[["cell_id", "label_id"]]  # doctest: +SKIP
     """
     selected = _elements(elements)
     requested = DEFAULT_ELEMENTS if selected is None else selected

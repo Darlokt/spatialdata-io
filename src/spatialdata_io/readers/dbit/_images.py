@@ -1,8 +1,9 @@
 """Build a lazy CYX tissue image in its selected native pixel frame.
 
-Use shared TIFF inspection and decoding or delayed PNG/JPEG decoding.
-Channel identity follows the declared colour model and OME metadata.
-Capture the selected dimensions before SpatialData generates any pyramid.
+The selected TIFF series and level identify a pixel frame. PNG and JPEG
+use the acquisition's image frame. Registration uses the native width and
+height of that frame regardless of generated pyramid levels. Channel names
+follow the declared colour model and OME metadata.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ def read_image(  # noqa: PLR0913 - Independent native grid and representation pa
     tiff_level: int,
     raster: RasterOptions,
 ) -> tuple[DataArray | DataTree, ImageGrid]:
-    """Read bounded metadata and build the image without executing pixel tasks."""
+    """Return the lazy image and its native grid for optional whole-grid alignment."""
     path = source.path
     tiff = None
     frame = f"dbit_{dataset_id}_image_pixels"

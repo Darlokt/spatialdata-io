@@ -1,8 +1,10 @@
-"""Own the eager H5AD import, final annotation edits and ISS mask linkage.
+"""Link the eager ISS expression table to the selected cell segmentation.
 
-Only X and an optional counts layer are expression. Preserve other slots,
-including raw features and the source embedding with unknown axes and units.
-Validate storage keys after changing names on feature-aligned DataFrames.
+Resolve mask IDs before sanitizing imported annotations. Preserve row order
+and normalize ``X`` and optional ``layers["counts"]`` to CSR arrays. Move
+``obsm["spatial"]`` to ``obsm["spatial_source"]`` because its axes and units
+are unknown. Feature renaming also affects aligned data frames, whose storage
+keys must remain unambiguous.
 
 References
 ----------

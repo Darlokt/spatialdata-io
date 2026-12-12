@@ -8,6 +8,7 @@ the prediction, observation or one micrometre. This tolerance applies to the
 full-precision v1 exports.
 
 A constant axis cannot establish an independently verifiable scale.
+Labels require verified scales on all three axes to locate voxel centres.
 Contradictory pairs fail even on a constant axis. Shape vertices stay in
 native XY with a transform to ``global`` only when both scales are available.
 A source plane ``k`` covers ``[k, k+1)`` native Z and its centre is
@@ -135,7 +136,7 @@ class SamplingGrid:
 
 
 def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, source: BoundarySource) -> SamplingGrid:
-    """Validate the native coordinate range for a selected mosaic level."""
+    """Require three calibrated axes, finite XY and Z slab indices within the int64 range."""
     if calibration.z is None or calibration.y is None or calibration.x is None:
         raise ReaderFormatError(
             context=source.context,

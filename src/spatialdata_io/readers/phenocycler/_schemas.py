@@ -12,9 +12,8 @@ the scan's marker set. Both schemas project fields by name, ignore extra
 columns and reject ambiguous spellings of a required name after trimming
 whitespace and folding case.
 
-The returned dialect determines whether the caller compares a marker
-vocabulary or validates one row per sample. Empty string IDs, paths and
-URIs cannot serve as portable channel identities.
+HuBMAP channel IDs must be portable text. Empty strings, paths and URIs
+are invalid.
 
 References
 ----------
@@ -51,13 +50,7 @@ HUBMAP_CHANNEL_FIELDS = pa.schema(
 def channel_schema(
     header: tuple[str, ...], *, context: ReaderErrorContext, path: Path
 ) -> tuple[Literal["hubmap", "markers"], pa.Schema]:
-    """Project the HuBMAP channel annotations or the marker list using the file's actual field names.
-
-    HuBMAP defines four required fields and allows additional columns. Resolve the
-    fields by name so column order cannot change their meaning. Marker-list exports have a single
-    recognized field, ``Marker``. Both layouts accept surrounding whitespace and
-    case variants in the header. Two spellings of a selected name are ambiguous.
-    """
+    """Resolve panel fields by name, rejecting ambiguous case or whitespace variants."""
     names = {column.strip().casefold() for column in header}
     hubmap = bool(names.intersection(HUBMAP_CHANNEL_FIELDS.names[1:])) or (
         "channel id" in names and "marker" not in names

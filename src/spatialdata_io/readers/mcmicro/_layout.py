@@ -163,6 +163,7 @@ def _entries(root: DatasetRoot, name: str, *, required: bool = False) -> list[st
 
 
 def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -> Workflow:
+    """Select one parameter declaration and read only the tool options needed for this request."""
     labs = (
         root.optional_file("qc/params.yml", context=_CONTEXT)
         if pipeline != "nf_core" and root.optional_directory("qc", context=_CONTEXT)
@@ -192,6 +193,7 @@ def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -
 
 
 def _sample(root: DatasetRoot, workflow: Workflow, dataset_id: str | None, *, cores: bool) -> Registration:
+    """Keep the full registration inventory to detect names that could belong to another sample."""
     directory = "registration/ashlar" if workflow.pipeline == "nf_core" else "registration"
     images = [
         (name.rsplit(".", 1)[0].removesuffix(".ome"), name)
@@ -210,6 +212,7 @@ def _sample(root: DatasetRoot, workflow: Workflow, dataset_id: str | None, *, co
 
 
 def _numbered(root: DatasetRoot, directory: str, pattern: str, requested: Sequence[int] | None) -> tuple[int, ...]:
+    """Return requested Coreograph IDs in numeric order after checking the inventory."""
     ids = set()
     for name in _entries(root, directory, required=True):
         if name in {"masks", "TMA_MAP.tif", "centroidsY-X.txt"}:
@@ -231,6 +234,7 @@ def _labs_pairs(
     *,
     table: bool,
 ) -> Iterator[tuple[int | None, str, Path, Path | None]]:
+    """Match quantification CSVs by owner, method and mask token, rejecting orphan measurements."""
     methods = selection.methods
     filtered = bool(selection.dataset_id or selection.cores)
     owners = {str(core) if core else sample: core for core in cores}
@@ -261,6 +265,7 @@ def _labs_pairs(
 
 
 def _product(workflow: Workflow, method: str, path: Path) -> tuple[str, str]:
+    """Distinguish the published mask name from the compartment implied by segmentation options."""
     if workflow.pipeline == "nf_core":
         product = {"mesmer": "nucleus", "mccellpose": "cell", "cellpose": "instance"}[method]
         return product, "unknown" if product == "instance" else product
@@ -284,6 +289,7 @@ def _masks(
     cores: tuple[int | None, ...],
     selection: Selection,
 ) -> dict[int | None, list[Segmentation]]:
+    """Group instance masks by core or slide and assign unique label keys before reading pixels."""
     grouped: dict[int | None, list[Segmentation]] = {number: [] for number in cores}
     selected = selection.elements or {"table", "segmentations"}
     table = "table" in selected
@@ -339,6 +345,7 @@ def _sources(
     selected: set[Element],
     selection: Selection,
 ) -> WholeSlide | Microarray:
+    """Resolve slide masks or numbered TMA crops and their independently selected tissue masks."""
     sample = registration.sample
     core_ids = selection.cores
     defaults = selection.elements is None
@@ -388,7 +395,7 @@ def discover_layout(
     markers_file: str | Path | None = None,
     path_policy: PathPolicy = "strict",
 ) -> Layout:
-    """Resolve the requested producer, sample, dependent grids and ordered panels once."""
+    """Resolve one sample, including calibration parents and panel files for the requested products."""
     root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
     selected: set[Element] = set(selection.elements or ("registered_image", "segmentations", "table"))
     workflow = _workflow(root, pipeline, selected)

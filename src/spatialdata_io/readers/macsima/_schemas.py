@@ -1,7 +1,7 @@
 """MACSiQView annotation vocabularies, units, and the channel-table contract.
 
 The Image discriminator selects the MICS or ScanType vocabulary.
-Keep padded decimal cycle and ROI identifiers exact through uint64.
+Parse padded decimal cycle and ROI identifiers as exact uint64 values.
 ExposureTime and Exposure time denote milliseconds in the examples.
 The reader assumes milliseconds when no unit is present and represents
 missing values separately from zero. The Arrow schema fixes the column
@@ -80,7 +80,7 @@ _MAX_DECIMAL_DIGITS = 4300
 
 
 def identifier(text: str, field: str, *, context: ReaderErrorContext, path: Path) -> int:
-    """Parse a padded decimal identifier before any floating-point inference."""
+    """Accept zero-padded ASCII decimal IDs within the uint64 range."""
     token = text.strip()
     if len(token) <= _MAX_DECIMAL_DIGITS and token.isascii() and token.isdecimal():
         digits = token.lstrip("0") or "0"

@@ -1,6 +1,6 @@
 """Calibrate primary Seeker XY positions and build nominal capture circles.
 
-The supported embedding stores signed pixel pairs in source order. The
+The embedding stores native XY pixel pairs in bead order. The
 manufacturer's approximate pixel size relates that frame to micrometres.
 The nominal bead diameter determines a display radius. No tissue image,
 segmentation or common registration across samples is implied.
@@ -39,7 +39,7 @@ _COORDINATES = ReaderErrorContext("curio", "spatial coordinates")
 
 
 def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer | np.floating]:
-    """Require one pair per bead representable exactly as a Shapely centre."""
+    """Require one finite XY pair per bead within the supported float64 precision limits."""
     xy = table.obsm.get(key)
     if not isinstance(xy, np.ndarray) or xy.shape != (table.n_obs, 2):
         raise ReaderFormatError(
@@ -63,7 +63,7 @@ def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer |
 
 
 def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integer | np.floating]:
-    """Validate the source and move its native buffer before adding calibrated XY."""
+    """Preserve native XY under ``spatial_pixels`` and put micrometres in ``spatial``."""
     conflicts = {"spatial_pixels", "X_SPATIAL"}.intersection(table.obsm)
     if conflicts:
         raise ReaderFormatError(

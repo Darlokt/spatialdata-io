@@ -19,8 +19,9 @@ Construction inspects headers and any selected feature offset tables. Every
 delayed partition reopens the ZIP and validates the values it decodes. Small
 ranges from multiple tiles may share a task within the row and chunk budgets.
 Check each projected interval against its own decoded feature index, even when
-adjacent reads are merged. Where available, a single independent population
-supplies assignment validation before any table filtering.
+adjacent reads are merged. Validate assignments against the complete
+cell index from counts or segmentation when available, even if the table
+contains only a subset.
 
 References
 ----------
@@ -309,7 +310,7 @@ def _decoded_bytes(ranges: tuple[tuple[int, int], ...], chunks: tuple[tuple[int,
 
 
 def _window_end(start: int, rows: int, chunks: tuple[tuple[int, int], ...]) -> int:
-    """Bound a contiguous window by actual padded native chunk costs."""
+    """Limit the window by row count and decoded chunk capacity, allowing one oversized chunk set."""
     end = min(rows, start + _MAX_PARTITION_ROWS)
     if _decoded_bytes(((start, end),), chunks) <= _PROJECTED_CHUNK_BYTES:
         return end
@@ -383,7 +384,7 @@ def _tile_slices(
 def _plan(
     grid: zarr.Group, directory: tuple[tuple[str, int], ...], vocabulary: _Vocabulary, archive: _Archive
 ) -> list[tuple[_TileSlice, ...]]:
-    """Plan delayed partitions, batching small projected reads within decoded byte and row budgets."""
+    """Group projected tile ranges by row count and estimated decoded bytes."""
     partitions: list[tuple[_TileSlice, ...]] = []
     pending: list[_TileSlice] = []
     decoded_total = row_total = 0
@@ -560,7 +561,6 @@ def read_transcripts(
         Validated path to the native Atera transcript ZIP.
     features
         Exact source feature names, or ``None`` for every decoded row.
-
     cell_ids
         Complete independent cell population when counts or segmentation participate.
 
@@ -576,11 +576,10 @@ def read_transcripts(
     -----
     Construction reads headers and, for selected features, small per-tile
     offset tables. Every delayed read opens and closes its own ZIP and decodes
-    bounded row spans. For feature projections a task can batch small ranges
-    across tiles while bounding both output rows and decoded native chunks.
-    A single row still requires the source chunks that contain it.
-    Codes, coordinates, quality and overlap
-    flags are validated when computing the selected rows.
+    bounded row spans. For feature projections, small ranges can share
+    a task across tiles. Decoded bytes are a target because even one
+    row can require larger source chunks. Codes, coordinates, quality,
+    assignments and overlap flags are checked when the rows are computed.
     """
     with open_group(artifact) as (root, version):
         archive = _Archive(artifact, version)

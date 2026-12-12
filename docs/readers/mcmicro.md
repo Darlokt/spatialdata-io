@@ -8,15 +8,22 @@ from the planes retained after background subtraction.
 ## Input
 
 Pass the run directory containing `qc/params.yml` or one
-`pipeline_info/params_*.json`. The default read needs a registration and
-marker panel. It also reads declared Backsub outputs, TMA cores and their
-tissue masks, and available segmentation and MCQuant results.
+`pipeline_info/params_*.json`. To inspect the registered image without
+loading cell measurements, start with a run containing one registration
+and its original marker panel.
 
 ```python
 from spatialdata_io import mcmicro
 
-sdata = mcmicro("run")
+sdata = mcmicro("run", elements=("registered_image",))
+image_keys = list(sdata.images)
 ```
+
+This returns just `registered_image`. To include measurements, see
+[selecting elements](#selecting-elements). Omitting `elements` requires the
+registration and marker panel, any declared Backsub outputs and, for TMA,
+the cores and their tissue masks. The default adds available segmentations
+and MCQuant measurements. A run without measurements can have no table.
 
 For several registrations, pass the exact `dataset_id` without the TIFF
 extension or terminal `.ome`. Read each sample separately. Flat numbered
@@ -57,12 +64,6 @@ row order. Observation names are zero-based row numbers as strings.
 is a positive uint64 within the label dtype range. The pair is unique.
 Different segmenters can measure the same tissue, and ID numbers can repeat
 across masks. Counting all rows as distinct biological cells is unsafe.
-
-```python
-table = sdata.tables["table"]
-instances_per_mask = table.obs["region"].value_counts()
-regions = sdata.attrs["mcmicro"]["regions"]
-```
 
 MCQuant files need `CellID`, the canonical marker columns and both
 `X_centroid` and `Y_centroid`. All selected files must have the same set
@@ -139,29 +140,39 @@ can publish `cellpose/<owner>_mask.tif` or the input-derived
 filenames shared by two registered samples fail.
 
 The [published TEST1 run](https://github.com/mc2-center/spatialdata-io/releases/tag/test-data)
-verifies uncorrected MCCellpose WSI output. TMA, correction and alternative
-segmenter cases are based on pinned producer code and synthetic fixtures.
-Custom publication rules, arbitrary segmenter modules and resampled grids
-are outside this contract.
+contains an uncorrected whole slide measured with MCCellpose. The TMA,
+correction and other segmenter layouts above follow nf-core 2.0.0 publication
+rules and have been checked with synthetic data. Custom publication rules,
+other segmenters and resampled grids are unsupported.
 
 ## Selecting elements
 
 An explicit nonempty `elements` sequence replaces the defaults. Every
-requested product must be available. Select the registered image and its
-measured regions in TEST1 with the following call.
+requested product must be available. To count measured objects by mask,
+select `table` and provide MCQuant results with their matching segmentations.
+For the nf-core TEST1 run, read the registered image alongside those results.
 
 ```python
 from spatialdata_io import mcmicro
 
 sdata = mcmicro("run", elements=("registered_image", "table"), dataset_id="TEST1")
-sdata.write("sample.zarr")
+table = sdata.tables["table"]
+instances_per_mask = table.obs["region"].value_counts()
+regions = sdata.attrs["mcmicro"]["regions"]
+sdata.write("sample-python.zarr")
 ```
 
-The result contains `registered_image`, `mccellpose_cell_labels` and `table`.
-For an image without any measurement dependencies request
-`elements=("registered_image",)`. Segmentation alone skips marker panels
-and measurement CSVs. Table alone reads measured image metadata and returns
-only targets with rows. Add `"segmentations"` to include unmeasured masks.
+In TEST1, `instances_per_mask` reports 2,119 measurements for
+`mccellpose_cell_labels`. Each row has four marker intensities. Look up
+`regions["mccellpose_cell_labels"]` to identify the method and compartment.
+Use a fresh destination or run the [equivalent command](#cli-examples).
+
+| Task | `elements` | What else is read |
+| --- | --- | --- |
+| Inspect the original slide | `("registered_image",)` | Original marker panel |
+| Inspect segmentation masks | `("segmentations",)` | Source grid metadata, without marker panels or measurement CSVs |
+| Analyze measured objects | `("table",)` | Measured panel, source grid metadata and masks with rows |
+| Include masks without measurements | `("table", "segmentations")` | All selected masks alongside the table |
 
 `core_ids` accepts positive numbers and `segmentation_methods` accepts exact
 method IDs. Both filters together require each named pair for the requested
@@ -235,18 +246,18 @@ single scale. The default `"auto"` uses spatial chunk sizes to determine
 pyramid depth. The default CYX chunks are `(1, 1024, 1024)`. Small reads
 decode intersecting tiles or strip bands, which can span the whole width.
 
-MCQuant data is eager. The reader converts float64 expression batches to CSR
-before stacking. Each record must fit a 1 MiB source block. IDs are checked
-against the mask dtype and within-region uniqueness. Verifying actual pixel
-membership requires computing the labels and is left to downstream analysis.
+Allow memory for the complete MCQuant annotations and sparse intensity
+table. Each CSV record must fit in 1 MiB. The reader checks ID range and
+uniqueness within each mask. To verify that an ID occurs in the mask,
+inspect its [native label grid](../user/rasters.md).
 
 ## CLI examples
 
-The command below performs the same TEST1 selection as Python. Choose a fresh
-destination for each conversion.
+As an alternative to the Python write, convert TEST1 to a fresh store.
+Both examples select the same image, linked table and measured mask.
 
 ```bash
-python -m spatialdata_io mcmicro -i run -o sample.zarr \
+python -m spatialdata_io mcmicro -i run -o sample-cli.zarr \
     --elements registered_image --elements table --dataset-id TEST1
 ```
 

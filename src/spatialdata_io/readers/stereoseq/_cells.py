@@ -116,7 +116,7 @@ def _read_expression(
 
 
 def _read_cells(handle: h5py.File, source: CellSource) -> CellCounts:
-    """Decode one population in native cell order."""
+    """Align cell spans, annotations and any contours by the original GEF cell rows."""
     path = source.file
     group = _schemas.require_group(handle, "cellBin", path)
     cells_dataset = _schemas.require_dataset(group, "cell", path)
@@ -166,6 +166,6 @@ def _read_cells(handle: h5py.File, source: CellSource) -> CellCounts:
 
 
 def read_cells(source: CellSource) -> CellCounts:
-    """Close the input before exposing any cell or contour arrays."""
+    """Return one independent cell population with optional contour offsets in the same row order."""
     with open_gef(source) as (handle, _):
         return _read_cells(handle, source)

@@ -166,7 +166,7 @@ def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:
 
 
 def check_grid(rasters: dict[str, DataArray | DataTree], root: Path, context: ReaderErrorContext) -> None:
-    """Masks and morphology images share the calibrated pixel grid."""
+    """Require all selected masks and morphology images to share the same full-resolution YX shape."""
     grids = {name: _scale0_shape(element)[-2:] for name, element in rasters.items()}
     if len(set(grids.values())) > 1:
         raise ReaderFormatError(

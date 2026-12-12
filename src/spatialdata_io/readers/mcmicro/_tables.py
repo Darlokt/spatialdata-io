@@ -2,13 +2,14 @@
 
 MCQuant emits one CSV per measured mask. The first header fixes the
 projection, including when its body is empty. Arrow decodes the remaining
-CSVs by name under the same schema. The stream owner converts each 1 MiB
-block to sparse float64 expression and eager typed annotations. Each record
-must fit one block.
+CSVs by name under the same schema. Each Arrow batch yields sparse float64
+expression and eager typed annotations. The 1 MiB block size applies to the
+CSV source bytes. Each record must fit one block.
 
 Only nonempty measurements contribute rows and regions. After their label
 targets exist, link the aggregate table once by ``region`` and ``CellID``.
-This catches duplicate mask IDs even across batch boundaries.
+A ``CellID`` can recur across masks but must be unique within its region,
+including across batch boundaries. No mask pixels are read for this check.
 
 MCQuant's ``X_centroid``/``Y_centroid`` are scikit-image regionprops
 centroids, zero-based pixel-index coordinates in which pixel ``(0, 0)`` has its
@@ -103,7 +104,7 @@ class Measurements:
 def _read_measurements(
     source: Quantification, features: tuple[str, ...], columns: QuantificationColumns | None, options: str
 ) -> Measurements:
-    """Read the header and typed batches under one stream owner."""
+    """Project one CSV into sparse means in panel order and annotations in source row order."""
     path = source.path
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
@@ -156,7 +157,7 @@ def _read_measurements(
 def _observations(
     measurements: list[Measurements], regions: list[str]
 ) -> tuple[pd.DataFrame, np.ndarray[tuple[int, int], np.dtype[np.float64]]]:
-    """Concatenate normalized typed annotations once and extract required NumPy XY."""
+    """Associate rows with their mask keys and move XY centroids into a float64 array."""
     sizes = [measurement.annotations.num_rows for measurement in measurements]
     obs = pa.concat_tables([measurement.annotations for measurement in measurements]).to_pandas(
         types_mapper=pd.ArrowDtype

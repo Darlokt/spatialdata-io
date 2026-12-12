@@ -62,7 +62,7 @@ class Acquisition:
 
 @dataclass(frozen=True, slots=True)
 class BoundarySource:
-    """One segmentation supplies all-plane footprints and requested source planes."""
+    """One segmentation for all-plane footprints, selected slices or both."""
 
     path: ArtifactFile
     segmentation: str
@@ -80,7 +80,7 @@ class TableFiles:
 
 @dataclass(frozen=True, slots=True)
 class TranscriptSource:
-    """Event file, the count file whose header is its vocabulary, and its assignment population."""
+    """Events paired with their own count vocabulary and segmentation identity."""
 
     path: ArtifactFile
     vocabulary: ArtifactFile
@@ -157,7 +157,7 @@ def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
 
 
 def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozenset[str] | None) -> Mosaics:
-    """Pair every stain with every selected plane; missing or aliased pairs fail."""
+    """Require one file per selected stain and numeric plane, sorting stains lexically."""
     directory = root.directory("images", context=ReaderErrorContext("merscope", "images"))
     files: dict[tuple[str, int], ArtifactFile] = {}
     available_layers: set[int] = set()

@@ -2,8 +2,8 @@
 
 SAW (Stereo-seq Analysis Workflow) writes one of three directory families. The
 family is recognized from the immediate directory names; it is not a SAW
-release, and does not establish a GEF version. The recorded format version is the
-GEF schema version ``gef-<n>`` from the root attributes. Only selected
+release. A common version across all selected count GEFs supplies the
+format version ``gef-<n>`` from their root attributes. Only selected
 products are resolved; ``<sample>`` is the chip serial (``SN``) and ``<stain>`` the
 microscopy stain (for example ``ssDNA``).
 
@@ -310,6 +310,7 @@ def _inventory(
 
 
 def _candidates(files: list[Path], family: Family) -> tuple[list[CountName], list[RasterName]]:
+    """Match count and raster names only in directories used by their layout family."""
     counts = []
     images = []
     for path in files:
@@ -362,6 +363,7 @@ def _distinct(files: tuple[ArtifactFile, ...]) -> None:
 
 
 def _overrides(files: dict[CountRole, Path], dataset_id: str | None) -> dict[CountRole, CountName]:
+    """Require each explicit GEF filename to identify the requested population."""
     result = {}
     for role, path in files.items():
         name = _count_name(path, dataset_id=dataset_id, explicit=True)
@@ -372,7 +374,7 @@ def _overrides(files: dict[CountRole, Path], dataset_id: str | None) -> dict[Cou
 
 
 def _companion_pitch(root: DatasetRoot, names: list[CountName], serial: str) -> int | None:
-    """Read unique registered chip companions without loading any count rows."""
+    """Check the pitch of matching non-raw GEFs in producer directories using metadata alone."""
     pitch = None
     context = ReaderErrorContext("stereoseq", "image calibration")
     for role in _COUNT_ROLES:
@@ -442,7 +444,7 @@ def _owner(  # noqa: PLR0913 - Explicit and discovered chip evidence.
     rasters: list[RasterName],
     images: set[Element],
 ) -> str | None:
-    """Prefer explicit identities. Unnamed products also require unique local evidence."""
+    """Require independent local chip evidence before assigning an unnamed raster to a chip."""
     if len(ids) > 1:
         raise _error(root.path, f"serial disagreement {sorted(ids)}", "one chip for all selected inputs")
     if not ids:
@@ -470,6 +472,7 @@ def _count_files(
     counts: list[CountName],
     serial: str | None,
 ) -> dict[CountRole, ArtifactFile]:
+    """Resolve explicit sources first and exclude flat and raw GEFs from automatic selection."""
     targets = {}
     for role in _COUNT_ROLES:
         if role not in roles:

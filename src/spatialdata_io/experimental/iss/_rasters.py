@@ -1,9 +1,10 @@
 """Interpret the selected ISS intensity and segmentation planes on one 2D grid.
 
-TIFF storage, axis normalization and lazy decoding belong to the shared
-image utilities. ISS requires top-left storage and restricts mask codecs
-to tested lossless encodings. OME sizes calibrate the common local grid.
-Registration and the common origin are caller assertions.
+ISS requires top-left storage and lossless mask compression. The reader
+checks the native YX extent before assigning one transform to the lazy CYX
+image and integer YX labels. Registration and the common origin are caller
+assertions. A complete OME XY pair from the image or mask calibrates both.
+Partial declarations must agree where they overlap but cannot be combined.
 
 References
 ----------
@@ -51,7 +52,7 @@ class Segmentation:
 
 
 def _base(path: ArtifactFile, *, context: ReaderErrorContext) -> TiffLevelSelection:
-    """Check all contributing physical planes before building any pixel tasks."""
+    """Check the orientation of every contributing plane at level zero of the only TIFF series."""
     metadata = inspect_tiff(path, context=context, include_base_planes=True)
     selection = select_level(metadata, None, 0, context=context)
     for plane in selection.storage.planes:
@@ -131,7 +132,7 @@ def _grid(
 def read_rasters(
     image_file: ArtifactFile | None, labels_file: ArtifactFile | None, *, data_axes: str | None, raster: RasterOptions
 ) -> tuple[DataArray | DataTree | None, Segmentation | None]:
-    """Resolve the selected native grid and one pyramid decision for both models."""
+    """Use the mask's downsampling limits for both rasters when they share a grid."""
     mask = _base(labels_file, context=_LABELS) if labels_file is not None else None
     labels = _mask(mask, raster) if mask is not None else None
     image = _base(image_file, context=_IMAGE) if image_file is not None else None

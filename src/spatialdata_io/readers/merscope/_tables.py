@@ -95,7 +95,7 @@ def _read_metadata(path: ArtifactFile, types: dict[str, pa.DataType]) -> pd.Data
 def read_cells(
     files: TableFiles, acquisition: Acquisition, *, linked: bool, shared_counts: pa.Schema | None = None
 ) -> Cells:
-    """Check both headers, align exact populations and validate reserved fields before filtering."""
+    """Align metadata to count rows and reject conflicting acquisition or region annotations."""
     counts = shared_counts if shared_counts is not None else read_count_schema(files.counts)
     types = metadata_types(csv_header(files.metadata, context=_METADATA_CONTEXT), files.metadata)
     expression, identities = read_counts(files.counts, counts)
@@ -130,7 +130,7 @@ def read_cells(
 
 
 def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
-    """Select retained rows once, split controls and link to the final target index."""
+    """Remove dropped footprint owners before separating controls and linking retained cells."""
     observations = cells.observations
     expression = cells.expression
     features = cells.features

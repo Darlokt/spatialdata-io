@@ -22,10 +22,9 @@ Segmentation polygons are GeoJSON in full-resolution image pixels::
 ``cell_id`` is a unique integer from 1 to 999999999, equal to the ``id`` of
 the ``cellid_<id:09d>-1`` matrix barcodes, and becomes a uint32 shape index.
 Each feature is one Polygon without holes. Vertices and centroids are
-reprojected exactly through the inverse
-2 µm homography into ``global``; vertex order and topology are kept, so the
-validity policy sees source geometry. Only ``cell_id`` and the centroid are
-read (projected GDAL ingestion through pyogrio); other properties are ignored.
+reprojected through the inverse 2 µm homography into ``global``. The
+reader preserves vertex order and topology for the validity policy.
+Only ``cell_id`` and the corresponding centroid property accompany geometry.
 
 References
 ----------
@@ -97,7 +96,7 @@ def _polygon_vertices(
 def read_boundaries(
     path: ArtifactFile, frame: SlideFrame, *, kind: Literal["cell", "nucleus"], version: str | None
 ) -> BoundaryData:
-    """Read projected GeoJSON without Python feature dictionaries or geometry repair.
+    """Return reprojected polygons and any vendor centroids in GeoJSON feature order.
 
     GDAL retains source order and ring vertices. Only Polygon exteriors are
     supported; malformed geometry is rejected independently of validity policy.

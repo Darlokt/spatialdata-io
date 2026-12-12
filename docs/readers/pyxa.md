@@ -1,22 +1,30 @@
 # Stellaromics Pyxa
 
-{func}`spatialdata_io.experimental.pyxa` reads one Stellaromics region. Use the
-cell centroids for expression queries, the native outlines for per-cell
-geometry and the mosaic grid for registered 3D images and labels.
+The experimental {func}`spatialdata_io.experimental.pyxa` reader opens one
+Stellaromics region. Use [centroids](#anndata-tables) to query expression
+in 3D, [outlines](#coordinates-and-transformations) to inspect cell geometry
+and [labels](#derived-3d-labels) to look up the cell at a voxel.
 
 ## Input
 
 Pass a region directory. The default read requires only matching
 `cell_by_gene_v<N>.csv` and `cell_metadata_v<N>.csv` files.
-The published [Stellaromics examples](https://huggingface.co/datasets/Stellaromics/demo)
-use `v1`. For an image alone, the mosaic is sufficient.
+The examples below use the manufacturer's
+[`xsmall` crop](https://huggingface.co/datasets/Stellaromics/demo/tree/4f1fae7db120a0f8f98fa4173832740e3213e148/xsmall),
+with the files under `region/`. For a larger region with Studio annotations,
+see the [workshop example](#open-the-stellaromics-workshop-export).
 
 ```python
 from spatialdata_io.experimental import pyxa
 
 cells = pyxa("region")
 table = cells.tables["table"]
+print(table.shape)
 ```
+
+For `xsmall`, expect 187 cells and 241 features. The default pairs this
+table with the cell centroids. For an image alone, select
+`elements=("mosaic_image",)` and supply only the mosaic.
 
 ## Output
 
@@ -46,6 +54,10 @@ metadata-file order. The table keeps this target when you add other elements.
 | `obs["Cluster"]`, `obsm["X_umap"]` | With `analysis=True`, original cluster names and three UMAP coordinates. Cells filtered by Studio retain their expression and have a missing cluster and three NaNs in the embedding. |
 | `obs["label_id"]` | Stable positive label ID for each cell when both `cells` and `cell_labels` are selected, including cells with zero sampled voxels. |
 
+Cell order can differ between files. Match by ID before using expression
+in centroid order. The `xsmall` panel includes `Abtb3`. For a different
+panel, choose a name from `table.var_names`.
+
 ```python
 import spatialdata as sd
 
@@ -67,6 +79,7 @@ crop = cells.query.bounding_box(
     max_coordinate=np.array([1000.0, -5040.0, 50.0]),
     target_coordinate_system="global",
 )
+print(crop.tables["table"].n_obs)
 ```
 
 ## Supported layouts
@@ -125,8 +138,11 @@ revision.
 
 Omit `elements` for the cell pair alone. An explicit sequence replaces the
 default. Select each product once. A missing selected artifact fails the read.
-The following conversion includes Studio annotations and keeps expression
-for cells whose segmentation is invalid.
+To save expression with a registered image and labels, include the
+segmentation Parquet file and mosaic alongside both cell CSVs. This
+conversion samples the finest stored grid. It excludes invalid cells from
+the labels and keeps their expression. For a full region, check the
+[memory requirements](#performance-and-memory) before choosing a grid.
 
 ```python
 from spatialdata_io.experimental import pyxa
@@ -134,12 +150,11 @@ from spatialdata_io.experimental import pyxa
 region = pyxa(
     "region",
     elements=("cells", "mosaic_image", "cell_labels"),
-    analysis=True,
     invalid_geometries="drop",
     image_level=0,
     label_level=0,
 )
-region.write("region.zarr")
+region.write("python-region.zarr")
 ```
 
 - **Cells** require the full count matrix and primary metadata, including
@@ -160,22 +175,6 @@ region.write("region.zarr")
 
 ## Coordinates and transformations
 
-Slice outlines retain holes, disconnected parts, `Border`, `FOV` and `ROI`
-in source order. The index is the zero-based source row number, including gaps after drops. Footprints of distinct cells can overlap. The published mosaic
-examples have one `DAPI` channel.
-
-For example, select all outlines on the first represented segmentation plane
-and transform their native XY vertices to micrometres for an overlay.
-
-```python
-region = pyxa("region", elements=("cell_boundaries", "mosaic_image"), image_level=1)
-planes = region.shapes["cell_boundaries"]
-first_slice = planes.loc[planes["ZIndex"] == planes["ZIndex"].min()]
-outlines_um = sd.transform(first_slice, to_coordinate_system="global")
-```
-
-Segmentation uses planar, explicitly CRS-free WKB from the GeoParquet 1.x family. Other encodings and geographic coordinates require a different interpretation. [GeoParquet compatibility](https://geoparquet.org/releases/v1.1.0/#version-compatibility)
-
 The segmentation and mosaic have separate pixel grids. The reader verifies
 segmentation spacing against centroids reported in both pixels and micrometres.
 When both XY scales can be established, the shapes have a transform to
@@ -184,16 +183,40 @@ can be established, `Z_um` gives each plane centre as
 `(ZIndex + 0.5) * spacing_z`. A constant coordinate cannot establish spacing
 on that axis, and contradictory coordinates raise an error.
 
+For `xsmall`, select all outlines on the first represented segmentation
+plane and transform their native XY vertices to micrometres. This example
+requires calibrated XY and a mosaic with a stored level 1.
+
+```python
+import spatialdata as sd
+
+from spatialdata_io.experimental import pyxa
+
+region = pyxa("region", elements=("cell_boundaries", "mosaic_image"), image_level=1)
+planes = region.shapes["cell_boundaries"]
+first_slice = planes.loc[planes["ZIndex"] == planes["ZIndex"].min()]
+outlines_um = sd.transform(first_slice, to_coordinate_system="global")
+```
+
+Slice outlines retain holes, disconnected parts, `Border`, `FOV` and `ROI`
+in source order. Their zero-based source row index keeps gaps after drops.
+Footprints of distinct cells can overlap. Segmentation requires planar WKB
+with an explicit null CRS in a [GeoParquet 1.x](https://geoparquet.org/releases/v1.1.0/#version-compatibility)
+file.
+
 The mosaic is an OME-NGFF 0.5 Zarr v3 group, unpacked or in a ZIP with
 unique, stored and unencrypted group and selected array headers. The ZIP
 can have a single `.ome.zarr/` wrapper. Image reads also require stored,
-unencrypted pixel members for the selected image array. Each image level has its own origin and
-voxel spacing. At array index `i` the voxel centre is `origin + i * spacing`
-in global micrometres. The public crops use micrometres even where the axis
-unit is implicit, and their images can exclude parts of retained cells. Keep
-the source mosaic available for lazy pixel reads. The TCZYX array has one time point. The image requires a distinct, nonempty OMERO name for each channel.
-Label sampling uses the registered mosaic grid and accepts any valid source
-dtype. The label path needs neither mosaic pixels nor channel names.
+unencrypted pixel members for the selected image array. The TCZYX array
+has one time point. Each channel needs a distinct, nonempty OMERO name.
+The published mosaics have one `DAPI` channel. Labels require only the
+registered grid and accept any valid source dtype without reading mosaic
+pixels or channel names.
+
+Each image level has its own origin and voxel spacing. At array index `i`,
+the voxel centre is `origin + i * spacing` in global micrometres.
+The public crops use micrometres even where the axis unit is implicit.
+The image can exclude parts of retained cells.
 [Stellaromics crop coordinates](https://huggingface.co/datasets/Stellaromics/demo/blob/4f1fae7db120a0f8f98fa4173832740e3213e148/scripts/make_xsmall.py)
 
 At intrinsic SpatialData coordinate `u` the transform to global µm is
@@ -242,13 +265,16 @@ the middle centre, where `Region_3666` has the higher label ID. These voxel
 indices refer to the [base array](../user/rasters.md#select-the-base-array).
 
 ```python
-region = pyxa("region", elements=("cells", "cell_labels", "mosaic_image"), scale_factors=())
+from spatialdata_io.experimental import pyxa
+
+region = pyxa("region", elements=("cells", "cell_labels"), scale_factors=())
 labels = region.labels["cell_labels"]
 
 cells_by_label = region.tables["table"].obs.set_index("label_id")
 window = {"z": 12, "y": 35, "x": slice(26, 29)}
 values = labels.isel(window).to_numpy()
 cell_ids = cells_by_label.loc[values[values > 0], "cell_id"]
+print(cell_ids.tolist())
 ```
 
 `cell_labels` holds uint32 values in `z, y, x` order. Each voxel centre
@@ -280,7 +306,6 @@ cell and the same set of cell IDs. In the counts file, each column besides
 (including `label_id`) are rejected. Unfamiliar headers are treated as
 features. Counts are nonnegative integers stored exactly in
 float32 up to 2²⁴ and float64 up to 2⁵³. Each count record must fit in 1 MiB.
-Typed uint64 buffers can occupy up to eight times the block size.
 Named annotation fields may be reordered. Required values must be present,
 coordinates finite and volumes nonnegative. Text IDs preserve leading zeros
 and literal strings such as `NA`.
@@ -293,37 +318,26 @@ when the affected partition is read.
 
 ## Performance and memory
 
-Metadata, selected expression and shapes are eager. Image pixels and
-transcript partitions remain path-backed. Keep those inputs available until
-computation or writing finishes. The reader opens inputs read-only.
+Metadata, selected expression and shapes load into memory. Keep the mosaic
+and transcript CSV available for lazy reads until computation or writing
+finishes. Once you reopen the written store, its data are independent of
+the source export.
 
-Requesting labels scans the segmentation once. If you also
-request shapes, they reuse the same decoded batches. The label graph keeps
-original geometry for the selected grid in memory. Its memory use depends on
-the number and size of candidate polygons. On the 492,155-cell colon export,
-the serialized label graph occupied 6.35 GB at native level 0 and 148 MB at
-level 6 with `invalid_geometries="drop"`. Sampling and writing also require
+Selecting labels loads the candidate polygons into memory. Sampling voxels
+waits until computation or writing. A coarser native `label_level` can
+reduce memory use but may miss cells. On the 492,155-cell colon export with
+`invalid_geometries="drop"`, the serialized label graph occupied 6.35 GB
+at level 0 and 148 MB at level 6. Sampling and writing need additional
 working memory.
 
-Voxel sampling starts on compute or write. The reader samples the internal
-8 × 256 × 256 voxel tiles needed for the requested output chunks on the
-selected grid.
-To make a self-contained store, call `region.write("region.zarr")`. The stored
-labels reopen independently of the source export.
-
-The default `scale_factors="auto"` uses the output chunks to size the pyramid.
-Pass `scale_factors=(2, 2)` to generate two coarser scales from each requested
-raster. Each element becomes a multiscale tree with its selected native level
-at `scale0`, retaining its original coordinates. SpatialData's
-models apply each factor to Z, Y and X, averaging intensities and sampling the
-labels with nearest-neighbour interpolation. Nonempty factors
-require a selected raster and must leave at least one voxel on every
-spatial axis. Generated scales are lazy. With `scale_factors=()` each
-selected raster is a single-scale array.
-
-`chunks` sets output chunking for images and labels. Both use the same
-spatial sizes. By default these are (8, 256, 256) in ZYX with one channel per image chunk. The mosaic is decoded in its native logical chunks.
-[Raster options](../user/rasters.md)
+Image and label chunks share spatial sizes. The default is 8 × 256 × 256
+voxels in ZYX order with one channel per image chunk. The default
+`scale_factors="auto"` uses the output chunks to size the pyramid. Explicit
+factors such as `(2, 2)` reduce Z, Y and X at each step and must leave at
+least one voxel on each axis. They require a selected raster.
+Use `scale_factors=()` for a single scale. For a pyramid, use the
+[base array](../user/rasters.md#select-the-base-array) at `scale0` for
+quantitative lookups on the selected native grid.
 
 ```{warning}
 Shapes are eager and a full region can have millions of slices. Request only
@@ -334,12 +348,13 @@ with sufficient free space.
 
 ## CLI examples
 
-Repeat `--elements` for the same selection as the Python conversion above.
+As an alternative to the Python conversion, write the same linked cells,
+image and labels to a new store.
 
 ```bash
-python -m spatialdata_io pyxa -i region -o region.zarr \
+python -m spatialdata_io pyxa -i region -o cli-region.zarr \
     --elements cells --elements mosaic_image --elements cell_labels \
-    --analysis --invalid-geometries drop --image-level 0 --label-level 0
+    --invalid-geometries drop --image-level 0 --label-level 0
 ```
 
 Use `--scale-factors none` for native-only overlays, equivalent to
@@ -353,7 +368,9 @@ cache snapshots can link to files outside the snapshot. `path_policy="relaxed"`
 allows those links. An export downloaded directly into a local directory can
 use the default path policy. The workshop colon segmentation contains
 invalid outlines. Use `invalid_geometries="drop"` when requesting labels.
-For linked snapshots add `--path-policy relaxed` to the command above.
+To reproduce the following example on the command line, point `--input` at
+`colon/`, choose a fresh output and add `--analysis` to include the Studio
+report. For linked snapshots also add `--path-policy relaxed`.
 
 ```python
 import numpy as np

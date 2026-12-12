@@ -17,6 +17,10 @@ otherwise use declared OME channel names or IDs, then positional indices.
 Pixels are never flipped: the reflection between raster rows and CosMx local
 coordinates is part of each element's transformations (see ``_transforms``).
 Labels must have the image's ``(y, x)`` grid when both exist.
+
+References
+----------
+https://www.brukerspatialbiology.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html
 """
 
 from __future__ import annotations
@@ -126,7 +130,7 @@ def read_labels(
     options: RasterOptions,
     pixel_size_um: float | None = None,
 ) -> tuple[DataArray | DataTree, np.dtype[np.generic]]:
-    """Return lazy integer YX labels on the same grid as their FOV image, and their dtype."""
+    """Return lazy integer YX labels and their dtype, matching any selected image grid."""
     path = item.path
     raster = _source(path, item.encoding, _LABEL_CONTEXT)
     try:
@@ -166,7 +170,7 @@ def build_rasters(
     options: RasterOptions,
     pixel_size_um: float | None,
 ) -> tuple[dict[str, DataArray | DataTree], dict[str, DataArray | DataTree]]:
-    """Build the lazy FOV images and labels; linked cell IDs must fit each label dtype."""
+    """Check all metadata cell IDs against their mask dtype, including on label-only reads."""
     images: dict[str, DataArray | DataTree] = {}
     grids: dict[int, tuple[int, int]] = {}
     for item in layout.images:

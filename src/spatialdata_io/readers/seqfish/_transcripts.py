@@ -121,7 +121,7 @@ def inspect_transcripts(path: ArtifactFile) -> TranscriptSource:
 def read_transcripts(
     source: TranscriptSource, *, features: tuple[str, ...], ids: pd.Index | None, counts: ArtifactFile, frame: str
 ) -> dd.DataFrame:
-    """Validate assignments against original IDs even when the table drops cells."""
+    """Build lazy points whose assignments refer to the original cells, including dropped rows."""
     path = source.path
     schema = source.schema
     blocks = read_csv_blocks(path, header=source.header, schema=schema, context=TRANSCRIPTS_CONTEXT)

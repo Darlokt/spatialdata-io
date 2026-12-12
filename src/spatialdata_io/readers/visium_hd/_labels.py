@@ -57,7 +57,7 @@ def _ordered_chunk(shape: tuple[int, int], row: int, col: int, grid_width: int) 
 def _is_complete_row_major(
     rows: NDArray[np.uint32], cols: NDArray[np.uint32], ids: NDArray[np.uint32], shape: tuple[int, int]
 ) -> bool:
-    """Recognize the raw feature matrix's usual order with bounded scratch space."""
+    """Check that matrix rows cover every grid site once in row-major order."""
     height, width = shape
     if ids.size != height * width:
         return False
@@ -143,7 +143,7 @@ def make_bin_labels(  # noqa: PLR0913, RUF100 - Explicit grid, frame and raster 
 ) -> DataArray:
     """Build labels with table-order IDs, zero background and exact bin corners.
 
-    Selected table rows are grouped eagerly. The uint32 pixels are built only
+    Only sparse or reordered populations need eager grouping. Pixels are built only
     for the chunks a computation requests.
     Pixel centres and nominal square centres coincide without an added offset.
     """

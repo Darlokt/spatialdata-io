@@ -1,11 +1,13 @@
 """Read the supported fields of ``images.csv`` with their declared Arrow types.
 
 One binary stream owns header inspection and the projected read. Arrow checks
-every record's complete width and parses the supported fields of every row;
-ignored extra values are not decoded or scanned for NUL. The schema validates
+the width of each record and parses supported fields in every row. It skips
+decoding and NUL checks on extra fields. The schema validates
 every image identity, then the dimensions and extents of the selected images.
 The file is closed on success and failure. Each grid reconciles CSV, OME and
-embedded declarations in memory without inspecting mask pixels.
+embedded declarations in memory without inspecting mask pixels. A complete
+XY pair from ``images.csv`` takes precedence over H5AD extents, followed
+by the image OME spacing. Mask OME sizes serve only as consistency checks.
 
 References
 ----------
@@ -106,7 +108,7 @@ class Grid:
         source: Literal["mask OME", "image OME", "images.csv", "H5AD"],
         path: ArtifactFile,
     ) -> None:
-        """Check all overlapping axes. Never infer XY by joining partial sources."""
+        """Check overlapping axes and choose one complete calibration from a single source."""
         for origin, reference in self._sizes.items():
             require_matching_pixel_sizes(
                 sizes,

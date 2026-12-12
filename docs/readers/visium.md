@@ -6,10 +6,14 @@
 
 ## Input
 
-Pass the Space Ranger `outs/` directory. The default read needs a count
-matrix, tissue positions and scale factors. It includes the available
-tissue previews. To read [images alone](#selecting-elements), specify
-`elements`.
+Pass the Space Ranger `outs/` directory. For the default read, keep the
+filtered count matrix beside `spatial/`, with the [positions file](#supported-layouts)
+and `scalefactors_json.json` inside `spatial/`. The reader includes available
+tissue previews. If your data came in separate downloads, extract the spatial
+archive first.
+
+This example looks up the first matrix barcode in the returned circles.
+Replace `slide` with your [library identifier](#library-identity).
 
 ```python
 from spatialdata_io import visium
@@ -18,6 +22,11 @@ sdata = visium("outs", dataset_id="slide")
 table = sdata.tables["table"]
 first_spot = sdata.shapes["spot_circles"].loc[table.obs["spot_id"].iloc[0]]
 ```
+
+The circle centre uses **full-resolution pixels** even if you have only a
+preview. See [calibration](#coordinates-and-transformations) before measuring
+physical distances. To load images alone or supply a raw matrix,
+[select the relevant products](#selecting-elements).
 
 ## Output
 
@@ -212,13 +221,31 @@ ACGCCTGACACGCGCT-1,0,0,0,1234.5,2345.6
 | `array_row`, `array_col` | spot row and column on the capture array | uint64, including zero through `2**64 - 1` |
 | `pxl_row_in_fullres`, `pxl_col_in_fullres` | spot centre `y` and `x` in full-resolution pixels | finite float64, including fractional and negative values |
 
-A header names the fields, so they may come in any order and extra columns are ignored. Empty or duplicate names raise. A quoted extra header name may contain a newline. A headerless file has exactly these six fields. The first logical record uses strict CSV quoting and the Python CSV field size limit. When a six-field first record uses a header name only in its first field, the reader treats that value as a literal barcode. Arrow parses the remaining fields in the positional order shown above. An error names the position file and gives the expected field order. Later records must have the same number of fields, but a malformed quote there may be accepted and read as a different value. Every count barcode needs one position row. Each `(array_row, array_col)` pair must be unique across the full position file, including rows omitted from the count matrix.
+With a header, columns may appear in any order. Additional fields are
+ignored, but empty or repeated names fail. Headerless records have exactly
+the six fields above, in order. Every count barcode needs one position.
+Every `(array_row, array_col)` pair must be unique across the full file,
+including spots omitted from the matrix.
 
-The six fields are parsed directly with their Arrow types. Barcode strings remain literal, including leading zeros, whitespace, `NA` and `NULL`. Empty or NUL-containing barcodes fail. Numeric fields cannot be empty and have no implicit missing-value spellings. Spaces and tabs around numbers are accepted. Unsigned integers accept hexadecimal (`0x10`) and reject negative values, a leading plus sign, decimal/exponent spellings (`2.0`, `2e0`) and digit separators. Tissue values outside zero and one fail even when they fit uint8. Values outside the declared unsigned width fail conversion. Floats are rounded directly to float64. For example, `9007199254740993` rounds to `9007199254740992` and `1e-400` to zero. Negative zero is preserved. Parsed `nan` and `inf` fail semantic validation.
+- Barcodes retain leading zeros, whitespace, `NA` and `NULL`. Empty or
+  NUL-containing barcodes fail. A six-field first row with a header name
+  only in its first field treats that value as a barcode.
+- Numeric fields must be present. Surrounding spaces and tabs are accepted.
+  Unsigned integers accept hexadecimal, but reject signs, decimals, exponents,
+  digit separators and overflow. `in_tissue` must be 0 or 1.
+- Positions round to float64, preserving negative zero. For example,
+  `9007199254740993` rounds to `9007199254740992` and `1e-400` to zero.
+  Nonfinite values fail.
+- Quoted extra header fields can contain newlines. The first record needs
+  strict CSV quoting and must fit Python's CSV field size limit. Later rows
+  must match its width. Check quoting carefully because some malformed
+  quotes in later rows can change values without an error.
 
-The reader preserves spot centres outside the microscope image, including negative coordinates. This can occur when the microscope field covers less of the capture area than the CytAssist image. [10x Genomics spatial outputs](https://www.10xgenomics.com/support/software/space-ranger/3.1/analysis/spatial-outputs)
+Spots can lie outside the microscope image and have negative coordinates
+when the microscope covers less of the capture area than the CytAssist image.
+The reader preserves those centres. [10x Genomics spatial outputs](https://www.10xgenomics.com/support/software/space-ranger/3.1/analysis/spatial-outputs)
 
-The reader accepts up to 64 KiB of strict UTF-8 JSON in `scalefactors_json.json`.
+`spatial/scalefactors_json.json` must be strict UTF-8 JSON of at most 64 KiB.
 It requires positive numeric `tissue_hires_scalef`, `tissue_lowres_scalef` and
 `spot_diameter_fullres`. The inverse scales, radius and transformed extents
 must be representable. The table retains the complete flat mapping, including
@@ -260,7 +287,9 @@ Use `"auto"` for chunk-based levels or `()` for a single scale.
 
 ## CLI examples
 
-Repeat `--elements` to reproduce the Python selection above.
+Use this command when `spatial/tissue_hires_image.png` is available. It
+writes `table`, `spot_circles` and `hires_image` to a new store, matching
+the explicit Python selection.
 
 ```bash
 python -m spatialdata_io visium --input "outs" --output "slide.zarr" \

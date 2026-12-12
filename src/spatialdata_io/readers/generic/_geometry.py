@@ -50,7 +50,7 @@ def _error(path: Path, found: str) -> ReaderFormatError:
 
 
 def _feature_index(identifiers: list[object], path: Path) -> pd.Index:
-    """Validate all source IDs before pandas can coerce them."""
+    """Require unique IDs of one type before pandas can coerce mixed strings and integers."""
     identifier_type = type(identifiers[0])
     for position, identifier in enumerate(identifiers):
         if type(identifier) is not identifier_type or not (
@@ -81,7 +81,7 @@ def _feature_index(identifiers: list[object], path: Path) -> pd.Index:
 def _feature_rows(
     document: dict[str, object], path: Path, *, use_feature_ids: bool
 ) -> tuple[list[object], list[object]]:
-    """Check Feature envelopes independently of polygon topology."""
+    """Validate each feature's structure before parsing coordinates or checking topology."""
     identifiers: list[object] = []
     features = document.get("features")
     if not isinstance(features, list):
@@ -130,7 +130,7 @@ def _geojson_rows(document: dict[str, object], path: Path, *, use_feature_ids: b
 
 @dataclass(frozen=True, slots=True)
 class PolygonInput:
-    """Source identity and topology choices validated before reading any document."""
+    """Coordinate frame, index choice and topology policy for one polygon collection."""
 
     coordinate_system: str
     use_feature_ids: bool

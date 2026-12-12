@@ -68,18 +68,10 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
 ) -> SpatialData:
     """Read one classic Visium library from 10x Genomics Space Ranger.
 
-    Space Ranger 2.0 and later use the named position layout::
-
-        outs/
-        ├── filtered_feature_bc_matrix.h5  # or filtered_feature_bc_matrix/ (MEX)
-        └── spatial/
-            ├── tissue_positions.csv
-            ├── scalefactors_json.json
-            ├── tissue_hires_image.png     # optional
-            └── tissue_lowres_image.png    # optional
-
-    The 1.x layout uses ``tissue_positions_list.csv``, normally headerless.
-    For binned and segmented outputs see :func:`spatialdata_io.visium_hd`.
+    Pass the Space Ranger output directory containing the count matrix and
+    ``spatial/``. The :doc:`Visium guide </readers/visium>` shows the 1.x
+    and 2.0+ position files and how to calibrate a slide. For binned and
+    segmented outputs see :func:`spatialdata_io.visium_hd`.
 
     Parameters
     ----------
@@ -118,7 +110,7 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         sequence for one scale or specify integer reduction factors of at least
         two. Previews remain single-scale.
     chunks
-        Positive scalar or three chunk sizes in C, Y, X order.
+        One positive size for every axis or C, Y, X sizes. The default is (1, 1024, 1024).
     path_policy
         ``"strict"`` confines discovered files and relative overrides to the
         root. ``"relaxed"`` allows symlinks to external targets.
@@ -164,8 +156,11 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
 
     Examples
     --------
+    Request the hires preview with the spot table and circles.
+
     >>> from spatialdata_io import visium
     >>> slide = visium("outs", elements=("spots", "hires_image"), dataset_id="slide")  # doctest: +SKIP
+    >>> centres = slide.tables["table"].obsm["spatial_pixels"]  # doctest: +SKIP
     """
     selected = _elements(elements)
     if dataset_id is not None:

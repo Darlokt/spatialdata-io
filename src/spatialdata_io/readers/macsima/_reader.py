@@ -65,6 +65,7 @@ def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
 
 
 def _products(elements: Sequence[Element] | None, marker: str | None) -> tuple[Element, ...]:
+    """Keep product order independent of the request and restrict marker selection to nuclear products."""
     selected = _selection("elements", elements, str)
     if selected is None:
         selected = frozenset(("fullres_image", "channel_table"))
@@ -94,6 +95,7 @@ def _region_names(layout: str, regions: Sequence[str] | None) -> frozenset[str] 
 
 
 def _tables(region: Region, products: tuple[Element, ...]) -> dict[str, AnnData]:
+    """Interpret shared channels once and build independent tables in each product's channel order."""
     rows = {}
     tables = {}
     for product in products:
@@ -111,6 +113,7 @@ def _tables(region: Region, products: tuple[Element, ...]) -> dict[str, AnnData]
 
 
 def _provenance(region: Region, products: tuple[Element, ...], versions: set[str | None]) -> dict[str, object]:
+    """Associate each output label with its source UUID and summarize only emitted measurements."""
     emitted: set[int] = set()
     by_product = {}
     for product in products:
@@ -139,6 +142,7 @@ def _provenance(region: Region, products: tuple[Element, ...], versions: set[str
 
 
 def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: RasterOptions) -> SpatialData:
+    """Report a format version only if all emitted channels share one declaration."""
     duplicates = colliding_element_names(r.key(e) for r in layout.regions for e in products)
     if duplicates:
         raise ReaderFormatError(
@@ -177,7 +181,9 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     """Read processed, co-registered MACSima OME-TIFFs from MACS iQ View.
 
     Supply one self-contained, single-plane TIFF per measurement. The
-    supported profiles use the Image annotations ``MICS cycle type``
+    reader builds the channel table from OME annotations. See the
+    :doc:`MACSima guide </readers/macsima>` for single and multiple regions.
+    Supported profiles use the Image annotations ``MICS cycle type``
     (observed in OMAP-10) or ``ScanType`` (OMAP-23). Raw acquisitions
     and experiment backups are outside this contract.
 
@@ -223,10 +229,11 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     -------
     SpatialData
         Each requested key names a lazy CYX image in the original dtype or
-        an independent unlinked AnnData with zero observations, no X and one
-        var row per channel. Multiple regions prefix keys with
+        an independent unlinked AnnData with zero observations, no ``X`` and one
+        ``var`` row per channel. Multiple regions prefix keys with
         ``region_001_``, ``region_002_``, etc., in lexical directory order
-        before filtering. The corresponding records under
+        before filtering. Automatically skipped empty folders retain their
+        ordinals. The corresponding records under
         ``attrs["macsima"]["regions"]`` give per-product labels and source
         UUIDs in output order. A single region uses record ``region_001``.
 
@@ -236,10 +243,9 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         An option has the wrong type.
     ValueError
         A selection is empty, repeated, incompatible or unavailable.
-        Malformed TIFF or OME metadata can also raise the shared
-        ``RasterFormatError`` subclass during inspection.
-    ReaderFormatError
-        Measurements, annotations, local plane mappings or grids disagree.
+    ReaderFormatError, RasterFormatError
+        Malformed TIFF or OME metadata, conflicting acquisition annotations,
+        an invalid local plane mapping or incompatible grids.
     OSError
         A required file or directory cannot be accessed.
 
@@ -273,8 +279,10 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
 
     Examples
     --------
+    Read cycle 1 of region B in an experiment with directories A and B.
+
     >>> from spatialdata_io import macsima
-    >>> sdata = macsima(
+    >>> sdata = macsima(  # doctest: +SKIP
     ...     "experiment",
     ...     elements=("fullres_image", "channel_table"),
     ...     layout="multiple_regions",
@@ -283,6 +291,7 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     ...     channel_names="cycle_marker",
     ...     scale_factors=(),
     ... )
+    >>> channels = sdata.tables["region_002_channel_table"].var  # doctest: +SKIP
     """
     products = _products(elements, nuclei_marker)
     folders = _region_names(layout, regions)

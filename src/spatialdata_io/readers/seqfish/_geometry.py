@@ -7,9 +7,10 @@ them in the ROI's micrometre frame as a ``Scale`` transformation. Polygons are
 reordered to the table's cell order, and the feature IDs must equal the table's
 cell IDs exactly, under every invalid-geometry policy.
 
-Circles are derived from ``<ROI>_CellCoordinates.csv``: the centroid
-``(center_x, center_y)`` in µm and the radius ``sqrt(area / pi)`` of a disc with
-the cell's area in µm², so they need no calibration and use the identity.
+Circles use the physical centroid ``(center_x, center_y)`` in µm and the
+area in µm² from ``<ROI>_CellCoordinates.csv``. Each retained circle requires
+positive area and has radius ``sqrt(area / pi)``. These coordinates need
+no DAPI calibration.
 
 With no table, coordinates set the order for circles and shared boundaries.
 A standalone polygon layer retains feature order. Properties are typed across
@@ -85,7 +86,7 @@ def read_boundaries(
 def retained_rows(
     shapes: gpd.GeoDataFrame, policy: InvalidGeometryPolicy, path: ArtifactFile
 ) -> NDArray[np.bool_] | None:
-    """Return one mask for all aligned cell products, or None to keep every row."""
+    """Return a common filter for polygons, circles and table rows, or ``None`` to keep all."""
     if policy == "keep":
         return None
     invalid = invalid_geometry_mask(shapes.geometry.to_numpy())

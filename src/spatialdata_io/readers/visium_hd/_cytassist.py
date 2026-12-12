@@ -172,14 +172,12 @@ def warp_cytassist(
     *,
     context: ReaderErrorContext,
 ) -> tuple[da.Array, NDArray[np.float64]]:
-    """Build exact projective warp tasks, each depending only on its source ROI.
+    """Return the lazy bilinear resampling and its pixel-to-global affine.
 
-    Output pixels form a global-axis-aligned grid covering the complete source
-    footprint; pitch is the area-equivalent physical pixel size at its centre.
-    Source TIFF tasks remain shared raster tasks and open their own resources.
-    Both source and output pixel centres use the SpatialData corner-coordinate
-    convention; the half-pixel conversions occur only at scipy's array boundary.
-    ``context`` names the CytAssist registration in errors.
+    Each output tile depends only on the source window covering its
+    projected footprint. Half-pixel offsets convert between SpatialData
+    pixel corners and SciPy array indices at pixel centres. Interpolation
+    preserves the source dtype, including rounding for integer images.
     """
     spot_to_grid_um = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=np.float64)
     source_to_global = frame.grid_um_to_global @ spot_to_grid_um @ np.linalg.inv(spot_to_cytassist)

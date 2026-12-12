@@ -1,12 +1,28 @@
-# Read a dataset with symlinks
+# Dataset paths and symlinks
 
-Pass the dataset directory shown in the [reader guide](../readers/index.md) as
-the input. By default (`path_policy="strict"`), discovered files, directories,
-and relative file options must resolve inside that directory, including after
-following symlinks. An error that mentions an outside target can occur when
-git-annex or DVC keeps the data in a separate cache.
+## Choose the input directory
 
-For such a dataset, allow linked targets outside the input directory:
+Pass the directory shown in the [reader guide](../readers/index.md). A
+relative file option starts there, even when you run Python or the CLI from
+a different directory. For example, with `visium("dataset/outs", fullres_image_file="slide.tif")`
+the reader looks for `dataset/outs/slide.tif`. If the slide is stored
+elsewhere, pass its absolute path. Relative options and paths in the dataset's
+metadata cannot use `..` to escape the dataset directory.
+
+For readers that also accept a single scan, such as [CODEX](../readers/codex.md)
+and [PhenoCycler](../readers/phenocycler.md), the scan's parent directory
+serves as the input directory.
+
+## Choose a path policy
+
+Keep the default `path_policy="strict"` for ordinary datasets. Discovered files
+and relative file options must stay inside the dataset directory after
+following symlinks. You can still supply an absolute file option.
+
+When a workflow stages data using symlinks, or git-annex or DVC stores the
+files in a separate cache, check the targets first. For trusted inputs,
+use `path_policy="relaxed"` to allow links to external files and directories.
+For example, read a staged classic Visium experiment in Python.
 
 ```python
 from spatialdata_io import visium
@@ -14,16 +30,13 @@ from spatialdata_io import visium
 sdata = visium("dataset/outs", path_policy="relaxed")
 ```
 
-The CLI equivalent is:
+To convert the same experiment from a shell, run the following command.
 
 ```bash
 python -m spatialdata_io visium --input dataset/outs --output sample.zarr --path-policy relaxed
 ```
 
-Both modes resolve relative file options against the dataset directory. A
-relative option or path in the dataset's own metadata cannot use `..` to escape
-it. An explicit absolute file option can point elsewhere in either mode. With
-relaxed paths, sample names and file types come from the names in the dataset,
+With relaxed paths, sample names and file types come from the names in the dataset,
 including when a cache target has no suffix. Missing required files, dangling
 links and unreadable input directories still raise errors. Readers skip macOS
 AppleDouble companion files (`._*`).

@@ -4,26 +4,34 @@
 
 ## Input
 
-Pass a [supported run directory](#supported-layouts). A plain call requires the original cell GEF. It returns the cell count table and centroid points. Use `elements` to replace that selection. Every requested product must be present.
+For original cell counts, pass a [supported run directory](#supported-layouts)
+containing `<sample>.cellbin.gef`. The default read pairs a table with centroid
+points. Inspect the first cell's source ID and its XY position in micrometres.
 
 ```python
 from spatialdata_io import stereoseq
 
 cells = stereoseq("task")
 table = cells.tables["cell_table"]
-first_cell_xy_um = table.obsm["spatial"][0]
+print(table.obs["instance_id"].iloc[0], table.obsm["spatial"][0])
 ```
 
-For a square-only run, choose the stored bin sizes explicitly. A bin size is a side length in DNA nanoball (DNB) grid units.
+To read square bins instead, choose a size stored in a tissue or full GEF.
+The example requires one such file with bin 50. If both files exist, set
+`square_counts_file` to the one you want. A bin of size 50 spans 50 × 50 DNA
+nanoball (DNB) grid sites. Its point marks the stored upper-left position.
 
 ```python
 squares = stereoseq("task", elements=("bins",), bin_sizes=(50,))
 table = squares.tables["bin_50_table"]
+print(table.obsm["spatial_grid"][0], table.obsm["spatial"][0])
 ```
 
 ## Output
 
-Each count population and each analysis has one independent target and one linked table.
+An explicit `elements` selection replaces the default and requires every
+requested product. Each count population and each analysis has its own
+target and linked table.
 
 | Selection | Target | Table |
 | --- | --- | --- |
@@ -70,7 +78,10 @@ must occur in the linked table.
 
 ## Supported layouts
 
-The trees show candidate products. Discovery lists the directories needed for selected counts and rasters, including candidate GEF companions for image-only calibration. Explicit paths and the requested count populations identify the chip. Otherwise the reader uses requested raster names. Conflicting participating layouts and ambiguous selections fail.
+The trees list possible products. You only need the files for your
+selection and their calibration sources. Use `dataset_id` to identify a
+chip if multiple chips match. Selected sources must agree on layout.
+[Flat exports](#flat-exports-and-source-overrides) require explicit count paths.
 
 ### Compact numbered workflow
 
@@ -166,7 +177,7 @@ The default square source is the unique tissue/full GEF. Raw whole-chip counts r
 
 ## Selecting elements
 
-The following example reads bin 50, original cells, a clustering result and registered microscopy. For a run with one HE stain it yields `bin_50_table`, `cell_table` and `cell_analysis_r0_5_table`, their three point targets and `HE_registered_image`.
+This SAW 8 example assumes one tissue or full GEF, original cell counts, a cell clustering result at resolution 0.5 and registered HE microscopy. It yields `bin_50_table`, `cell_table` and `cell_analysis_r0_5_table`, their three point targets and `HE_registered_image`.
 
 ```python
 from spatialdata_io import stereoseq
@@ -203,7 +214,22 @@ Each DNA nanoball forms a round capture spot. A square bin groups those spots by
 
 Raw tables retain `uns["stereoseq"]["origin"]` and `["resolution"]`. All elements retain their local grid origin. All selected count and analysis products must agree on physical pitch. Selected raw products with conflicting origins fail. Corresponding analysis must agree with its GEF. Analysis-only input does not establish a chip origin and preserves its local coordinates. Separately cropped or recentered artifacts require an established common-frame contract rather than an assumed offset.
 
-Centroid mode skips borders entirely. Polygon mode widens signed centroid-relative offsets before addition and removes only paired terminal padding. `invalid_geometries="keep"` preserves buildable invalid topology by default. `"raise"` reports invalid cell IDs, while `"drop"` removes each affected contour and its matching count-table row, layers and annotations. Adjusted and unadjusted populations are filtered independently. Analysis products are validated against the original raw population and retain their independent rows and point targets. Masks remain unchanged. Missing/mismatched/interior padding and short contours fail in every policy. A requested all-dropped polygon element fails. No topology repair or extra area threshold is applied. Source area remains an independent source measurement.
+### Cell contours
+
+The default centroid read skips borders. For `cell_geometry="polygon"`,
+the reader adds signed offsets to each centroid after removing paired
+terminal padding. Missing, mismatched or interior padding and short contours
+always fail. Choose how to handle invalid topology with `invalid_geometries`.
+
+- `"keep"` preserves buildable polygons without repair (default).
+- `"raise"` reports the affected cell IDs.
+- `"drop"` removes each affected contour and its matching row, layers and
+  annotations. Each requested cell population must retain at least one polygon.
+
+Original and adjusted cell populations are filtered independently. Analyses
+are checked against the original population and keep their own rows and
+point targets. Masks stay unchanged. The source area remains an independent
+measurement and imposes no extra area threshold.
 
 ## Format-specific behavior
 
@@ -216,11 +242,24 @@ Feature fields are interpreted by name, independently of their column order. Sup
 | `name_only` | `gene`, `offset`, `count` | `geneName`, `offset`, `cellCount` or `cellcount`, `expCount`, `maxMIDcount` | Source `gene` or `geneName`. |
 | `id_and_name` | `geneID`, `geneName`, `offset`, `count` | `geneID`, `geneName`, `offset`, `cellCount` or `cellcount`, `expCount`, `maxMIDcount` | Source `geneID`. `geneName` is a display annotation. |
 
-These descriptions describe the fields used for decoding. Feature identities must be unique, nonempty UTF-8 text. Duplicate display names are retained when stable feature IDs distinguish them. Cell-expression feature indices may be uint16 or uint32 independently of the feature profile. Counts accept supported unsigned integer widths. XY coordinates are exact signed or unsigned 32-bit grid values, widened without changing their values. Compound integer fields and count/exon vectors accept either byte order, independently for each field or vector. Count destinations and categorical annotations use native byte order without changing integer width, signedness or values. Expression never passes through floating storage before exact accumulation is established.
+Feature identities must be unique, nonempty UTF-8 strings. Display names
+can repeat when stable IDs distinguish the features. Cell expression uses
+uint16 or uint32 feature indices. Counts are unsigned integers and grid XY
+values are signed or unsigned 32-bit integers. Either byte order is accepted
+per field or vector. Integer summaries retain their width and signedness.
 
-Raw `X` is an eager canonical `scipy.sparse.csr_array`. The maximum retained count across `X` and exons determines the common precision, float32 through 2²⁴ and float64 through 2⁵³. Square records with the same coordinate and feature are summed. Completed values above 2⁵³ fail even on rows excluded by geometry filtering. Repeated feature records within a native cell span are malformed and fail. Square feature spans and native cell-expression spans must cover their source expression records contiguously, without gaps or overlaps.
+Raw `X` is an eager `scipy.sparse.csr_array`. Aligned `exon` (square) or
+`cellExpExon` (cell) counts become `layers["exon"]` with the same shape,
+order and precision. The largest retained count across both determines the
+dtype, float32 through 2²⁴ and float64 through 2⁵³.
 
-Aligned square `exon` and cell `cellExpExon` payloads become a separate canonical `layers["exon"]` with the same selected float32/float64 dtype as X, with the same feature/observation order and permitted square aggregation. Per-cell `cellExon`, per-feature `geneExon`, source summary columns and cell-type names are retained when present. The alternate `geneExp` traversal and NNZ-sized internal exon payloads are not duplicated into `uns`.
+- Repeated square counts at one coordinate for one feature are summed exactly.
+- Repeated feature records for one cell fail.
+- Totals above 2⁵³ fail even on rows excluded by geometry filtering.
+- Square feature spans and cell expression spans must cover the source
+  records without gaps or overlaps.
+
+See [AnnData tables](#anndata-tables) for the retained summaries.
 
 ### GEF storage and provenance
 
@@ -239,11 +278,10 @@ When a GEF declares its `omics` attribute, it must be the UTF-8 text `Transcript
 
 ### Derived analysis identity
 
-Analysis preserves H5AD values, observation and feature order, additional annotations, embeddings, layers and imported `raw`. It does not replace raw GEF counts or rerun vendor analysis. Returned `X` is a canonical CSR sparse array retaining sufficient source dtype, with direct exact float32/f64 promotion when duplicate totals exceed source storage. Documented expression layers `counts`, `log1p` and `exon` are normalized to sparse arrays. Other layers retain their imported representation. Imported `raw` remains the source analysis snapshot rather than the reader's canonical raw GEF product.
-
-Imported sparse storage must be structurally valid, malformed storage raises a `ValueError` during expression normalization, noting the slot, reader and H5AD path. Duplicate entries in `X` and documented expression layers are combined, preserving sufficient source dtype and promoting integers losslessly only when needed. Float64 fallback requires exact completed values. Absence of a supported exact result raises with file/slot context. After a successful read, one `UserWarning` per affected analysis file, `stereoseq <file name>: ...`, lists the combined entries and dtype changes of each slot. Summing repeated raw GEF records does not warn.
-
-Analysis `obs` and `var` column names that a SpatialData table does not accept (for example `my note`, or `Region` beside the reader's `region`) are renamed with one warning per frame and file, as `my_note` and `Region_1`. The reader-owned and validated columns `x`, `y`, `id`, `region` and `instance_id` keep their names. Top-level analysis `uns` keys follow the same rule with one warning per file (`uns["my key"]` becomes `uns["my_key"]`). The keys the reader reads or adds, `bin_type`, `bin_size`, `resolution`, `sn`, `spatialdata_io_positions` and `spatialdata_attrs`, keep their spelling, so `Resolution` beside `resolution` becomes `Resolution_1`. Values, their order and nested keys stay as stored because SpatialData checks only top-level `uns` keys. Raw GEF annotation columns have fixed, valid names.
+Each H5AD keeps its own expression, observation and feature order,
+annotations, embeddings, layers and `raw` snapshot. Select `analyses` alone
+to inspect a clustering result, or add the matching GEF population to check
+membership against raw counts.
 
 ```python
 analysis = stereoseq(
@@ -259,17 +297,64 @@ paired = stereoseq(
 )
 ```
 
-Native observation names encode `(x << 32) | y` as decimal text. The supported reindexed form is `<prefix>:<x>_<y>`. `obsm["spatial"]` must contain exact nonnegative uint32-range grid coordinates, and redundant `obs["x"]`/`obs["y"]` must agree. Optional `obs["id"]` contains unique nonnegative integer source cell IDs. Native `uns["sn"]` identifies the sample when present and must agree with the filename. `obs["orig.ident"]` remains an arbitrary imported annotation. Filename population/bin identity and native metadata must agree when both are present.
+**Pairing with raw counts.** Filtered or reordered analyses keep their
+own order and point target. Every analysis feature and coordinate must
+belong to the matching selected GEF. Square XY pairs must be unique.
+Coincident cell centroids require distinct source IDs. Without IDs, each
+analysis centre must match exactly one raw cell. Coincidences outside the
+analysis do not affect matching. Analysis-only input needs physical pitch
+in `uns["resolution"]`. A matching selected GEF can supply it otherwise.
 
-Square analysis observations have unique XY coordinates. When corresponding raw GEF counts are selected, every analysis coordinate and feature must belong to that source. Coincident cell centroids require distinct source cell IDs. When matching counts without IDs, every selected analysis centre must match exactly one raw cell. Coincidences at sites absent from the analysis do not affect it. Analysis point IDs are its preserved observation names. A filtered or reordered analysis is valid and keeps its own order and point target. Rows and features are never joined by position or silently intersected. Analysis-only input requires physical pitch metadata in `uns["resolution"]`. A matching selected GEF may provide it otherwise.
+**Observation identity.** Analysis point IDs are the preserved observation
+names. Native names encode `(x << 32) | y` as decimal text. Reindexed names
+must follow `<prefix>:<x>_<y>`. The XY positions in `obsm["spatial"]` must
+be exact nonnegative uint32-range grid coordinates. If present, `obs["x"]`
+and `obs["y"]` must agree and `obs["id"]` must hold unique nonnegative
+integer source cell IDs. The filename must agree with the population, bin
+size and `uns["sn"]` sample identifier when provided. `obs["orig.ident"]`
+remains an arbitrary annotation.
+
+**Expression.** The reader returns CSR sparse arrays for `X`, `counts`,
+`log1p` and `exon`. Other layers keep their imported representation.
+Duplicate entries are summed with lossless promotion when necessary.
+One warning per affected H5AD identifies merged entries and dtype changes
+by slot. Malformed sparse storage or totals with no exact supported dtype
+raise `ValueError` with the file and slot.
+
+**Annotation names.** Unsupported or conflicting `obs`, `var` and top-level
+`uns` names are renamed with a warning per affected frame or mapping.
+For example, `my note` becomes `my_note` and `Region` beside `region`
+becomes `Region_1`. Reader fields (`x`, `y`, `id`, `region`, `instance_id`)
+and metadata keys (`bin_type`, `bin_size`, `resolution`, `sn`,
+`spatialdata_io_positions`, `spatialdata_attrs`) keep their spelling.
+Values, order and nested keys remain unchanged.
 
 The analysis base name is `cell_analysis`, `adjusted_cell_analysis` or `bin_<N>_analysis`. A filename clustering resolution appends its filename spelling as the suffix `_r<resolution>`, with `.` replaced by `_`, `+` dropped and the exponent marker lowercased. For example, `0.5` gives `_r0_5`, `0.50` gives `_r0_50`, `10.0` gives `_r10_0` and `1E+3` gives `_r1e3`. Two selected files of one population whose suffixes coincide (`1e3` and `1E+3`) fail. Historical filenames without clustering resolution omit that suffix. This clustering value is separate from the physical pitch in `uns["resolution"]`.
 
 ### Images and labels
 
-Compact filenames keep the full chip stem. Numbered stained names put the stain before the first underscore. In `outs` and flat stained exports the stain follows the last underscore. A stain that makes the element name invalid in SpatialData is sanitized with a warning (`sample_H&E_regist.tif` gives `H_E_registered_image`). Names that then coincide, also ignoring letter case, fail. The expression-distribution TIFF and its derived tissue mask remain distinct products. Each TIFF must contain one supported image series. The reader uses its first full-resolution level as the base for its output. Images have axes `(c, y, x)`, source dtype and source channel order. Grayscale gains one channel. Channels are named `r`, `g`, `b` (and `a`) only when the TIFF declares an RGB colour model for its samples (photometric RGB, with `ExtraSamples` alpha for a fourth sample, or JPEG-compressed YCbCr). Other multi-sample or multi-channel images keep positional channel names `0, 1, ...`. Scale factors whose product exceeds the image extent raise `ValueError`. Masks are labels with axes `(y, x)` and their source boolean or integer dtype and values. Multichannel or floating-point masks fail. Unsupported non-singleton dimensions fail with a contextual `ReaderFormatError` naming the TIFF.
+Compact filenames keep the full chip stem. Numbered stained names put the
+stain before the first underscore. In `outs` and flat exports it follows
+the last underscore. Invalid stain names are sanitized with a warning
+(`sample_H&E_regist.tif` gives `H_E_registered_image`). Resulting names
+must remain unique even ignoring letter case.
 
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md). Images default to `(1, 1024, 1024)` chunks and labels to `(1024, 1024)` chunks. The same factors apply to every selected image and mask. Generated label levels are downsampled by nearest neighbour, so every level of a mask contains only source mask values.
+Each TIFF must have one supported series. The first full-resolution level
+provides the base grid. Unsupported non-singleton dimensions fail.
+
+- Images retain source dtype and channel order on `(c, y, x)` axes.
+  Grayscale gains one channel. Photometric RGB and JPEG-compressed YCbCr
+  use `r`, `g`, `b` and, for declared alpha, `a`. Other channels use positional
+  names `0, 1, ...`.
+- Masks retain source values on `(y, x)` axes and must be single-channel,
+  boolean or integer. Use the [base array](../user/rasters.md#select-the-base-array)
+  to measure a mask. Small objects can disappear at coarser levels.
+  Mask values have no inferred link to cell IDs.
+
+The shared [raster options](../user/rasters.md) apply to all selected
+images and masks. Default chunks are `(1, 1024, 1024)` for images and
+`(1024, 1024)` for labels. A product of scale factors that exceeds an image
+extent raises `ValueError`.
 
 ## Performance and memory
 

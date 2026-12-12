@@ -1,14 +1,14 @@
 """Read Space Ranger HD identity, calibration and feature-slice metadata.
 
-Every 10x HDF5 count matrix and the feature slice carry the run's identity as
+Count matrices and the feature slice can identify the run through HDF5
 root attributes::
 
     software_version = "spaceranger-4.0.1"  # optional; "4.0.1" also accepted
     library_ids = [b"<library ID>"]  # optional; exactly one when present
 
 Text may be stored as fixed- or variable-length strings and must be nonempty
-UTF-8 (shared ``decode_hdf5_text``). The producer label retains its literal
-value and a form with the ``spaceranger-`` prefix removed when present. The
+UTF-8. Keep the literal producer label and a normalized form with the
+``spaceranger-`` prefix removed when present. The
 layout is recognized from the artifacts and their fields, including the
 feature-slice filename, segmentation directory and centroid properties.
 
@@ -31,12 +31,12 @@ public 4.0.1 tiny mouse brain example::
         "regist_target_img_scalef": 1.0,
     }
 
-The five named keys are required, finite and positive; ``bin_size_um`` must
-equal the directory's size and ``bin_size_um / spot_diameter_fullres`` must
-equal ``microns_per_pixel`` (relative tolerance 1e-12), so a file copied from
-another bin size is rejected. ``microns_per_pixel`` is Space Ranger's nominal
-estimate; the returned frame is calibrated by the manufactured 2 µm grid
-instead (see ``_transforms``) and keeps it only as a cross-check.
+Five fields must be finite and positive. The two preview factors
+``tissue_hires_scalef`` and ``tissue_lowres_scalef`` must have finite
+inverses. The declared ``bin_size_um`` must match its directory, and
+``bin_size_um / spot_diameter_fullres`` must agree with ``microns_per_pixel``
+to relative tolerance 1e-12. Preserve that nominal microscope pitch in
+metadata. The manufactured 2 µm grid calibrates the slide frame.
 
 ``feature_slice.h5`` (``hd_feature_slice.h5`` in 3.0) holds a JSON
 ``metadata_json`` attribute, of which the reader consumes::
@@ -110,7 +110,7 @@ class ScaleFactors:
 
 @dataclass(frozen=True, slots=True)
 class SourceMetadata:
-    """Small owned metadata copied from a closed feature-slice file."""
+    """Grid dimensions and forward maps retained after closing the feature slice."""
 
     nrows: int
     ncols: int
@@ -260,7 +260,7 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
 
 
 def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErrorContext) -> NDArray[np.float64] | None:
-    """Normalize a flat or nested registration matrix to a read-only 3-by-3 array."""
+    """Return a read-only 3-by-3 registration matrix or preserve a null declaration."""
     if value is None:
         return None
 

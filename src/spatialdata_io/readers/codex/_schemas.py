@@ -23,7 +23,10 @@ concatenate. CSV coordinates and expression are float64, and regions and
 unknown annotations remain literal text. CSV numeric fields follow Arrow's
 typed CSV grammar; expression and coordinates must be finite. FCS IDs are cast
 exactly from their stored values; other FCS parameters retain their native
-numeric widths. Processor output contract:
+numeric widths.
+
+References
+----------
 https://help.codex.bio/codex/processor/technical-notes/expected-output
 """
 

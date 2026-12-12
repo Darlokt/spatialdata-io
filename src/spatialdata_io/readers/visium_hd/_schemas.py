@@ -179,7 +179,7 @@ def boundary_centroids(
 
 
 def validate_schema(schema: pa.Schema, required: pa.Schema, path: Path, *, context: ReaderErrorContext) -> None:
-    """Require unique names and supported named fields; extra fields are allowed."""
+    """Require exact types for named fields and reject duplicate names even among extra fields."""
     if len(set(schema.names)) != len(schema.names):
         raise ReaderFormatError(
             context=context,
@@ -201,7 +201,7 @@ def validate_schema(schema: pa.Schema, required: pa.Schema, path: Path, *, conte
 def _barcode_coordinates(
     names: pa.Array, size_um: int, path: Path, context: ReaderErrorContext
 ) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:
-    """Parse one bounded batch of fixed-width square barcodes without Python strings."""
+    """Decode row and column from square barcodes for the requested bin size."""
     prefix = f"s_{size_um:03d}um_"
     valid = pc.call_function(
         "match_substring_regex", [names], options=pc.MatchSubstringOptions(rf"^{prefix}[0-9]{{5}}_[0-9]{{5}}-1$")

@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 def native_version(major_value: object, minor_value: object, *, artifact: ArtifactFile) -> str:
-    """Return the version recorded by the producer, for provenance and diagnostics."""
+    """Validate nonnegative major and minor format numbers and return their dotted spelling."""
     if type(major_value) is not int or type(minor_value) is not int or major_value < 0 or minor_value < 0:
         raise ReaderFormatError(
             context=ReaderErrorContext("atera", artifact.name),

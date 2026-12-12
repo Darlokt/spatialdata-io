@@ -1,11 +1,10 @@
 """Group processed QPTIFF names by parent and stem before resolving selected files.
 
-The extended-range suffix denotes a second encoding of one scan. This
-inventory uses staged names, independent of targets, masks and selection.
-
-For example, ``A.er.qptiff`` and ``A.qptiff`` are one group in the same folder.
-The suffix pairing and preference are reader policy. The inventory excludes
-raw QPTIFFs and performs no I/O. Only consumers know which ranks to validate.
+Use the staged names, so pairing does not depend on symlink targets.
+After filtering out raw acquisitions with ``is_qptiff``, group files such as
+``A.er.qptiff`` and ``A.qptiff`` in the same directory as encodings of one
+scan. Prefer the extended range and reject duplicates of the selected
+encoding. None of these operations opens the files.
 
 References
 ----------
@@ -39,7 +38,7 @@ def scan_stem(path: Path) -> str:
 
 
 def is_qptiff(path: Path) -> bool:
-    """Exclude the raw acquisition files."""
+    """Recognize processed QPTIFF names and exclude the ``.raw.qptiff`` suffix."""
     name = path.name.lower()
     return name.endswith(".qptiff") and not name.endswith(".raw.qptiff")
 
@@ -80,7 +79,7 @@ class ScanGroup:
 
 
 def group_scans(files: Iterable[Path]) -> tuple[ScanGroup, ...]:
-    """Inventory the supplied lexical paths in stable, case-sensitive order."""
+    """Sort groups by directory and stem, preserving input order within each encoding."""
     groups: dict[tuple[Path, str], list[Path]] = defaultdict(list)
     for path in files:
         groups[path.parent, scan_stem(path)].append(path)

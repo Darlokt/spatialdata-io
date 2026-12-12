@@ -2,8 +2,12 @@
 
 The reader treats bead and feature IDs as literal strings. It preserves
 the defining-feature report as text because its relationship to the H5AD
-feature axis is unknown. Only Moran statistics are numerical. The roles
-below describe the supported file profile, without inferring a release.
+feature axis is unknown. Of the four reports, only Moran statistics are
+parsed as numbers. Metrics and cluster labels keep their original spelling.
+
+References
+----------
+https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13
 """
 
 from __future__ import annotations
@@ -33,11 +37,12 @@ LINK_METADATA = (POSITIONS_KEY, TableModel.ATTRS_KEY)
 
 
 def _error(context: ReaderErrorContext, path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
+    """Identify the offending Seeker artifact and its expected contents."""
     return ReaderFormatError(context=context, path=path, found=found, expected=expected)
 
 
 def validate_h5ad(table: ad.AnnData, path: ArtifactFile) -> None:
-    """Check decoded axes and direct storage keys without traversing nested metadata."""
+    """Require nonempty expression, unique string IDs and keys distinct from Zarr metadata."""
     if table.X is None or not table.n_obs or not table.n_vars:
         raise _error(H5AD, path, f"shape {table.shape}, X present: {table.X is not None}", "nonempty bead-by-feature X")
     for slot, frame in (("obs", table.obs), ("var", table.var)):
@@ -71,6 +76,7 @@ def validate_index_name(frame: pd.DataFrame, names: list[str], slot: str, path: 
 
 
 def _check_header(columns: tuple[str, ...], context: ReaderErrorContext, path: ArtifactFile) -> None:
+    """Reject empty names and NUL characters in named report columns."""
     if not columns or not all(columns) or any("\x00" in name for name in columns):
         raise _error(context, path, f"invalid header {columns!r}", "nonempty named fields without NUL")
 

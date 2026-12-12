@@ -1,9 +1,10 @@
 """Stack registered MACSima planes lazily on one local micrometre grid.
 
-An OME stage position does not identify a corner of a processed image.
-Require equal extents and consistent declarations before building graphs.
-Keep the native grid and pixel dtype. A second image selects stains along
-C in the same graph. SpatialData owns chunking and generated pyramids.
+An OME stage position need not locate a corner of a processed image. Use
+it only to check registration. A common square pixel size maps local XY
+coordinates to micrometres. The requested planes must share an extent
+and dtype. When both images are requested, the nuclear stains reuse the
+full stack's lazy planes. SpatialData handles chunks and pyramid levels.
 
 References
 ----------
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 
 
 def _grid(source: Header) -> tuple[float, tuple[float, float] | None]:
+    """Return spacing in micrometres and the optional integral XY position in pixels."""
     metadata = source.level.metadata
     if metadata.ome is None:
         raise ReaderFormatError(
@@ -80,6 +82,7 @@ def _grid(source: Header) -> tuple[float, tuple[float, float] | None]:
 
 
 def _scale(channels: Sequence[Channel]) -> float:
+    """Require one grid with distinguishable pixel centres across all emitted channels."""
     first = channels[0].source
     storage = first.level.storage
     scale, position = _grid(first)

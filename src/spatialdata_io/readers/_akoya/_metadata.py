@@ -2,9 +2,10 @@
 
 The PerkinElmer-QPI-ImageDescription XML gives each physical TIFF page its
 image type. Each measured page can declare a description version.
-The baseline page carries the acquisition profile. CODEX Instrument Manager (CIM) stores cycle and
-channel indices in ExperimentV4 XML. Fusion stores an experiment description
-as JSON in ScanProfile, with one-based positions in its well and item lists.
+Read the acquisition profile from the first measured page. CODEX Instrument
+Manager (CIM) stores cycle and channel indices in ExperimentV4 XML. Fusion
+stores an experiment description as JSON in ScanProfile, with one-based
+positions in its well and item lists.
 
 Protocol order can differ from measured page order. Matching uses marker
 names and, for repeated CIM markers, the measured cycle when known.

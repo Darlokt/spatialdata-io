@@ -1,8 +1,9 @@
 """Read one MCMICRO sample with explicit image, segmentation and measurement selection.
 
-Resolve all dependent grids first. MCQuant rows determine which label targets
-belong to the table. Construct lazy pixel graphs only after this decision and
-link the final table to the emitted label keys.
+Registration metadata establishes spacing for corrected images and crops.
+The selected panel fixes channel and feature order. A table request emits
+every mask with measured instances, even when the caller omits segmentations.
+An explicit segmentation request also retains unmeasured masks.
 
 References
 ----------
@@ -82,6 +83,7 @@ def _selection(
     core_ids: Sequence[int] | None,
     methods: Sequence[str] | None,
 ) -> Selection:
+    """Distinguish optional run defaults from explicitly required products and groups."""
     _sequence("elements", elements)
     selected = set(elements or get_args(Element))
     if unknown := selected.difference(get_args(Element)):
@@ -117,6 +119,7 @@ def _validate_sources(selection: Selection, pipeline: str | None, markers_file: 
 def _inspect(
     layout: Layout,
 ) -> tuple[dict[str, tuple[Raster, MarkerPanel]], list[tuple[int | None, Segmentation, Raster]], MarkerPanel | None]:
+    """Resolve the panel and native grid inherited by each selected mask, including omitted parents."""
     images: dict[str, tuple[Raster, MarkerPanel]] = {}
     labels: list[tuple[int | None, Segmentation, Raster]] = []
     if layout.registration is None:
@@ -161,6 +164,7 @@ def _inspect(
 
 
 def _region(core: int | None, mask: Segmentation, *, corrected: bool) -> dict[str, str | int]:
+    """Record the mask compartment and the source of its grid even when the image is omitted."""
     role = "background_subtracted_image" if corrected else "registered_image"
     record: dict[str, str | int] = {
         "method": mask.method,
@@ -192,8 +196,9 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     """Read one MCMICRO whole slide or tissue microarray with linked MCQuant measurements.
 
     Select one labsyspharm MCMICRO or nf-core/mcmicro 2.0.0 registration.
-    Explicit products replace the defaults. Missing requested products fail
-    before the reader constructs any pixel graphs.
+    Request ``table`` explicitly if you need MCQuant measurements. The
+    default can return a slide without measurements. See the
+    :doc:`MCMICRO guide </readers/mcmicro>` for run layouts and panel selection.
 
     Parameters
     ----------
@@ -248,8 +253,10 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     Raises
     ------
     TypeError, ValueError
-        Options are invalid or the selected artifacts are inconsistent,
-        missing a measurement, ambiguous or malformed.
+        An option has the wrong type or conflicts with the selection.
+    ReaderFormatError, RasterFormatError
+        The selected artifacts are inconsistent, missing a required
+        measurement, ambiguous or malformed.
     OSError
         A required artifact cannot be opened.
 
@@ -281,8 +288,13 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
 
     Examples
     --------
+    Read a registration alone or include measured masks from the
+    nf-core TEST1 run.
+
     >>> from spatialdata_io import mcmicro
+    >>> image = mcmicro("run", elements=("registered_image",))  # doctest: +SKIP
     >>> slide = mcmicro("run", elements=("registered_image", "table"), dataset_id="TEST1")  # doctest: +SKIP
+    >>> instances_per_mask = slide.tables["table"].obs["region"].value_counts()  # doctest: +SKIP
     """
     selection = _selection(elements, dataset_id, core_ids, segmentation_methods)
     _validate_sources(selection, pipeline, markers_file)

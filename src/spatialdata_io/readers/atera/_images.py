@@ -87,7 +87,7 @@ def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErro
 def read_aligned_images(
     sources: tuple[AlignedImage | RegisteredStain, ...], *, version: str, raster: RasterOptions
 ) -> dict[str, DataArray | DataTree]:
-    """Return lazy post-run TIFFs with the available registrations."""
+    """Register each stain to ROI micrometres when possible, otherwise retain its own pixel frame."""
     images: dict[str, DataArray | DataTree] = {}
     for source in sources:
         image = source.image if isinstance(source, RegisteredStain) else source
@@ -110,7 +110,7 @@ def read_morphology(
     raster: RasterOptions,
     mask_grid: tuple[ArtifactFile, tuple[int, ...]] | None = None,
 ) -> DataArray | DataTree:
-    """Open one linked series and map a stored XY level to its source grid."""
+    """Return the selected native XY level with all channels and, for volumes, all Z planes."""
     z_step = source.z_step if isinstance(source, Volume) else None
     context = ReaderErrorContext("atera", "3D morphology" if z_step is not None else "2D morphology", version)
     metadata = inspect_tiff(source.path, context=context)

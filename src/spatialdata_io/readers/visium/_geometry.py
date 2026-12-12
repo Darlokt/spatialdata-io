@@ -1,9 +1,9 @@
 """Build the Visium spot circles and the three pixel frames that relate the images.
 
 Spot centres stay in full-resolution image pixels, the frame of
-``pxl_col_in_fullres`` (``x``) and ``pxl_row_in_fullres`` (``y``). Every
-circle has the radius ``spot_diameter_fullres / 2``, the display size Space
-Ranger draws, not a measured capture area.
+``pxl_col_in_fullres`` (``x``) and ``pxl_row_in_fullres`` (``y``). The radius
+``spot_diameter_fullres / 2`` represents the display size Space Ranger draws.
+It cannot establish the physical capture area.
 
 The hires and lowres PNGs are the full-resolution image scaled by
 ``tissue_hires_scalef`` and ``tissue_lowres_scalef`` with aligned corners, so
@@ -20,7 +20,7 @@ one pure ``Scale`` per PNG relates the frames, with no translation::
 The frame prefix identifies the library. Image-only selections without a
 dataset ID use local frame names. The shape key is always ``spot_circles``.
 An isotropically calibrated original adds a uniform scale to ``global`` in
-micrometres. The independent index comes from the gathered position rows.
+micrometres. The circle index uses position barcodes in count matrix order.
 
 References
 ----------

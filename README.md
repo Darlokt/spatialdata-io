@@ -1,6 +1,6 @@
 ![SpatialData banner](docs/_static/img/spatialdata_horizontal.svg)
 
-# spatialdata-io: convenient readers for loading common formats into SpatialData
+# spatialdata-io
 
 [![Tests][badge-tests]][link-tests]
 [![Documentation][badge-docs]][link-docs]
@@ -14,12 +14,51 @@
 [badge-pypi]: https://badge.fury.io/py/spatialdata-io.svg
 [link-pypi]: https://pypi.org/project/spatialdata-io/
 
-*We welcome contributions from the community and developers of spatial technologies.
-See [How to contribute](#how-to-contribute).*
+Read spatial omics datasets in Python or convert them from the command line.
+spatialdata-io brings images, segmentation masks, transcripts, shapes and
+expression tables together in a [SpatialData](https://spatialdata.scverse.org/)
+object that you can save to Zarr.
 
-spatialdata-io provides readers for common spatial omics formats. It brings
-images, labels, transcripts, shapes and expression tables together in a
-[SpatialData](https://spatialdata.scverse.org/) object that you can save to Zarr.
+## Installation
+
+Install the published package in a Python 3.12 or newer environment.
+
+```bash
+python -m pip install spatialdata-io
+python -c "import spatialdata_io as io; print(io.__version__)"
+python -m spatialdata_io --help
+```
+
+Use the [documentation for your release][link-docs]. The guides in this
+repository follow the code in the same checkout and can include unreleased
+options. See the [installation guide](docs/user/installation.md) for a local
+checkout or install the development version directly from upstream.
+
+```bash
+python -m pip install git+https://github.com/scverse/spatialdata-io.git@main
+```
+
+## Getting started
+
+[Find your reader](docs/readers/index.md) by instrument and export layout.
+For example, with a Xenium bundle in `outs/`, keep the input files available
+until the write finishes and choose a new output directory.
+
+```python
+from spatialdata import read_zarr
+
+from spatialdata_io import xenium
+
+sdata = xenium("outs")
+sdata.write("sample.zarr")
+restored = read_zarr("sample.zarr")
+print(restored)
+```
+
+For a complete example, [download a small Xenium experiment](docs/user/first-conversion.md)
+and verify its saved counts, or [create a TIFF locally](docs/user/first-image.md).
+See the [Python API][link-api], [command-line reference][link-cli] and
+[troubleshooting guide](docs/user/troubleshooting.md).
 
 ## Supported formats
 
@@ -50,45 +89,12 @@ and [Stellaromics Pyxa reader](docs/readers/pyxa.md) are available from
 
 Trademarks belong to their respective owners.
 
-## How to contribute
-
-1. Open a GitHub issue or comment on an existing one to describe the format and
-   proposed change. See the [issue tracker][issue-tracker].
-2. Submit a pull request with an example dataset or instructions for obtaining
-   one so the reader can be tested and reviewed. See the [reader submission guide](docs/contributing_io.md).
-
-To find a reader in development or pick up an earlier draft, browse the
-[open pull requests][open-prs] and [closed, unmerged pull requests][unmerged-prs].
-
 ## Known limitations
 
 - The Stereo-seq reader supports transcriptomic outputs from documented SAW
   7.0, 7.1, 8.0, 8.1 and 8.2 layouts, as well as compact numbered workflows and
   explicit flat exports. Protein, H5MU/OMNI and microorganism outputs fall
   outside its supported formats. See the [Stereo-seq guide](docs/readers/stereoseq.md).
-
-## Getting started
-
-Follow [Convert your first dataset](docs/user/first-conversion.md) to download
-a small public Xenium experiment and verify its counts after writing. The
-[offline image tutorial](docs/user/first-image.md) creates its own TIFF.
-
-See the [Python API][link-api] and [command-line reference][link-cli] for reader
-options and the [changelog](CHANGELOG.md) when upgrading.
-
-## Installation
-
-Install the latest release from PyPI using Python 3.12 or newer.
-
-```bash
-python -m pip install spatialdata-io
-```
-
-To install the development version from upstream `main`, run the following command.
-
-```bash
-python -m pip install git+https://github.com/scverse/spatialdata-io.git@main
-```
 
 ## Contact
 
@@ -110,23 +116,15 @@ that they represent the source data correctly. Vendor formats can change between
 releases, so check the reader guide for the versions and layouts it supports.
 Report incorrect results or other bugs in the [issue tracker][issue-tracker].
 
-## Solutions to common problems
+## How to contribute
 
-### Slow visualization after reading vendor data
+1. Open a GitHub issue or comment on an existing one to describe the format and
+   proposed change. See the [issue tracker][issue-tracker].
+2. Submit a pull request with an example dataset or instructions for obtaining
+   one so the reader can be tested and reviewed. See the [reader submission guide](docs/contributing_io.md).
 
-Write the converted dataset to Zarr and reopen it for visualization. For example,
-with a supported Xenium output directory, you can write and reopen the same store
-as follows.
-
-```python
-from spatialdata import read_zarr
-
-from spatialdata_io import xenium
-
-sdata = xenium("raw_data")
-sdata.write("sample.zarr")
-sdata = read_zarr("sample.zarr")
-```
+To find a reader in development or pick up an earlier draft, browse the
+[open pull requests][open-prs] and [closed, unmerged pull requests][unmerged-prs].
 
 ## Citation
 

@@ -1,14 +1,8 @@
-"""Contextual errors and user warnings shared by reader utilities and readers.
+"""Report reader failures and warnings with the context available at the source.
 
-:class:`ReaderErrorContext` names the reader, artifact and detected format
-version of an operation. :class:`ReaderFormatError` reports a violated reader
-contract with that context; :func:`add_reader_context` adds it as a note to an
-exception that is re-raised unchanged. :class:`RasterFormatError` is raised by
-the shared raster boundary, which has no reader context.
-
-:func:`warn_user` emits a reader's ``UserWarning`` at the user's call site, the
-first stack frame outside ``spatialdata_io``, however deeply the reader emits
-it.
+Use ``ReaderFormatError`` for a known format violation. When a more specific
+exception already describes the problem, attach the reader and path as a note
+and re-raise it. Attribute warnings to the first caller outside the package.
 """
 
 from __future__ import annotations
@@ -25,22 +19,10 @@ _PACKAGE_PREFIX = f"{Path(__file__).parents[2]}{os.sep}"
 
 @dataclass(frozen=True, slots=True)
 class ReaderErrorContext:
-    """Identify the reader artifact and optional detected format version.
+    """Identify a reader, the artifact's role and any detected format version.
 
-    Parameters
-    ----------
-    reader
-        Stable reader name used in diagnostic messages.
-    artifact
-        Reader-owned semantic name for the artifact being interpreted.
-    detected_version
-        Optional already-normalized format or software version. Shared
-        utilities store this value without interpreting it.
-
-    Notes
-    -----
-    Values are created by typed reader code rather than parsed from external
-    data, so this class does not duplicate static type checks at runtime.
+    The reader chooses the version from the source metadata. Shared error
+    handling treats it as an opaque label.
     """
 
     reader: str
@@ -48,18 +30,7 @@ class ReaderErrorContext:
     detected_version: str | None = None
 
     def describe(self, *, path: Path | None = None) -> str:
-        """Return the context as a stable human-readable description.
-
-        Parameters
-        ----------
-        path
-            Optional artifact or search path associated with the operation.
-
-        Returns
-        -------
-        str
-            Reader, artifact, optional detected version, and optional path.
-        """
+        """Format the reader, artifact, known version and optional path for a diagnostic."""
         description = f"reader {self.reader!r}, artifact {self.artifact!r}"
         if self.detected_version is not None:
             description += f", detected version {self.detected_version!r}"
@@ -68,44 +39,15 @@ class ReaderErrorContext:
         return description
 
     def describe_failure(self, *, found: str, expected: str, path: Path | None = None) -> str:
-        """Return the stable message of a violated reader contract.
-
-        Parameters
-        ----------
-        found
-            Concise description of the observed state.
-        expected
-            Concise description of the required contract.
-        path
-            Optional artifact or search path associated with the failure.
-
-        Returns
-        -------
-        str
-            ``"<context>: expected <expected>; found <found>."``, shared by
-            :class:`ReaderFormatError` and contextual filesystem errors.
-        """
+        """Describe the expected and observed input with the same context as filesystem errors."""
         return f"{self.describe(path=path)}: expected {expected}; found {found}."
 
 
 class ReaderFormatError(ValueError):
-    """A reader-declared layout, content, or schema contract was violated.
+    """An input violates the reader's layout, schema or content requirements.
 
-    Parameters
-    ----------
-    context
-        Reader, artifact, and optional detected-version identity.
-    found
-        Concise description of the observed state.
-    expected
-        Concise description of the required contract.
-    path
-        Optional artifact or search path associated with the failure.
-
-    Notes
-    -----
-    Structured fields, the rendered message, and exception notes survive
-    serialization across process and distributed-execution boundaries.
+    Keep the reader context, observed value, expected input and optional
+    path accessible as structured fields, including across worker processes.
     """
 
     context: ReaderErrorContext
@@ -138,11 +80,9 @@ class ReaderFormatError(ValueError):
 
 
 class RasterFormatError(ValueError):
-    """A raster source violates its declared storage-format contract.
+    """An image has malformed or unsupported metadata or encoded content.
 
-    Raised by the shared raster boundary, which has no reader context, for
-    malformed or unsupported encoded content and metadata. Readers add their
-    context with :func:`add_reader_context` where they own the artifact.
+    The reader can add artifact and path details with :func:`add_reader_context`.
     """
 
 
@@ -153,22 +93,10 @@ def add_reader_context(
     context: ReaderErrorContext,
     path: Path | None = None,
 ) -> None:
-    """Add reader context once to an exception that its handler will re-raise.
+    """Attach a reader and path note once, preserving the original exception.
 
-    Parameters
-    ----------
-    error
-        Exception whose identity, type, traceback, and cause must survive.
-    context
-        Reader, artifact, and optional detected-version identity.
-    path
-        Optional artifact or search path associated with the operation.
-
-    Notes
-    -----
-    Call this function inside a narrow exception handler and then use a bare
-    ``raise``. Parser failures converted to :class:`ReaderFormatError` should
-    instead use explicit exception chaining.
+    Use a bare ``raise`` in the handler to preserve its traceback. When converting
+    a parser error to ``ReaderFormatError``, chain the original exception.
     """
     note = f"While handling {context.describe(path=path)}."
     if note not in getattr(error, "__notes__", ()):
@@ -176,29 +104,10 @@ def add_reader_context(
 
 
 def warn_user(message: str, /) -> None:
-    """Emit a ``UserWarning`` attributed to the first caller outside ``spatialdata_io``.
+    """Attribute a ``UserWarning`` to the first frame outside ``spatialdata_io``.
 
-    Parameters
-    ----------
-    message
-        Complete warning text, by convention starting with the reader name
-        (``"stereoseq: ..."``). It is emitted unchanged.
-
-    Warns
-    -----
-    UserWarning
-        ``message``, attributed to the first stack frame whose file is not
-        inside the ``spatialdata_io`` package: the user's call of a public
-        reader, however deeply the reader emits the warning. Warning filters
-        that match a module or line, and the once-per-location default,
-        apply to that call.
-
-    Notes
-    -----
-    The frames are skipped with ``skip_file_prefixes`` of
-    :func:`warnings.warn` instead of a fixed ``stacklevel``, which would
-    point into the package as soon as the emitting call moves to another
-    depth.
+    This keeps warning filters tied to the caller even when the depth of the
+    reader's internal calls changes.
     """
     warnings.warn(message, UserWarning, skip_file_prefixes=(_PACKAGE_PREFIX,))
 

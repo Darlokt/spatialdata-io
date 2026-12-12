@@ -6,10 +6,10 @@ either byte order at the supported unsigned widths; ``x``
 and ``y`` are exact int32 or uint32 DNB-grid values. Root attributes ``omics``
 (``"Transcriptomics"`` when present; absent in historical files) and ``sn``
 (chip serial) are strict UTF-8 text. The optional root attribute ``version``
-(uint32) is the GEF schema version, not a SAW release; STOmics documents it
-as the gene expression file format version, and versions 1 to 4 exist
-(version 4 stores ``geneID`` beside ``geneName``). It is normalized to
-``gef-<n>``.
+identifies the GEF schema independently of the SAW release. The reader
+accepts one positive integer and records it as ``gef-<n>``. Versions 1
+through 4 exist. Version 4 stores ``geneID`` beside ``geneName``. The fields
+present in the file determine how the reader decodes features.
 
 Square-bin GEF (``<sample>.raw.gef``, ``.tissue.gef`` or ``.gef``)::
 
@@ -36,7 +36,7 @@ must tile the expression records contiguously. Stored ``x, y`` of every bin
 size are bin-1 grid coordinates; ``resolution`` is the physical pitch of that
 grid in nanometres (typically 500 nm). Analysis H5AD contracts are
 described in ``_analysis``. Feature fields become ``var`` columns under their
-GEF names, cell fields ``obs`` columns; all are fixed, valid column names.
+GEF names. Cell annotations go to ``obs``, while XY positions go to ``obsm``.
 
 References
 ----------
@@ -285,7 +285,7 @@ def decode_strings(values: npt.NDArray[np.bytes_], path: ArtifactFile, artifact:
 def integer_attribute(
     attributes: h5py.AttributeManager, name: str, path: ArtifactFile, artifact: str, *, positive: bool = False
 ) -> int:
-    """Read one required scalar integer attribute."""
+    """Require one integer value, accepting scalar or single-element storage."""
     value = np.asarray(attributes.get(name))
     if value.size != 1 or value.dtype.kind not in "iu":
         raise schema_error(path, artifact, found=f"{name}={value!r}", expected="one integer attribute value")
@@ -386,7 +386,7 @@ def validate_analysis_table(table: AnnData, path: ArtifactFile, *, cell: bool) -
 
 
 def _analysis_coordinates(table: AnnData, obs: pd.DataFrame, path: ArtifactFile) -> npt.NDArray[np.int64]:
-    """Validate the native two-dimensional source grid and redundant annotations."""
+    """Require exact uint32-range grid sites and matching copies of XY in observations."""
     if "spatial" not in table.obsm:
         raise schema_error(
             path, "obsm/spatial", found="missing", expected="an observation-by-2 source-local DNB-grid array"

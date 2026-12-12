@@ -11,7 +11,7 @@ pixels, for example::
         "fiducial_diameter_fullres": 144.48502629,
     }
 
-The two preview scales and spot diameter must be positive. Their reciprocals
+The two preview scales and spot diameter must be positive. The inverse preview scales
 and the derived display radius must be representable. Neither the radius nor
 the nominal spot diameter establishes a physical calibration. The complete
 flat scalar mapping goes into the spatial library entry. A 64 KiB read limit
@@ -72,7 +72,7 @@ class ScaleFactors:
 
 @dataclass(frozen=True, slots=True)
 class CountMetadata:
-    """Identity attributes copied from a closed 10x HDF5 count matrix."""
+    """Library and version declarations retained after closing the HDF5 file."""
 
     library_id: str | None
     chemistry_description: str | None
@@ -153,7 +153,7 @@ def _positive_number(values: dict[str, object], key: str, *, path: ArtifactFile,
 
 
 def read_scale_factors(path: ArtifactFile, *, version: str | None) -> ScaleFactors:
-    """Read and validate the Space Ranger scale-factor object."""
+    """Read the two preview scales and derive a representable full-resolution spot radius."""
     context = ReaderErrorContext("visium", "scale factors", version)
     values = _scale_document(path, context)
     hires = _positive_number(values, HIRES_SCALE, path=path, context=context)

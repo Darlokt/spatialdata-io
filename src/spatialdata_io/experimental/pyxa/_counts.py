@@ -33,7 +33,7 @@ _COUNT_BATCH_BYTES = 1024 * 1024
 
 
 def read_counts(source: TabularSource, *, expression: bool) -> tuple[sparse.csr_array | None, pd.Index]:
-    """Stream Arrow uint64 batches and assemble exact floating counts in CSR order."""
+    """Return unique cell IDs in file order and optional exact CSR expression."""
     identifiers: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
     with (
