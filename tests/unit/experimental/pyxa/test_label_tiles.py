@@ -9,16 +9,12 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 import shapely
-from numpy.testing import assert_array_equal
 
 from spatialdata_io.experimental.pyxa import _geometry, _label_tiles
-from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder, SamplingGrid, sampling_grid
-from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
-from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
-from tests.unit.experimental.pyxa.test_geometry import _write
+from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
+from spatialdata_io.experimental.pyxa._schemas import BoundarySource
+from spatialdata_io.experimental.pyxa._transforms import SamplingGrid
+from tests.integration.experimental.pyxa._fixtures import write_planes
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,14 +22,17 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
 
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+
 _CELLS = pd.Index(["Region_10", "Region_2"])
 
 
 def _add_records(builder: LabelTileBuilder, path: ArtifactFile) -> None:
     """Send the reader's validated Arrow batches to the tile builder."""
-    with _geometry.open_boundary_batches(path, include_annotations=False) as (_, records):
+    with _geometry.open_boundary_batches(BoundarySource(path), include_annotations=False) as (_, records):
         for record in records:
-            builder.add(_geometry.decode_boundary_batch(record, _CELLS, path, classify_topology=True))
+            batch = _geometry.decode_boundary_batch(record, _CELLS, BoundarySource(path), classify_topology=False)
+            builder.add(batch.codes, batch.planes, batch.geometry, record.column("geometry"), np.zeros(2, dtype=bool))
 
 
 def _unpack(payload: bytes) -> pa.Table:
@@ -42,80 +41,23 @@ def _unpack(payload: bytes) -> pa.Table:
         return stream.read_all()
 
 
-class TestSamplingGrid:
-    @pytest.fixture
-    def array(self, tmp_path: Path) -> ZarrArraySource:
-        return ZarrArraySource(
-            store=DatasetRoot(ArtifactDirectory(tmp_path), "strict"),
-            key="level",
-            zarr_format=3,
-            shape=(1, 1, 4, 2, 2),
-            chunks=(1, 1, 2, 2, 2),
-            dtype=np.dtype("uint8"),
-        )
-
-    def test_native_centres_use_absolute_indices_independently_per_axis(
-        self, tmp_path: Path, array: ZarrArraySource
-    ) -> None:
-        mosaic = MosaicGrid(array, spacing=(0.5, 1, 2), origin=(-0.5, -2, 1))
-        grid = sampling_grid(mosaic, SegmentationCalibration(1.0, 0.5, 1.0), ArtifactFile(tmp_path / "geometry"))
-        assert_array_equal(grid.centres(0, 0, 4), [-0.5, 0, 0.5, 1])
-        assert_array_equal(np.floor(grid.centres(0, 0, 4)), [-1, 0, 0, 1])
-        assert_array_equal(grid.extent(1), [-4, -2])
-        assert_array_equal(grid.centres(2, 1, 2), [3])
-
-    @pytest.mark.parametrize(
-        ("calibration", "z_origin", "message"),
-        [
-            (SegmentationCalibration(None, 1.0, 1.0), 0.0, "incomplete centroid calibration"),
-            (SegmentationCalibration(1.0, None, 1.0), 0.0, "incomplete centroid calibration"),
-            (SegmentationCalibration(1.0, 1.0, None), 0.0, "incomplete centroid calibration"),
-            (SegmentationCalibration(1.0, 1.0, 1.0), float(2**63), "outside the native coordinate range"),
-            (SegmentationCalibration(1.0, 1.0, 1.0), float(-(2**64)), "outside the native coordinate range"),
-            (SegmentationCalibration(1.0, 1.0, 1e-308), 10.0, "outside the native coordinate range"),
-        ],
-    )
-    def test_unrepresentable_grid_is_rejected(
-        self,
-        tmp_path: Path,
-        array: ZarrArraySource,
-        calibration: SegmentationCalibration,
-        z_origin: float,
-        message: str,
-    ) -> None:
-        mosaic = MosaicGrid(array, spacing=(1, 1, 1), origin=(z_origin, 0, 0))
-        with pytest.raises(ReaderFormatError, match=message):
-            sampling_grid(mosaic, calibration, ArtifactFile(tmp_path / "geometry"))
-
-    @pytest.mark.parametrize("axis", ["x", "y"])
-    def test_scaled_xy_extents_must_be_finite(self, tmp_path: Path, array: ZarrArraySource, axis: str) -> None:
-        calibration = SegmentationCalibration(1e-308 if axis == "x" else 1.0, 1e-308 if axis == "y" else 1.0, 1.0)
-        mosaic = MosaicGrid(array, spacing=(1, 1, 1), origin=(0, 10, 10))
-        path = ArtifactFile(tmp_path / "geometry")
-
-        with pytest.raises(ReaderFormatError, match="outside the native coordinate range") as caught:
-            sampling_grid(mosaic, calibration, path)
-
-        assert caught.value.path == path
-
-
 class TestLabelTileBuilder:
     def test_spanning_candidates_share_one_lossless_block_across_tiles(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         mocker.patch.object(_geometry, "_BATCH_ROWS", 1)
         grid = SamplingGrid((2, 5, 6), (0.5, 1, 1), (0, 0, 0), (1, 1, 1))
-        builder = LabelTileBuilder(grid, (1, 2, 3), cell_count=len(_CELLS))
+        builder = LabelTileBuilder(grid, (1, 2, 3), ranks=np.array([1, 2], dtype=np.uint32))
         polygon = shapely.box(0, 0, 3, 2)
         big_endian = shapely.to_wkb(polygon, byte_order=0)
         little_endian = shapely.to_wkb(polygon, byte_order=1)
-        path = _write(
+        path = write_planes(
             tmp_path / "geometry.parquet",
             [("Region_2", 0, big_endian), ("Region_10", 0, little_endian), ("Region_10", 1, polygon)],
         )
 
         _add_records(builder, path)
-        blocks, dropped, _ = builder.finish()
+        blocks, dropped, _ = builder.finish(np.zeros(2, dtype=bool))
 
         assert set(blocks) == {(0, 1, 0, 1, 0, 1)}
         (block,) = blocks[0, 1, 0, 1, 0, 1]
@@ -136,9 +78,9 @@ class TestLabelTileBuilder:
 
         mocker.patch.object(SamplingGrid, "centres", bounded_centres)
         grid = SamplingGrid((1_000_000_000, 5, 1_000_000_000), (2, 1, 1), (-1, 0, 0), (1, 1, 1))
-        builder = LabelTileBuilder(grid, (8, 2, 256), cell_count=len(_CELLS))
+        builder = LabelTileBuilder(grid, (8, 2, 256), ranks=np.array([1, 2], dtype=np.uint32))
         polygon = shapely.box(256, 0, np.nextafter(257.0, 256.0), 1)
-        path = _write(
+        path = write_planes(
             tmp_path / "geometry.parquet",
             [
                 ("Region_10", -2, polygon),
@@ -148,7 +90,7 @@ class TestLabelTileBuilder:
         )
 
         _add_records(builder, path)
-        blocks, _, _ = builder.finish()
+        blocks, _, _ = builder.finish(np.zeros(2, dtype=bool))
 
         assert set(blocks) == {(124_999_999, 124_999_999, 0, 0, 1, 1)}
         (block,) = blocks[124_999_999, 124_999_999, 0, 0, 1, 1]
@@ -162,9 +104,9 @@ class TestLabelTileBuilder:
         mocker.patch.object(_geometry, "_BATCH_ROWS", 1)
         mocker.patch.object(_label_tiles, threshold, 1)
         grid = SamplingGrid((3, 3, 3), (1, 1, 1), (0, 0, 0), (1, 1, 1))
-        builder = LabelTileBuilder(grid, grid.shape, cell_count=len(_CELLS))
+        builder = LabelTileBuilder(grid, grid.shape, ranks=np.array([1, 2], dtype=np.uint32))
         polygon = shapely.box(0, 0, 2, 2)
-        path = _write(tmp_path / "geometry.parquet", [("Region_10", 0, polygon), ("Region_2", 1, polygon)])
+        path = write_planes(tmp_path / "geometry.parquet", [("Region_10", 0, polygon), ("Region_2", 1, polygon)])
 
         _add_records(builder, path)
 

@@ -1,55 +1,27 @@
 """Discover the artifacts of one MERSCOPE region and an optional VPT analysis.
 
-Instrument output for one region (``path``)::
+The resolved instrument region supplies acquisition identity, mosaic TIFFs
+and calibration. An explicit VPT directory replaces the cell sources. Both
+roots use the same path policy. A VPT reanalysis can have a different
+segmentation and feature vocabulary. Only an absent reassignment file
+permits fallback to instrument events and their own count header.
 
-    <slide>/
-    └── <region>/
-        ├── cell_by_gene.csv            # counts; also the transcript vocabulary
-        ├── cell_metadata.csv           # cell centroids and annotations
-        ├── cell_boundaries.parquet     # one row per cell and z slice
-        ├── detected_transcripts.csv    # transcript events
-        └── images/
-            ├── micron_to_mosaic_pixel_transform.csv   # optional calibration
-            └── mosaic_<stain>_z<index>.tif            # one plane per stain and z index
+Discovery resolves selected files without opening payloads. Logical names
+identify segmentation methods even when files are staged via symlinks.
+The filenames do not establish an instrument or software release.
 
-VPT (Vizgen Post-processing Tool) output in ``vpt_directory``, which replaces
-the cell products of the region::
-
-    <vpt_directory>/
-    ├── cell_by_gene.csv
-    ├── cell_metadata.csv
-    ├── cellpose_micron_space.parquet   # exactly one micron-space segmentation
-    ├── cellpose2_micron_space.parquet
-    ├── watershed_micron_space.parquet
-    └── detected_transcripts.csv        # optional, events reassigned to the new cells
-
-Mosaics and their calibration always come from the region. Transcripts come
-from the VPT directory when it has its own ``detected_transcripts.csv``
-(current assignments); otherwise from the region, whose assignments then refer
-to the original instrument cells. Each transcript file is paired with the
-``cell_by_gene.csv`` beside it, whose header is the feature vocabulary.
-
-Only the artifacts of selected products are required. File names establish no
-instrument or software release, so no format version is detected. Discovered
-artifacts follow the region root's ``path_policy``; a relative
-``vpt_directory`` resolves against the region root and the VPT directory is
-then a second root with the same policy.
-
-Element names start with ``<slide>_<region>``. Without ``slide_name`` and
-``region_name`` the parts come from the parent and region directory names,
-repaired with a warning when they are not valid element names.
+References
+----------
+https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_heart_dataset_cellpose2.html
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.names import sanitize_element_name, validate_element_name
 from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
     DatasetRoot,
@@ -58,6 +30,8 @@ from spatialdata_io.readers._utils.paths.discovery import list_directory, requir
 from spatialdata_io.readers.merscope._schemas import BOUNDARIES, COUNTS, METADATA, TRANSCRIPTS
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 _MOSAIC_NAME = re.compile(r"mosaic_(?P<stain>.+)_z(?P<z>[0-9]+)\.tif")
@@ -68,30 +42,32 @@ _VPT_CONTEXT = ReaderErrorContext("merscope", "VPT directory")
 _MOSAIC_CONTEXT = ReaderErrorContext("merscope", "mosaic image grid")
 
 
-@dataclass(frozen=True, slots=True)
-class Selection:
-    """Requested products and the requested image-plane order (``None`` for all planes)."""
-
-    images: bool
-    footprints: bool
-    table: bool
-    transcripts: bool
-    z_layers: tuple[int, ...] | None
-    polygon_z_layers: tuple[int, ...]
-    stains: frozenset[str] | None
+Element = Literal["table", "cell_boundaries", "cell_boundary_slices", "transcripts", "mosaics"]
 
 
 @dataclass(frozen=True, slots=True)
-class Names:
-    """Valid slide and region element-name parts."""
+class Acquisition:
+    """Independent sample identifiers from caller overrides or the canonical instrument root."""
 
-    region: str
-    slide: str
+    slide_id: str | None
+    region_id: str | None
 
     @property
-    def dataset_id(self) -> str:
-        """Return the common element-name prefix ``<slide>_<region>``."""
-        return f"{self.slide}_{self.region}"
+    def dataset_id(self) -> str | None:
+        """Return a descriptive label when both components are available."""
+        if self.slide_id is None or self.region_id is None:
+            return None
+        return f"{self.slide_id}_{self.region_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class BoundarySource:
+    """One segmentation supplies all-plane footprints and requested source planes."""
+
+    path: ArtifactFile
+    segmentation: str
+    footprints: bool
+    layers: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,117 +115,28 @@ class Mosaics:
 class MerscopeLayout:
     """Artifacts of the selected products from the instrument or a VPT analysis."""
 
-    names: Names
+    root: DatasetRoot
+    acquisition: Acquisition
+    analysis: Literal["instrument", "vpt"]
     tables: TableFiles | None
     images: Mosaics | None
-    boundaries: ArtifactFile | None
+    boundaries: BoundarySource | None
     transcripts: TranscriptSource | None
 
-
-def _validate_z_layers(z_layers: Sequence[int], *, parameter: str) -> tuple[int, ...]:
-    """Return the requested unique nonnegative plane indexes in caller order."""
-    if isinstance(z_layers, str | bytes) or not isinstance(z_layers, Sequence):
-        message = f"{parameter} must be an ordered sequence of nonnegative integer indexes."
-        raise TypeError(message)
-    planes = tuple(z_layers)
-    if any(isinstance(z, bool) or not isinstance(z, int) for z in planes):
-        message = f"{parameter} must contain integer indexes."
-        raise TypeError(message)
-    if any(z < 0 for z in planes):
-        message = f"{parameter} must contain nonnegative integer indexes."
-        raise ValueError(message)
-    if len(set(planes)) != len(planes):
-        message = f"{parameter} cannot contain duplicate indexes."
-        raise ValueError(message)
-    return planes
-
-
-def _validate_stains(stains: Sequence[str] | None) -> frozenset[str] | None:
-    """Normalize the requested channels for discovery."""
-    if stains is None:
-        return None
-    if isinstance(stains, str | bytes) or not isinstance(stains, Sequence):
-        message = "stains must be a sequence of stain names or None."
-        raise TypeError(message)
-    if any(not isinstance(stain, str) for stain in stains):
-        message = "stains must contain strings."
-        raise TypeError(message)
-    selected_stains = frozenset(stains)
-    if not selected_stains or "" in selected_stains or len(selected_stains) != len(stains):
-        message = "stains must contain one or more unique, nonempty names."
-        raise ValueError(message)
-    return selected_stains
-
-
-def validate_options(  # noqa: PLR0913, RUF100 - mirrors the public reader options.
-    *,
-    vpt_directory: str | Path | None,
-    z_layers: Sequence[int] | None,
-    polygon_z_layers: Sequence[int],
-    stains: Sequence[str] | None,
-    region_name: str | None,
-    slide_name: str | None,
-    include_transcripts: bool,
-    include_cell_boundaries: bool,
-    include_table: bool,
-    include_images: bool,
-) -> Selection:
-    """Validate the layout options in signature order, before any I/O, and return the selection."""
-    if vpt_directory is not None and not isinstance(vpt_directory, str | Path):
-        message = f"vpt_directory must be a path or None; found {type(vpt_directory).__name__}."
-        raise TypeError(message)
-
-    planes = None if z_layers is None else _validate_z_layers(z_layers, parameter="z_layers")
-    if planes == ():
-        message = "z_layers cannot be empty."
-        raise ValueError(message)
-    polygon_planes = _validate_z_layers(polygon_z_layers, parameter="polygon_z_layers")
-    if any(z >= 2**64 for z in polygon_planes):
-        message = "polygon_z_layers must contain indexes representable as uint64."
-        raise ValueError(message)
-    selected_stains = _validate_stains(stains)
-
-    for name, parameter in ((region_name, "region_name"), (slide_name, "slide_name")):
-        if name is not None:
-            validate_element_name(name, parameter=parameter)
-
-    for parameter, value in (
-        ("include_transcripts", include_transcripts),
-        ("include_cell_boundaries", include_cell_boundaries),
-        ("include_table", include_table),
-        ("include_images", include_images),
-    ):
-        if not isinstance(value, bool):
-            message = f"{parameter} must be a boolean."
-            raise TypeError(message)
-    return Selection(
-        include_images,
-        include_cell_boundaries,
-        include_table,
-        include_transcripts,
-        planes,
-        polygon_planes,
-        selected_stains,
-    )
-
-
-def _names(root: DatasetRoot, region_name: str | None, slide_name: str | None) -> Names:
-    """Use valid caller names or repair the region and slide directory names."""
-    region = region_name
-    if region is None:
-        region = sanitize_element_name(
-            root.path.name, source="merscope: the region directory name", parameter="region_name"
-        )
-    slide = slide_name
-    if slide is None:
-        slide = sanitize_element_name(
-            root.path.parent.name, source="merscope: the slide (parent) directory name", parameter="slide_name"
-        )
-    names = Names(region, slide)
-    # Both parts are valid names, but a slide named "_" starts the prefix with
-    # "__", which SpatialData reserves. The fixed suffixes cannot collide.
-    validate_element_name(names.dataset_id, parameter="the element-name prefix '<slide_name>_<region_name>'")
-    return names
+    def metadata(self) -> dict[str, str]:
+        """Publish only acquisition labels and the logical origins of selected products."""
+        fields: dict[str, str] = {"analysis": self.analysis}
+        if self.acquisition.slide_id is not None:
+            fields["slide_id"] = self.acquisition.slide_id
+        if self.acquisition.region_id is not None:
+            fields["region_id"] = self.acquisition.region_id
+        if self.acquisition.dataset_id is not None:
+            fields["dataset_id"] = self.acquisition.dataset_id
+        if self.boundaries is not None:
+            fields["segmentation"] = self.boundaries.segmentation
+        if self.transcripts is not None:
+            fields["event_origin"] = "instrument" if self.transcripts.assignment == "original" else self.analysis
+        return fields
 
 
 def _file(root: DatasetRoot, name: str, artifact: str) -> ArtifactFile:
@@ -257,15 +144,15 @@ def _file(root: DatasetRoot, name: str, artifact: str) -> ArtifactFile:
     return root.file(name, context=ReaderErrorContext("merscope", artifact))
 
 
-def _vpt_boundaries(analysis: DatasetRoot) -> ArtifactFile:
-    """Return the unique supported micron-space boundary file of a VPT analysis."""
+def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
+    """Preserve the logical segmentation method even for staged files."""
     context = ReaderErrorContext("merscope", BOUNDARIES)
     candidates = [
-        candidate
+        (candidate, kind)
         for kind in _SEGMENTATIONS
         if (candidate := analysis.optional_file(f"{kind}_micron_space.parquet", context=context)) is not None
     ]
-    require_unique_path(candidates, context=context, search_path=analysis.path)
+    require_unique_path([path for path, _ in candidates], context=context, search_path=analysis.path)
     return candidates[0]
 
 
@@ -325,44 +212,45 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
     return Mosaics(layers, transform)
 
 
-def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact selections.
+def discover_layout(  # noqa: PLR0913 - Only normalized product and source choices enter discovery.
     path: str | Path,
-    selection: Selection,
     *,
+    elements: frozenset[Element],
+    slide_id: str | None = None,
+    region_id: str | None = None,
     vpt_directory: str | Path | None = None,
-    region_name: str | None = None,
-    slide_name: str | None = None,
+    boundary_z_layers: tuple[int, ...] = (),
+    mosaic_z_layers: tuple[int, ...] | None = None,
+    stains: frozenset[str] | None = None,
     path_policy: PathPolicy = "strict",
 ) -> MerscopeLayout:
-    """Resolve the artifacts of the selected products without reading their contents.
-
-    ``region_name`` and ``slide_name`` must already be valid element names.
-    """
+    """Resolve each selected artifact once, including dependencies for identity and calibration."""
     root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
-    names = _names(root, region_name, slide_name)
-
-    needs_boundaries = selection.footprints or bool(selection.polygon_z_layers)
+    acquisition = Acquisition(slide_id or root.path.parent.name or None, region_id or root.path.name or None)
     analysis = root
-    if vpt_directory is not None and (selection.table or needs_boundaries or selection.transcripts):
+    if vpt_directory is not None:
         directory = root.caller_directory(vpt_directory, context=_VPT_CONTEXT)
         analysis = DatasetRoot.open(directory, context=_VPT_CONTEXT, path_policy=root.path_policy)
 
     tables = None
-    if selection.table:
+    if "table" in elements:
         tables = TableFiles(_file(analysis, "cell_by_gene.csv", COUNTS), _file(analysis, "cell_metadata.csv", METADATA))
 
     boundaries = None
-    if needs_boundaries:
-        boundaries = (
-            _file(root, "cell_boundaries.parquet", BOUNDARIES) if analysis is root else _vpt_boundaries(analysis)
+    if "cell_boundaries" in elements or boundary_z_layers:
+        file, method = (
+            (_file(root, "cell_boundaries.parquet", BOUNDARIES), "instrument")
+            if vpt_directory is None
+            else _vpt_boundaries(analysis)
         )
+        boundaries = BoundarySource(file, method, "cell_boundaries" in elements, boundary_z_layers)
 
     transcripts = None
-    if selection.transcripts:
+    if "transcripts" in elements:
         name = "detected_transcripts.csv"
         current = (
             _file(root, name, TRANSCRIPTS)
-            if analysis is root
+            if vpt_directory is None
             else analysis.optional_file(name, context=ReaderErrorContext("merscope", TRANSCRIPTS))
         )
         if current is None:
@@ -373,5 +261,7 @@ def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact sele
             vocabulary = tables.counts if tables is not None else _file(analysis, "cell_by_gene.csv", COUNTS)
             transcripts = TranscriptSource(current, vocabulary, "current")
 
-    images = _mosaics(root, selection.z_layers, selection.stains) if selection.images else None
-    return MerscopeLayout(names, tables, images, boundaries, transcripts)
+    images = _mosaics(root, mosaic_z_layers, stains) if "mosaics" in elements else None
+    return MerscopeLayout(
+        root, acquisition, "vpt" if vpt_directory is not None else "instrument", tables, images, boundaries, transcripts
+    )

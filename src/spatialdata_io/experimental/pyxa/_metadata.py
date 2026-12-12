@@ -15,6 +15,10 @@ stored scale followed by ``translation - scale / 2``.
 The returned grids contain paths and validated metadata. Directory files
 and ZIP archives are closed before return. Inspecting a grid never reads
 array samples.
+
+References
+----------
+https://huggingface.co/datasets/Stellaromics/demo/blob/4f1fae7db120a0f8f98fa4173832740e3213e148/scripts/make_xsmall.py
 """
 
 from __future__ import annotations
@@ -25,13 +29,13 @@ from typing import TYPE_CHECKING, cast
 from zipfile import ZIP_STORED, BadZipFile, ZipFile
 
 import numpy as np
-from spatialdata.transformations import Scale, Sequence, Translation
 from zarr.core.metadata import ArrayV3Metadata
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
-from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot, require_file
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -39,33 +43,11 @@ if TYPE_CHECKING:
     from zarr.core.common import JSON
 
     from spatialdata_io.experimental.pyxa._layout import MosaicSource
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 MOSAIC_CONTEXT = ReaderErrorContext("pyxa", "mosaic")
 _ARRAY_AXES = "tczyx"
-_AXES = ("z", "y", "x")
 _ZARR_FORMAT = 3
 _MAX_JSON = 1024 * 1024
-
-
-@dataclass(frozen=True, slots=True)
-class MosaicGrid:
-    """Native ZYX grid in micrometres, with channel names for a selected image."""
-
-    array: ZarrArraySource
-    spacing: tuple[float, float, float]
-    origin: tuple[float, float, float]
-    channels: tuple[str, ...] = ()
-
-    @property
-    def shape(self) -> tuple[int, int, int]:
-        """Return the ZYX extents used by label sampling."""
-        return self.array.shape[2], self.array.shape[3], self.array.shape[4]
-
-    def transformation(self) -> Sequence:
-        """Map SpatialData half-integer voxel centres into global micrometres."""
-        offset = np.asarray(self.origin) - 0.5 * np.asarray(self.spacing)
-        return Sequence([Scale(list(self.spacing), axes=_AXES), Translation(offset, axes=_AXES)])
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,7 +180,7 @@ def _json(raw: bytes, path: Path) -> dict[str, object]:
     return parse_json_object(text, context=MOSAIC_CONTEXT, path=path)
 
 
-def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFile) -> dict[int, MosaicGrid]:
+def _zip_grids(archive: ZipFile, selected: MosaicSource) -> dict[int, MosaicGrid]:
     """Inspect selected grids in stored ZIP members beneath the unique group root."""
     roots = [
         p
@@ -220,10 +202,11 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFil
 
     # Range reads within a selected array require uncompressed, unencrypted
     # ZIP members with unambiguous names, including its chunks and shards.
-    prefixes = tuple(f"{wrapper}{key}/" for key in keys)
+    headers = {f"{wrapper}{key}/zarr.json" for key in keys}
+    pixels = f"{wrapper}{levels[selected.image_level].key}/" if selected.image_level is not None else None
     seen: set[str] = set()
     for member in archive.infolist():
-        if member.filename.startswith(prefixes):
+        if member.filename in headers or (pixels is not None and member.filename.startswith(pixels)):
             if member.filename in seen or member.compress_type != ZIP_STORED or member.flag_bits & 1:
                 raise _invalid(selected.path, "unique, stored and unencrypted selected ZIP members", member.filename)
             seen.add(member.filename)
@@ -234,17 +217,13 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource, store_path: ArtifactFil
         leaf = f"{internal}/zarr.json"
         if leaf not in seen or archive.getinfo(leaf).file_size > _MAX_JSON:
             raise _invalid(selected.path, "a selected array with at most 1 MiB metadata", leaf)
-        arrays[key] = _array_source(selected, store_path, internal, _json(archive.read(leaf), selected.path))
+        arrays[key] = _array_source(selected, internal, _json(archive.read(leaf), selected.path))
 
-    return {
-        index: _grid(arrays[level.key], level, selected.path, channels if index == selected.image_level else ())
-        for index, level in levels.items()
-    }
+    return _grids(selected, arrays, levels, channels)
 
 
-def _directory_grids(selected: MosaicSource) -> dict[int, MosaicGrid]:
+def _directory_grids(selected: MosaicSource, root: DatasetRoot) -> dict[int, MosaicGrid]:
     """Inspect selected grids in an unpacked store, validating each metadata path."""
-    root = DatasetRoot.open(selected.path, context=MOSAIC_CONTEXT, path_policy=selected.path_policy)
 
     def header_at(key: str) -> dict[str, object]:
         """Open and read one contained metadata file up to the inspection limit."""
@@ -254,20 +233,33 @@ def _directory_grids(selected: MosaicSource) -> dict[int, MosaicGrid]:
 
     levels, channels = _select(header_at("zarr.json"), selected)
     arrays = {
-        key: _array_source(selected, root, key, header_at(f"{key}/zarr.json"))
+        key: _array_source(selected, key, header_at(f"{key}/zarr.json"))
         for key in dict.fromkeys(level.key for level in levels.values())
     }
 
+    return _grids(selected, arrays, levels, channels)
+
+
+def _grids(
+    selected: MosaicSource, arrays: dict[str, ZarrArraySource], levels: dict[int, _Level], channels: tuple[str, ...]
+) -> dict[int, MosaicGrid]:
+    """Register each level, reusing shared array declarations."""
     return {
         index: _grid(arrays[level.key], level, selected.path, channels if index == selected.image_level else ())
         for index, level in levels.items()
     }
 
 
-def _array_source(
-    selected: MosaicSource, store_path: DatasetRoot | ArtifactFile, key: str, header: dict[str, object]
-) -> ZarrArraySource:
+def _array_source(selected: MosaicSource, key: str, header: dict[str, object]) -> ZarrArraySource:
     """Record inspected storage metadata for a nonempty TCZYX array with singleton time."""
+    shape = header.get("shape")
+    if (
+        not isinstance(shape, list)
+        or len(shape) != len(_ARRAY_AXES)
+        or any(type(n) is not int or n <= 0 for n in shape)
+        or shape[0] != 1
+    ):
+        raise _invalid(selected.path, "a nonempty TCZYX volume with singleton time", repr(shape))
     if header.get("dimension_names") != list(_ARRAY_AXES):
         raise _invalid(selected.path, "an array with TCZYX dimension_names", key)
     try:
@@ -278,11 +270,8 @@ def _array_source(
     except (ValueError, KeyError, TypeError, NotImplementedError) as error:
         raise _invalid(selected.path, "a valid regular Zarr v3 array", f"{key}: {error}") from error
 
-    if len(array.shape) != len(_ARRAY_AXES) or array.shape[0] != 1 or min(array.shape) <= 0:
-        raise _invalid(selected.path, "a nonempty TCZYX volume with singleton time", str(array.shape))
-
     return ZarrArraySource(
-        store_path,
+        selected.store,
         key,
         _ZARR_FORMAT,
         array.shape,
@@ -311,16 +300,17 @@ def _grid(array: ZarrArraySource, level: _Level, path: Path, channels: tuple[str
 
 def inspect_mosaic(selected: MosaicSource) -> MosaicGrids:
     """Inspect both selected grids with no reads of pixels or unselected array headers."""
-    if selected.storage == "zip":
-        store_path = require_file(selected.path, context=MOSAIC_CONTEXT)
-        try:
-            with ZipFile(store_path) as archive:
-                grids = _zip_grids(archive, selected, store_path)
-        except BadZipFile as error:
-            raise _invalid(selected.path, "a readable mosaic ZIP", str(error)) from error
-    else:
-        grids = _directory_grids(selected)
-
+    try:
+        if isinstance(selected.store, DatasetRoot):
+            grids = _directory_grids(selected, selected.store)
+        else:
+            with ZipFile(selected.store) as archive:
+                grids = _zip_grids(archive, selected)
+    except BadZipFile as error:
+        raise _invalid(selected.path, "a readable mosaic ZIP", str(error)) from error
+    except OSError as error:
+        add_reader_context(error, context=MOSAIC_CONTEXT, path=selected.path)
+        raise
     return MosaicGrids(
         grids[selected.image_level] if selected.image_level is not None else None,
         grids[selected.label_level] if selected.label_level is not None else None,

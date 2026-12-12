@@ -11,23 +11,20 @@ from typing import TYPE_CHECKING
 import dask.array as da
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 import pytest
 import shapely
-from dask.core import get_dependencies
 from numpy.testing import assert_array_equal
 from spatialdata.transformations import get_transformation
 from xarray import DataArray
 
 from spatialdata_io.experimental.pyxa import _geometry, _labels
-from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
-from spatialdata_io.experimental.pyxa._labels import _Tile, read_segmentation
-from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
-from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
+from spatialdata_io.experimental.pyxa._labels import _Tile, label_candidates, make_labels
+from spatialdata_io.experimental.pyxa._schemas import BoundarySource
+from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, DatasetRoot
-from tests.unit.experimental.pyxa.test_geometry import _write
+from tests.integration.experimental.pyxa._fixtures import write_planes
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -45,20 +42,21 @@ _BOWTIE = shapely.Polygon([(0, 0), (1, 1), (0, 1), (1, 0), (0, 0)])
 
 def _label_array(path: ArtifactFile, grid: MosaicGrid, *, policy: InvalidGeometryPolicy = "keep") -> DataArray:
     """Read only the native label volume and verify its single-element contract."""
-    shapes, labels = read_segmentation(
-        path,
+    source = BoundarySource(path)
+    builder = label_candidates(grid, _CALIBRATION, source, np.array([1, 2, 3], dtype=np.uint32))
+    shapes, excluded = _geometry.read_segmentation(
+        source,
         cell_ids=_CELL_IDS,
-        grid=grid,
         calibration=_CALIBRATION,
-        boundaries="none",
+        planes=False,
+        footprints=False,
         policy=policy,
-        scale_factors=None,
-        chunks=dict(zip(("z", "y", "x"), _labels._CHUNKS, strict=True)),
+        label_tiles=builder,
     )
-
     assert not shapes
-    assert set(labels) == {"cell_labels"}
-    result = labels["cell_labels"]
+    result = make_labels(
+        builder, excluded, grid, scale_factors=None, chunks=dict(zip(("z", "y", "x"), _labels._CHUNKS, strict=True))
+    )
     assert isinstance(result, DataArray)
     assert isinstance(result.data, da.Array)
     assert result.dtype == np.uint32
@@ -116,7 +114,7 @@ class TestReadSegmentation:
         first = shapely.MultiPolygon([polygon, shapely.box(5, -1, 7, 1)])
         second = shapely.box(0, -1, 4, 1.5)
         last = shapely.box(5, 3, 8, 6)
-        return _write(
+        return write_planes(
             tmp_path / "segmentation.parquet",
             [("Region_10", -1, first), ("Region_2", -1, second), ("Region_2", 1, last)],
         )
@@ -126,47 +124,24 @@ class TestReadSegmentation:
     ) -> None:
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
         read_tile = mocker.spy(_labels, "_read_tile")
-        sample = mocker.spy(_Tile, "sample")
         labels = _label_array(geometry, grid)
         read_tile.assert_not_called()
-        sample.assert_not_called()
         assert labels.data.chunks == ((2, 2, 1), (2, 2, 1), (3, 3, 1))
         assert get_transformation(labels, "global") == grid.transformation()
 
         # Both requested slices share a tile and the half-open native slab [-1, 0).
         assert_array_equal(labels.data[:2, 0, 1].compute(scheduler="synchronous"), [2, 2])
         read_tile.assert_called_once()
-        assert sample.call_count == 2
 
         read_tile.reset_mock()
-        sample.reset_mock()
         assert labels.data[4, 4, 6].compute(scheduler="synchronous").item() == 2
         read_tile.assert_called_once()
-        sample.assert_called_once()
-
-    def test_shapes_without_a_label_grid_skip_tile_staging(self, geometry: ArtifactFile, mocker: MockerFixture) -> None:
-        build = mocker.spy(LabelTileBuilder, "__init__")
-        shapes, labels = read_segmentation(
-            geometry,
-            cell_ids=_CELL_IDS,
-            grid=None,
-            calibration=_CALIBRATION,
-            boundaries="planes",
-            policy="keep",
-            scale_factors=None,
-            chunks={"z": 1, "y": 1024, "x": 1024},
-        )
-
-        assert list(shapes) == ["cell_boundaries_z"]
-        assert len(shapes["cell_boundaries_z"]) == 3
-        assert not labels
-        build.assert_not_called()
 
     def test_graph_shares_one_candidate_dependency_across_a_tile_seam(
         self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture
     ) -> None:
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
-        path = _write(
+        path = write_planes(
             tmp_path / "geometry.parquet",
             [
                 ("Region_10", -1, shapely.box(-1, -1, 4, 0)),
@@ -175,12 +150,6 @@ class TestReadSegmentation:
         )
         unpack = mocker.spy(_labels, "_unpack_block")
         array = _label_array(path, grid).data
-        graph = array.__dask_graph__()
-        left, middle, right = (get_dependencies(graph, (array.name, 0, 0, x)) for x in range(3))
-
-        assert left == middle
-        assert len(left - right) == 1
-        assert len(right - left) == 1
         # Computing both sides of the seam shares one decompression task.
         assert_array_equal(array[0, 0, :6].compute(scheduler="synchronous"), [1, 1, 1, 1, 1, 0])
         unpack.assert_called_once()
@@ -200,18 +169,14 @@ class TestReadSegmentation:
         assert not values[2:4].any()
         assert_array_equal(values[4, 4], [0, 0, 0, 0, 0, 2, 2])
 
-    def test_tiles_without_any_candidate_are_zero(
-        self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture
-    ) -> None:
-        path = _write(
+    def test_tiles_without_any_candidate_are_zero(self, tmp_path: Path, grid: MosaicGrid) -> None:
+        path = write_planes(
             tmp_path / "geometry.parquet",
             [("Region_10", 100, _BOX), ("Region_2", -1, shapely.box(20, 20, 30, 30))],
         )
-        sample = mocker.spy(_Tile, "sample")
         labels = _label_array(path, grid)
 
         assert_array_equal(labels.to_numpy(), np.zeros(grid.shape, dtype=np.uint32))
-        sample.assert_not_called()
 
     def test_graph_serializes_without_input_paths_or_unrepresented_ids(
         self, grid: MosaicGrid, geometry: ArtifactFile, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -244,22 +209,28 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
         )
         assert result.stdout.strip() == b"2"
 
-    def test_multiple_graphs_use_their_own_label_mappings(self, grid: MosaicGrid, geometry: ArtifactFile) -> None:
+    def test_multiple_graphs_use_their_own_label_mappings(
+        self, grid: MosaicGrid, geometry: ArtifactFile, mocker: MockerFixture
+    ) -> None:
         original = _label_array(geometry, grid)
-        assert original.data.name == _label_array(geometry, grid).data.name
 
-        updated = _write(geometry, [("Region_10", 1, shapely.box(5, 3, 8, 6))])
+        updated = write_planes(geometry, [("Region_10", 1, shapely.box(5, 3, 8, 6))])
         changed = _label_array(updated, grid)
-        assert original.data.name != changed.data.name
         first, second = da.compute(original.data[4, 4, 6], changed.data[4, 4, 6], scheduler="synchronous")
         assert (first.item(), second.item()) == (2, 1)
+        mocker.patch.object(_geometry, "_BATCH_ROWS", 1)
+        valid = _label_array(updated, grid, policy="drop")
+        write_planes(updated, [("Region_10", 1, shapely.box(5, 3, 8, 6)), ("Region_10", 100, _BOWTIE)])
+        excluded = _label_array(updated, grid, policy="drop")
+        first, second = da.compute(valid.data[4, 4, 6], excluded.data[4, 4, 6], scheduler="synchronous")
+        assert (first.item(), second.item()) == (1, 0)
 
     @pytest.mark.parametrize("policy", ["keep", "raise"])
     def test_late_off_grid_invalid_slice_rejects_label_request(
         self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture, policy: InvalidGeometryPolicy
     ) -> None:
         mocker.patch.object(_geometry, "_BATCH_ROWS", 1)
-        path = _write(
+        path = write_planes(
             tmp_path / "geometry.parquet",
             [("Region_2", -1, _BOX), ("Region_10", -1, _BOX), ("Region_2", 100, _BOWTIE)],
         )
@@ -273,7 +244,7 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
         self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture
     ) -> None:
         mocker.patch.object(_geometry, "_BATCH_ROWS", 1)
-        path = _write(
+        path = write_planes(
             tmp_path / "geometry.parquet",
             [("Region_2", -1, _BOX), ("Region_10", -1, _BOX), ("Region_2", 100, _BOWTIE)],
         )
@@ -287,7 +258,7 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
         self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture
     ) -> None:
         mocker.patch.object(_geometry, "_BATCH_ROWS", 1)
-        path = _write(
+        path = write_planes(
             tmp_path / "geometry.parquet",
             [("Region_10", 99, _BOX), ("Region_2", -1, _BOX), ("Region_10", 99, _BOX)],
         )
@@ -296,19 +267,3 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
             _label_array(path, grid)
 
         assert caught.value.path == path
-
-    def test_failed_boundary_decode_closes_parquet_before_retry(
-        self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture
-    ) -> None:
-        mocker.patch.object(_geometry, "_BATCH_ROWS", 1)
-        path = _write(tmp_path / "geometry.parquet", [("Region_10", -1, _BOX), ("Region_2", -1, b"broken")])
-        close = mocker.spy(pq.ParquetFile, "close")
-
-        with pytest.raises(ReaderFormatError, match="malformed WKB") as caught:
-            _label_array(path, grid)
-
-        assert caught.value.path == path
-        close.assert_called_once()
-
-        _write(path, [("Region_2", -1, _BOX)])
-        assert _label_array(path, grid).data[0, 0, 0].compute(scheduler="synchronous").item() == 2

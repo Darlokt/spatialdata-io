@@ -50,11 +50,11 @@ class TestMerscopeConsumer:
         assert np.flatnonzero(mask).tolist() == list(invalid)
         if invalid:
             with pytest.raises(ReaderFormatError, match="invalid"):
-                read_boundaries(path, include_footprints=True, polygon_z_layers=(), policy="raise")
+                read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy="raise")
             with pytest.raises(ReaderFormatError, match=r"2 invalid geometries.*cell-1.*cell-2"):
                 raise_invalid_geometries(mask, ids, context=ReaderErrorContext("merscope", "cell boundaries"))
         else:
-            footprints = read_boundaries(path, include_footprints=True, polygon_z_layers=(), policy="raise").footprints
+            footprints = read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy="raise").footprints
             assert footprints is not None
             assert len(footprints.shapes) == len(ids)
 

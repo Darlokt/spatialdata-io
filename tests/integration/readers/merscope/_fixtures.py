@@ -25,7 +25,7 @@ class MerscopeFixture:
     cell_ids: tuple[str, ...]
 
 
-def _write_tables(path: Path, ids: tuple[str, ...], *, vpt: bool, extra_gene: bool) -> None:
+def _write_tables(path: Path, ids: tuple[str, ...], *, vpt: bool) -> None:
     """Keep count order and named annotation values deterministic."""
     increment = 100 if vpt else 0
     counts = pd.DataFrame(
@@ -37,9 +37,6 @@ def _write_tables(path: Path, ids: tuple[str, ...], *, vpt: bool, extra_gene: bo
         },
         index=pd.Index(ids, name="cell"),
     )
-    if extra_gene:
-        counts["BlanketGene"] = [7, 8, 9]
-        counts["blank-2"] = [10, 11, 12]
     counts.to_csv(path / "cell_by_gene.csv")
     # Like VPT, pandas writes integer columns with missing values as 12.0 beside an empty field.
     pd.DataFrame(
@@ -83,12 +80,11 @@ def _write_boundaries(path: Path, ids: tuple[str, ...], *, incomplete_z0: bool, 
     frame.to_parquet(path)
 
 
-def write_merscope_dataset(  # noqa: PLR0913, RUF100 - Independent source layout and geometry variations.
+def write_merscope_dataset(
     path: Path,
     *,
     profile: Literal["standard", "cellpose", "cellpose2", "watershed"] = "standard",
     incomplete_z0: bool = False,
-    extra_gene: bool = False,
     reassigned_transcripts: bool = False,
     invalid_first_cell: bool = False,
 ) -> MerscopeFixture:
@@ -110,7 +106,7 @@ def write_merscope_dataset(  # noqa: PLR0913, RUF100 - Independent source layout
                 compression="deflate" if stain == "Cyto" else None,
             )
     original_ids = ("1001", "2002", "3003")
-    _write_tables(root, original_ids, vpt=False, extra_gene=extra_gene)
+    _write_tables(root, original_ids, vpt=False)
     _write_boundaries(
         root / "cell_boundaries.parquet",
         original_ids,
@@ -138,7 +134,7 @@ def write_merscope_dataset(  # noqa: PLR0913, RUF100 - Independent source layout
     analysis = root / "vpt"
     analysis.mkdir()
     ids = ("9001", "9002", "9003")
-    _write_tables(analysis, ids, vpt=True, extra_gene=extra_gene)
+    _write_tables(analysis, ids, vpt=True)
     _write_boundaries(
         analysis / f"{profile}_micron_space.parquet",
         ids,

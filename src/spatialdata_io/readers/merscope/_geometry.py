@@ -15,6 +15,10 @@ the literal components of every slice of that cell as one MultiPolygon
 could repair or change it; ``"drop"`` removes the cell; ``"raise"`` fails.
 For plane shapes, the policy applies to individual slice rows. Missing,
 nonfinite or non-polygonal decoded slices fail under every policy.
+
+References
+----------
+https://vizgen.github.io/vizgen-postprocessing/output_data_formats/geometry_file_format.html
 """
 
 from __future__ import annotations
@@ -108,24 +112,31 @@ def _selected_batches(
     path: ArtifactFile,
     *,
     include_footprints: bool,
-    polygon_z_layers: tuple[int, ...],
+    boundary_z_layers: tuple[int, ...],
 ) -> Iterator[tuple[pa.RecordBatch, pa.Array]]:
     """Keep the original rows needed for the requested products, before WKB decoding."""
     available: set[int] = set()
-    selector = None if include_footprints else pc.SetLookupOptions(pa.array(polygon_z_layers, type=pa.uint64()))
+    selector = pc.SetLookupOptions(pa.array(boundary_z_layers, type=pa.uint64()))
     for batch in source.iter_batches(batch_size=_BOUNDARY_BATCH_ROWS, columns=list(columns)):
         planes = normalize_boundary_planes(batch.column("ZIndex"), path)
-        if polygon_z_layers:
+        if boundary_z_layers:
             available.update(planes.unique().drop_null().to_pylist())
-        if selector is None:
+        if include_footprints and "ZLevel" not in columns:
             yield batch, planes
+            continue
+        mask = pc.call_function("is_in", [planes], options=selector)
+        if include_footprints:
+            # Keep one height slot per footprint row. Mask unrelated heights
+            # before conversion so an omitted plane cannot change the result.
+            levels = batch.column("ZLevel")
+            heights = pc.call_function("if_else", [mask, levels, pa.scalar(None)])
+            yield batch.set_column(columns.index("ZLevel"), "ZLevel", heights), planes
         else:
-            mask = pc.call_function("is_in", [planes], options=selector)
             selected = batch.filter(mask)
             if selected.num_rows:
                 yield selected, planes.filter(mask)
 
-    missing = [plane for plane in polygon_z_layers if plane not in available]
+    missing = [plane for plane in boundary_z_layers if plane not in available]
     if missing:
         raise schema_error(
             path,
@@ -136,7 +147,7 @@ def _selected_batches(
 
 
 def _read_slices(
-    path: ArtifactFile, *, include_footprints: bool, polygon_z_layers: tuple[int, ...]
+    path: ArtifactFile, *, include_footprints: bool, boundary_z_layers: tuple[int, ...]
 ) -> gpd.GeoDataFrame:
     """Decode projected batches once into an eager geometry frame in source row order."""
     identifiers: list[pd.Index] = []
@@ -145,7 +156,7 @@ def _read_slices(
     geometry_batches: list[NDArray[np.object_]] = []
     try:
         with pq.ParquetFile(path) as source:
-            columns = boundary_columns(source.schema_arrow, path, include_z_level=bool(polygon_z_layers))
+            columns = boundary_columns(source.schema_arrow, path, include_z_level=bool(boundary_z_layers))
             if not source.metadata.num_rows:
                 raise schema_error(
                     path, BOUNDARIES, found="no cell boundaries", expected="a nonempty cell footprint population"
@@ -154,9 +165,9 @@ def _read_slices(
             geometry = np.empty(source.metadata.num_rows, dtype=object) if include_footprints else None
             start = 0
             for batch, planes in _selected_batches(
-                source, columns, path, include_footprints=include_footprints, polygon_z_layers=polygon_z_layers
+                source, columns, path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers
             ):
-                if polygon_z_layers:
+                if boundary_z_layers:
                     plane_batches.append(planes)
                 if "ZLevel" in columns:
                     level_batches.append(normalize_boundary_levels(batch.column("ZLevel"), path))
@@ -272,13 +283,13 @@ def _plane_shapes(
     invalid: NDArray[np.bool_],
     path: ArtifactFile,
     *,
-    polygon_z_layers: tuple[int, ...],
+    boundary_z_layers: tuple[int, ...],
     policy: InvalidGeometryPolicy,
 ) -> dict[int, gpd.GeoDataFrame]:
     """Return occupied source rows in each requested plane, with its own topology policy."""
     planes: dict[int, gpd.GeoDataFrame] = {}
     rows_by_plane = slices.groupby("ZIndex", sort=False).indices
-    for plane in polygon_z_layers:
+    for plane in boundary_z_layers:
         plane_rows = rows_by_plane.get(plane)
         if plane_rows is None:
             # Requested planes existed before empty slices were omitted.
@@ -304,12 +315,31 @@ def _plane_shapes(
 
 
 def read_boundaries(
-    path: ArtifactFile, *, include_footprints: bool, polygon_z_layers: tuple[int, ...], policy: InvalidGeometryPolicy
+    path: ArtifactFile,
+    *,
+    include_footprints: bool,
+    boundary_z_layers: tuple[int, ...],
+    policy: InvalidGeometryPolicy,
+    table_ids: pd.Index | None = None,
 ) -> BoundaryProducts:
     """Build the requested products from one geometry decode and validity check per consumed row."""
-    slices = _read_slices(path, include_footprints=include_footprints, polygon_z_layers=polygon_z_layers)
+    slices = _read_slices(path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers)
     # An owner's first source row can be empty, ahead of other cells' occupied slices.
-    source_ids = pd.Index(slices["EntityID"]).unique() if include_footprints else None
+    owners = pd.Index(slices["EntityID"]).unique() if include_footprints or table_ids is not None else None
+    if owners is not None and table_ids is not None:
+        foreign = owners[~owners.isin(table_ids)]
+        missing = table_ids[~table_ids.isin(owners)] if include_footprints else table_ids[:0]
+        if len(foreign) or len(missing):
+            raise schema_error(
+                path,
+                BOUNDARIES,
+                found=f"different original count and boundary populations, "
+                f"foreign owners {foreign[:10].tolist()!r}, missing owners {missing[:10].tolist()!r}",
+                expected="identical count and original boundary IDs"
+                if include_footprints
+                else "selected slice owners belonging to the table",
+            )
+    source_ids = owners if include_footprints else None
     empty = shapely.is_empty(slices.geometry.to_numpy())
     if empty.any():
         slices = slices.loc[~empty]
@@ -325,14 +355,14 @@ def read_boundaries(
     invalid = invalid_geometry_mask(slices.geometry.to_numpy())
     footprints = None
     if source_ids is not None:
-        footprint_slices = slices[["EntityID", "geometry"]] if polygon_z_layers else slices
+        footprint_slices = slices[["EntityID", "geometry"]] if boundary_z_layers else slices
         footprints = _footprints(footprint_slices, invalid, path, source_ids=source_ids, policy=policy)
     elif policy == "raise":
         raise_invalid_geometries(invalid, pd.Index(slices["EntityID"]), context=_CONTEXT, path=path)
 
     planes = (
-        _plane_shapes(slices, invalid, path, polygon_z_layers=polygon_z_layers, policy=policy)
-        if polygon_z_layers
+        _plane_shapes(slices, invalid, path, boundary_z_layers=boundary_z_layers, policy=policy)
+        if boundary_z_layers
         else {}
     )
     return BoundaryProducts(footprints, planes)

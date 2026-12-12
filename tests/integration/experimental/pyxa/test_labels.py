@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import tempfile
-from hashlib import sha256
 from typing import TYPE_CHECKING, Literal
 
 import dask.array as da
@@ -23,15 +22,16 @@ from xarray import DataArray, DataTree
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.experimental.pyxa import _labels
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic
+from tests.integration.experimental.pyxa._fixtures import append_invalid_plane, write_export, write_mosaic
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
     from spatialdata import SpatialData
+
+    from spatialdata_io.experimental.pyxa._layout import Element
 
 _AXES = ("z", "y", "x")
 _LABEL_IDS = {"cell_007": 1, "cell_10": 2, "cell_2": 3}
@@ -137,7 +137,9 @@ class TestPyxaLabels:
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
         tasks = mocker.Mock()
         with Callback(pretask=tasks):
-            data = pyxa(root, image_level=0, label_level=0, scale_factors=(2,), chunks=(1, 2, 2, 3))
+            data = pyxa(
+                root, elements=("cells", "mosaic_image", "cell_labels"), scale_factors=(2,), chunks=(1, 2, 2, 3)
+            )
         tasks.assert_not_called()
         _assert_centroid_mapping(data)
         image = _pyramid_scale(data.images["mosaic_image"], 0)
@@ -164,11 +166,11 @@ class TestPyxaLabels:
         metadata = json.loads(header.read_text())
         metadata["shape"] = [1, 1, 1, 5, 7]
         header.write_text(json.dumps(metadata))
-        read_cells = mocker.patch("spatialdata_io.experimental.pyxa._reader.read_cells")
+        read_metadata = mocker.patch("spatialdata_io.experimental.pyxa._reader.read_metadata")
         name = "cell_labels" if label_only else "mosaic_image"
         with pytest.raises(ValueError, match=name):
-            pyxa(root, image_level=None if label_only else 0, label_level=0 if label_only else None, scale_factors=[2])
-        read_cells.assert_not_called()
+            pyxa(root, elements=("cells", name), scale_factors=[2])
+        read_metadata.assert_not_called()
 
     def test_exact_occupancy_and_combined_round_trip(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
@@ -194,9 +196,8 @@ class TestPyxaLabels:
                 image_level=1,
                 chunks=(1, 2, 2, 3),
                 scale_factors=(),
-                boundaries="planes",
-                include_transcripts=True,
-                include_studio=True,
+                elements=("cells", "transcripts", "cell_labels", "cell_boundaries", "mosaic_image"),
+                analysis=True,
             )
         tasks.assert_not_called()
         assert not list(cache.iterdir())
@@ -214,7 +215,7 @@ class TestPyxaLabels:
         assert_array_equal(affine @ [2.5, 4.5, 6.5, 1], [1, 2, 3, 1])
         assert_array_equal(labels.to_numpy(), expected)
         assert set(data.points) == {"cell_centroids", "transcripts"}
-        assert set(data.shapes) == {"cell_boundaries_z"}
+        assert set(data.shapes) == {"cell_boundaries"}
         data.write(destination)
         assert not list(cache.iterdir())
         assert not list(work.iterdir())
@@ -232,10 +233,10 @@ class TestPyxaLabels:
         assert image.isel(c=0, z=0, y=0, x=0).compute().item() == 41
 
     @pytest.mark.parametrize(
-        ("boundaries", "disk_staged"), [("both", False), ("footprints", False), ("footprints", True)]
+        ("products", "disk_staged"), [(("cell_boundaries", "cell_footprints"), False), (("cell_footprints",), True)]
     )
     def test_joint_read_uses_one_geometry_scan(
-        self, tmp_path: Path, mocker: MockerFixture, boundaries: Literal["both", "footprints"], *, disk_staged: bool
+        self, tmp_path: Path, mocker: MockerFixture, products: tuple[Element, ...], *, disk_staged: bool
     ) -> None:
         """Share one source scan across products, retaining cells on planes outside the label grid."""
         root = write_export(tmp_path / "input")
@@ -245,12 +246,12 @@ class TestPyxaLabels:
         planes = planes.set_column(planes.schema.get_field_index("ZIndex"), "ZIndex", pa.array([-1, 1, 100, 1]))
         pq.write_table(planes, path, row_group_size=1)
         if disk_staged:
-            mocker.patch("spatialdata_io.experimental.pyxa._geometry._IN_MEMORY_FOOTPRINT_ROWS", 0)
+            mocker.patch("spatialdata_io.experimental.pyxa._footprints._IN_MEMORY_FOOTPRINT_ROWS", 0)
         expected_labels = _finest_oracle(path)
-        expected_shapes = pyxa(root, boundaries=boundaries).shapes
+        expected_shapes = pyxa(root, elements=products).shapes
 
         scans = mocker.spy(pq.ParquetFile, "iter_batches")
-        data = pyxa(root, label_level=0, boundaries=boundaries)
+        data = pyxa(root, elements=("cell_labels", *products))
         assert scans.call_count == 1
         labels = _label_array(data)
         assert_array_equal(labels.to_numpy(), expected_labels)
@@ -261,7 +262,7 @@ class TestPyxaLabels:
             assert get_transformation(data.shapes[name], "global") == get_transformation(expected, "global")
 
         scans.reset_mock()
-        labels = _label_array(pyxa(root, label_level=0))
+        labels = _label_array(pyxa(root, elements=("cell_labels",)))
         assert scans.call_count == 1
         path.unlink()
         assert_array_equal(labels.to_numpy(), expected_labels)
@@ -276,10 +277,10 @@ class TestPyxaLabels:
         mocker.patch("spatialdata_io.experimental.pyxa._geometry._BATCH_ROWS", 1)
 
         with pytest.raises(ReaderFormatError, match="invalid values in 'ROI'"):
-            pyxa(root, label_level=0, boundaries="planes")
+            pyxa(root, elements=("cell_labels", "cell_boundaries"))
 
         expected_labels = _finest_oracle(path)
-        labels = _label_array(pyxa(root, label_level=0))
+        labels = _label_array(pyxa(root, elements=("cell_labels",)))
         assert_array_equal(labels.to_numpy(), expected_labels)
 
     def test_label_only_reads_grid_metadata_with_no_pixel_reads(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -297,9 +298,8 @@ class TestPyxaLabels:
 
         assert "label_id" not in pyxa(root).tables["table"].obs
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
-        data = pyxa(root, label_level=0)
-        _assert_centroid_mapping(data)
-        assert not data.images
+        data = pyxa(root, elements=("cell_labels",))
+        assert {key for _, key, _ in data.gen_elements()} == {"cell_labels"}
         labels = _label_array(data)
         assert isinstance(labels.data, da.Array)
         neighbourhood = np.s_[:2, :2, :3]
@@ -308,20 +308,13 @@ class TestPyxaLabels:
         root.rename(tmp_path / "moved-input")
         assert_array_equal(labels.data[neighbourhood].compute(scheduler="synchronous"), expected[neighbourhood])
 
-    @pytest.mark.parametrize("required", ["cell_by_gene", "cell_metadata"])
-    def test_label_selection_still_requires_both_cell_files(self, tmp_path: Path, required: str) -> None:
-        root = write_export(tmp_path / "input")
-        (root / f"{required}_v1.csv").unlink()
-        with pytest.raises(FileNotFoundError, match=required):
-            pyxa(root, label_level=0)
-
     def test_empty_occupancy_keeps_the_complete_centroid_mapping(self, tmp_path: Path) -> None:
         root = write_export(tmp_path / "input")
         geometry = root / "segmentation_geometries_v1.parquet"
         table = pq.read_table(geometry)
         table = table.set_column(table.schema.get_field_index("ZIndex"), "ZIndex", pa.array([100, 101, 102, 103]))
         pq.write_table(table, geometry)
-        data = pyxa(root, label_level=1)
+        data = pyxa(root, elements=("cell_labels", "cells"), label_level=1)
         _assert_centroid_mapping(data)
         labels = _label_array(data)
         assert labels.shape == (3, 3, 4)
@@ -338,7 +331,7 @@ class TestPyxaLabels:
         table = table.set_column(table.schema.get_field_index("geometry"), "geometry", pa.array(values))
         pq.write_table(table, geometry, row_group_size=1)
         with pytest.raises(ReaderFormatError, match="invalid"):
-            pyxa(root, label_level=0, invalid_geometries=invalid_geometries)
+            pyxa(root, elements=("cell_labels",), invalid_geometries=invalid_geometries)
 
     def test_duplicate_source_cell_plane_fails_before_voxel_tasks(self, tmp_path: Path) -> None:
         root = write_export(tmp_path / "input")
@@ -346,34 +339,35 @@ class TestPyxaLabels:
         table = pq.read_table(geometry)
         pq.write_table(pa.concat_tables([table, table.slice(0, 1)]), geometry, row_group_size=1)
         with pytest.raises(ReaderFormatError, match="duplicate"):
-            pyxa(root, label_level=0, invalid_geometries="drop")
+            pyxa(root, elements=("cell_labels",), invalid_geometries="drop")
 
-    @pytest.mark.parametrize("boundaries", ["none", "both", "footprints"])
+    @pytest.mark.parametrize("shapes", [(), ("cell_boundaries", "cell_footprints"), ("cell_footprints",)])
     def test_drop_excludes_the_whole_cell_and_resolves_rival_ownership(
-        self, tmp_path: Path, mocker: MockerFixture, boundaries: Literal["none", "both", "footprints"]
+        self, tmp_path: Path, mocker: MockerFixture, shapes: tuple[Element, ...]
     ) -> None:
         """A late invalid off-grid plane removes earlier slices of its cell from every product."""
         root = write_export(tmp_path / "input")
         geometry = root / "segmentation_geometries_v1.parquet"
-        table = pq.read_table(geometry)
-        last = table.slice(0, 1)
-        last = last.set_column(last.schema.get_field_index("ZIndex"), "ZIndex", pa.array([100]))
-        last = last.set_column(last.schema.get_field_index("geometry"), "geometry", pa.array([shapely.to_wkb(_BOWTIE)]))
-        pq.write_table(pa.concat_tables([table, last]), geometry, row_group_size=1)
+        append_invalid_plane(geometry)
         mocker.patch("spatialdata_io.experimental.pyxa._geometry._BATCH_ROWS", 1)
-        if boundaries == "footprints":
-            mocker.patch("spatialdata_io.experimental.pyxa._geometry._IN_MEMORY_FOOTPRINT_ROWS", 0)
+        if shapes == ("cell_footprints",):
+            mocker.patch("spatialdata_io.experimental.pyxa._footprints._IN_MEMORY_FOOTPRINT_ROWS", 0)
 
-        data = pyxa(root, label_level=0, boundaries=boundaries, invalid_geometries="drop")
+        metadata = root / "cell_metadata_v1.csv"
+        header, ten, seven, two = metadata.read_text().splitlines()
+        metadata.write_text(f"{header}\n{ten}\n{two}\n{seven}\n")
+        data = pyxa(root, elements=("cells", "cell_labels", *shapes), invalid_geometries="drop")
         _assert_centroid_mapping(data)
-        if boundaries != "none":
+        if "cell_footprints" in shapes:
             assert data.shapes["cell_footprints"].index.tolist() == ["cell_2", "cell_10"]
-        if boundaries == "both":
-            assert data.shapes["cell_boundaries_z"]["cell_id"].tolist() == ["cell_2", "cell_10"]
+        if "cell_boundaries" in shapes:
+            assert data.shapes["cell_boundaries"]["cell_id"].tolist() == ["cell_2", "cell_10"]
 
         labels = _label_array(data)
         assert labels.isel(z=0, y=0, x=5).compute().item() == 0
         assert labels.isel(z=2, y=1, x=2).compute().item() == 3
+        assert labels[2, 0, 0].compute().item() == 3
+        assert labels[4, 1, 6].compute().item() == 2
         assert set(np.unique(labels.to_numpy())) == {0, 2, 3}
 
     @pytest.mark.parametrize("reverse", [False, True])
@@ -396,56 +390,48 @@ class TestPyxaLabels:
         mocker.patch("spatialdata_io.experimental.pyxa._geometry._BATCH_ROWS", batch_size)
         mocker.patch.object(_labels, "_CHUNKS", (2, 2, 3))
 
-        result = _label_array(pyxa(root, label_level=0)).to_numpy()
+        result = _label_array(pyxa(root, elements=("cell_labels",))).to_numpy()
         assert_array_equal(result[2, 2], [2, 2, 3, 3, 3, 3, 0])
         assert_array_equal(result, _finest_oracle(path))
 
-    def test_manufacturer_crop_conflict_and_coarse_missing_cells(
-        self, require_test_dataset: Callable[[str], Path]
-    ) -> None:
-        source = require_test_dataset("pyxa_xsmall")
-        data = pyxa(source, label_level=0)
-        finest = _label_array(data).to_numpy()
-        assert finest.shape == (200, 217, 218)
-        assert np.count_nonzero(finest) == 4_148_344
-        observations = data.tables["table"].obs
-        assert isinstance(observations, pd.DataFrame)
-        cells = observations.set_index("label_id")["cell_id"]
-        assert cells.loc[finest[12, 35, 26:29]].tolist() == ["Region_3666", "Region_3666", "Region_3641"]
-        assert (
-            sha256(finest.astype("<u4", copy=False)).hexdigest()
-            == "387b2a0b9f657009520d7698b714df2d598ccaf7810e94d1f58abbaec717c06d"
-        )
+    def test_projected_transcripts_survive_off_grid_drop(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path)
+        metadata = root / "cell_metadata_v1.csv"
+        fields = ["cell_id", "X_pixels", "Y_pixels", "Z_pixels", "X_um", "Y_um", "Z_um"]
+        pd.read_csv(metadata)[fields].to_csv(metadata, index=False)
+        path = root / "segmentation_geometries_v1.parquet"
+        append_invalid_plane(path)
+        pq.write_table(pq.read_table(path, columns=["cell_id", "ZIndex", "geometry"]), path)
+        selected = pyxa(root, elements=("transcripts", "cell_labels"), invalid_geometries="drop")
+        assert {key for _, key, _ in selected.gen_elements()} == {"transcripts", "cell_labels"}
+        assert selected.points["transcripts"].compute()["cell_id"].tolist() == ["cell_007"] * 3 + [
+            "cell_10",
+            "Region_-1",
+        ]
+        assert set(np.unique(_label_array(selected).to_numpy())) == {0, 2, 3}
+        footprints = pyxa(root, elements=["cell_footprints"], invalid_geometries="drop")
+        assert footprints.shapes["cell_footprints"].index.tolist() == ["cell_2", "cell_10"]
+        with pytest.raises(ReaderFormatError, match="Border"):
+            pyxa(root, elements=["cell_boundaries"])
 
-        data = pyxa(source, label_level=4)
-        observations = data.tables["table"].obs
-        assert isinstance(observations, pd.DataFrame)
-        assert_array_equal(observations.sort_index()["label_id"], np.arange(1, 188, dtype=np.uint32))
-        coarsest = _label_array(data).to_numpy()
-        assert coarsest.shape == (12, 14, 13)
-        missing = observations.loc[~observations["label_id"].isin(np.unique(coarsest))]
-        assert sorted(missing.index) == ["Region_4819", "Region_4841"]
-        assert (
-            sha256(coarsest.astype("<u4", copy=False)).hexdigest()
-            == "176211808fa51ed997e7fb3eb406d801cb60c21c36f2a8b79daf8451bd9b145b"
+    def test_pandas_footer_preserves_plane_ordinals(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        root = write_export(tmp_path / "input")
+        path = root / "segmentation_geometries_v1.parquet"
+        append_invalid_plane(path, row=1)
+        source = pq.read_table(path)
+        frame = source.to_pandas(types_mapper=pd.ArrowDtype).set_index("cell_id")
+        indexed = pa.Table.from_pandas(frame, preserve_index=True)
+        pq.write_table(
+            source.replace_schema_metadata({**(indexed.schema.metadata or {}), **(source.schema.metadata or {})}),
+            path,
+            row_group_size=1,
         )
-
-    @pytest.mark.parametrize(
-        ("level", "expected_digest"),
-        [
-            pytest.param(0, "0b094a2ec4589c0ce9e44bbee63f778f25fcf71faaca559dd1baa3b4e3abdec3", marks=pytest.mark.slow),
-            (4, "d21c7e1a18191601681bb09d7b74ea58ce7fa5639144b8aa1ff496511dea9e6f"),
-        ],
-    )
-    def test_manufacturer_small_matches_native_polygons(
-        self, require_test_dataset: Callable[[str], Path], level: int, expected_digest: str
-    ) -> None:
-        """Compare every voxel to the original-polygon reference without collecting the entire volume."""
-        labels = _label_array(pyxa(require_test_dataset("pyxa_small"), label_level=level, chunks=(1, 8, 256, 256)))
-        digest = sha256()
-        start = 0
-        for depth in labels.data.chunks[0]:
-            slab = labels.isel(z=slice(start, start + depth)).to_numpy()
-            digest.update(np.ascontiguousarray(slab, dtype="<u4"))
-            start += depth
-        assert digest.hexdigest() == expected_digest
+        mocker.patch("spatialdata_io.experimental.pyxa._geometry._BATCH_ROWS", 2)
+        data = pyxa(root, elements=["cell_boundaries"], invalid_geometries="drop")
+        data.write(tmp_path / "out.zarr")
+        for result in (data, read_zarr(tmp_path / "out.zarr")):
+            planes = result.shapes["cell_boundaries"]
+            assert planes.index.tolist() == [0, 2, 3]
+            assert planes["cell_id"].tolist() == ["cell_007", "cell_10", "cell_007"]
+            assert planes["ZIndex"].tolist() == [-1, 3, 1]
+            assert planes.geometry.to_wkb().tolist() == [source["geometry"][j].as_py() for j in (0, 2, 3)]

@@ -67,8 +67,8 @@ generic
 ## Experimental readers
 
 [In situ sequencing (ISS)](iss.md) reads a caller-selected image, segmentation
-and expression table. [Stellaromics Pyxa](pyxa.md) reads one registered RNA region
-and can convert its segmentation to a 3D label volume. Both readers are in
+and expression table. [Stellaromics Pyxa](pyxa.md) selects cells, transcripts,
+shapes, registered images and 3D labels from one region. Both readers are in
 `spatialdata_io.experimental`.
 
 ```{toctree}

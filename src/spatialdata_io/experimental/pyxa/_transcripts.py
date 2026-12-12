@@ -13,6 +13,10 @@ in the identity ``global`` frame. Keep native pixel coordinates, ROI, FOV and
 the original ``cell_id``. IDs ending in ``_-1`` mark unassigned molecules.
 Every other assignment must identify a cell in the paired metadata. A late
 unknown gene or cell therefore fails when its partition is read.
+
+References
+----------
+https://huggingface.co/datasets/Stellaromics/demo
 """
 
 from __future__ import annotations

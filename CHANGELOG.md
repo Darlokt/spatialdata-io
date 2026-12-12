@@ -16,9 +16,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   standalone `xenium_aligned_image` also accepts keypoint files and can fit a
   general affine or 10x Explorer-style similarity. [Aligned image guide](docs/readers/xenium.md#aligned-images-and-selections)
 
-- MERSCOPE can return source polygon outlines for selected z planes through
-  `polygon_z_layers` or `--polygon-z-layer`. The whole-cell count table links
-  to the all-plane footprints when they are included. [MERSCOPE reader guide](docs/readers/merscope.md#cell-boundaries-and-coordinates)
+- MERSCOPE returns source outlines with `elements=("cell_boundary_slices",)`
+  and `boundary_z_layers`. The table links only to all-plane footprints.
+  [MERSCOPE reader guide](docs/readers/merscope.md#cell-boundaries)
 
 - Read a native 10x Atera ROI with lazy morphology, post-run H&E and IF, masks and transcripts,
   full-resolution and gridded cell outlines, and sparse counts selected by feature, cell ID or
@@ -26,10 +26,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   accept `scale_factors` to generate image and label pyramids from the selected
   native grids. [Atera reader guide](docs/readers/atera.md) · [Raster options](docs/user/rasters.md)
 
-- Experimental Stellaromics Pyxa v1 reader with centroid-linked RNA counts, optional
-  transcript points, native slice polygons, XY footprints and registered mosaic imagery.
-  Select `label_level` to include lazy 3D labels, with the highest label ID winning
-  overlaps at voxel centres. [Pyxa reader guide](docs/readers/pyxa.md)
+- The experimental Stellaromics Pyxa reader and CLI now use `elements` to
+  select centroid-linked `cells` (default), `transcripts`, `cell_boundaries`,
+  `cell_footprints`, `mosaic_image` and `cell_labels` independently. Select
+  `analysis` for Studio annotations and `mosaic_source` to override the store.
+  Native levels refine selected rasters. Plane shapes retain source row
+  numbers and repeated cell IDs. [Pyxa reader guide](docs/readers/pyxa.md)
 
 - PhenoCycler reads processed Akoya QPTIFF scans and inForm component images
   with per-channel metadata and physical coordinates when calibrated. CODEX
@@ -156,11 +158,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Steinbock reads channel names from OME metadata and reserves `obs["cell_id"]` and `obs["region"]` for generated linkage.
   ISS and Steinbock each apply one `scale_factors` sequence to images and labels.
   [CODEX](docs/readers/codex.md), [ISS](docs/readers/iss.md), [Steinbock](docs/readers/steinbock.md)
-- **seqFISH and MERSCOPE.** Use `include_*` options and seqFISH's
-  `shape_geometry` to select products. In MERSCOPE, replace `vpt_outputs` with
-  `vpt_directory`. Select mosaic planes with `z_layers` and channels with `stains`.
-  The default reads all planes and stains.
-  [seqFISH](docs/readers/seqfish.md), [MERSCOPE](docs/readers/merscope.md)
+- **seqFISH.** Select products with `include_*` options and `shape_geometry`.
+  [seqFISH guide](docs/readers/seqfish.md)
+- **MERSCOPE.** Replace inclusion flags with `elements` or repeated `--elements`.
+  Select VPT with `vpt_directory`. Choose image planes with `mosaic_z_layers`
+  and channels with `stains`. Use `slide_id` and `region_id` for metadata.
+  Keys are now `table`, `cell_boundaries`, `cell_boundaries_z<N>`, `transcripts`
+  and `mosaic_z<N>` across samples. [MERSCOPE guide](docs/readers/merscope.md)
 - **MCMICRO, CosMx and MACSima.** MCMICRO returns one linked table and keeps
   independent core and tissue-mask frames. It reads pipeline results and omits raw
   acquisition and illumination-correction images. CosMx preserves the native raster
@@ -212,6 +216,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   use Ruff and Pyrefly. [Contributing](docs/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)
 
 ### Fixed
+
+- MERSCOPE checks original boundary owners before filtering and validates
+  heights only on selected planes. Metadata `fov` and `transcript_count`
+  preserve exact unsigned integers, including decimal spellings such as `12.0`.
+  The reader rejects missing or subunit anisotropy in a supplied column and
+  nonfinite transcript stack positions.
 
 - Visium HD validates filtered tissue membership, source barcode coordinates,
   nucleus owners and continuous registration across the slide. CytAssist

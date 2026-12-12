@@ -17,24 +17,22 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Literal, Unpack
+    from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io.readers.merscope._layout import Element
 
     class _MerscopeOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe the values normalized by Click."""
 
+        elements: tuple[Element, ...]
+        slide_id: str | None
+        region_id: str | None
         vpt_directory: Path | None
-        z_layers: tuple[int, ...]
-        polygon_z_layers: tuple[int, ...]
-        stains: tuple[str, ...]
-        region_name: str | None
-        slide_name: str | None
-        include_transcripts: bool
-        include_cell_boundaries: bool
-        include_table: bool
-        include_images: bool
+        boundary_z_layers: tuple[int, ...]
         invalid_geometries: Literal["keep", "drop", "raise"]
+        mosaic_z_layers: tuple[int, ...]
+        stains: tuple[str, ...]
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
@@ -43,54 +41,48 @@ if TYPE_CHECKING:
 @click.command(name="merscope")
 @dataset_io_options
 @click.option(
+    "--elements",
+    type=click.Choice(["table", "cell_boundaries", "cell_boundary_slices", "transcripts", "mosaics"]),
+    multiple=True,
+    default=(),
+    help="Repeat to replace the required defaults (table, cell_boundaries, transcripts, mosaics). "
+    "Use cell_boundary_slices with --boundary-z-layers.",
+)
+@click.option("--slide-id", type=str, default=None, help="Slide metadata. Defaults to the input parent name.")
+@click.option("--region-id", type=str, default=None, help="Region metadata. Defaults to the input directory name.")
+@click.option(
     "--vpt-directory",
-    type=click.Path(path_type=Path, file_okay=False),
+    type=Path,
     default=None,
-    help="VPT analysis directory; relative paths resolve against the input dataset.",
+    help="VPT analysis directory relative to the input or absolute. Defaults to instrument output.",
 )
 @click.option(
-    "--z-layers",
+    "--boundary-z-layers",
     type=click.IntRange(min=0),
     multiple=True,
     default=(),
-    help="Repeat z indices in desired order; omitted selects all discovered layers.",
+    help="Repeat in output order for cell_boundary_slices. Defaults to no slices.",
 )
-@click.option(
-    "--polygon-z-layer",
-    "polygon_z_layers",
-    type=click.IntRange(min=0),
-    multiple=True,
-    default=(),
-    help="Repeat to return source polygons at selected z indices, independently of mosaic layers.",
-)
-@click.option(
-    "--stains", multiple=True, default=(), help="Repeat to select mosaic stains by name. Defaults to all stains."
-)
-@click.option(
-    "--region-name", type=str, default=None, help="Region part of the element names; default: the input directory name."
-)
-@click.option(
-    "--slide-name", type=str, default=None, help="Slide part of the element names; default: the input parent name."
-)
-@click.option(
-    "--include-transcripts/--no-include-transcripts", default=True, show_default=True, help="Return lazy transcripts."
-)
-@click.option(
-    "--include-cell-boundaries/--no-include-cell-boundaries",
-    default=True,
-    show_default=True,
-    help="Return cell footprints, preserving invalid source components under keep.",
-)
-@click.option(
-    "--include-table/--no-include-table", default=True, show_default=True, help="Return sparse counts and controls."
-)
-@click.option("--include-images/--no-include-images", default=True, show_default=True, help="Return mosaic images.")
 @click.option(
     "--invalid-geometries",
     type=click.Choice(["keep", "drop", "raise"]),
     default="keep",
     show_default=True,
     help="Keep marked invalid source components, drop affected cells, or fail.",
+)
+@click.option(
+    "--mosaic-z-layers",
+    type=click.IntRange(min=0),
+    multiple=True,
+    default=(),
+    help="Repeat in output order. Defaults to all mosaic planes in numeric order.",
+)
+@click.option(
+    "--stains",
+    type=str,
+    multiple=True,
+    default=(),
+    help="Repeat for each required mosaic channel. Defaults to all stains in lexical order.",
 )
 @scale_factors_option
 @chunks_option
@@ -103,17 +95,14 @@ def merscope_command(input_path: Path, output_path: Path, **options: Unpack[_Mer
 
     result = merscope(
         input_path,
+        elements=options["elements"] or None,
+        slide_id=options["slide_id"],
+        region_id=options["region_id"],
         vpt_directory=options["vpt_directory"],
-        z_layers=options["z_layers"] or None,
-        polygon_z_layers=options["polygon_z_layers"],
-        stains=options["stains"] or None,
-        region_name=options["region_name"],
-        slide_name=options["slide_name"],
-        include_transcripts=options["include_transcripts"],
-        include_cell_boundaries=options["include_cell_boundaries"],
-        include_table=options["include_table"],
-        include_images=options["include_images"],
+        boundary_z_layers=options["boundary_z_layers"] or None,
         invalid_geometries=options["invalid_geometries"],
+        mosaic_z_layers=options["mosaic_z_layers"] or None,
+        stains=options["stains"] or None,
         scale_factors=options["scale_factors"],
         chunks=options["chunks"],
         path_policy=options["path_policy"],

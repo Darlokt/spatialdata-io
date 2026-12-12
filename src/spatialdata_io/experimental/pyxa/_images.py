@@ -4,6 +4,10 @@ Drop the singleton T axis and retain source channel order, unsigned sample
 dtype. Read native logical chunks, including inner chunks of sharded arrays.
 The shared Zarr reader opens and closes the source for each computed chunk.
 The SpatialData image model optionally builds coarser scales from this grid.
+
+References
+----------
+https://huggingface.co/datasets/Stellaromics/demo
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from spatialdata_io.readers._utils.image.zarr import read_zarr
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
+    from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
     from spatialdata_io.readers._utils.image.options import RasterOptions
 
 

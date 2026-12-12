@@ -17,7 +17,7 @@ remain exact text. Semantic validation follows typed ingestion.
     nullable integers: VPT writes them through pandas, which prints ``12.0``
     beside an empty field for a missing value (a merged entity has no FOV;
     entity metadata derived without counts has no transcript count), so
-    they are read as float64 and cast exactly. Other fields stay text.
+    they are validated as decimal text before checked uint64 conversion. Other fields stay text.
 
 ``cell_boundaries.parquet``, ``{cellpose,cellpose2,watershed}_micron_space.parquet``
     One row per cell and z slice: ``EntityID`` (integer or text), ``ZIndex``
@@ -33,7 +33,10 @@ remain exact text. Semantic validation follows typed ingestion.
     unnamed row index are not read.
 
 Cell identities are read and kept as exact text in every product, so integer
-IDs above 2**53 survive. Vendor schemas:
+IDs above 2**53 survive.
+
+References
+----------
 https://vizgen.github.io/vizgen-postprocessing/output_data_formats/entity_metadata_format.html,
 https://vizgen.github.io/vizgen-postprocessing/output_data_formats/geometry_file_format.html and
 https://vizgen.github.io/vizgen-postprocessing/output_data_formats/detected_transcripts_format.html.
@@ -44,13 +47,11 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Literal
 
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.points import categorize_features
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -66,7 +67,6 @@ TRANSCRIPTS: Artifact = "transcripts"
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 GEOMETRY_REPRESENTATION_DTYPE = pd.CategoricalDtype(["union_footprint", "source_components"])
-_FLOAT_DTYPE = pd.ArrowDtype(pa.float64())
 _BLANK_NAME = re.compile(r"Blank-[1-9][0-9]*")
 _METADATA_FLOATS = frozenset(
     {
@@ -83,7 +83,7 @@ _METADATA_FLOATS = frozenset(
     }
 )
 _TRANSCRIPT_OPTIONAL = ("global_z", "cell_id", "fov", "barcode_id", "transcript_id")
-# Integer metadata that VPT can print as decimals; read as float64, then check and cast.
+# Integer metadata that VPT can print as decimals; preserve all digits until checked conversion.
 _METADATA_INTEGERS = frozenset({"fov", "transcript_count"})
 OUTPUT_ANNOTATIONS = ("region", "slide", "dataset_id", "cells_region")
 
@@ -144,10 +144,7 @@ def count_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema:
 
 def metadata_types(columns: Sequence[str], path: ArtifactFile) -> dict[str, pa.DataType]:
     """Declare known numeric fields and keep every other annotation as text."""
-    return {
-        name: pa.float64() if name in _METADATA_FLOATS or name in _METADATA_INTEGERS else pa.string()
-        for name in metadata_columns(columns, path)
-    }
+    return {name: pa.float64() if name in _METADATA_FLOATS else pa.string() for name in metadata_columns(columns, path)}
 
 
 def require_finite(series: pd.Series, path: ArtifactFile, artifact: Artifact, name: str) -> None:
@@ -181,13 +178,24 @@ def normalize_metadata(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
             frame[column] = _metadata_integers(frame[column], path, column)
     if "volume" in frame and frame["volume"].lt(0).any():
         raise schema_error(path, METADATA, found="negative volume", expected="nonnegative cell volumes")
+    if "anisotropy" in frame and frame["anisotropy"].lt(1).any():
+        raise schema_error(path, METADATA, found="anisotropy below one", expected="anisotropy of at least one")
     return frame
 
 
 def _metadata_integers(series: pd.Series, path: ArtifactFile, name: str) -> pd.Series:
-    """Cast decoded float64 metadata to nullable uint64; empty fields stay missing."""
+    """Accept VPT decimal zeros without rounding integer fields through float64."""
+    numbers = series.mask(series.eq("")).str.strip(" \t")
+    if not numbers.str.fullmatch(r"[0-9]+(?:[.]0+)?").all():
+        raise schema_error(
+            path,
+            METADATA,
+            found=f"invalid {name!r}",
+            expected="empty or nonnegative decimal integers with optional zero fraction",
+        )
+    digits = numbers.str.replace(r"[.]0+$", "", regex=True)
     try:
-        values = pc.cast(pa.array(series), pa.uint64(), safe=True)
+        values = pc.cast(pa.array(digits), pa.uint64(), safe=True)
     except pa.ArrowInvalid as error:
         raise schema_error(
             path,
@@ -198,24 +206,27 @@ def _metadata_integers(series: pd.Series, path: ArtifactFile, name: str) -> pd.S
     return pd.Series(values, index=series.index, dtype=pd.ArrowDtype(pa.uint64()))
 
 
-def validate_output_annotations(
-    frame: pd.DataFrame, expected: Mapping[str, str], *, context: ReaderErrorContext
-) -> None:
+def validate_output_annotations(frame: pd.DataFrame, expected: Mapping[str, str], *, path: ArtifactFile) -> None:
     """Reject conflicting source annotations before reader-owned names are attached."""
     for column in OUTPUT_ANNOTATIONS:
         if column not in frame:
             continue
         value = expected.get(column)
         if value is None:
-            raise ReaderFormatError(
-                context=context,
+            override = {"slide": "slide_id", "region": "region_id", "dataset_id": "slide_id and region_id"}
+            raise schema_error(
+                path,
+                METADATA,
                 found=f"source reserved annotation {column!r} without a returned target",
-                expected="no cells_region annotation on an unlinked table",
+                expected="no cells_region annotation on an unlinked table"
+                if column == "cells_region"
+                else f"provide {override[column]} to validate {column!r}",
             )
         values = frame[column]
         if values.isna().any() or not values.eq(value).all():
-            raise ReaderFormatError(
-                context=context,
+            raise schema_error(
+                path,
+                METADATA,
                 found=f"conflicting source {column!r} values",
                 expected=f"only the reader-owned value {value!r} for {column!r}",
             )
@@ -345,53 +356,14 @@ def transcript_types(columns: Sequence[str], path: ArtifactFile) -> dict[str, pa
     }
 
 
-def normalize_transcript_partition(
-    frame: pd.DataFrame,
-    *,
-    features: pd.Index,
-    path: ArtifactFile,
-    assignment: Literal["current", "original"],
-    cell_population: pd.Index | None = None,
-) -> pd.DataFrame:
-    """Validate one owned partition and name its assignments by their provenance.
-
-    ``cell_population`` is the unique Arrow-string index of current cells;
-    assigned events must belong to it. ``None`` skips the check.
-    """
-    categories = categorize_features(frame["gene"], features)
-    if categories is None:
-        raise schema_error(
-            path, TRANSCRIPTS, found="unknown gene names", expected="the complete source feature vocabulary"
-        )
-    frame["gene"] = categories
-    for column, axis in (("global_x", "x"), ("global_y", "y")):
-        require_finite(frame[column], path, TRANSCRIPTS, column)
-        # PointsModel requires native NumPy coordinate columns.
-        frame[axis] = frame.pop(column).to_numpy(dtype=np.float64)
-    for column in ("global_z", "fov", "barcode_id"):
+def validate_transcript_fields(frame: pd.DataFrame, path: ArtifactFile) -> None:
+    """Validate the projected fields of one partition before model conversion."""
+    for column in ("global_x", "global_y", "global_z"):
         if column in frame:
-            frame["z_raw" if column == "global_z" else column] = frame.pop(column)
+            require_finite(frame[column], path, TRANSCRIPTS, column)
     if "transcript_id" in frame and frame["transcript_id"].eq("").any():
         raise schema_error(
             path, TRANSCRIPTS, found="empty transcript_id", expected="nonempty codebook transcript identifiers"
         )
     if "cell_id" in frame:
-        identifiers = frame.pop("cell_id")
-        validate_cell_ids(identifiers, path, TRANSCRIPTS, allow_unassigned=True)
-        if assignment == "current" and cell_population is not None:
-            _validate_assignments(identifiers, cell_population, path)
-        frame["original_cell_id" if assignment == "original" else "cell_id"] = identifiers
-    return frame
-
-
-def _validate_assignments(identifiers: pd.Series, cell_population: pd.Index, path: ArtifactFile) -> None:
-    """Require every assigned event to name a cell of the current population."""
-    # An Arrow-string population index builds its hash table once for all partitions.
-    assigned = pd.Index(identifiers[identifiers.ne("-1")])
-    if (cell_population.get_indexer(assigned) < 0).any():
-        raise schema_error(
-            path,
-            TRANSCRIPTS,
-            found="unknown assigned cells",
-            expected="current cell IDs or the -1 unassigned sentinel",
-        )
+        validate_cell_ids(frame["cell_id"], path, TRANSCRIPTS, allow_unassigned=True)

@@ -86,11 +86,11 @@ class TestReadImages:
         pixels = mocker.spy(tiff_dask, "_read_tiff_selection")
         tasks = mocker.Mock()
         with Callback(posttask=tasks):
-            result = read_images(Mosaics((first, second), None), dataset_id="slide_region", options=NATIVE_CHUNKS)
+            result = read_images(Mosaics((first, second), None), options=NATIVE_CHUNKS)
         tasks.assert_not_called()
         pixels.assert_not_called()
-        assert list(result) == ["slide_region_z2", "slide_region_z0"]
-        image = result["slide_region_z2"]
+        assert list(result) == ["mosaic_z2", "mosaic_z0"]
+        image = result["mosaic_z2"]
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
         assert image.dtype == np.dtype(np.uint16)
@@ -103,7 +103,7 @@ class TestReadImages:
 
     def test_default_single_scale_and_tiles(self, tmp_path: Path) -> None:
         layer, source = _write_layer(tmp_path, 0)
-        image = read_images(Mosaics((layer,), None), dataset_id="region", options=DEFAULT_OPTIONS)["region_z0"]
+        image = read_images(Mosaics((layer,), None), options=DEFAULT_OPTIONS)["mosaic_z0"]
         assert isinstance(image, DataArray)
         assert image.data.chunks == ((1, 1), (48,), (64,))
         np.testing.assert_array_equal(image.data.compute(), source)
@@ -112,7 +112,7 @@ class TestReadImages:
         layer, _ = _write_layer(tmp_path, 0)
         transform = ArtifactFile(tmp_path / "micron_to_mosaic_pixel_transform.csv")
         transform.write_text("2 0.25 10\n0 3 -7\n0 0 1\n", encoding="utf-8")
-        image = read_images(Mosaics((layer,), transform), dataset_id="region", options=DEFAULT_OPTIONS)["region_z0"]
+        image = read_images(Mosaics((layer,), transform), options=DEFAULT_OPTIONS)["mosaic_z0"]
         transformations = get_transformation(image, get_all=True)
         assert isinstance(transformations, dict)
         assert list(transformations) == ["global"]
@@ -120,9 +120,6 @@ class TestReadImages:
             transformations["global"].to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
             np.linalg.inv([[2, 0.25, 10], [0, 3, -7], [0, 0, 1]]),
         )
-
-    def test_no_requested_layers_is_empty(self) -> None:
-        assert read_images(Mosaics((), None), dataset_id="slide_region", options=DEFAULT_OPTIONS) == {}
 
     @pytest.mark.parametrize("invalid", ["shape", "dtype"])
     def test_selected_stains_and_planes_must_share_grid_and_dtype(self, tmp_path: Path, invalid: str) -> None:
@@ -137,30 +134,26 @@ class TestReadImages:
             photometric="minisblack",
         )
         with pytest.raises(ReaderFormatError, match="common shape"):
-            read_images(Mosaics((first, second), None), dataset_id="region", options=DEFAULT_OPTIONS)
+            read_images(Mosaics((first, second), None), options=DEFAULT_OPTIONS)
 
     def test_pyramids_and_output_chunks_are_explicit(self, tmp_path: Path) -> None:
         layer, source = _write_layer(tmp_path, 0)
-        plain = read_images(
-            Mosaics((layer,), None), dataset_id="region", options=make_raster_options((), chunks=(2, 12, 16))
-        )["region_z0"]
+        plain = read_images(Mosaics((layer,), None), options=make_raster_options((), chunks=(2, 12, 16)))["mosaic_z0"]
         assert isinstance(plain, DataArray)
         assert plain.data.chunks == ((2,), (12, 12, 12, 12), (16, 16, 16, 16))
         np.testing.assert_array_equal(plain.data.compute(), source)
-        pyramid = read_images(Mosaics((layer,), None), dataset_id="region", options=make_raster_options([2, 2], 16))[
-            "region_z0"
-        ]
+        pyramid = read_images(Mosaics((layer,), None), options=make_raster_options([2, 2], 16))["mosaic_z0"]
         assert isinstance(pyramid, DataTree)
         assert list(pyramid.children) == ["scale0", "scale1", "scale2"]
         with pytest.raises(ValueError, match="spatial extent"):
-            read_images(Mosaics((layer,), None), dataset_id="region", options=make_raster_options([64]))
+            read_images(Mosaics((layer,), None), options=make_raster_options([64]))
 
     @pytest.mark.parametrize("fail", [False, True])
     def test_task_resources_close_on_success_and_failure(
         self, tmp_path: Path, mocker: MockerFixture, *, fail: bool
     ) -> None:
         layer, _ = _write_layer(tmp_path, 0)
-        image = read_images(Mosaics((layer,), None), dataset_id="region", options=NATIVE_CHUNKS)["region_z0"]
+        image = read_images(Mosaics((layer,), None), options=NATIVE_CHUNKS)["mosaic_z0"]
         assert isinstance(image, DataArray)
         with tifffile.TiffFile(layer.channels[0].path) as source:
             mocker.patch.object(tiff_dask.tifffile, "TiffFile", return_value=source)

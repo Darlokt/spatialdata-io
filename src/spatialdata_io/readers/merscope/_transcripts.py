@@ -15,57 +15,115 @@ fails when its partition is computed. Assignments to current cells are
 ``cell_id`` (the instance key, checked against the current cell population when
 one is returned); events of the original instrument read beside VPT cells keep
 their assignments as ``original_cell_id``, which refers to no returned element.
+
+References
+----------
+https://vizgen.github.io/vizgen-postprocessing/output_data_formats/detected_transcripts_format.html
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
+from dask.dataframe.utils import make_meta
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.points import suppress_points_index_warning
+from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
 from spatialdata_io.readers.merscope._schemas import (
     STRING_DTYPE,
     TRANSCRIPTS,
-    normalize_transcript_partition,
+    schema_error,
     transcript_types,
+    validate_transcript_fields,
 )
 
 if TYPE_CHECKING:
     import dask.dataframe as dd
 
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.merscope._layout import TranscriptSource
 
 _CONTEXT = ReaderErrorContext("merscope", TRANSCRIPTS)
 
 
-def read_transcripts(
+def normalize_transcript_partition(
+    frame: pd.DataFrame,
+    *,
+    features: pd.Index,
+    path: ArtifactFile,
+    assignment: Literal["current", "original"],
+    cell_population: pd.Index | None = None,
+) -> pd.DataFrame:
+    """Validate one owned partition and name its assignments by their provenance.
+
+    ``cell_population`` is the unique Arrow-string index of current cells;
+    assigned events must belong to it. ``None`` skips the check.
+    """
+    validate_transcript_fields(frame, path)
+    categories = categorize_features(frame["gene"], features)
+    if categories is None:
+        raise schema_error(
+            path, TRANSCRIPTS, found="unknown gene names", expected="the complete source feature vocabulary"
+        )
+    frame["gene"] = categories
+    for column, axis in (("global_x", "x"), ("global_y", "y")):
+        # PointsModel requires native NumPy coordinate columns.
+        frame[axis] = frame.pop(column).to_numpy(dtype=np.float64)
+    for column in ("global_z", "fov", "barcode_id"):
+        if column in frame:
+            frame["z_raw" if column == "global_z" else column] = frame.pop(column)
+    if "cell_id" in frame:
+        identifiers = frame.pop("cell_id")
+        if assignment == "current" and cell_population is not None:
+            _validate_assignments(identifiers, cell_population, path)
+        frame["original_cell_id" if assignment == "original" else "cell_id"] = identifiers
+    return frame
+
+
+def _validate_assignments(identifiers: pd.Series, cell_population: pd.Index, path: ArtifactFile) -> None:
+    """Require every assigned event to name a cell of the current population."""
+    # An Arrow-string population index builds its hash table once for all partitions.
+    assigned = pd.Index(identifiers[identifiers.ne("-1")])
+    if (cell_population.get_indexer(assigned) < 0).any():
+        raise schema_error(
+            path,
+            TRANSCRIPTS,
+            found="unknown assigned cells",
+            expected="current cell IDs or the -1 unassigned sentinel",
+        )
+
+
+def project_transcripts(path: ArtifactFile) -> dd.DataFrame:
+    """Check the header and build lazy, typed partitions before eager cell processing."""
+    names = csv_header(path, context=_CONTEXT)
+    schema = pa.schema(transcript_types(names, path))
+    return read_csv_blocks(path, header=names, schema=schema, context=_CONTEXT)
+
+
+def build_transcripts(
     source: TranscriptSource,
+    dataframe: dd.DataFrame,
     *,
     features: tuple[str, ...],
     cell_population: pd.Index | None,
 ) -> dd.DataFrame:
-    """Return projected lazy points; current assignments are checked against ``cell_population``.
-
-    ``cell_population`` must be unique; ``None`` skips the assignment check.
-    """
+    """Build lazy points against the paired feature axis and complete current cell IDs, if known."""
     path = source.path
-    names = csv_header(path, context=_CONTEXT)
-    types = transcript_types(names, path)
-    schema = pa.schema(types)
-    dataframe = read_csv_blocks(path, header=names, schema=schema, context=_CONTEXT)
-
     vocabulary = pd.Index(features)
     population = None if cell_population is None else pd.Index(cell_population, dtype=STRING_DTYPE)
-    empty = schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = normalize_transcript_partition(
-        empty, features=vocabulary, path=path, assignment=source.assignment, cell_population=population
+        make_meta(dataframe).copy(),
+        features=vocabulary,
+        path=path,
+        assignment=source.assignment,
+        cell_population=population,
     )
     normalized = dataframe.map_partitions(
         normalize_transcript_partition,
@@ -83,7 +141,7 @@ def read_transcripts(
             normalized,
             coordinates={"x": "x", "y": "y"},
             feature_key="gene",
-            instance_key="cell_id" if source.assignment == "current" and "cell_id" in types else None,
+            instance_key="cell_id" if source.assignment == "current" and "cell_id" in dataframe.columns else None,
             transformations={"global": Identity()},
             sort=False,
         )

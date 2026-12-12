@@ -11,7 +11,7 @@ from spatialdata_io.experimental.pyxa._images import read_image
 from spatialdata_io.experimental.pyxa._layout import MosaicSource
 from spatialdata_io.experimental.pyxa._metadata import inspect_mosaic
 from spatialdata_io.readers._utils.image.options import make_raster_options
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, DatasetRoot
 from tests.integration.experimental.pyxa._fixtures import write_mosaic
 
 if TYPE_CHECKING:
@@ -22,7 +22,9 @@ class TestReadImage:
     def test_default_output_chunks_and_pixels(self, tmp_path: Path) -> None:
         store = tmp_path / "mosaic.ome.zarr"
         write_mosaic(store)
-        grid = inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=1)).image
+        grid = inspect_mosaic(
+            MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=1, label_level=None)
+        ).image
         assert grid is not None
         image = read_image(grid, raster=make_raster_options(chunks=None, allow_volume=True))
         assert isinstance(image, DataArray)
@@ -34,7 +36,7 @@ class TestReadImage:
     def test_preserves_named_channels_in_source_order(self, tmp_path: Path) -> None:
         path = tmp_path / "mosaic.ome.zarr"
         write_mosaic(path, channels=("Cy3", "DAPI"), dtype=np.uint16)
-        source = MosaicSource(ArtifactDirectory(path), "directory", "strict", image_level=0, label_level=0)
+        source = MosaicSource(DatasetRoot(ArtifactDirectory(path), "strict"), image_level=0, label_level=0)
         grids = inspect_mosaic(source)
         assert grids.image is not None
         assert grids.image is grids.labels

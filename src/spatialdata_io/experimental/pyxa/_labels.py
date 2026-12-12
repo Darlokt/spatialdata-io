@@ -8,10 +8,14 @@ polygon components, including outer and hole boundaries. Hole interiors are
 uncovered unless a different polygon covers them.
 
 A tile decodes its candidate groups, skips excluded cells and keeps the
-highest covering ``obs["label_id"]`` at each centre. Zero denotes background.
+highest covering cell rank at each centre. Zero denotes background.
 Output planes in the same tile that sample the same native slab share the
 result. Computing a viewport needs only its tiles and their in-memory inputs.
 The selected level supplies the global transform for ``cell_labels``.
+
+References
+----------
+https://huggingface.co/datasets/Stellaromics/demo
 """
 
 from __future__ import annotations
@@ -28,22 +32,15 @@ from dask.array.core import Array, blockdims_from_blockshape
 from dask.base import tokenize
 from spatialdata.models import Labels3DModel
 
-from spatialdata_io.experimental.pyxa._geometry import read_boundaries
-from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder, sampling_grid
+from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
+from spatialdata_io.experimental.pyxa._transforms import sampling_grid
 
 if TYPE_CHECKING:
-    from typing import Literal
-
-    import pandas as pd
-    from geopandas import GeoDataFrame
     from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.experimental.pyxa._label_tiles import SamplingGrid
-    from spatialdata_io.experimental.pyxa._metadata import MosaicGrid
-    from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
-    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.experimental.pyxa._schemas import BoundarySource
+    from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SamplingGrid, SegmentationCalibration
 
 _CHUNKS = (8, 256, 256)
 _LABEL_DTYPE = np.dtype(np.uint32)
@@ -108,9 +105,9 @@ def _read_tile(
     return owners
 
 
-def _label_array(builder: LabelTileBuilder) -> Array:
+def _label_array(builder: LabelTileBuilder, excluded: NDArray[np.bool_]) -> Array:
     """Build a path-free graph with a shared key for each immutable compressed block."""
-    packed, dropped, digest = builder.finish()
+    packed, dropped, digest = builder.finish(excluded)
     grid = builder.grid
     chunk_shape = builder.chunks
     name = f"pyxa-cell-labels-{tokenize(grid, chunk_shape, digest)}"
@@ -150,38 +147,26 @@ def _label_array(builder: LabelTileBuilder) -> Array:
     return Array(graph, name, chunks=chunks, dtype=_LABEL_DTYPE)
 
 
-def read_segmentation(  # noqa: PLR0913 - independent selections share the same source artifact.
-    path: ArtifactFile,
+def label_candidates(
+    grid: MosaicGrid, calibration: SegmentationCalibration, source: BoundarySource, ranks: NDArray[np.uint32]
+) -> LabelTileBuilder:
+    """Use fixed native sampling tiles independently of output chunking."""
+    return LabelTileBuilder(sampling_grid(grid, calibration, source), _CHUNKS, ranks=ranks)
+
+
+def make_labels(
+    builder: LabelTileBuilder,
+    excluded: NDArray[np.bool_],
+    grid: MosaicGrid,
     *,
-    cell_ids: pd.Index,
-    grid: MosaicGrid | None,
-    calibration: SegmentationCalibration,
-    boundaries: Literal["none", "planes", "footprints", "both"],
-    policy: InvalidGeometryPolicy,
     scale_factors: list[int | dict[str, int]] | None,
     chunks: dict[str, int],
-) -> tuple[dict[str, GeoDataFrame], dict[str, DataArray | DataTree]]:
-    """Construct selected shapes and a lazy, maximum-ID label raster from one source pass.
-
-    With labels, cell IDs supplied by the caller are sorted for the positive
-    uint32 label ranks. The tile graph owns the selected WKB after validation,
-    including when the original Parquet is moved or removed. Under ``drop``,
-    one invalid polygon excludes the entire cell from segmentation.
-    """
-    builder = None
-    if grid is not None:
-        builder = LabelTileBuilder(sampling_grid(grid, calibration, path), _CHUNKS, cell_count=len(cell_ids))
-    shapes = read_boundaries(
-        path, cell_ids=cell_ids, calibration=calibration, boundaries=boundaries, policy=policy, label_tiles=builder
-    )
-    if grid is None or builder is None:
-        return shapes, {}
-
-    labels = Labels3DModel.parse(
-        _label_array(builder),
+) -> DataArray | DataTree:
+    """Freeze the final exclusions and register the path-free label volume."""
+    return Labels3DModel.parse(
+        _label_array(builder, excluded),
         dims=("z", "y", "x"),
         transformations={"global": grid.transformation()},
         scale_factors=scale_factors,
         chunks=chunks,
     )
-    return shapes, {"cell_labels": labels}

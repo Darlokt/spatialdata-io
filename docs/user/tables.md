@@ -65,7 +65,7 @@ values such as `"007"` remain distinct from `"7"`.
 In a [Stellaromics Pyxa region](../readers/pyxa.md), the unique index of the 3D
 `cell_centroids` points is the expression table's target. The `cell_id` on
 slice polygons and transcript points can occur many times. Use it to look up
-the source cell for each geometry or molecule. When voxel labels are requested,
+the source cell for each geometry or molecule. When both `cells` and `cell_labels` are selected,
 `table.obs["label_id"]` maps positive raster values to those same cells.
 
 Inspect a linked table in Python:

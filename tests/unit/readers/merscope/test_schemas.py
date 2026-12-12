@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._schemas import (
-    _FLOAT_DTYPE,
     GEOMETRY_REPRESENTATION_DTYPE,
     STRING_DTYPE,
     blank_columns,
@@ -25,7 +23,6 @@ from spatialdata_io.readers.merscope._schemas import (
     normalize_boundary_levels,
     normalize_boundary_planes,
     normalize_metadata,
-    normalize_transcript_partition,
     require_finite,
     transcript_types,
     validate_cell_ids,
@@ -108,8 +105,8 @@ class TestMetadataTypes:
             "EntityID": pa.string(),
             "center_x": pa.float64(),
             "center_y": pa.float64(),
-            "fov": pa.float64(),
-            "transcript_count": pa.float64(),
+            "fov": pa.string(),
+            "transcript_count": pa.string(),
             "extra": pa.string(),
         }
 
@@ -136,7 +133,7 @@ class TestRequireFinite:
     def test_invalid(self, tmp_path: Path, value: float | None) -> None:
         with pytest.raises(ReaderFormatError, match="missing or nonfinite"):
             require_finite(
-                pd.Series([value], dtype=_FLOAT_DTYPE),
+                pd.Series([value], dtype=pd.ArrowDtype(pa.float64())),
                 ArtifactFile(tmp_path / "metadata.csv"),
                 "cell metadata",
                 "center_x",
@@ -182,7 +179,7 @@ class TestNormalizeMetadata:
         result = normalize_metadata(frame, ArtifactFile(tmp_path / "metadata.csv"))
         assert result.index.tolist() == ["a", "b"]
         assert result.index.name is None
-        assert result["center_x"].dtype == _FLOAT_DTYPE
+        assert result["center_x"].dtype == pd.ArrowDtype(pa.float64())
         assert result["extra"].tolist() == ["0001", "NA"]
         for column, values in (("fov", [None, 12]), ("transcript_count", [7, None])):
             assert result[column].dtype == pd.ArrowDtype(pa.uint64())
@@ -192,6 +189,9 @@ class TestNormalizeMetadata:
         ("column", "values"),
         [
             ("EntityID", ["a", "a"]),
+            ("anisotropy", ["0.9", "1"]),
+            ("anisotropy", [None, "1"]),
+            ("anisotropy", ["inf", "1"]),
             ("volume", ["-1", "2"]),
             ("fov", ["1.5", "2"]),
             ("transcript_count", ["-1", "2"]),
@@ -268,10 +268,10 @@ class TestValidateOutputAnnotations:
 
     @pytest.mark.parametrize("column", ["region", "slide", "dataset_id", "cells_region"])
     @pytest.mark.parametrize("value", ["conflict", None])
-    def test_conflicts(self, column: str, value: str | None) -> None:
+    def test_conflicts(self, tmp_path: Path, column: str, value: str | None) -> None:
         frame = pd.DataFrame({column: [value]}, dtype=STRING_DTYPE)
         with pytest.raises(ReaderFormatError, match="conflicting source"):
-            validate_output_annotations(frame, {column: "expected"}, context=ReaderErrorContext("merscope", "table"))
+            validate_output_annotations(frame, {column: "expected"}, path=ArtifactFile(tmp_path / "metadata.csv"))
 
 
 class TestNormalizeBoundaryPlanes:
@@ -366,69 +366,3 @@ class TestValidateTranscriptColumns:
     def test_missing(self, tmp_path: Path) -> None:
         with pytest.raises(ReaderFormatError):
             validate_transcript_columns(["gene", "x", "y"], ArtifactFile(tmp_path / "tx.csv"))
-
-
-class TestNormalizeTranscriptPartition:
-    """Validate only executed events and preserve assignment provenance."""
-
-    @pytest.mark.parametrize("assignment", ["current", "original"])
-    def test_output(self, tmp_path: Path, assignment: Literal["current", "original"]) -> None:
-        frame = pd.DataFrame(
-            {
-                "gene": ["B", "A"],
-                "global_x": [".10000000000000002", "2"],
-                "global_y": ["3", "4"],
-                "global_z": ["0.0", "2.5"],
-                "cell_id": ["-1", str(2**63 + 1)],
-                "fov": ["0", "1"],
-                "barcode_id": ["2", "3"],
-                "transcript_id": ["ENST001.3", "123"],
-            },
-            dtype=STRING_DTYPE,
-        )
-        types = transcript_types(frame.columns.tolist(), ArtifactFile(tmp_path / "tx.csv"))
-        frame = pa.Table.from_pandas(frame).cast(pa.schema(list(types.items()))).to_pandas(types_mapper=pd.ArrowDtype)
-        result = normalize_transcript_partition(
-            frame,
-            features=pd.Index(["A", "B", "Blank-1"]),
-            path=ArtifactFile(tmp_path / "tx.csv"),
-            assignment=assignment,
-            cell_population=pd.Index([str(2**63 + 1)], dtype=STRING_DTYPE),
-        )
-        assert result["gene"].cat.categories.tolist() == ["A", "B", "Blank-1"]
-        assert result["x"].dtype == np.dtype(np.float64)
-        assert result["x"].iloc[0] == 0.10000000000000002
-        assert result["gene"].tolist() == ["B", "A"]
-        assert result["z_raw"].dtype == pd.ArrowDtype(pa.float64())
-        assert result["z_raw"].tolist() == [0.0, 2.5]
-        assert result["original_cell_id" if assignment == "original" else "cell_id"].tolist() == ["-1", str(2**63 + 1)]
-        assert result["transcript_id"].tolist() == ["ENST001.3", "123"]
-
-    @pytest.mark.parametrize(
-        ("column", "value"),
-        [("gene", "Unknown"), ("transcript_id", ""), ("cell_id", "other")],
-    )
-    def test_invalid(self, tmp_path: Path, column: str, value: str) -> None:
-        frame = pd.DataFrame({"gene": ["A"], "global_x": ["1"], "global_y": ["2"], column: [value]}, dtype=STRING_DTYPE)
-        types = transcript_types(frame.columns.tolist(), ArtifactFile(tmp_path / "tx.csv"))
-        frame = pa.Table.from_pandas(frame).cast(pa.schema(list(types.items()))).to_pandas(types_mapper=pd.ArrowDtype)
-        with pytest.raises(ReaderFormatError):
-            normalize_transcript_partition(
-                frame,
-                features=pd.Index(["A"]),
-                path=ArtifactFile(tmp_path / "tx.csv"),
-                assignment="current",
-                cell_population=pd.Index(["a"], dtype=STRING_DTYPE),
-            )
-
-    def test_empty(self, tmp_path: Path) -> None:
-        frame = pa.table(
-            {
-                "gene": pa.array([], pa.string()),
-                "global_x": pa.array([], pa.float64()),
-                "global_y": pa.array([], pa.float64()),
-            }
-        ).to_pandas(types_mapper=pd.ArrowDtype)
-        assert normalize_transcript_partition(
-            frame, features=pd.Index(["A"]), path=ArtifactFile(tmp_path / "tx.csv"), assignment="current"
-        ).empty

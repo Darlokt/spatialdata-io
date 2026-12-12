@@ -13,7 +13,7 @@ import pytest
 from spatialdata_io.experimental.pyxa._layout import MosaicSource
 from spatialdata_io.experimental.pyxa._metadata import inspect_mosaic
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 from tests.integration.experimental.pyxa._fixtures import write_mosaic
 
 if TYPE_CHECKING:
@@ -31,7 +31,9 @@ def store(tmp_path: Path) -> Path:
 
 class TestInspectMosaic:
     def test_selects_the_stored_grid_including_independent_origins(self, store: Path) -> None:
-        grids = inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=1))
+        grids = inspect_mosaic(
+            MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=1, label_level=None)
+        )
         grid = grids.image
         assert grid is not None
         assert grids.labels is None
@@ -53,7 +55,7 @@ class TestInspectMosaic:
         levels: tuple[int | None, int, list[int]],
     ) -> None:
         image_level, label_level, expected_arrays = levels
-        path: ArtifactDirectory | ArtifactFile
+        path: DatasetRoot | ArtifactFile
         if encoding == "zip":
             path = ArtifactFile(store.with_suffix(".zip"))
             with ZipFile(path, "w") as archive:
@@ -61,10 +63,10 @@ class TestInspectMosaic:
                     if file.is_file():
                         archive.write(file, file.relative_to(store.parent))
         else:
-            path = ArtifactDirectory(store)
+            path = DatasetRoot(ArtifactDirectory(store), "strict")
         opened = mocker.spy(Path, "open")
         zip_reads = mocker.spy(ZipFile, "read")
-        selected = MosaicSource(path, encoding, "strict", image_level=image_level, label_level=label_level)
+        selected = MosaicSource(path, image_level=image_level, label_level=label_level)
 
         grids = inspect_mosaic(selected)
 
@@ -87,7 +89,7 @@ class TestInspectMosaic:
             assert grids.image.origin != grids.labels.origin
 
     def test_distinguishes_the_missing_label_level(self, store: Path) -> None:
-        source = MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0, label_level=3)
+        source = MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=0, label_level=3)
         with pytest.raises(ReaderFormatError, match="label_level 3"):
             inspect_mosaic(source)
 
@@ -131,7 +133,9 @@ class TestInspectMosaic:
             profile["version"] = "0.4"
         file.write_text(json.dumps(group))
         with pytest.raises(ReaderFormatError, match=needle):
-            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
+            inspect_mosaic(
+                MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=0, label_level=None)
+            )
 
     @pytest.mark.parametrize(
         ("datasets", "needle"),
@@ -143,7 +147,9 @@ class TestInspectMosaic:
         group["attributes"]["ome"]["multiscales"][0]["datasets"] = datasets
         file.write_text(json.dumps(group))
         with pytest.raises(ReaderFormatError, match=needle):
-            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", label_level=0))
+            inspect_mosaic(
+                MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), label_level=0, image_level=None)
+            )
 
     @pytest.mark.parametrize(
         ("omero", "expected"),
@@ -165,8 +171,8 @@ class TestInspectMosaic:
         file.write_text(json.dumps(group))
         root = ArtifactDirectory(store)
         with pytest.raises(ReaderFormatError, match=expected):
-            inspect_mosaic(MosaicSource(root, "directory", "strict", image_level=0))
-        grid = inspect_mosaic(MosaicSource(root, "directory", "strict", label_level=0)).labels
+            inspect_mosaic(MosaicSource(DatasetRoot(root, "strict"), image_level=0, label_level=None))
+        grid = inspect_mosaic(MosaicSource(DatasetRoot(root, "strict"), label_level=0, image_level=None)).labels
         assert grid is not None
         assert grid.channels == ()
         assert grid.shape == (5, 5, 7)
@@ -174,6 +180,7 @@ class TestInspectMosaic:
     @pytest.mark.parametrize(
         ("field", "value", "needle"),
         [
+            ("shape", [True, 1, 1, 1, 1], "singleton time"),
             ("shape", [2, 1, 1, 1, 1], "singleton time"),
             ("dimension_names", list("tcxyz"), "TCZYX dimension_names"),
             ("node_type", "group", "regular Zarr"),
@@ -185,15 +192,17 @@ class TestInspectMosaic:
         array[field] = value
         file.write_text(json.dumps(array))
         with pytest.raises(ReaderFormatError, match=needle):
-            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
+            inspect_mosaic(
+                MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=0, label_level=None)
+            )
 
     def test_only_selected_images_require_unsigned_integer_samples(self, tmp_path: Path) -> None:
         path = tmp_path / "mosaic.ome.zarr"
         write_mosaic(path, dtype=np.float32)
         root = ArtifactDirectory(path)
         with pytest.raises(ReaderFormatError, match=r"unsigned integer mosaic intensities.*float32"):
-            inspect_mosaic(MosaicSource(root, "directory", "strict", image_level=0))
-        grid = inspect_mosaic(MosaicSource(root, "directory", "strict", label_level=0)).labels
+            inspect_mosaic(MosaicSource(DatasetRoot(root, "strict"), image_level=0, label_level=None))
+        grid = inspect_mosaic(MosaicSource(DatasetRoot(root, "strict"), label_level=0, image_level=None)).labels
         assert grid is not None
         assert grid.shape == (5, 5, 7)
         assert grid.array.dtype == np.dtype(np.float32)
@@ -202,11 +211,13 @@ class TestInspectMosaic:
     def test_invalid_metadata_bytes(self, store: Path, raw: bytes) -> None:
         (store / "zarr.json").write_bytes(raw)
         with pytest.raises(ReaderFormatError):
-            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
+            inspect_mosaic(
+                MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=0, label_level=None)
+            )
 
     def test_archive_root_and_incompatible_packaging(self, store: Path, tmp_path: Path) -> None:
         archive_path = tmp_path / "export.zip"
-        selected = MosaicSource(ArtifactFile(archive_path), "zip", "strict", image_level=0)
+        selected = MosaicSource(ArtifactFile(archive_path), image_level=0, label_level=None)
         with ZipFile(archive_path, "w") as archive:
             for file in sorted(store.rglob("*")):
                 if file.is_file():
@@ -230,14 +241,43 @@ class TestInspectMosaic:
             archive.write(store / "zarr.json", "zarr.json")
         with pytest.raises(ReaderFormatError, match="unencrypted group metadata"):
             inspect_mosaic(selected)
+        with ZipFile(archive_path, "w") as archive:
+            archive.writestr("zarr.json", b" " * (1024 * 1024 + 1))
+        with pytest.raises(ReaderFormatError, match="oversized ZIP member"):
+            inspect_mosaic(selected)
         archive_path.write_bytes(b"bad")
         with pytest.raises(ReaderFormatError, match="readable mosaic ZIP"):
             inspect_mosaic(selected)
 
+    def test_disappearing_archive_keeps_path_error(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "gone.zip")
+        with pytest.raises(FileNotFoundError) as error:
+            inspect_mosaic(MosaicSource(path, None, 0))
+        assert error.value.filename == str(path)
+        assert "mosaic" in error.value.__notes__[0]
+
     def test_selected_array_metadata_is_contained(self, store: Path, link_outside_root: Callable[[Path], Path]) -> None:
         link_outside_root(store / "scale0" / "image" / "zarr.json")
         with pytest.raises(ReaderFormatError, match="outside"):
-            inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "strict", image_level=0))
-        grid = inspect_mosaic(MosaicSource(ArtifactDirectory(store), "directory", "relaxed", image_level=0)).image
+            inspect_mosaic(
+                MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=0, label_level=None)
+            )
+        grid = inspect_mosaic(
+            MosaicSource(DatasetRoot(ArtifactDirectory(store), "relaxed"), image_level=0, label_level=None)
+        ).image
         assert grid is not None
         assert grid.shape == (5, 5, 7)
+
+    def test_stored_headers_and_compressed_pixels(self, store: Path, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "mixed.zip")
+        with ZipFile(path, "w") as archive:
+            for file in store.rglob("*"):
+                if file.is_file():
+                    archive.write(
+                        file, file.relative_to(store), compress_type=None if file.name == "zarr.json" else ZIP_DEFLATED
+                    )
+        labels = inspect_mosaic(MosaicSource(path, None, 0)).labels
+        assert labels is not None
+        assert labels.shape == (5, 5, 7)
+        with pytest.raises(ReaderFormatError, match="stored and unencrypted"):
+            inspect_mosaic(MosaicSource(path, 0, None))

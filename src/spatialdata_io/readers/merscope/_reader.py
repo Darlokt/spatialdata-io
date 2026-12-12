@@ -8,7 +8,9 @@ region's micron-to-mosaic calibration; without it they stay in
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
@@ -16,38 +18,160 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
+from spatialdata_io.readers.merscope._counts import read_count_schema
 from spatialdata_io.readers.merscope._geometry import read_boundaries
 from spatialdata_io.readers.merscope._images import read_images
-from spatialdata_io.readers.merscope._layout import discover_layout, validate_options
-from spatialdata_io.readers.merscope._tables import finalize_table, read_feature_names, read_table
-from spatialdata_io.readers.merscope._transcripts import read_transcripts
+from spatialdata_io.readers.merscope._layout import Element, MerscopeLayout, discover_layout
+from spatialdata_io.readers.merscope._tables import build_table, read_cells
+from spatialdata_io.readers.merscope._transcripts import build_transcripts, project_transcripts
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-    from pathlib import Path
-
-    import pandas as pd
-    from anndata import AnnData
-    from dask.dataframe import DataFrame
     from geopandas import GeoDataFrame
 
-    from spatialdata_io.readers.merscope._geometry import CellFootprints
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.image.options import RasterOptions
 
 
-def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public boundary typed.
+def _elements(value: Sequence[Element] | None) -> frozenset[Element]:
+    """Resolve the required defaults or the caller's replacement set."""
+    if value is None:
+        return frozenset(("table", "cell_boundaries", "transcripts", "mosaics"))
+    if (
+        isinstance(value, str | bytes)
+        or not isinstance(value, Sequence)
+        or not all(isinstance(item, str) for item in value)
+    ):
+        message = "elements must be an ordered sequence of product names."
+        raise TypeError(message)
+    selected = frozenset(value)
+    if not selected or len(selected) != len(value):
+        message = "elements must contain one or more unique product names."
+        raise ValueError(message)
+    unknown = selected.difference(get_args(Element))
+    if unknown:
+        message = f"Unknown elements {sorted(unknown)!r}. Choose from {get_args(Element)!r}."
+        raise ValueError(message)
+    return selected
+
+
+def _validate_identity(slide_id: str | None, region_id: str | None) -> None:
+    """Keep acquisition labels literal and exclude paths from published attributes."""
+    for name, value in (("slide_id", slide_id), ("region_id", region_id)):
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            message = f"{name} must be a string or None."
+            raise TypeError(message)
+        if not value or any(char in value for char in ("\x00", "/", "\\")):
+            message = f"{name} must be nonempty and contain no NUL or path separators."
+            raise ValueError(message)
+
+
+def _validate_z_layers(
+    z_layers: Sequence[int], *, parameter: Literal["boundary_z_layers", "mosaic_z_layers"]
+) -> tuple[int, ...]:
+    """Return the requested unique nonnegative plane indexes in caller order."""
+    if isinstance(z_layers, str | bytes) or not isinstance(z_layers, Sequence):
+        message = f"{parameter} must be an ordered sequence of nonnegative integer indexes."
+        raise TypeError(message)
+    planes = tuple(z_layers)
+    if any(isinstance(z, bool) or not isinstance(z, int) for z in planes):
+        message = f"{parameter} must contain integer indexes."
+        raise TypeError(message)
+    if not planes or any(z < 0 for z in planes):
+        message = f"{parameter} must contain nonnegative integer indexes."
+        raise ValueError(message)
+    if len(set(planes)) != len(planes):
+        message = f"{parameter} cannot contain duplicate indexes."
+        raise ValueError(message)
+    if parameter == "boundary_z_layers" and any(z >= 2**64 for z in planes):
+        message = "boundary_z_layers must contain indexes representable as uint64."
+        raise ValueError(message)
+    return planes
+
+
+def _validate_stains(stains: Sequence[str] | None) -> frozenset[str] | None:
+    """Normalize the requested channels for discovery."""
+    if stains is None:
+        return None
+    if isinstance(stains, str | bytes) or not isinstance(stains, Sequence):
+        message = "stains must be a sequence of stain names or None."
+        raise TypeError(message)
+    if any(not isinstance(stain, str) for stain in stains):
+        message = "stains must contain strings."
+        raise TypeError(message)
+    selected_stains = frozenset(stains)
+    if not selected_stains or "" in selected_stains or len(selected_stains) != len(stains):
+        message = "stains must contain one or more unique, nonempty names."
+        raise ValueError(message)
+    return selected_stains
+
+
+def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, options: RasterOptions) -> SpatialData:
+    """Build selected products from the validated sources, retaining original IDs for events."""
+    images = {} if layout.images is None else read_images(layout.images, options=options)
+    source = layout.transcripts
+    events = None
+    shared_counts = None
+    if source is not None:
+        vocabulary = read_count_schema(source.vocabulary)
+        events = (source, project_transcripts(source.path), tuple(vocabulary.names[1:]))
+        if source.assignment == "current":
+            shared_counts = vocabulary
+    boundary = layout.boundaries
+    cells = None
+    if layout.tables is not None:
+        cells = read_cells(
+            layout.tables,
+            layout.acquisition,
+            linked=boundary is not None and boundary.footprints,
+            shared_counts=shared_counts,
+        )
+    population = None if cells is None else cells.observations.index
+
+    footprints = None
+    shapes: dict[str, GeoDataFrame] = {}
+    if boundary is not None:
+        geometry = read_boundaries(
+            boundary.path,
+            include_footprints=boundary.footprints,
+            boundary_z_layers=boundary.layers,
+            table_ids=population,
+            policy=policy,
+        )
+        footprints = geometry.footprints
+        if footprints is not None:
+            shapes["cell_boundaries"] = footprints.shapes
+            population = footprints.source_ids
+        shapes.update((f"cell_boundaries_z{plane}", slices) for plane, slices in geometry.planes.items())
+
+    points = {}
+    if events is not None:
+        source, projected, features = events
+        points["transcripts"] = build_transcripts(
+            source,
+            projected,
+            features=features,
+            cell_population=population if source.assignment == "current" else None,
+        )
+    tables = {} if cells is None else {"table": build_table(cells, footprints)}
+    result = SpatialData(images=images, points=points, shapes=shapes, tables=tables)
+    result.attrs["merscope"] = layout.metadata()
+    set_reader_provenance(result.attrs, reader="merscope")
+    return result
+
+
+def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundary typed.
     path: str | Path,
     *,
+    elements: Sequence[Element] | None = None,
+    slide_id: str | None = None,
+    region_id: str | None = None,
     vpt_directory: str | Path | None = None,
-    z_layers: Sequence[int] | None = None,
-    polygon_z_layers: Sequence[int] = (),
-    stains: Sequence[str] | None = None,
-    region_name: str | None = None,
-    slide_name: str | None = None,
-    include_transcripts: bool = True,
-    include_cell_boundaries: bool = True,
-    include_table: bool = True,
-    include_images: bool = True,
+    boundary_z_layers: Sequence[int] | None = None,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
+    mosaic_z_layers: Sequence[int] | None = None,
+    stains: Sequence[str] | None = None,
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
@@ -75,37 +199,23 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     ----------
     path
         Region directory of the instrument output.
+    elements
+        By default require ``table``, ``cell_boundaries`` (all-plane XY
+        footprints), ``transcripts`` and ``mosaics``. A nonempty sequence
+        replaces these defaults and requires every named product. Include
+        ``cell_boundary_slices`` with ``boundary_z_layers`` for source planes.
+    slide_id, region_id
+        Literal acquisition labels. Default to the resolved instrument
+        directory's parent name and basename respectively. Missing components
+        and any dependent label are omitted. No path separators or NUL.
     vpt_directory
-        VPT output directory whose cells replace the instrument cells. A
-        relative path resolves against ``path``; an absolute path may be
-        anywhere.
-    z_layers
-        Mosaic z indices in output order: unique nonnegative integers. ``None``
-        reads every plane in ascending order. A scalar is not accepted.
-    polygon_z_layers
-        Unique nonnegative z indices for source polygon slices, in output order.
-        The empty sequence returns no slice elements. This selection is
-        independent of the mosaic planes and the cell footprints. Empty
-        source slices are omitted, and each requested plane must contain
-        at least one occupied slice.
-    stains
-        Mosaic stain names to include on every selected plane, in lexical
-        channel order. The default uses all stains on the selected planes.
-    region_name, slide_name
-        Parts of the element-name prefix ``<slide_name>_<region_name>``. They
-        must be valid SpatialData element names. By default they are the
-        region directory name and its parent directory name, repaired with a
-        warning when they are not valid element names.
-    include_transcripts
-        Return the transcript points.
-    include_cell_boundaries
-        Return the all-plane XY cell footprints. The table links to them only
-        when they are returned. Each footprint cell must have at least one
-        occupied slice across all planes.
-    include_table
-        Return the cell table.
-    include_images
-        Return one image per selected z plane.
+        Use VPT cell products and reassigned events when present. Resolve
+        relative paths against the region. Absolute paths may be anywhere.
+        With no reassignment, retain instrument events and their vocabulary.
+        Requires at least one product other than mosaics.
+    boundary_z_layers
+        Required only with ``cell_boundary_slices``. Unique uint64 plane
+        indices in output order. Each must contain an occupied slice.
     invalid_geometries
         Cells with an invalid boundary slice: ``"keep"`` returns all their
         source polygons unchanged as one MultiPolygon; ``"drop"`` removes the
@@ -113,6 +223,14 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
         assignments are retained); ``"raise"`` fails. The policy applies
         separately to requested plane shapes, where ``"drop"`` removes invalid
         slice rows. Dropping every geometry of a requested element fails.
+        A nondefault policy requires footprints or slices.
+    mosaic_z_layers
+        Unique nonnegative indices in output order. Defaults to all planes
+        in numerical order, independently of boundary selection.
+    stains
+        Unique literal channel names. Defaults to all stains across selected
+        planes. Every plane must have each stain. Both mosaic selectors and
+        nondefault raster options require ``mosaics``.
     scale_factors
         Integer factors of at least two, one per generated image pyramid
         level; empty for a single scale.
@@ -132,25 +250,28 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     Returns
     -------
     spatialdata.SpatialData
-        The selected elements, with ``<prefix>`` = ``<slide_name>_<region_name>``:
+        Selected elements with acquisition labels and source roles in
+        ``attrs["merscope"]`` (``slide_id``, ``region_id``, their underscore-joined
+        ``dataset_id``, ``analysis`` and, when selected, ``segmentation`` and
+        ``event_origin``).
 
-        - ``images["<prefix>_z<index>"]``: lazy ``(c, y, x)`` mosaic per
+        - ``images["mosaic_z<index>"]``: lazy ``(c, y, x)`` mosaic per
           selected plane in the source dtype; channels are the stains in
           lexical order. In ``global`` through the inverse of the
           micron-to-mosaic affine when that file exists, otherwise only in
           ``mosaic_pixels`` (identity).
-        - ``points["<prefix>_transcripts"]``: lazy events with float64 ``x``,
+        - ``points["transcripts"]``: lazy events with float64 ``x``,
           ``y`` (micrometres) and categorical ``gene`` in count-header order,
           plus, when present, float64 ``z_raw`` (the source ``global_z``
           stack position, not a physical depth), uint64 ``fov`` and
           ``barcode_id``, text ``transcript_id``, and the
           text assignment ``cell_id`` (instance key; ``-1`` unassigned) or
           ``original_cell_id`` (instrument events read beside VPT cells).
-        - ``shapes["<prefix>_polygons"]``: one XY footprint per cell, the
+        - ``shapes["cell_boundaries"]``: one XY footprint per cell, the
           union of its z slices, indexed by text ``EntityID``, with a
           categorical ``geometry_representation`` (``union_footprint`` or
           ``source_components``).
-        - ``shapes["<prefix>_polygons_z<index>"]``: source polygons for
+        - ``shapes["cell_boundaries_z<index>"]``: source polygons for
           the requested plane in source row order, with a unique row index,
           exact text ``EntityID``, uint64 ``ZIndex``, and nullable float64
           ``ZLevel`` in micrometres when supplied.
@@ -177,8 +298,7 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     TypeError
         If an option has the wrong type.
     ValueError
-        If an option has an invalid value, including names that are not valid
-        element names.
+        If an option is invalid or incompatible with the selected products.
     FileNotFoundError, NotADirectoryError, IsADirectoryError
         If a required artifact is missing or has the wrong kind.
     ReaderFormatError
@@ -192,8 +312,7 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     Warns
     -----
     UserWarning
-        If a default name part taken from a directory name is repaired, or
-        cell metadata column names are sanitized.
+        If cell metadata column names are sanitized.
 
     Notes
     -----
@@ -204,72 +323,58 @@ def merscope(  # noqa: PLR0913, RUF100 - Explicit format choices keep the public
     are checked against the complete footprint population (before ``"drop"``)
     or against the table when footprints are disabled. The returned
     containers are owned by the caller. See the MERSCOPE guide for the complete
-    source schemas.
+    source schemas. Selected slice owners must belong to the original table
+    when read together, even for empty or dropped slices.
+
+    References
+    ----------
+    https://vizgen.github.io/vizgen-postprocessing/output_data_formats/geometry_file_format.html
+    https://vizgen.github.io/vizgen-postprocessing/output_data_formats/detected_transcripts_format.html
+
+    Examples
+    --------
+    >>> from spatialdata_io import merscope
+    >>> data = merscope("slide/region", elements=("table", "cell_boundaries"))  # doctest: +SKIP
     """
-    selection = validate_options(
-        vpt_directory=vpt_directory,
-        z_layers=z_layers,
-        polygon_z_layers=polygon_z_layers,
-        stains=stains,
-        region_name=region_name,
-        slide_name=slide_name,
-        include_transcripts=include_transcripts,
-        include_cell_boundaries=include_cell_boundaries,
-        include_table=include_table,
-        include_images=include_images,
-    )
+    selected = _elements(elements)
+    _validate_identity(slide_id, region_id)
+    if vpt_directory is not None:
+        if not isinstance(vpt_directory, str | Path):
+            message = "vpt_directory must be a path or None."
+            raise TypeError(message)
+        if selected == {"mosaics"}:
+            message = "vpt_directory requires a cell or transcript product."
+            raise ValueError(message)
+
+    if ("cell_boundary_slices" in selected) != (boundary_z_layers is not None):
+        message = "Select cell_boundary_slices and boundary_z_layers together."
+        raise ValueError(message)
+    planes = () if boundary_z_layers is None else _validate_z_layers(boundary_z_layers, parameter="boundary_z_layers")
     policy = validate_invalid_geometry_policy(invalid_geometries)
+    if policy != "keep" and not planes and "cell_boundaries" not in selected:
+        message = "invalid_geometries requires cell_boundaries or cell_boundary_slices."
+        raise ValueError(message)
+    layers = None if mosaic_z_layers is None else _validate_z_layers(mosaic_z_layers, parameter="mosaic_z_layers")
+    channels = _validate_stains(stains)
     options = make_raster_options(scale_factors, chunks)
+    if "mosaics" not in selected and (
+        layers is not None
+        or channels is not None
+        or options.scale_factors != DEFAULT_SCALE_FACTORS
+        or options.chunks != DEFAULT_CHUNKS
+    ):
+        message = "mosaic_z_layers, stains and nondefault scale_factors or chunks require mosaics."
+        raise ValueError(message)
+
     layout = discover_layout(
         path,
-        selection,
+        elements=selected,
+        slide_id=slide_id,
+        region_id=region_id,
         vpt_directory=vpt_directory,
-        region_name=region_name,
-        slide_name=slide_name,
+        boundary_z_layers=planes,
+        mosaic_z_layers=layers,
+        stains=channels,
         path_policy=path_policy,
     )
-    prefix = layout.names.dataset_id
-
-    images = {} if layout.images is None else read_images(layout.images, dataset_id=prefix, options=options)
-    table = None
-    table_features: tuple[str, ...] = ()
-    if layout.tables is not None:
-        table, table_features = read_table(layout.tables)
-    footprints = None
-    shapes: dict[str, GeoDataFrame] = {}
-    if layout.boundaries is not None:
-        geometry = read_boundaries(
-            layout.boundaries,
-            include_footprints=selection.footprints,
-            polygon_z_layers=selection.polygon_z_layers,
-            policy=policy,
-        )
-        footprints = geometry.footprints
-        if footprints is not None:
-            shapes[f"{prefix}_polygons"] = footprints.shapes
-        shapes.update((f"{prefix}_polygons_z{plane}", slices) for plane, slices in geometry.planes.items())
-
-    points: dict[str, DataFrame] = {}
-    if layout.transcripts is not None:
-        source = layout.transcripts
-        shared_header = layout.tables is not None and layout.tables.counts == source.vocabulary
-        points[f"{prefix}_transcripts"] = read_transcripts(
-            source,
-            features=table_features if shared_header else read_feature_names(source.vocabulary),
-            cell_population=_current_cells(footprints, table) if source.assignment == "current" else None,
-        )
-
-    tables: dict[str, AnnData] = {}
-    if table is not None:
-        tables["table"] = finalize_table(table, names=layout.names, footprints=footprints)
-
-    result = SpatialData(images=images, points=points, shapes=shapes, tables=tables)
-    set_reader_provenance(result.attrs, reader="merscope")
-    return result
-
-
-def _current_cells(footprints: CellFootprints | None, table: AnnData | None) -> pd.Index | None:
-    """Return the complete current cell population, before geometry filtering, when one is read."""
-    if footprints is not None:
-        return footprints.source_ids
-    return None if table is None else table.obs_names
+    return _read_products(layout, policy, options)

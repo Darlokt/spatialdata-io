@@ -13,6 +13,8 @@ import pyarrow.parquet as pq
 import shapely
 import zarr
 
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+
 _IDS = ["cell_007", "cell_2", "cell_10"]
 
 
@@ -60,22 +62,46 @@ def _write_planes(path: Path) -> None:
         shapely.box(5, 0, 7, 3),
         shapely.box(1, 0, 3, 4),
     ]
-    geo = {
+    write_planes(
+        path,
+        list(zip([_IDS[0], _IDS[1], _IDS[2], _IDS[0]], [-1, 1, 3, 1], shapes, strict=True)),
+        fov=["01", "02", "01", "01"],
+        border=[False, True, False, False],
+    )
+
+
+def write_planes(
+    path: Path,
+    rows: list[tuple[str, int, shapely.Geometry | bytes | None]],
+    *,
+    row_group_size: int = 1,
+    fov: list[str] | None = None,
+    border: list[bool] | None = None,
+) -> ArtifactFile:
+    geodata = {
         "version": "1.0.0",
         "primary_column": "geometry",
-        "columns": {"geometry": {"encoding": "WKB", "geometry_types": ["MultiPolygon", "Polygon"], "crs": None}},
+        "columns": {"geometry": {"encoding": "WKB", "crs": None}},
     }
-    table = pa.table(
+    identifiers, planes, geometries = zip(*rows, strict=True)
+    frame = pa.table(
         {
-            "cell_id": [_IDS[0], _IDS[1], _IDS[2], _IDS[0]],
-            "ZIndex": [-1, 1, 3, 1],
-            "geometry": pa.array(shapely.to_wkb(shapes), type=pa.binary()),
-            "FOV": ["01", "02", "01", "01"],
-            "ROI": ["R"] * 4,
-            "Border": [False, True, False, False],
+            "ROI": ["R"] * len(rows),
+            "FOV": fov if fov is not None else ["001"] * len(rows),
+            "ZIndex": planes,
+            "Border": border if border is not None else [i % 2 == 0 for i in range(len(rows))],
+            "cell_id": identifiers,
+            "geometry": pa.array(
+                [
+                    shapely.to_wkb(geometry) if isinstance(geometry, shapely.Geometry) else geometry
+                    for geometry in geometries
+                ],
+                type=pa.binary(),
+            ),
         }
-    ).replace_schema_metadata({b"geo": json.dumps(geo).encode()})
-    pq.write_table(table, path, row_group_size=1)
+    ).replace_schema_metadata({b"geo": json.dumps(geodata).encode()})
+    pq.write_table(frame, path, row_group_size=row_group_size)
+    return ArtifactFile(path)
 
 
 def write_mosaic(
@@ -126,3 +152,13 @@ def write_mosaic(
         ],
         "omero": {"channels": [{"label": name} for name in channels]},
     }
+
+
+def append_invalid_plane(path: Path, *, row: int = 0) -> None:
+    """Append a self-intersecting slice beyond the sampled grid."""
+    table = pq.read_table(path)
+    last = table.slice(row, 1)
+    polygon = shapely.Polygon([(0, 0), (1, 1), (0, 1), (1, 0), (0, 0)])
+    last = last.set_column(last.schema.get_field_index("ZIndex"), "ZIndex", pa.array([100]))
+    last = last.set_column(last.schema.get_field_index("geometry"), "geometry", pa.array([shapely.to_wkb(polygon)]))
+    pq.write_table(pa.concat_tables([table, last]), path, row_group_size=1)

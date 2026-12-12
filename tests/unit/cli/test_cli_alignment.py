@@ -99,6 +99,12 @@ class TestCliAlignment:
                 marks=pytest.mark.mcmicro,
             ),
             pytest.param(
+                "merscope",
+                "test_default_options",
+                "test_cli.py::test_staged_selection_matches_python",
+                marks=pytest.mark.merscope,
+            ),
+            pytest.param(
                 "phenocycler",
                 "test_defaults_match_the_reader",
                 "test_reader.py::TestPhenocycler::test_cli_pair_and_mask",

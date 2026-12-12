@@ -13,6 +13,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
     METADATA_TYPES,
     STUDIO_TYPES,
     TRANSCRIPT_TYPES,
+    BoundarySource,
     bind_counts,
     bind_metadata,
     bind_studio,
@@ -21,6 +22,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
     cell_index,
     validate_boundary_batch,
 )
+from spatialdata_io.experimental.pyxa._tables import read_metadata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -49,6 +51,7 @@ class TestBindCounts:
             ("cell_id,GeneA,GeneA", "repeated column names"),
             ("cell_id,GeneA,", "invalid or annotation"),
             ("cell_id,GeneA,G\x00B", "invalid or annotation"),
+            ("cell_id,GeneA,label_id", "annotation column names"),
             ("cell_id,GeneA,X_um", "annotation column names"),
         ],
     )
@@ -98,7 +101,9 @@ class TestBoundaryColumns:
                 ("FOV", pa.string()),
             ]
         )
-        assert boundary_columns(actual, ArtifactFile(tmp_path / "boundaries.parquet")) == tuple(BOUNDARY_TYPES.names)
+        assert boundary_columns(
+            actual, BoundarySource(ArtifactFile(tmp_path / "boundaries.parquet")), include_annotations=True
+        ) == tuple(BOUNDARY_TYPES.names)
 
     @pytest.mark.parametrize(
         ("schema", "message"),
@@ -110,13 +115,15 @@ class TestBoundaryColumns:
     )
     def test_rejects_wrong_physical_schema(self, tmp_path: Path, schema: pa.Schema, message: str) -> None:
         with pytest.raises(ReaderFormatError, match=message):
-            boundary_columns(schema, ArtifactFile(tmp_path / "boundaries.parquet"))
+            boundary_columns(
+                schema, BoundarySource(ArtifactFile(tmp_path / "boundaries.parquet")), include_annotations=True
+            )
 
 
 class TestValidateBoundaryBatch:
     def test_accepts_projected_plane_rows_without_annotation_fields(self, tmp_path: Path) -> None:
         batch = pa.record_batch({"cell_id": ["007"], "ZIndex": [-2], "geometry": [b"wkb"]})
-        validate_boundary_batch(batch, ArtifactFile(tmp_path / "boundaries.parquet"))
+        validate_boundary_batch(batch, BoundarySource(ArtifactFile(tmp_path / "boundaries.parquet")))
 
     @pytest.mark.parametrize(
         ("name", "value", "type_"),
@@ -127,7 +134,7 @@ class TestValidateBoundaryBatch:
     ) -> None:
         batch = pa.record_batch({name: pa.array([value], type=type_)})
         with pytest.raises(ReaderFormatError, match=name):
-            validate_boundary_batch(batch, ArtifactFile(tmp_path / "boundaries.parquet"))
+            validate_boundary_batch(batch, BoundarySource(ArtifactFile(tmp_path / "boundaries.parquet")))
 
 
 class TestCellIndex:
@@ -143,3 +150,24 @@ class TestCellIndex:
     def test_rejects_invalid_population_ids(self, tmp_path: Path, values: list[str] | list[None], message: str) -> None:
         with pytest.raises(ReaderFormatError, match=message):
             cell_index(pa.array(values, type=pa.string()), ArtifactFile(tmp_path / "counts.csv"), COUNTS_CONTEXT)
+
+
+_METADATA_HEADER = "cell_id,FOV,ROI,X_pixels,Y_pixels,Z_pixels,X_um,Y_um,Z_um,Volume_um3,ignored\n"
+
+
+class TestCellAnnotations:
+    @pytest.mark.parametrize(
+        ("record", "message"),
+        [
+            ("", "no cell metadata rows"),
+            ("10,001,007,16,6,9,8,3,inf,32,1\n", "finite numbers.*Z_um"),
+            ("10,001,007,16,6,9,8,3,9,-1,1\n", "negative Volume_um3"),
+            ("10,,007,16,6,9,8,3,9,32,1\n", "nonempty text.*FOV"),
+            ("10,001,007,16,6,9,8,3,9,,1\n", "malformed CSV"),
+        ],
+    )
+    def test_rejects_invalid_cell_annotations(self, tmp_path: Path, record: str, message: str) -> None:
+        metadata = ArtifactFile(tmp_path / "metadata.csv")
+        metadata.write_text(_METADATA_HEADER + record, encoding="utf-8")
+        with pytest.raises(ReaderFormatError, match=message):
+            read_metadata(bind_metadata(metadata))

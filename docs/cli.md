@@ -11,15 +11,19 @@ python -m spatialdata_io xenium --help
 Dataset commands take an input directory and write a SpatialData Zarr store.
 The `atera` command opens the 2D focus image and cell labels by default. Use `--include-table` for sparse counts and `--morphology-3d-level 0` for the 3D stack at its finest XY resolution. [Atera reader guide](readers/atera.md)
 
-For `merscope`, repeat `--polygon-z-layer` to request source outlines at specific planes. Mosaic planes are selected independently with `--z-layers`. [MERSCOPE reader guide](readers/merscope.md#cell-boundaries-and-coordinates)
+For `merscope`, repeat `--elements` to replace the default products. Pair
+`--elements cell_boundary_slices` with `--boundary-z-layers` for source
+outlines. Use `--mosaic-z-layers` independently with `--elements mosaics`.
+[MERSCOPE reader guide](readers/merscope.md#selecting-elements)
 
 CODEX and [PhenoCycler](readers/phenocycler.md#cli-examples) also accept an
 individual scan. For PhenoCycler, repeat `--elements` to request the full
 selection. Pair each `--label-files REGION FILE` with `--elements instance_labels`.
 
-The `pyxa` command
-accepts `--label-level` to write `cell_labels` on a native mosaic grid. The highest
+The `pyxa` command writes a label volume with `--elements cell_labels`.
+Refine its native mosaic grid with `--label-level` (default 0). The highest
 label ID wins where outlines overlap at a voxel centre.
+
 Readers with `--scale-factors` size their pyramids by chunks by default.
 Pass `--scale-factors none` for one scale or repeat the option with integer
 factors to specify each coarser level.

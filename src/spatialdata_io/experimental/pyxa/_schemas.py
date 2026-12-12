@@ -13,8 +13,12 @@ Transcripts have signed int64 ``Z_pixels`` and float64 XY pixel coordinates.
 Counts enter as uint64 and cell volumes must be nonnegative.
 
 The GeoParquet projection requires ``cell_id``, signed int64 ``ZIndex``, binary
-``geometry``, boolean ``Border``, ``FOV`` and ``ROI``. The geometry reader
+``geometry`` and, for plane shapes only, boolean ``Border``, ``FOV`` and ``ROI``. The geometry reader
 interprets WKB and checks cell-plane membership after these field checks.
+
+References
+----------
+https://huggingface.co/datasets/Stellaromics/demo
 """
 
 from __future__ import annotations
@@ -30,9 +34,6 @@ from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
-    import numpy as np
-    from numpy.typing import NDArray
-
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 COUNTS_CONTEXT = ReaderErrorContext("pyxa", "count matrix")
@@ -72,19 +73,40 @@ TRANSCRIPT_TYPES = pa.schema(
         ("Z_pixels", pa.int64()),
     ]
 )
+PLANE_TYPES = pa.schema([(CELL_ID, pa.string()), ("ZIndex", pa.int64()), ("geometry", pa.binary())])
 BOUNDARY_TYPES = pa.schema(
     [
-        (CELL_ID, pa.string()),
-        ("ZIndex", pa.int64()),
-        ("geometry", pa.binary()),
+        *PLANE_TYPES,
         ("Border", pa.bool_()),
         ("FOV", pa.string()),
         ("ROI", pa.string()),
     ]
 )
-_ANNOTATION_NAMES = (
-    frozenset((*METADATA_TYPES.names, *STUDIO_TYPES.names, *TRANSCRIPT_TYPES.names, *BOUNDARY_TYPES.names)) - {CELL_ID}
-) | {"assigned", "region"}
+# Freeze exclusions independently of future annotation schema changes.
+_ANNOTATION_NAMES = {
+    "FOV",
+    "ROI",
+    "X_pixels",
+    "Y_pixels",
+    "Z_pixels",
+    "X_um",
+    "Y_um",
+    "Z_um",
+    "Volume_um3",
+    "Cluster",
+    "X_UMAP",
+    "Y_UMAP",
+    "Z_UMAP",
+    "Gene",
+    "ZIndex",
+    "geometry",
+    "Border",
+    "assigned",
+    "region",
+    "label_id",
+}
+ID_TYPES = pa.schema([(CELL_ID, pa.string())])
+CALIBRATION_TYPES = pa.schema([METADATA_TYPES.field(name) for name in (CELL_ID, *PIXEL_COLUMNS, *MICRON_COLUMNS)])
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,19 +120,11 @@ class TabularSource:
 
 
 @dataclass(frozen=True, slots=True)
-class BoundaryBatch:
-    """Decoded native polygons and their projected source fields.
+class BoundarySource:
+    """One validated Parquet file and its RNA revision for diagnostics."""
 
-    Codes index the complete cell population. Topology classification fills
-    ``invalid_codes`` only when the requested products or policy require it.
-    """
-
-    codes: NDArray[np.intp]
-    planes: NDArray[np.int64]
-    wkb: NDArray[np.object_]
-    geometry: NDArray[np.object_]
-    invalid_codes: NDArray[np.intp]
-    record: pa.RecordBatch
+    path: ArtifactFile
+    context: ReaderErrorContext = BOUNDARY_CONTEXT
 
 
 def bind_counts(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
@@ -148,9 +162,11 @@ def _bind_projected(path: ArtifactFile, schema: pa.Schema, context: ReaderErrorC
     return TabularSource(path, header, schema, context)
 
 
-def bind_metadata(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
+def bind_metadata(
+    path: ArtifactFile, *, schema: pa.Schema = METADATA_TYPES, version: str | None = None
+) -> TabularSource:
     """Bind the primary cell metadata fields."""
-    return _bind_projected(path, METADATA_TYPES, replace(METADATA_CONTEXT, detected_version=version))
+    return _bind_projected(path, schema, replace(METADATA_CONTEXT, detected_version=version))
 
 
 def bind_studio(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
@@ -163,20 +179,21 @@ def bind_transcripts(path: ArtifactFile, *, version: str | None = None) -> Tabul
     return _bind_projected(path, TRANSCRIPT_TYPES, replace(TRANSCRIPTS_CONTEXT, detected_version=version))
 
 
-def boundary_columns(schema: pa.Schema, path: ArtifactFile) -> tuple[str, ...]:
+def boundary_columns(schema: pa.Schema, source: BoundarySource, *, include_annotations: bool) -> tuple[str, ...]:
     """Require unique Parquet names and exact types for the native boundary columns."""
     if len(set(schema.names)) != len(schema.names):
         raise ReaderFormatError(
-            context=BOUNDARY_CONTEXT, path=path, found="repeated column names", expected="unique Parquet fields"
+            context=source.context, path=source.path, found="repeated column names", expected="unique Parquet fields"
         )
-    for field in BOUNDARY_TYPES:
+    fields = BOUNDARY_TYPES if include_annotations else PLANE_TYPES
+    for field in fields:
         index = schema.get_field_index(field.name)
         if index < 0 or schema.field(index).type != field.type:
             found = f"missing {field.name!r}" if index < 0 else str(schema.field(index))
             raise ReaderFormatError(
-                context=BOUNDARY_CONTEXT, path=path, found=found, expected=f"{field.name!r} with type {field.type}"
+                context=source.context, path=source.path, found=found, expected=f"{field.name!r} with type {field.type}"
             )
-    return tuple(BOUNDARY_TYPES.names)
+    return tuple(fields.names)
 
 
 def _validate_field(
@@ -198,10 +215,10 @@ def _validate_field(
         raise ReaderFormatError(context=context, path=path, found=f"invalid values in {name!r}", expected=expected)
 
 
-def validate_boundary_batch(batch: pa.RecordBatch, path: ArtifactFile) -> None:
+def validate_boundary_batch(batch: pa.RecordBatch, source: BoundarySource) -> None:
     """Validate a batch of selected boundary columns before decoding its WKB."""
     for field, column in zip(batch.schema, batch.columns, strict=True):
-        _validate_field(column, field.name, path, BOUNDARY_CONTEXT)
+        _validate_field(column, field.name, source.path, source.context)
 
 
 def cell_index(values: pa.Array | pa.ChunkedArray, path: ArtifactFile, context: ReaderErrorContext) -> pd.Index:

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 import shapely
 import spatialdata as sd
@@ -22,6 +23,8 @@ from tests.integration.experimental.pyxa._fixtures import write_export
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from spatialdata_io.experimental.pyxa._layout import Element
+
 
 class TestPyxa:
     def test_missing_shard_target_raises_on_selected_pixels(self, tmp_path: Path) -> None:
@@ -29,7 +32,7 @@ class TestPyxa:
         shard = source / "Region/mosaic/mosaic_3d.ome.zarr/scale0/image/c/0/0/0/0/0"
         shard.unlink()
         shard.symlink_to("missing")
-        data = pyxa(source, image_level=0)
+        data = pyxa(source, elements=("mosaic_image",))
         image = data.images["mosaic_image"]
         assert isinstance(image, DataArray)
         with pytest.raises(ReaderFormatError, match="Zarr member"):
@@ -52,46 +55,21 @@ class TestPyxa:
         np.testing.assert_array_equal(table.X.indices, [0, 2, 1])
         np.testing.assert_array_equal(table.X.data, [2, 1, 1])
 
-    def test_workshop_snapshot_round_trip(self, tmp_path: Path) -> None:
-        source = write_export(tmp_path / "blobs")
-        snapshot = tmp_path / "snapshot"
-        snapshot.mkdir()
-        try:
-            for path in source.iterdir():
-                (snapshot / path.name).symlink_to(path)
-        except OSError:
-            pytest.skip("symlinks are unavailable")
-        data = pyxa(snapshot, include_studio=True, image_level=0, label_level=0, path_policy="relaxed")
-        store = tmp_path / "workshop.zarr"
-        data.write(store)
-        reopened = sd.read_zarr(store)
-        table = reopened.tables["table"]
-        assert isinstance(table.obs, pd.DataFrame)
-        assert table[table.obs["Cluster"].notna().to_numpy()].obs_names.tolist() == ["cell_007", "cell_10"]
-        assert get_table_keys(table) == ("cell_centroids", "region", "cell_id")
-        labels = reopened.labels["cell_labels"]
-        assert set(reopened.labels) == {"cell_labels"}
-        assert isinstance(labels, DataArray)
-        window = {"z": 2, "y": 2, "x": slice(0, 5, 2)}
-        ids = labels.isel(window).to_numpy()
-        np.testing.assert_array_equal(ids, [3, 3, 3])
-        matched = table.obs.set_index("label_id").loc[np.unique(ids), "cell_id"]
-        assert matched.tolist() == ["cell_2"]
-
-    @pytest.mark.parametrize(("split", "suffix"), [(False, "v1"), (True, "v1"), (False, "v12")])
-    def test_registered_query_and_round_trip(self, tmp_path: Path, *, split: bool, suffix: str) -> None:
-        root = write_export(tmp_path / "source", split=split)
-        if suffix != "v1":
-            for path in root.glob("*_v1.*"):
-                path.rename(path.with_name(path.name.replace("_v1.", f"_{suffix}.")))
+    def test_registered_query_and_round_trip(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path / "source")
         executed = []
         with Callback(pretask=lambda key, *_: executed.append(key)):
-            data = pyxa(root, image_level=1, boundaries="both", include_transcripts=True, include_studio=True)
+            data = pyxa(
+                root,
+                elements=("cells", "transcripts", "cell_boundaries", "cell_footprints", "mosaic_image"),
+                analysis=True,
+                image_level=1,
+            )
         assert executed == []
         store = tmp_path / "region.zarr"
         data.write(store)
         for obj in (data, sd.read_zarr(store)):
-            assert obj.attrs["spatialdata_io_format_version"] == suffix
+            assert obj.attrs["spatialdata_io_format_version"] == "v1"
             table = obj.tables["table"]
             assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]
             assert table.var_names.tolist() == ["GeneB", "Blank1", "GeneA"]
@@ -101,8 +79,8 @@ class TestPyxa:
             np.testing.assert_array_equal(table.obsm["spatial"], [[1, 1], [1, 2], [3, 1]])
             np.testing.assert_array_equal(table.obsm["X_umap"], [[4, 5, 6], [np.nan] * 3, [1, 2, 3]])
             np.testing.assert_array_equal(table.obs["Z_um"], [-1, 1, 3])
-            assert set(obj.shapes) == {"cell_footprints", "cell_boundaries_z"}
-            planes = obj.shapes["cell_boundaries_z"]
+            assert set(obj.shapes) == {"cell_footprints", "cell_boundaries"}
+            planes = obj.shapes["cell_boundaries"]
             assert planes["ZIndex"].tolist() == [-1, 1, 3, 1]
             assert planes["Z_um"].tolist() == [-0.5, 1.5, 3.5, 1.5]
             multipart = planes.geometry.iloc[0]
@@ -132,3 +110,61 @@ class TestPyxa:
                 target_coordinate_system="global",
             )
             assert query.tables["table"].obs_names.tolist() == ["cell_007"]
+
+    def test_complete_export_defaults_to_the_pair(self, tmp_path: Path) -> None:
+        data = pyxa(write_export(tmp_path))
+        assert {key for _, key, _ in data.gen_elements()} == {"table", "cell_centroids"}
+        assert "Cluster" not in data.tables["table"].obs
+
+    @pytest.mark.parametrize("element", ["cell_boundaries", "cell_footprints", "cell_labels"])
+    def test_segmentation_without_counts(self, tmp_path: Path, element: Element) -> None:
+        root = write_export(tmp_path)
+        (root / "cell_by_gene_v1.csv").unlink()
+        if element != "cell_labels":
+            (root / "mosaic_3d.ome.zarr.zip").unlink()
+        data = pyxa(root, elements=[element])
+        assert {key for _, key, _ in data.gen_elements()} == {element}
+        (root / "cell_metadata_v1.csv").unlink()
+        with pytest.raises(FileNotFoundError, match="cell_metadata"):
+            pyxa(root, elements=[element])
+
+    def test_image_without_rna_and_instrument_revision(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path, split=True)
+        for path in (root / "ag_output").glob("*_v1.*"):
+            path.rename(path.with_name(path.name.replace("_v1.", "_v12.")))
+        assert pyxa(root, elements=["cells", "mosaic_image"]).attrs["spatialdata_io_format_version"] == "v12"
+        (root / "ag_output").rename(tmp_path / "offline")
+        data = pyxa(root, elements=["mosaic_image"])
+        assert {key for _, key, _ in data.gen_elements()} == {"mosaic_image"}
+        assert "spatialdata_io_format_version" not in data.attrs
+        assert data.attrs["spatialdata_io_reader"] == "pyxa"
+        assert data.images["mosaic_image"].isel(c=0, z=0, y=0, x=1).compute().item() == 1
+
+    def test_transcripts_use_only_population_ids_and_panel(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path)
+        counts = root / "cell_by_gene_v1.csv"
+        metadata = root / "cell_metadata_v1.csv"
+        metadata.write_text("cell_id\nNA\n007\n")
+        counts.write_text("GeneB,cell_id,Blank1,GeneA,unused\nbad,007,0,1,0\n0,NA,1,0,0\n")
+        molecules = root / "cell_assigned_gene_v1.csv"
+        molecules.write_text(molecules.read_text().replace("cell_007", "007").replace("cell_10", "NA"))
+        data = pyxa(root, elements=["transcripts"])
+        assert {key for _, key, _ in data.gen_elements()} == {"transcripts"}
+        frame = data.points["transcripts"].compute()
+        assert frame["Gene"].cat.categories.tolist() == ["GeneB", "Blank1", "GeneA", "unused"]
+        assert frame["cell_id"].tolist() == ["007", "007", "007", "NA", "Region_-1"]
+        for rows, reason in [("NA\n008\n", "different count"), ("", "no cell metadata")]:
+            metadata.write_text("cell_id\n" + rows)
+            with pytest.raises(ReaderFormatError, match=reason):
+                pyxa(root, elements=["transcripts"])
+
+    def test_malformed_parquet_carries_selected_revision(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path)
+        path = root / "segmentation_geometries_v1.parquet"
+        path.write_bytes(b"truncated")
+        with pytest.raises(pa.ArrowInvalid) as error:
+            pyxa(root, elements=("cell_boundaries",))
+        note = error.value.__notes__[0]
+        assert "segmentation geometries" in note
+        assert "v1" in note
+        assert str(path) in note

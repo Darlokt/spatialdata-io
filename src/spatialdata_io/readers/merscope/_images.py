@@ -65,8 +65,8 @@ def _read_channel(path: ArtifactFile) -> Array:
     return array
 
 
-def read_images(mosaics: Mosaics, *, dataset_id: str, options: RasterOptions) -> dict[str, DataArray | DataTree]:
-    """Build one image ``<dataset_id>_z<index>`` per selected plane on a common source grid."""
+def read_images(mosaics: Mosaics, *, options: RasterOptions) -> dict[str, DataArray | DataTree]:
+    """Build one image ``mosaic_z<index>`` per selected plane on a common source grid."""
     transformations: dict[str, BaseTransformation] = (
         {"mosaic_pixels": Identity()} if mosaics.transform is None else {"global": read_transform(mosaics.transform)}
     )
@@ -90,7 +90,7 @@ def read_images(mosaics: Mosaics, *, dataset_id: str, options: RasterOptions) ->
 
         image = da.stack(arrays, axis=0)
         scale_factors = options.image_scale_factors(image, element="a MERSCOPE mosaic")
-        images[f"{dataset_id}_z{layer.z}"] = Image2DModel.parse(
+        images[f"mosaic_z{layer.z}"] = Image2DModel.parse(
             image,
             dims=_IMAGE_AXES,
             c_coords=[channel.stain for channel in layer.channels],
