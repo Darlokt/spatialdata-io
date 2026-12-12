@@ -53,6 +53,11 @@ dtype that preserves all values exactly. A warning identifies affected inputs
 and dtype changes. Processed expression keeps its scientific meaning even
 when its values are signed or fractional.
 
+[DBiT](../readers/dbit.md) preserves H5AD row order. Match each row to
+`spot_squares` by its full `spot_id`, including any suffix. The discrete
+`array_B` and `array_A` columns are one-based. The `spatial_grid` embedding
+holds the corresponding XY centres.
+
 ## Which spatial element does a row describe?
 
 For a linked table, `table.uns["spatialdata_attrs"]` identifies the region and

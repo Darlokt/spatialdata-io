@@ -1,266 +1,150 @@
-"""Verify DBiT table reading, barcode alignment and row sorting."""
+"""Exercise bounded map parsing, H5AD decoding and annotation relationships."""
 
 from __future__ import annotations
 
-import warnings
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anndata as ad
 import h5py
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 import pytest
 from anndata._io.specs.registry import IORegistryError
 from scipy import sparse
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import require_file
-from spatialdata_io.readers.dbit._barcodes import read_barcodes
-from spatialdata_io.readers.dbit._tables import grid_order, read_table, sort_rows
-from tests._fixtures.dbit import write_layout
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
+from spatialdata_io.readers.dbit._layout import TABLE_CONTEXT, SpotsLayout
+from spatialdata_io.readers.dbit._tables import _read_h5ad, read_barcodes, read_spots
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pytest_mock import MockerFixture
 
 
-def _read(path: Path) -> ad.AnnData:
-    """Resolve the two table artifacts and invoke their owning parsers."""
-    context = ReaderErrorContext("dbit", "test table")
-    return read_table(
-        require_file(path / "sample.h5ad", context=context),
-        read_barcodes(require_file(path / "barcode_list.txt", context=context)),
-    )
+def test_literal_fields_and_line_endings(tmp_path: Path) -> None:
+    path = ArtifactFile(tmp_path / "map")
+    path.write_bytes(b'\xef\xbb\xbf"A1"\t"AAaaAAAA"\r\n\r\nB1\tAAAAAAAA')
+    barcodes = read_barcodes(path)
+    assert barcodes.a == barcodes.b == {"AAAAAAAA": 1}
 
 
-class TestReadTable:
-    """Preserve auxiliary annotations while validating expression and identifiers."""
+@pytest.mark.parametrize("data", [b"", b"A1\tAAA\t1", b"B1", b"A1\t\xff", b"A1\t" + b"A" * 16384])
+def test_bad_stream_closes(tmp_path: Path, mocker: MockerFixture, data: bytes) -> None:
+    path = ArtifactFile(tmp_path / "map")
+    path.write_bytes(data)
+    opened = mocker.spy(Path, "open")
+    with pytest.raises(ReaderFormatError, match=r"barcode positions.*map"):
+        read_barcodes(path)
+    assert opened.spy_return.closed
 
-    def test_source_order_positions_and_untouched_expression(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        source = ad.read_h5ad(tmp_path / "sample.h5ad")
 
-        result = _read(tmp_path)
+@pytest.mark.parametrize("rows", [101, 200_000])
+def test_excess_records_are_rejected_before_collection(tmp_path: Path, rows: int, mocker: MockerFixture) -> None:
+    path = ArtifactFile(tmp_path / "map")
+    path.write_bytes(b"A1\tAAAAAAAA\n" * rows)
+    offsets: list[int] = []
 
-        assert result.obs_names.tolist() == source.obs_names.tolist()
-        assert result.obs["array_A"].tolist() == [2, 1]
-        assert result.obs["array_B"].tolist() == [2, 1]
-        assert result.obs["array_A"].dtype == pd.ArrowDtype(pa.uint16())
-        grid = result.obsm["spatial_grid"]
-        assert isinstance(grid, np.ndarray)
-        assert grid.dtype == np.uint16
-        np.testing.assert_array_equal(grid, [[2, 2], [1, 1]])
-        assert result.uns["spatialdata_io_positions"] == {
-            "schema_version": 1,
-            "coordinates": {
-                "spatial_grid": {
-                    "axes": ["x", "y"],
-                    "units": "grid",
-                    "frame": "grid_pixels",
-                    "position": "one-based barcode channel ordinals (A, B)",
-                }
-            },
-        }
-        # Final linkage owns expression normalization.
-        assert type(result.X) is type(source.X)
-        assert type(result.layers["counts"]) is type(source.layers["counts"])
+    def track_close() -> None:
+        offsets.append(stream.tell())
+        close()
 
-    def test_positions_metadata_is_not_shared_between_reads(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
+    stream = path.open("rb")
+    close = stream.close
+    mocker.patch.object(stream, "close", side_effect=track_close)
+    mocker.patch.object(Path, "open", return_value=stream)
+    with pytest.raises(ReaderFormatError, match=r"at most 100"):
+        read_barcodes(path)
+    assert stream.closed
+    if rows > 101:
+        assert offsets[0] < path.stat().st_size
 
-        first, second = _read(tmp_path), _read(tmp_path)
 
-        assert first.uns["spatialdata_io_positions"] is not second.uns["spatialdata_io_positions"]
-
-    @pytest.mark.parametrize("destination", ["spatial_source", "spatial_grid", "spatialdata_io_positions"])
-    def test_coordinate_destinations_reject_collisions(self, tmp_path: Path, destination: str) -> None:
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        source.obsm["spatial"] = np.ones((source.n_obs, 3), dtype=np.int16)
-        if destination == "spatialdata_io_positions":
-            source.uns[destination] = {"source": "retained"}
-        else:
-            source.obsm[destination] = np.ones((source.n_obs, 2))
-        source.write_h5ad(path)
-        with pytest.raises(ReaderFormatError, match=r"destination|spatial_source"):
-            _read(tmp_path)
-
-    def test_imported_embedding_moves_unchanged(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        native = np.arange(source.n_obs * 3, dtype=np.int16).reshape(source.n_obs, 3)
-        source.obsm["spatial"] = native
-        source.write_h5ad(path)
-
-        table = _read(tmp_path)
-
-        np.testing.assert_array_equal(table.obsm["spatial_source"], native)
-        assert table.obsm["spatial_source"].dtype == np.int16
-        assert "spatial" not in table.obsm
-
-    def test_uns_keys_are_sanitized_with_one_warning(self, tmp_path: Path) -> None:
-        """Rename invalid and reader-colliding top-level keys only, keeping values and stored order."""
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        source.uns["my key"] = {"inner key": "kept"}
-        source.uns["SpatialData_Attrs"] = "stale"
-        source.uns["Spatialdata_io_positions"] = np.asarray([1, 2])
-        source.write_h5ad(path)
-
-        with pytest.warns(UserWarning, match="uns keys") as caught:
-            table = _read(tmp_path)
-
-        assert [str(warning.message) for warning in caught] == [
-            (
-                "dbit: the H5AD uns has names that a SpatialData table does not accept as uns keys; using "
-                "'SpatialData_Attrs' -> 'SpatialData_Attrs_1', 'Spatialdata_io_positions' -> "
-                "'Spatialdata_io_positions_1', 'my key' -> 'my_key'. Rename them in the source to choose the names "
-                "explicitly."
-            )
-        ]
-        # HDF5 stores group members by name, so the stored order is alphabetical.
-        assert list(table.uns) == [
-            "SpatialData_Attrs_1",
-            "Spatialdata_io_positions_1",
-            "experiment",
-            "my_key",
-            "spatialdata_io_positions",
-        ]
-        assert table.uns["my_key"] == {"inner key": "kept"}
-        assert table.uns["SpatialData_Attrs_1"] == "stale"
-        np.testing.assert_array_equal(table.uns["Spatialdata_io_positions_1"], [1, 2])
-        assert table.uns["experiment"] == {"assay": "DBiT", "replicate": 4}
-
-    def test_valid_uns_keys_are_untouched_without_warning(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        source = ad.read_h5ad(tmp_path / "sample.h5ad")
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            table = _read(tmp_path)
-
-        assert list(table.uns) == [*source.uns, "spatialdata_io_positions"]
-        assert table.uns["experiment"] == source.uns["experiment"]
-
-    def test_exact_imported_linkage_metadata_keeps_its_key(self, tmp_path: Path) -> None:
-        """The reader replaces an exact spatialdata_attrs later, so it is not renamed here."""
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        source.uns["spatialdata_attrs"] = {"region": "stale"}
-        source.write_h5ad(path)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            table = _read(tmp_path)
-
-        assert table.uns["spatialdata_attrs"] == {"region": "stale"}
-
-    @pytest.mark.parametrize("kind", ["missing", "no_obs", "no_var", "duplicate_obs", "duplicate_var", "empty_var"])
-    def test_invalid_table(self, tmp_path: Path, kind: str) -> None:
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        if kind == "missing":
-            source.X = None
-        elif kind == "no_obs":
-            source = source[:0].copy()
-        elif kind == "no_var":
-            source = source[:, :0].copy()
-        elif kind == "duplicate_obs":
-            source.obs_names = [source.obs_names[0]] * 2
-        elif kind == "duplicate_var":
-            source.var_names = ["same", "same"]
-        else:
-            source.var_names = ["", "gene"]
-        source.write_h5ad(path)
-
-        with pytest.raises(ReaderFormatError, match=r"expression|identifiers"):
-            _read(tmp_path)
-
-    @pytest.mark.parametrize(
-        "names",
-        [
-            ["CCCCAAAATTGGCCA", "GGGGTTTTAACCGGTT"],
-            ["CCCCAAAATTGGCCAX", "GGGGTTTTAACCGGTT"],
-            ["CCCCAAAATTGGCCAA-one", "CCCCAAAATTGGCCAA-two"],
-            ["AAAAAAAATTGGCCAA", "GGGGTTTTAACCGGTT"],
-            ["CCCCAAAAGGGGGGGG", "GGGGTTTTAACCGGTT"],
-        ],
-    )
-    def test_invalid_barcode_pair(self, tmp_path: Path, names: list[str]) -> None:
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        source.obs_names = names
-        source.write_h5ad(path)
-
-        with pytest.raises(ReaderFormatError, match="barcode"):
-            _read(tmp_path)
-
-    def test_h5ad_read_error_has_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        write_layout(tmp_path)
-        mocker.patch("spatialdata_io.readers.dbit._tables.ad.read_h5ad", side_effect=OSError("injected"))
-
-        with pytest.raises(OSError, match="injected") as raised:
-            _read(tmp_path)
-
-        assert any("sample.h5ad" in note for note in raised.value.__notes__)
-
-    def test_real_h5ad_owner_closes_on_parse_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        with h5py.File(path, "a") as handle:
+@pytest.mark.parametrize("error", [IORegistryError, KeyError])
+def test_h5ad_decode_error_preserves_context_and_closes(
+    tmp_path: Path, mocker: MockerFixture, error: type[Exception]
+) -> None:
+    path = ArtifactFile(tmp_path / "sample.h5ad")
+    table = ad.AnnData(np.eye(2))
+    table.obs["column"] = 1
+    table.write_h5ad(path)
+    with h5py.File(path, "a") as handle:
+        if error is IORegistryError:
             handle["X"].attrs["encoding-type"] = "invalid"
-        opened = mocker.spy(h5py, "File")
-
-        with pytest.raises(IORegistryError, match="encoding"):
-            _read(tmp_path)
-
-        assert not opened.spy_return.id.valid
-        with h5py.File(path, "a") as handle:
-            assert handle.id.valid
-
-
-class TestGridOrder:
-    """Sort rows by A, then B, independent of source order."""
-
-    def test_lexicographic_order(self) -> None:
-        coordinates = np.array([[2, 1], [1, 2], [2, 2], [1, 1]], dtype=np.uint16)
-
-        order = grid_order(coordinates)
-
-        np.testing.assert_array_equal(order, [3, 1, 0, 2])
-        np.testing.assert_array_equal(coordinates[order], [[1, 1], [1, 2], [2, 1], [2, 2]])
+        else:
+            del handle["obs/column"]
+    opened = mocker.spy(h5py, "File")
+    with pytest.raises(error) as caught:
+        _read_h5ad(path)
+    assert not opened.spy_return.id.valid
+    assert any("dbit" in note and str(path) in note for note in caught.value.__notes__)
 
 
-class TestSortRows:
-    """Reorder every observation-aligned slot together, copying only when needed."""
+def _layout(root: Path, table: ad.AnnData) -> SpotsLayout:
+    path = ArtifactFile(root / "sample.h5ad")
+    positions = ArtifactFile(root / "map")
+    positions.write_text("A1\tAAAAAAAA\nB1\tAAAAAAAA\n", encoding="utf-8")
+    table.obs.index = pd.Index(["A" * 16], name=table.obs.index.name)
+    table.write_h5ad(path)
+    return SpotsLayout(
+        DatasetRoot.open(root, context=TABLE_CONTEXT, path_policy="strict"), "sample", path, positions, None
+    )
 
-    def test_sorted_table_is_returned_without_copy(self, mocker: MockerFixture) -> None:
-        table = ad.AnnData(X=sparse.csr_array(np.eye(2)))
-        copy = mocker.spy(ad.AnnData, "copy")
 
-        assert sort_rows(table, np.array([0, 1], dtype=np.intp)) is table
-        copy.assert_not_called()
+def test_decoded_integer_feature_index(tmp_path: Path) -> None:
+    layout = _layout(tmp_path, ad.AnnData(np.ones((1, 2))))
+    with h5py.File(layout.table, "a") as handle:
+        del handle["var/_index"]
+        ad.io.write_elem(handle["var"], "_index", np.array([17, 5]))
+    with pytest.warns(ad.ImplicitModificationWarning, match=r"str"):
+        table, _, _, _ = read_spots(layout, spot_inset=0, aligned_image=None)
+    assert table.var_names.tolist() == ["17", "5"]
 
-    def test_reorders_aligned_slots_into_an_owned_table(self) -> None:
-        table = ad.AnnData(
-            X=sparse.csr_array(np.array([[1, 0], [0, 2], [3, 0]])),
-            obs=pd.DataFrame({"label": ["a", "b", "c"]}, index=["r0", "r1", "r2"]),
-        )
-        table.obsm["spatial_grid"] = np.array([[3, 1], [1, 1], [2, 1]], dtype=np.int64)
 
-        result = sort_rows(table, np.array([1, 2, 0], dtype=np.intp))
+def test_palette_redirection(tmp_path: Path) -> None:
+    table = ad.AnnData(np.ones((1, 1)))
+    table.obs["cell type"] = pd.Categorical(["B"], categories=["B", "T"])
+    table.obs["cell_type"] = pd.Categorical(["a"], categories=["a", "b"])
+    table.uns["cell type_colors"] = ["red", "blue"]
+    layout = _layout(tmp_path, table)
+    with (
+        pytest.warns(UserWarning, match=r"cell type"),
+        pytest.raises(ReaderFormatError, match=r"sample.h5ad.*palette.*cell_type_colors"),
+    ):
+        read_spots(layout, spot_inset=0, aligned_image=None)
 
-        assert not result.is_view
-        assert result.obs_names.tolist() == ["r1", "r2", "r0"]
-        assert result.obs["label"].tolist() == ["b", "c", "a"]
-        np.testing.assert_array_equal(result.obsm["spatial_grid"], [[1, 1], [2, 1], [3, 1]])
-        assert isinstance(result.X, sparse.csr_array)
-        np.testing.assert_array_equal(result.X.toarray(), [[0, 2], [3, 0], [1, 0]])
+
+def test_generated_region_cannot_claim_a_palette(tmp_path: Path) -> None:
+    layout = _layout(tmp_path, ad.AnnData(np.ones((1, 1)), uns={"region_colors": ["red"]}))
+    with pytest.raises(ReaderFormatError, match=r"region_colors"):
+        read_spots(layout, spot_inset=0, aligned_image=None)
+
+
+@pytest.mark.parametrize("axis", ["obs", "var"])
+def test_final_index_namespace(tmp_path: Path, axis: str) -> None:
+    table = ad.AnnData(np.ones((1, 1)))
+    table.var["feature id"] = ["G"]
+    if axis == "obs":
+        table.obs.index.name = "spot_id"
+    else:
+        table.var.index.name = "feature_id"
+    layout = _layout(tmp_path, table)
+    with pytest.warns(UserWarning, match=r"feature id"), pytest.raises(ReaderFormatError, match=f"{axis} index name"):
+        read_spots(layout, spot_inset=0, aligned_image=None)
+
+
+def test_single_observation_dense_expression_and_named_indexes(tmp_path: Path) -> None:
+    source = ad.AnnData(np.array([[-1.5, 0]], dtype=np.float32))
+    source.var_names = ["007", "other"]
+    source.obs.index.name = "barcode"
+    source.var.index.name = "feature"
+    source.obsm["spatial_source"] = np.array([[2, 1]])
+    layout = _layout(tmp_path, source)
+    table, squares, _, _ = read_spots(layout, spot_inset=0, aligned_image=None)
+    assert table.obs_names.name == "barcode"
+    assert table.var_names.name == "feature"
+    assert table.var_names.tolist() == ["007", "other"]
+    assert isinstance(table.X, sparse.csr_array)
+    np.testing.assert_array_equal(table.X.data, np.array([-1.5], dtype=np.float32), strict=True)
+    np.testing.assert_array_equal(table.obsm["spatial_source"], [[2, 1]])
+    np.testing.assert_array_equal(squares.total_bounds, [0, 0, 1, 1])

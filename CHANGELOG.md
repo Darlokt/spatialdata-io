@@ -162,9 +162,14 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Use `counts_source` and `fullres_image_file` to select other inputs.
   Duplicate array sites and off-tissue barcodes in known filtered matrices
   raise errors. [Visium](docs/readers/visium.md)
-- **DBiT.** Use `table_file`, `barcode_positions_file`, `image_file` and
-  `include_border`. DBiT rebuilds table linkage to its barcode grid from
-  source IDs. Query `grid_pixels` or `image_pixels`. [DBiT](docs/readers/dbit.md)
+- **[DBiT](docs/readers/dbit.md).** Even `dbit(path)` now uses X=B and Y=A
+  (previously X=A and Y=B). Rows stay in H5AD order and `spatial_grid`
+  stores centres. Join previous results by full observation ID and check
+  off-diagonal landmarks before enabling `image_alignment="grid_extent"`.
+  Images have separate pixel frames by default. Select `spots` for `table`
+  linked to `spot_squares` by `spot_id`, or select `tissue_image` independently.
+  Use `tissue_image_file` and `spot_inset`. Removed `image_file`, `include_border`,
+  `border_scale` and `invalid_geometries` from Python and the CLI.
 - **CODEX (breaking).** Select `table`, `cell_circles`, `cell_labels` and
   `fullres_image` with `elements`. These names also form the output keys,
   with stable prefixes for regional data. Replace `read_tables`, `image_file`

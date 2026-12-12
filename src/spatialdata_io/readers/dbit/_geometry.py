@@ -1,21 +1,11 @@
-"""Build one square polygon per observed DBiT grid location, in grid units.
+"""Construct display squares in a grid whose X is B and Y is A.
 
-Grid location ``(A, B)`` (one-based; A is x, B is y) occupies the cell
-``[A - 1, A] x [B - 1, B]`` of the ``grid_pixels`` frame, one unit per
-barcode-grid step. With ``include_border`` each square shrinks inward on every
-side by ``border_scale / 8``, leaving a gap between neighbouring spots::
+Grid edges run from zero to the full map side. Y increases down the image.
+Only an explicit whole-grid alignment adds a second transform to pixels.
 
-    A-1           A
-      ┌────────────┐  B-1
-      │  ┌──────┐  │
-      │  │ spot │  │  inset = border_scale / 8 on every side
-      │  └──────┘  │
-      └────────────┘  B
-
-Each ring starts at the corner nearest the origin and is clockwise with y
-pointing up (``shapely.is_ccw`` is false). The polygons are indexed by
-``pixel_id``. Vertices never depend on an image: the reader adds a scale from
-``grid_pixels`` to ``image_pixels`` when an image is read.
+References
+----------
+- https://github.com/MingyuYang-Yale/DBiT-seq/blob/4487131b0ecfb1e490bf16829d7376ea5fbe1c9e/Visualization/st_qa-new.py#L140-L152
 """
 
 from __future__ import annotations
@@ -24,41 +14,44 @@ from typing import TYPE_CHECKING
 
 import geopandas as gpd
 import numpy as np
-import pandas as pd
 import shapely
 from spatialdata.models import ShapesModel
+from spatialdata.transformations import Identity, Scale
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     import numpy.typing as npt
+    import pandas as pd
     from spatialdata.transformations import BaseTransformation
 
-_CORNERS = np.array([[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]], dtype=np.float64)
-_INSET = np.array([[1, 1], [1, -1], [-1, -1], [-1, 1], [1, 1]], dtype=np.float64) * 0.125
+    from spatialdata_io.readers.dbit._images import ImageGrid
 
 
-def make_grid(
-    coordinates: npt.NDArray[np.uint16],
+def make_grid(  # noqa: PLR0913 - Independent native grid and representation parameters.
+    ids: pd.Index,
+    ordinals: tuple[list[int], list[int]],
     *,
-    include_border: bool,
-    border_scale: float,
-    transformations: Mapping[str, BaseTransformation],
-) -> gpd.GeoDataFrame:
-    """Return grid-unit squares for ``(A, B)`` positions, indexed by their row number as ``pixel_id``."""
-    # Broadcasting builds every closed ring at once, without Python polygons.
-    vertices = coordinates[:, None, :] - 1 + _CORNERS
-    if include_border:
-        vertices += _INSET * border_scale
-
-    # An inset below half an edge can still collapse after float rounding at
-    # a distant grid position. Reject that loss of geometric information.
-    if np.any(vertices[:, 2, :] <= vertices[:, 0, :]):
-        message = "border_scale leaves no representable positive square width at these coordinates."
+    frame: str,
+    side: int,
+    spot_inset: float,
+    aligned_image: ImageGrid | None,
+) -> tuple[gpd.GeoDataFrame, npt.NDArray[np.float64]]:
+    """Return observed squares and their exact native XY centres in source order."""
+    centres = np.column_stack(ordinals).astype(np.float64) - 0.5
+    radius = 0.5 - spot_inset
+    lower, upper = centres - radius, centres + radius
+    # Positive width alone can still leave a centre on a rounded edge.
+    invalid = (lower >= centres) | (centres >= upper)
+    if invalid.any():
+        row = np.nonzero(invalid)[0][0]
+        message = f"spot_inset={spot_inset} leaves no strict interior at {centres[row].tolist()} for {ids[row]!r}."
         raise ValueError(message)
-
-    grid = gpd.GeoDataFrame(
-        geometry=shapely.polygons(vertices),
-        index=pd.Index(np.arange(len(coordinates), dtype=np.uint16), name="pixel_id"),
+    squares = gpd.GeoDataFrame(
+        geometry=shapely.box(lower[:, 0], lower[:, 1], upper[:, 0], upper[:, 1], ccw=False),
+        index=ids.rename("spot_id"),
     )
-    return ShapesModel.parse(grid, transformations=dict(transformations))
+    transforms: dict[str, BaseTransformation] = {frame: Identity()}
+    if aligned_image is not None:
+        transforms[aligned_image.frame] = Scale(
+            [aligned_image.width / side, aligned_image.height / side], axes=("x", "y")
+        )
+    return ShapesModel.parse(squares, transformations=transforms), centres

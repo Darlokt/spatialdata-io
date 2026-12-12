@@ -5,9 +5,6 @@ from __future__ import annotations
 import importlib
 import inspect
 
-import pytest
-
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers.dbit import dbit
 
 
@@ -19,6 +16,7 @@ class TestPackage:
         implementation = importlib.import_module("spatialdata_io.readers.dbit._reader")
         root = importlib.import_module("spatialdata_io")
 
+        assert "dbit" in root.__all__
         assert package.__all__ == ["dbit"]
         assert package.dbit is implementation.dbit is root.dbit
 
@@ -26,13 +24,13 @@ class TestPackage:
         parameters = inspect.signature(dbit).parameters
         assert list(parameters) == [
             "path",
+            "elements",
+            "dataset_id",
             "table_file",
             "barcode_positions_file",
-            "image_file",
-            "dataset_id",
-            "include_border",
-            "border_scale",
-            "invalid_geometries",
+            "tissue_image_file",
+            "image_alignment",
+            "spot_inset",
             "data_axes",
             "tiff_series",
             "tiff_level",
@@ -41,32 +39,6 @@ class TestPackage:
             "path_policy",
         ]
         assert parameters["path"].default is inspect.Parameter.empty
-        assert parameters["path"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
-        assert all(
-            parameter.kind == inspect.Parameter.KEYWORD_ONLY for name, parameter in parameters.items() if name != "path"
-        )
-
-        defaults = {name: parameter.default for name, parameter in parameters.items() if name != "path"}
-        assert defaults == {
-            "table_file": None,
-            "barcode_positions_file": None,
-            "image_file": None,
-            "dataset_id": None,
-            "include_border": True,
-            "border_scale": 1.0,
-            "invalid_geometries": "keep",
-            "data_axes": None,
-            "tiff_series": None,
-            "tiff_level": 0,
-            "scale_factors": DEFAULT_SCALE_FACTORS,
-            "chunks": DEFAULT_CHUNKS,
-            "path_policy": "strict",
-        }
-
-    def test_path_is_required_at_runtime(self) -> None:
-        with pytest.raises(TypeError, match="path"):
-            dbit()  # pyrefly: ignore[missing-argument] - Exercise the required public argument.
-
-    def test_options_cannot_be_positional(self) -> None:
-        with pytest.raises(TypeError, match="positional"):
-            dbit("dataset", "table.h5ad")  # pyrefly: ignore[bad-argument-count] - Exercise keyword-only options.
+        assert all(p.kind == inspect.Parameter.KEYWORD_ONLY for p in list(parameters.values())[1:])
+        assert parameters["image_alignment"].default == "unregistered"
+        assert parameters["spot_inset"].default == 0.125

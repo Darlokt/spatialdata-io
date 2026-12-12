@@ -1,194 +1,197 @@
-"""DBiT barcode-map, imported H5AD and generated grid-column schemas.
+"""Validate the prepared axis map and the decoded H5AD namespaces.
 
-Barcode map (``barcode_list*``): a headerless, tab-separated file with exactly
-two positional fields per row and no row-order requirement::
+The study's B-then-A prefix and paired coordinate map establish the axis
+convention. The two-field TSV and support for smaller grids are reader
+conventions. The same sequence may occur on both axes.
 
-    A1 < TAB > AACCGGTT  # position: axis letter A or B and a one-based ordinal
-    B1 < TAB > GGGGTTTT  # sequence: eight DNA bases, case-insensitive
-
-- positions are ``A1..AN`` and ``B1..BN`` with the same contiguous extent and
-  ``1 <= N <= 50``, each listed once;
-- sequences are unique within an axis; one sequence may occur on both axes,
-  because its place in an observation name tells the axes apart.
-
-Imported H5AD (named fields, any order, extra fields kept):
-
-- observation names start with a 16-base barcode pair, eight B bases followed
-  by eight A bases (case-insensitive); any suffix is kept as part of the
-  identifier, and the pairs are unique;
-- feature names are nonempty and unique; ``obs`` and ``var`` column names are
-  unique;
-- ``X`` is present and the table has observations and features;
-- ``obsm["spatial_grid"]`` and ``uns["spatialdata_io_positions"]`` are absent,
-  since the reader writes them; an imported ``obsm["spatial"]`` moves to an
-  unoccupied ``obsm["spatial_source"]``.
-
-Generated observation columns use exact Arrow intermediates until the final
-table conversion: ``array_A``, ``array_B`` and ``pixel_id`` are uint16 and
-``sample`` is a string. ``region`` is categorical.
-
-DBiT files carry no physical calibration, so no element uses ``global``
-(micrometres). The grid is stored in ``grid_pixels``, one unit per barcode-grid
-step (a DBiT pixel); an image is in ``image_pixels``, which the grid also
-reaches through a scale.
+References
+----------
+- https://github.com/MingyuYang-Yale/DBiT-seq/blob/4487131b0ecfb1e490bf16829d7376ea5fbe1c9e/Pre-processing/reformat.pl#L82-L116
+- https://github.com/MingyuYang-Yale/DBiT-seq/blob/4487131b0ecfb1e490bf16829d7376ea5fbe1c9e/Datasets/barcode.xls
 """
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pandas as pd
 import pyarrow as pa
+from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers.dbit._layout import BARCODE_CONTEXT, TABLE_CONTEXT
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import anndata as ad
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 BARCODE_TYPES = pa.schema([("position", pa.string()), ("sequence", pa.string())])
-# The supported 50-by-50 grid has at most 2,500 spots; one unsigned type fits both ordinals and row IDs.
-GRID_DTYPE = pd.ArrowDtype(pa.uint16())
-SAMPLE_DTYPE = pd.ArrowDtype(pa.string())
-BARCODE_LENGTH = 8
-GRID_FRAME = "grid_pixels"
-IMAGE_FRAME = "image_pixels"
-MAX_GRID_SIDE = 50
-_BARCODE_PATTERN = rf"[ACGT]{{{BARCODE_LENGTH}}}"
-_PAIR_PATTERN = rf"[ACGT]{{{2 * BARCODE_LENGTH}}}"
-_POSITION_PATTERN = rf"[AB][1-9][0-9]{{0,{len(str(MAX_GRID_SIDE)) - 1}}}"
-BARCODE_CONTEXT = ReaderErrorContext("dbit", "barcode positions")
-_TABLE_CONTEXT = ReaderErrorContext("dbit", "expression table")
+MAX_ROWS = 100
+OBS_COLUMNS = ("array_A", "array_B", "spot_id", "region")
+UNS_KEYS = (POSITIONS_KEY, TableModel.ATTRS_KEY)
+ORDINAL_DTYPE = pd.ArrowDtype(pa.uint16())
+_AXIS = re.compile(r"[AB](?:[1-9]|[1-4][0-9]|50)")
+_SEQUENCE = re.compile(r"[ACGTacgt]{8}")
+_PREFIX = re.compile(r"[ACGTacgt]{16}")
 
 
-def normalize_barcodes(frame: pd.DataFrame, path: ArtifactFile) -> None:
-    """Validate the positional barcode rows and normalize them in place.
+@dataclass(frozen=True, slots=True)
+class Barcodes:
+    """Uppercase sequence to one-based ordinal on each axis."""
 
-    Storage parsing establishes the two named string columns. On return
-    ``frame`` has the columns ``position`` (uint16 ordinal),
-    ``sequence`` (upper case) and ``axis`` (``"A"`` or ``"B"``), in source row
-    order.
-    """
-    if not 0 < len(frame) <= 2 * MAX_GRID_SIDE:
-        raise ReaderFormatError(
-            context=BARCODE_CONTEXT,
-            path=path,
-            found=f"barcode map shape {frame.shape}",
-            expected="a nonempty headerless two-column TSV with at most fifty A and fifty B positions",
-        )
+    b: Mapping[str, int]
+    a: Mapping[str, int]
 
-    frame["sequence"] = frame["sequence"].str.upper()
-    positions, sequences = frame["position"], frame["sequence"]
-    ordinals = positions.str.slice(1).astype(GRID_DTYPE) if positions.str.fullmatch(_POSITION_PATTERN).all() else None
-    if not (
-        ordinals is not None and sequences.str.fullmatch(_BARCODE_PATTERN).all() and ordinals.le(MAX_GRID_SIDE).all()
-    ):
-        raise ReaderFormatError(
-            context=BARCODE_CONTEXT,
-            path=path,
-            found="invalid barcode position or sequence",
-            expected="positions A1..A50 or B1..B50 and eight A/C/G/T bases (case-insensitive)",
-        )
-    if not positions.is_unique:
-        raise ReaderFormatError(
-            context=BARCODE_CONTEXT, path=path, found="duplicate positions", expected="one barcode per A/B position"
-        )
 
-    frame["axis"] = positions.str.slice(0, 1)
-    frame["position"] = ordinals
-
-    extents: list[int] = []
-    for axis in ("A", "B"):
-        selected = frame["axis"].eq(axis)
-        numbers = frame.loc[selected, "position"]
-        if not sequences[selected].is_unique or set(numbers) != set(range(1, len(numbers) + 1)):
+def decode_barcodes(rows: pa.Table, path: ArtifactFile) -> Barcodes:
+    """Decode two independent, complete axis vocabularies from at most 100 records."""
+    a: dict[str, int] = {}
+    b: dict[str, int] = {}
+    for label, sequence in zip(rows["position"].to_pylist(), rows["sequence"].to_pylist(), strict=True):
+        if not _AXIS.fullmatch(label) or not _SEQUENCE.fullmatch(sequence):
             raise ReaderFormatError(
                 context=BARCODE_CONTEXT,
                 path=path,
-                found=f"duplicate barcodes or noncontiguous {axis} positions",
-                expected="unique sequences within each axis and contiguous positions starting at one",
+                found=f"position {label[:32]!r}, sequence {sequence[:32]!r}",
+                expected="A1-A50 or B1-B50 and eight ASCII DNA bases",
             )
-        extents.append(len(numbers))
+        axis = a if label[0] == "A" else b
+        ordinal = int(label[1:])
+        key = sequence.upper()
+        if ordinal in axis.values() or key in axis:
+            raise ReaderFormatError(
+                context=BARCODE_CONTEXT,
+                path=path,
+                found=f"duplicate at {label} {sequence}",
+                expected="unique positions and sequences within each axis",
+            )
+        axis[key] = ordinal
 
-    # Equal contiguous axes make their length the side of the square grid.
-    if not extents[0] or extents[0] != extents[1]:
+    expected = set(range(1, len(a) + 1))
+    if not a or set(a.values()) != expected or set(b.values()) != expected:
         raise ReaderFormatError(
             context=BARCODE_CONTEXT,
             path=path,
-            found="unequal or missing grid axes",
-            expected="the same nonempty A and B extent",
+            found=f"A={sorted(a.values())}, B={sorted(b.values())}",
+            expected="equal nonempty, contiguous axes starting at 1",
         )
+    return Barcodes(b, a)
 
 
-def validate_table(table: ad.AnnData, path: ArtifactFile) -> None:
-    """Validate imported identifiers, expression presence and coordinate destinations."""
-    if "spatial_grid" in table.obsm or POSITIONS_KEY in table.uns:
+def spot_ordinals(
+    names: pd.Index, barcodes: Barcodes, path: ArtifactFile, map_path: ArtifactFile
+) -> tuple[list[int], list[int]]:
+    """Match the first 16 bases in source order without modifying full IDs."""
+    seen: set[str] = set()
+    x: list[int] = []
+    y: list[int] = []
+    for name in names:
+        prefix = name[:16]
+        key = prefix.upper()
+        if not _PREFIX.fullmatch(prefix) or key in seen:
+            raise ReaderFormatError(
+                context=TABLE_CONTEXT,
+                path=path,
+                found=f"invalid or repeated prefix in {name[:64]!r}",
+                expected="a unique 16-base B-then-A DNA prefix per observation",
+            )
+        seen.add(key)
+        for label, bases, lookup, values in (("B", key[:8], barcodes.b, x), ("A", key[8:], barcodes.a, y)):
+            if bases not in lookup:
+                raise ReaderFormatError(
+                    context=TABLE_CONTEXT,
+                    path=path,
+                    found=f"unknown {label} barcode {bases!r} in {name[:64]!r}",
+                    expected=f"a sequence on axis {label} in {map_path}",
+                )
+            values.append(lookup[bases])
+    return x, y
+
+
+def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Check decoded axes and protect all destinations before mutating the table."""
+    if table.X is None or not table.n_vars or not 0 < table.n_obs <= side**2:
         raise ReaderFormatError(
-            context=_TABLE_CONTEXT,
+            context=TABLE_CONTEXT,
             path=path,
-            found="occupied grid position destination",
-            expected="no spatial_grid embedding or position declaration",
-        )
-    if "spatial" in table.obsm and "spatial_source" in table.obsm:
-        raise ReaderFormatError(
-            context=_TABLE_CONTEXT,
-            path=path,
-            found="occupied obsm[spatial_source]",
-            expected="an unoccupied imported-coordinate destination",
-        )
-    if table.X is None or not table.n_obs or not table.n_vars:
-        raise ReaderFormatError(
-            context=_TABLE_CONTEXT,
-            path=path,
-            found="empty or absent expression",
-            expected="nonempty observation-by-feature X",
+            found=f"shape {table.shape}, X present={table.X is not None}",
+            expected=f"nonempty expression X with at most {side**2} spots",
         )
     if not isinstance(table.obs, pd.DataFrame) or not isinstance(table.var, pd.DataFrame):
-        message = "DBiT requires eager annotation DataFrames from read_h5ad."
+        message = "DBiT requires eager H5AD annotation frames."
         raise TypeError(message)
-
-    if not table.obs.columns.is_unique or not table.var.columns.is_unique:
+    for label, frame in (("obs", table.obs), ("var", table.var)):
+        if not frame.index.is_unique or not all(isinstance(value, str) and value for value in frame.index):
+            raise ReaderFormatError(
+                context=TABLE_CONTEXT,
+                path=path,
+                found=f"invalid {label} identifiers",
+                expected="unique nonempty string identifiers",
+            )
+        if not frame.columns.is_unique:
+            raise ReaderFormatError(
+                context=TABLE_CONTEXT, path=path, found=f"duplicate {label} columns", expected="unique annotation names"
+            )
+    destinations = {"spatial_grid"}
+    if "spatial" in table.obsm:
+        destinations.add("spatial_source")
+    occupied = (
+        [f"obs[{key}]" for key in OBS_COLUMNS if key in table.obs]
+        + [f"uns[{key}]" for key in UNS_KEYS if key in table.uns]
+        + [f"obsm[{key}]" for key in table.obsm if key.lower() in destinations]
+    )
+    if occupied:
         raise ReaderFormatError(
-            context=_TABLE_CONTEXT,
+            context=TABLE_CONTEXT,
             path=path,
-            found="duplicate annotation columns",
-            expected="unique observation and feature column names",
+            found=f"occupied {occupied}",
+            expected="free DBiT destinations, rename source fields first",
         )
+    return table.obs, table.var
 
-    if (
-        table.obs_names.hasnans
-        or not table.obs_names.is_unique
-        or not table.var_names.is_unique
-        or table.var_names.hasnans
-        or (table.var_names == "").any()
-    ):
+
+def validate_annotations(
+    frame: pd.DataFrame,
+    label: str,
+    original: list[str],
+    palette_keys: tuple[list[str], list[str]],
+    path: ArtifactFile,
+) -> None:
+    """Reject ambiguous index names and changes to categorical palette ownership.
+
+    Both sanitizers retain order. Follow each original column and uns entry
+    by position so that simultaneous, unambiguous repairs remain possible.
+    """
+    if frame.index.name in frame.columns:
         raise ReaderFormatError(
-            context=_TABLE_CONTEXT,
+            context=TABLE_CONTEXT,
             path=path,
-            found="invalid identifiers",
-            expected="unique observations and nonempty unique features",
+            found=f"{label} index name {frame.index.name!r} also names a column",
+            expected="distinct names, rename the source index",
         )
-
-
-def validate_barcode_prefixes(names: pd.Index, path: ArtifactFile) -> None:
-    """Require one unique upper-case 16-base B/A prefix per observation."""
-    if not names.str.fullmatch(_PAIR_PATTERN).all() or not names.is_unique:
+    old_keys, new_keys = palette_keys
+    before = {key: i for i, key in enumerate(old_keys)}
+    after = {key: i for i, key in enumerate(new_keys)}
+    conflicts: list[str] = []
+    for i, (name, dtype) in enumerate(frame.dtypes.items()):
+        if not isinstance(dtype, pd.CategoricalDtype):
+            continue
+        source = original[i] if i < len(original) else None
+        old = before.get(f"{source}_colors") if source is not None else None
+        new = after.get(f"{name}_colors")
+        if old != new:
+            changes = [(old_keys[j], new_keys[j]) for j in (old, new) if j is not None]
+            conflicts.append(f"{source!r} -> {name!r} changes palette ownership {changes!r}")
+    if conflicts:
         raise ReaderFormatError(
-            context=_TABLE_CONTEXT,
+            context=TABLE_CONTEXT,
             path=path,
-            found="malformed or duplicate barcode pairs",
-            expected="one observation per 16-base B-then-A barcode prefix. Optional suffixes are retained",
-        )
-
-
-def validate_mapped_positions(a: pd.Series, b: pd.Series, path: ArtifactFile) -> None:
-    """Require both barcode halves of every observation in the position map."""
-    if a.isna().any() or b.isna().any():
-        raise ReaderFormatError(
-            context=_TABLE_CONTEXT,
-            path=path,
-            found="unknown observation barcodes",
-            expected="every B/A barcode in the position map",
+            found=f"{label} " + ", ".join(conflicts),
+            expected="stable categorical palettes, rename source columns and palettes together",
         )

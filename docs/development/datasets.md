@@ -162,6 +162,11 @@ def test_seqfish_roi_dimensions(require_test_dataset: Callable[[str], Path]) -> 
     assert sdata.tables["table_Roi1"].shape == (62, 12)
 ```
 
+The [DBiT](../readers/dbit.md) E10 test checks the archived coordinate
+identifiers against the source XY embedding. It uses the published paired
+map to prepare nucleotide identifiers and two independent barcode axes in
+a temporary directory. Only that prepared copy exercises the spot reader.
+
 Compare scientific results with independently read source values where possible.
 Use pytest's `tmp_path` for preparation or Zarr writes so tests can share a
 read-only download. Keep an offline synthetic fixture for each supported layout.

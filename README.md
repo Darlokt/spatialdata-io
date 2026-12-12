@@ -30,7 +30,7 @@ images, labels, transcripts, shapes and expression tables together in a
 - [Akoya CODEX® Processor](docs/readers/codex.md)
 - [Akoya PhenoCycler®-Fusion and quantitative pathology TIFF images](docs/readers/phenocycler.md)
 - [Curio Seeker®](docs/readers/curio.md)
-- [DBiT-seq](docs/readers/dbit.md)
+- [DBiT-seq](docs/readers/dbit.md) (prepared spot tables and tissue images)
 - [MCMICRO and nf-core/mcmicro outputs](docs/readers/mcmicro.md)
 - [NanoString CosMx®](docs/readers/cosmx.md)
 - [Spatial Genomics GenePS® (seqFISH)](docs/readers/seqfish.md)

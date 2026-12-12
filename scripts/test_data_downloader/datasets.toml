@@ -416,8 +416,8 @@ source = "MACSima OMAP10, CC BY 4.0"
 # Real DBiT-seq E10 mouse embryo data from Liu et al. (2020).
 # The versioned scientific source collection is CC BY 4.0: https://zenodo.org/records/12785822
 # Original factual nucleotide-to-grid mapping from the authors' pinned repository.
-# The integration test restores nucleotide observation IDs from these coordinates.
-# It preserves the source raw counts in X and does not infer or fabricate barcode sequences.
+# The integration test prepares a temporary H5AD with nucleotide IDs and a two-axis map.
+# The downloaded coordinate-indexed table and three-column map are reference inputs.
 [[datasets]]
 key = "dbit_mouse_e10"
 group = "dbit"

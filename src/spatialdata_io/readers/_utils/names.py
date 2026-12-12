@@ -190,7 +190,7 @@ def sanitize_element_name(value: str, /, *, source: str, parameter: str | None, 
         Name taken from a source artifact, such as a filename stem.
     source
         Description of where ``value`` comes from, starting the warning, for
-        example ``"dbit: the H5AD filename stem"``.
+        example ``"dbit: dataset directory"``.
     parameter
         Caller option that sets the name explicitly, named in the warning, or
         ``None`` when the reader has no such option; the warning then suggests

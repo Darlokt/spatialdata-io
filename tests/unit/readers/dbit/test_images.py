@@ -14,7 +14,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.dbit._images import read_image, validate_image_options
+from spatialdata_io.readers.dbit._images import read_image
 from spatialdata_io.readers.dbit._layout import ImageSource
 
 if TYPE_CHECKING:
@@ -33,44 +33,6 @@ def _image(path: Path) -> ImageSource:
     return ImageSource(ArtifactFile(path), kind)
 
 
-class TestValidateImageOptions:
-    """Reject malformed caller options before loading metadata or expression."""
-
-    @pytest.mark.parametrize("axes", ["", "YYX", "CYXS", "C YX", "YX1", "CY", "\u03b1yx"])
-    def test_invalid_axes(self, axes: str) -> None:
-        with pytest.raises(ValueError, match="data_axes"):
-            validate_image_options(axes, None, 0)
-
-    @pytest.mark.parametrize("axes", [["y", "x"], ("c", "y", "x"), b"YX"])
-    def test_axes_must_be_a_string(self, axes: object) -> None:
-        with pytest.raises(
-            TypeError, match=f"data_axes must be a string such as 'CYX', or None; found {type(axes).__name__}"
-        ):
-            validate_image_options(axes, None, 0)  # pyrefly: ignore[bad-argument-type] - Untrusted caller input.
-
-    @pytest.mark.parametrize("value", [True, 0.5, "0"])
-    @pytest.mark.parametrize("option", ["series", "level"])
-    def test_tiff_selection_type(self, value: object, option: str) -> None:
-        series, level = (value, 0) if option == "series" else (None, value)
-        with pytest.raises(TypeError, match=f"tiff_{option} must be an integer"):
-            validate_image_options(None, series, level)  # pyrefly: ignore[bad-argument-type] - Untrusted caller input.
-
-    def test_tiff_level_cannot_be_none(self) -> None:
-        with pytest.raises(TypeError, match="tiff_level must be an integer"):
-            validate_image_options(None, None, None)  # pyrefly: ignore[bad-argument-type] - Untrusted caller input.
-
-    @pytest.mark.parametrize("option", ["series", "level"])
-    def test_negative_tiff_selection(self, option: str) -> None:
-        series, level = (-1, 0) if option == "series" else (None, -1)
-        with pytest.raises(ValueError, match=f"tiff_{option} must be nonnegative; found -1"):
-            validate_image_options(None, series, level)
-
-    @pytest.mark.parametrize("axes", [None, "YX", "yxs", "YXS", "TZCYX"])
-    @pytest.mark.parametrize("series", [None, 0, 1])
-    def test_valid_options(self, axes: str | None, series: int | None) -> None:
-        validate_image_options(axes, series, 2)
-
-
 class TestReadImage:
     """Preserve scientific channels and named singleton dimensions lazily."""
 
@@ -80,7 +42,9 @@ class TestReadImage:
         source = np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)
         tifffile.imwrite(path, source, metadata={"axes": "YX"})
 
-        image = read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        image, _ = read_image(
+            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
+        )
 
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
@@ -93,8 +57,13 @@ class TestReadImage:
         source = np.arange(channels * 30, dtype=np.uint16).reshape(channels, 5, 6)
         tifffile.imwrite(path, source, photometric="minisblack", metadata={"axes": "CYX"})
 
-        image = read_image(
-            _image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=make_raster_options((), chunks=2)
+        image, _ = read_image(
+            _image(path),
+            "sample",
+            data_axes=None,
+            tiff_series=None,
+            tiff_level=0,
+            raster=make_raster_options((), chunks=2),
         )
 
         assert isinstance(image, DataArray)
@@ -123,7 +92,9 @@ class TestReadImage:
         source = np.arange(30 * samples, dtype=np.uint8).reshape(5, 6, samples)
         tifffile.imwrite(path, source, photometric=photometric, planarconfig="contig", extrasamples=extrasamples)
 
-        image = read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        image, _ = read_image(
+            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
+        )
 
         assert isinstance(image, DataArray)
         assert image.coords["c"].to_numpy().tolist() == expected
@@ -148,7 +119,9 @@ class TestReadImage:
         metadata = {"axes": "YXS"} if name is None else {"axes": "YXS", "Channel": {"Name": [name]}}
         tifffile.imwrite(path, source, photometric=photometric, planarconfig="contig", metadata=metadata)
 
-        image = read_image(_image(path), data_axes=data_axes, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        image, _ = read_image(
+            _image(path), "sample", data_axes=data_axes, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
+        )
 
         assert isinstance(image, DataArray)
         assert image.coords["c"].to_numpy().tolist() == expected
@@ -165,7 +138,9 @@ class TestReadImage:
             metadata={"axes": "TZCYX", "Channel": {"Name": names}},
         )
 
-        image = read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        image, _ = read_image(
+            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
+        )
 
         assert isinstance(image, DataArray)
         assert image.coords["c"].to_numpy().tolist() == (
@@ -179,12 +154,14 @@ class TestReadImage:
         tifffile.imwrite(path, source, photometric="minisblack", metadata={"axes": "QYX"})
 
         with pytest.raises(ReaderFormatError, match="Axis 'q'") as caught:
-            read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
-        assert caught.value.context == ReaderErrorContext("dbit", "histology image")
+            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        assert caught.value.context == ReaderErrorContext("dbit", "tissue image")
         assert caught.value.path == path
         assert type(caught.value.__cause__) is ValueError
 
-        image = read_image(_image(path), data_axes="CYX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        image, _ = read_image(
+            _image(path), "sample", data_axes="CYX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
+        )
 
         assert isinstance(image, DataArray)
         np.testing.assert_array_equal(image.data.compute(), source)
@@ -194,10 +171,10 @@ class TestReadImage:
         tifffile.imwrite(path, np.ones((2, 5, 6), dtype=np.uint8), photometric="minisblack", metadata={"axes": "CYX"})
 
         with pytest.raises(ValueError, match="rank") as caught:
-            read_image(_image(path), data_axes="YX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", data_axes="YX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
 
         assert type(caught.value) is ValueError
-        context = ReaderErrorContext("dbit", "histology image")
+        context = ReaderErrorContext("dbit", "tissue image")
         assert caught.value.__notes__ == [f"While handling {context.describe(path=path)}."]
 
     def test_axis_reinterpreted_as_channels_gets_positions(self, tmp_path: Path) -> None:
@@ -208,7 +185,9 @@ class TestReadImage:
             path, source, ome=True, photometric="minisblack", metadata={"axes": "ZYX", "Channel": {"Name": ["DAPI"]}}
         )
 
-        image = read_image(_image(path), data_axes="CYX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        image, _ = read_image(
+            _image(path), "sample", data_axes="CYX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
+        )
 
         assert image.coords["c"].to_numpy().tolist() == [0, 1, 2]
         np.testing.assert_array_equal(image.data.compute(), source)
@@ -218,7 +197,9 @@ class TestReadImage:
         source = np.arange(3 * 40 * 50, dtype=np.uint16).reshape(3, 40, 50)
         tifffile.imwrite(path, source, photometric="minisblack", metadata={"axes": "CYX"}, tile=(16, 16))
 
-        image = read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+        image, _ = read_image(
+            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS
+        )
 
         assert isinstance(image, DataArray)
         # Default tiles exceed the image, so each chunk is one whole channel.
@@ -230,8 +211,8 @@ class TestReadImage:
         source = np.arange(3 * 8 * 12, dtype=np.uint8).reshape(8, 12, 3)
         path.write_bytes(imagecodecs.png_encode(source))
 
-        image = read_image(
-            _image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=make_raster_options((2,), 4)
+        image, _ = read_image(
+            _image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=make_raster_options((2,), 4)
         )
 
         assert isinstance(image, DataTree)
@@ -256,7 +237,7 @@ class TestReadImage:
         mocker.patch("spatialdata_io.readers.dbit._images.inspect_tiff", return_value=metadata)
 
         with pytest.raises(ReaderFormatError, match="1 OME channels for 2 raster channels"):
-            read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
 
     @pytest.mark.parametrize(("series", "level"), [(1, 0), (0, 1)])
     def test_out_of_range_selection(self, tmp_path: Path, series: int, level: int) -> None:
@@ -264,9 +245,11 @@ class TestReadImage:
         tifffile.imwrite(path, np.ones((5, 6), dtype=np.uint8))
 
         with pytest.raises(IndexError, match="index") as caught:
-            read_image(_image(path), data_axes=None, tiff_series=series, tiff_level=level, raster=DEFAULT_OPTIONS)
+            read_image(
+                _image(path), "sample", data_axes=None, tiff_series=series, tiff_level=level, raster=DEFAULT_OPTIONS
+            )
 
-        context = ReaderErrorContext("dbit", "histology image")
+        context = ReaderErrorContext("dbit", "tissue image")
         assert caught.value.__notes__ == [f"While handling {context.describe(path=path)}."]
 
     def test_several_series_require_a_selection(self, tmp_path: Path) -> None:
@@ -276,12 +259,14 @@ class TestReadImage:
             writer.write(np.full((3, 4), 9, dtype=np.uint16), metadata={"axes": "YX"})
 
         with pytest.raises(ReaderFormatError, match="found 2 TIFF series") as caught:
-            read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
         assert caught.value.expected == "one TIFF series or an explicit tiff_series selection"
-        assert caught.value.context == ReaderErrorContext("dbit", "histology image")
+        assert caught.value.context == ReaderErrorContext("dbit", "tissue image")
 
         for series, expected in ((0, np.zeros((1, 5, 6), dtype=np.uint8)), (1, np.full((1, 3, 4), 9, np.uint16))):
-            image = read_image(_image(path), data_axes=None, tiff_series=series, tiff_level=0, raster=DEFAULT_OPTIONS)
+            image, _ = read_image(
+                _image(path), "sample", data_axes=None, tiff_series=series, tiff_level=0, raster=DEFAULT_OPTIONS
+            )
             assert isinstance(image, DataArray)
             assert image.dtype == expected.dtype
             np.testing.assert_array_equal(image.data.compute(), expected)
@@ -290,8 +275,15 @@ class TestReadImage:
         path = tmp_path / "image.png"
         path.write_bytes(imagecodecs.png_encode(np.zeros((4, 9), dtype=np.uint8)))
 
-        with pytest.raises(ValueError, match=r"exceed the spatial extent of the histology image \(4 x 9 pixels\)"):
-            read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=make_raster_options((2, 3)))
+        with pytest.raises(ValueError, match=r"exceed the spatial extent of the tissue image \(4 x 9 pixels\)"):
+            read_image(
+                _image(path),
+                "sample",
+                data_axes=None,
+                tiff_series=None,
+                tiff_level=0,
+                raster=make_raster_options((2, 3)),
+            )
 
     @pytest.mark.parametrize("suffix", [".tif", ".png", ".jpg"])
     def test_malformed_image_has_reader_context(self, tmp_path: Path, suffix: str) -> None:
@@ -299,27 +291,6 @@ class TestReadImage:
         path.write_bytes(b"invalid image")
 
         with pytest.raises(ValueError, match=r"TIFF|PNG|JPEG") as caught:
-            read_image(_image(path), data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
+            read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
 
-        assert any("dbit" in note and "histology image" in note for note in caught.value.__notes__)
-
-    @pytest.mark.parametrize(("series", "level"), [(0, 0), (None, 1)])
-    def test_encoded_images_reject_tiff_options(self, tmp_path: Path, series: int | None, level: int) -> None:
-        with pytest.raises(ValueError, match="TIFF-family"):
-            read_image(
-                _image(tmp_path / "image.png"),
-                data_axes=None,
-                tiff_series=series,
-                tiff_level=level,
-                raster=DEFAULT_OPTIONS,
-            )
-
-    def test_encoded_images_reject_axis_override(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="data_axes"):
-            read_image(
-                _image(tmp_path / "image.png"),
-                data_axes="YXC",
-                tiff_series=None,
-                tiff_level=0,
-                raster=DEFAULT_OPTIONS,
-            )
+        assert any("dbit" in note and "tissue image" in note for note in caught.value.__notes__)

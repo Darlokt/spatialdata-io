@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import click
 
@@ -21,17 +20,18 @@ if TYPE_CHECKING:
     from typing import Literal, Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io.readers.dbit._layout import Element
 
     class _DbitOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe Click-converted source, grid, and image options."""
 
+        elements: tuple[Element, ...]
+        dataset_id: str | None
         table_file: Path | None
         barcode_positions_file: Path | None
-        image_file: Path | None
-        dataset_id: str | None
-        include_border: bool
-        border_scale: float
-        invalid_geometries: Literal["keep", "drop", "raise"]
+        tissue_image_file: Path | None
+        image_alignment: Literal["unregistered", "grid_extent"]
+        spot_inset: float
         data_axes: str | None
         tiff_series: int | None
         tiff_level: int
@@ -43,43 +43,34 @@ if TYPE_CHECKING:
 @click.command(name="dbit")
 @dataset_io_options
 @click.option(
-    "--table-file",
-    type=click.Path(path_type=Path, readable=False),
+    "--elements",
+    type=click.Choice(["spots", "tissue_image"]),
+    multiple=True,
+    default=(),
+    help="Repeat to require selected products. Defaults to linked spots and tissue_image when present.",
+)
+@click.option(
+    "--dataset-id", type=str, default=None, help="Frame identifier. Defaults to the sanitized dataset directory name."
+)
+@click.option("--table-file", type=Path, default=None, help="H5AD override. Defaults to the only top-level .h5ad.")
+@click.option(
+    "--barcode-positions-file", type=Path, default=None, help="Axis map override. Defaults to barcode_list.txt."
+)
+@click.option(
+    "--tissue-image-file",
+    type=Path,
     default=None,
-    help="H5AD override. Relative paths resolve below the dataset root.",
+    help="TIFF/BTF, PNG or JPEG override. Defaults to tissue_lowres_image.png.",
 )
 @click.option(
-    "--barcode-positions-file",
-    type=click.Path(path_type=Path, readable=False),
-    default=None,
-    help="Two-column barcode-map override. Relative paths resolve below the dataset root.",
-)
-@click.option(
-    "--image-file",
-    type=click.Path(path_type=Path, readable=False),
-    default=None,
-    help="TIFF/BTF, PNG, or JPEG override. Relative paths resolve below the dataset root.",
-)
-@click.option("--dataset-id", type=str, default=None, help="Shapes element name; defaults to the H5AD filename stem.")
-@click.option(
-    "--include-border/--no-include-border",
-    default=True,
+    "--image-alignment",
+    type=click.Choice(["unregistered", "grid_extent"]),
+    default="unregistered",
     show_default=True,
-    help="Inset each spot square to leave a border.",
+    help="Use grid_extent only if the oriented image fills the entire grid edge to edge.",
 )
 @click.option(
-    "--border-scale",
-    type=click.FloatRange(min=0, max=4, max_open=True),
-    default=1.0,
-    show_default=True,
-    help="Finite border multiplier in [0, 4). Validated even when borders are disabled.",
-)
-@click.option(
-    "--invalid-geometries",
-    type=click.Choice(["keep", "drop", "raise"]),
-    default="keep",
-    show_default=True,
-    help="Polygon policy; supported generated squares are valid in every mode.",
+    "--spot-inset", type=float, default=0.125, show_default=True, help="Inset per edge in grid cells, in [0, 0.5)."
 )
 @click.option(
     "--data-axes",
@@ -106,23 +97,18 @@ if TYPE_CHECKING:
 @shapes_geometry_encoding_option
 @path_policy_option
 def dbit_command(input_path: Path, output_path: Path, **options: Unpack[_DbitOptions]) -> None:
-    """Read one DBiT dataset and write its linked SpatialData store."""
-    # Click's range comparison accepts NaN, so check finiteness explicitly.
-    if not math.isfinite(options["border_scale"]):
-        message = "--border-scale must be finite and in [0, 4)."
-        raise click.BadParameter(message, param_hint="--border-scale")
-
+    """Read prepared DBiT data. Relative overrides resolve under the input directory."""
     from spatialdata_io.readers.dbit import dbit  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
     result = dbit(
         input_path,
+        elements=options["elements"] or None,
+        dataset_id=options["dataset_id"],
         table_file=options["table_file"],
         barcode_positions_file=options["barcode_positions_file"],
-        image_file=options["image_file"],
-        dataset_id=options["dataset_id"],
-        include_border=options["include_border"],
-        border_scale=options["border_scale"],
-        invalid_geometries=options["invalid_geometries"],
+        tissue_image_file=options["tissue_image_file"],
+        image_alignment=options["image_alignment"],
+        spot_inset=options["spot_inset"],
         data_axes=options["data_axes"],
         tiff_series=options["tiff_series"],
         tiff_level=options["tiff_level"],

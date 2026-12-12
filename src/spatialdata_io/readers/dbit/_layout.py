@@ -1,41 +1,27 @@
-"""Discover the DBiT expression table, barcode map and optional tissue image.
+"""Resolve selected files for a single prepared, unversioned DBiT acquisition.
 
-DBiT exports carry no pipeline version, so there is one unversioned layout.
-Only the top level of the dataset directory is searched::
-
-    dataset/
-    ├── sample.h5ad                  # required: the only *.h5ad (suffix case-insensitive)
-    ├── barcode_list.txt             # required: the only name containing "barcode_list"
-    └── tissue_lowres_image.png      # optional: the only name ending in "tissue_lowres_image.png"
-
-Several matches for an artifact are ambiguous and fail; the caller then names
-the artifact with ``table_file``, ``barcode_positions_file`` or ``image_file``.
-An absent discovered image is simply omitted, but an explicitly named image must
-exist. A named image may be a TIFF, OME-TIFF, BigTIFF/BTF, PNG or JPEG file.
-
-Discovered artifacts follow the dataset root's ``path_policy``. Relative
-overrides resolve against the dataset root and may not leave it; absolute
-overrides may point anywhere.
+Only the H5AD needs directory discovery. The two sidecar names are exact.
+Relative overrides use the dataset root. Logical suffixes select encodings
+even when staged links point to extensionless files.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import (
-    ArtifactFile,
-    DatasetRoot,
-)
-from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
+from spatialdata_io.readers._utils.names import sanitize_element_name
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
+from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
-_IMAGE_FORMATS: dict[str, Literal["tiff", "png", "jpeg"]] = {
+Element = Literal["spots", "tissue_image"]
+ImageKind = Literal["tiff", "png", "jpeg"]
+_IMAGE_FORMATS: dict[str, ImageKind] = {
     ".tif": "tiff",
     ".tiff": "tiff",
     ".btf": "tiff",
@@ -43,94 +29,107 @@ _IMAGE_FORMATS: dict[str, Literal["tiff", "png", "jpeg"]] = {
     ".jpg": "jpeg",
     ".jpeg": "jpeg",
 }
+_DEFAULT_IMAGE = "tissue_lowres_image.png"
 _LAYOUT_CONTEXT = ReaderErrorContext("dbit", "dataset layout")
-_TABLE_CONTEXT = ReaderErrorContext("dbit", "expression table")
-_BARCODE_CONTEXT = ReaderErrorContext("dbit", "barcode positions")
-_IMAGE_CONTEXT = ReaderErrorContext("dbit", "histology image")
-
-
-@dataclass(frozen=True, slots=True)
-class TableSource:
-    """An H5AD path with the selected filename stem used for the dataset ID."""
-
-    path: ArtifactFile
-    stem: str
+TABLE_CONTEXT = ReaderErrorContext("dbit", "expression table")
+BARCODE_CONTEXT = ReaderErrorContext("dbit", "barcode positions")
+IMAGE_CONTEXT = ReaderErrorContext("dbit", "tissue image")
 
 
 @dataclass(frozen=True, slots=True)
 class ImageSource:
-    """A histology image and the codec selected from its logical filename."""
+    """Image file and encoding selected by its logical name."""
 
     path: ArtifactFile
-    kind: Literal["tiff", "png", "jpeg"]
+    kind: ImageKind
 
 
 @dataclass(frozen=True, slots=True)
-class DbitLayout:
-    """Validated artifact paths, without loaded data or open resources."""
+class SpotsLayout:
+    """Complete spot inputs, optionally accompanied by a tissue image."""
 
-    table: TableSource
+    root: DatasetRoot
+    dataset_id: str
+    table: ArtifactFile
     barcode_positions: ArtifactFile
     image: ImageSource | None
 
 
-def discover_layout(
+@dataclass(frozen=True, slots=True)
+class ImageOnlyLayout:
+    """Independent image selection with no table or barcode dependencies."""
+
+    root: DatasetRoot
+    dataset_id: str
+    image: ImageSource
+
+
+def validate_overrides(
+    table_file: str | Path | None, barcode_positions_file: str | Path | None, tissue_image_file: str | Path | None
+) -> tuple[str | Path, ImageKind] | None:
+    """Check caller types and choose the logical image codec before opening the root."""
+    for name, value in (
+        ("table_file", table_file),
+        ("barcode_positions_file", barcode_positions_file),
+        ("tissue_image_file", tissue_image_file),
+    ):
+        if value is not None and not isinstance(value, (str, Path)):
+            message = f"{name} must be a string or Path."
+            raise TypeError(message)
+    if tissue_image_file is None:
+        return None
+    suffix = Path(tissue_image_file).suffix.lower()
+    if suffix not in _IMAGE_FORMATS:
+        message = f"tissue_image_file must name a TIFF/BTF, PNG or JPEG image, got suffix {suffix!r}."
+        raise ValueError(message)
+    return tissue_image_file, _IMAGE_FORMATS[suffix]
+
+
+def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery policy.
     path: str | Path,
     *,
+    elements: frozenset[Element] | None,
+    dataset_id: str | None,
     table_file: str | Path | None,
     barcode_positions_file: str | Path | None,
-    image_file: str | Path | None,
-    path_policy: PathPolicy = "strict",
-) -> DbitLayout:
-    """Resolve one expression table, one barcode map and zero or one image."""
+    image_override: tuple[str | Path, ImageKind] | None,
+    path_policy: PathPolicy,
+) -> SpotsLayout | ImageOnlyLayout:
+    """Resolve just the selected products and their common acquisition ID."""
     root = DatasetRoot.open(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
-    candidates = list_directory(root.path, context=_LAYOUT_CONTEXT)
+    if dataset_id is None:
+        dataset_id = sanitize_element_name(root.path.name, source="dbit: dataset directory", parameter="dataset_id")
+
+    image = None
+    if image_override is not None:
+        filename, kind = image_override
+        image = ImageSource(root.caller_file(filename, context=IMAGE_CONTEXT), kind)
+    elif elements is not None and "tissue_image" in elements:
+        image = ImageSource(root.file(_DEFAULT_IMAGE, context=IMAGE_CONTEXT), "png")
+    elif elements is None:
+        optional = root.optional_file(_DEFAULT_IMAGE, context=IMAGE_CONTEXT)
+        if optional is not None:
+            image = ImageSource(optional, "png")
+
+    if elements is not None and "spots" not in elements and image is not None:
+        return ImageOnlyLayout(root, dataset_id, image)
 
     if table_file is None:
-        table_candidate = require_unique_path(
-            (item for item in candidates if item.suffix.lower() == ".h5ad"),
-            context=_TABLE_CONTEXT,
-            search_path=root.path,
+        candidates = list_directory(root.path, context=_LAYOUT_CONTEXT)
+        candidate = require_unique_path(
+            (p for p in candidates if p.suffix.lower() == ".h5ad"), context=TABLE_CONTEXT, search_path=root.path
         )
-        table = root.file(table_candidate, context=_TABLE_CONTEXT)
-        table_stem = table_candidate.stem
+        table = root.file(candidate, context=TABLE_CONTEXT)
     else:
-        table = root.caller_file(table_file, context=_TABLE_CONTEXT)
-        if table.suffix.lower() != ".h5ad":
+        table = root.caller_file(table_file, context=TABLE_CONTEXT)
+        if Path(table_file).suffix.lower() != ".h5ad":
             raise ReaderFormatError(
-                context=_TABLE_CONTEXT, path=table, found=table.suffix, expected="an .h5ad expression table"
+                context=TABLE_CONTEXT, path=table, found=str(table_file), expected="an .h5ad expression table"
             )
-        table_stem = table.stem
 
-    if barcode_positions_file is None:
-        barcode_candidate = require_unique_path(
-            (item for item in candidates if "barcode_list" in item.name),
-            context=_BARCODE_CONTEXT,
-            search_path=root.path,
-        )
-        barcode_positions = root.file(barcode_candidate, context=_BARCODE_CONTEXT)
-    else:
-        barcode_positions = root.caller_file(barcode_positions_file, context=_BARCODE_CONTEXT)
-
-    if image_file is None:
-        image_candidate = optional_unique_path(
-            (item for item in candidates if item.name.endswith("tissue_lowres_image.png")),
-            context=_IMAGE_CONTEXT,
-            search_path=root.path,
-        )
-        image = (
-            None if image_candidate is None else ImageSource(root.file(image_candidate, context=_IMAGE_CONTEXT), "png")
-        )
-    else:
-        image_path = root.caller_file(image_file, context=_IMAGE_CONTEXT)
-        kind = _IMAGE_FORMATS.get(image_path.suffix.lower())
-        if kind is None:
-            raise ReaderFormatError(
-                context=_IMAGE_CONTEXT,
-                path=image_path,
-                found=image_path.suffix,
-                expected="a TIFF-family, PNG, or JPEG histology image",
-            )
-        image = ImageSource(image_path, kind)
-
-    return DbitLayout(TableSource(table, table_stem), barcode_positions, image)
+    positions = (
+        root.file("barcode_list.txt", context=BARCODE_CONTEXT)
+        if barcode_positions_file is None
+        else root.caller_file(barcode_positions_file, context=BARCODE_CONTEXT)
+    )
+    return SpotsLayout(root, dataset_id, table, positions, image)

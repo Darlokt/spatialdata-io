@@ -135,6 +135,12 @@ class TestCliAlignment:
                 marks=pytest.mark.codex,
             ),
             pytest.param(
+                "dbit",
+                "test_defaults_match_the_reader",
+                "test_reader.py::test_staged_cli_matches_python",
+                marks=pytest.mark.dbit,
+            ),
+            pytest.param(
                 "phenocycler",
                 "test_defaults_match_the_reader",
                 "test_reader.py::TestPhenocycler::test_cli_pair_and_mask",
@@ -276,40 +282,6 @@ class TestPathPolicyAlignment:
         assert result.exit_code == 0, result.output
         reader.assert_called_once()
         assert reader.call_args.kwargs["path_policy"] == "relaxed"
-
-
-@pytest.mark.dbit
-class TestDbitCommandContract:
-    """Keep DBiT CLI selection inclusive of command, alignment and persistence."""
-
-    def test_reader_cli_conjunction_collects_command_alignment_and_workflow_tests(self) -> None:
-        completed = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "--collect-only",
-                "--no-cov",
-                "-q",
-                "-m",
-                "dbit and cli",
-                "tests/unit/cli/commands/test_dbit.py",
-                "tests/unit/cli/test_cli_alignment.py",
-                "tests/integration/readers/dbit",
-            ],
-            cwd=Path(__file__).parents[3],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        assert "TestDbitCommand::test_defaults_and_output_writing" in completed.stdout
-        assert "TestCliAlignment::test_vendor_command_and_reader_parameter_names_agree[dbit]" in completed.stdout
-        assert "TestCliAlignment::test_raster_options_use_the_central_defaults[dbit]" in completed.stdout
-        assert "TestDbitCommandWorkflow::test_writes_linked_spatialdata_zarr" in completed.stdout
-        assert "TestDbit::" not in completed.stdout
-        assert "test_reader.py::" not in completed.stdout
-        assert "test_grid.py::" not in completed.stdout
 
 
 @pytest.mark.iss

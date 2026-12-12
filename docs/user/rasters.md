@@ -102,6 +102,8 @@ tissue image. Space Ranger hires and lowres images are separate single-scale
 elements.
 For generic TIFF and DBiT inputs, `tiff_level` selects a resolution already
 stored in the TIFF. Any generated levels start from that selection.
+[DBiT](../readers/dbit.md) gives each stored series and level a distinct
+pixel frame. A generated pyramid keeps the selected native frame.
 
 Reading a dataset and constructing its pyramids leave the pixels lazy. Keep the
 source files in place until you compute the data or finish writing the store.

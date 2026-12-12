@@ -19,7 +19,7 @@ Use the instrument or pipeline that produced your files to choose a reader.
 | [CODEX](codex.md) | Processor cell tables, marker TIFFs, Uploader montages, CIM QPTIFF and supplied masks | Regional and montage layouts. Calibration JSON tested with 1.5.0.38 and 1.7.0.6 |
 | [CosMx](cosmx.md) | Cell metadata plus the selected matrix, event or raster files | 2021 SMI and AtoMx flat-file layouts |
 | [Curio Seeker](curio.md) | Primary H5AD with optional analysis reports | Unversioned Primary Analysis Pipeline export |
-| [DBiT-seq](dbit.md) | H5AD and two-axis barcode map | Unversioned barcode-grid export |
+| [DBiT-seq](dbit.md) | Prepared H5AD and axis map, or tissue image | Single acquisition, unversioned |
 | [MACSima](macsima.md) | Registered MACS iQ View channel TIFFs and metadata tables | OME annotations with `MICS cycle type` or `ScanType`, tested on 0.15.3 and 1.1.1 exports |
 | [MCMICRO](mcmicro.md) | Labsyspharm and nf-core/mcmicro results | Registered images, Backsub, TMA cores and linked MCQuant measurements |
 | [MERSCOPE](merscope.md) | Vizgen region directory, optionally with a VPT analysis | Instrument output and VPT Cellpose, Cellpose2 and Watershed layouts |

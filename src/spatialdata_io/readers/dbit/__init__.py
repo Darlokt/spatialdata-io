@@ -1,4 +1,4 @@
-"""Read DBiT barcode grids, expression, and registered tissue images."""
+"""Read prepared DBiT spot tables and tissue images."""
 
 from __future__ import annotations
 

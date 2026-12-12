@@ -1,647 +1,575 @@
-"""Exercise deterministic DBiT layouts, ordering, geometry, and metadata."""
+"""Check prepared DBiT data through the public reader and stored results."""
 
 from __future__ import annotations
 
+import pickle
 from typing import TYPE_CHECKING
 
 import anndata as ad
-import dask.array as da
 import imagecodecs
 import numpy as np
 import pandas as pd
 import pytest
-import shapely
+import spatialdata as sd
 import tifffile
-from anndata.tests.helpers import assert_equal
+from dask.callbacks import Callback
 from scipy import sparse
-from spatialdata import read_zarr, transform
 from spatialdata.models import get_table_keys
-from spatialdata.testing import assert_spatial_data_objects_are_identical
 from spatialdata.transformations import Identity, Scale, get_transformation
+from tifffile.zarr import ZarrTiffStore
+from xarray import DataArray, DataTree
 
-from spatialdata_io import __version__
+import spatialdata_io.readers._utils.image._encoded as encoded
+import spatialdata_io.readers._utils.image.tiff.read as tiff_tasks
+from spatialdata_io import __version__, dbit
+from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.dbit import dbit
-from tests._fixtures.dbit import ORDERED_NAMES, SOURCE_NAMES, write_layout
+from tests.integration.readers.dbit._fixtures import IDS, write_layout
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
-    from typing import Literal
 
-    from numpy.typing import NDArray
+    from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
-def _write_image(path: Path) -> NDArray[np.uint8]:
-    pixels = np.arange(8 * 10 * 3, dtype=np.uint8).reshape(8, 10, 3)
-    if path.suffix == ".png":
-        path.write_bytes(imagecodecs.png_encode(pixels))
-    else:
-        tifffile.imwrite(path, pixels, photometric="rgb")
-    return pixels
+def test_source_order_and_annotations(tmp_path: Path) -> None:
+    write_layout(tmp_path)
+    path = tmp_path / "sample.h5ad"
+    source = ad.read_h5ad(path)
+    assert isinstance(source.obs, pd.DataFrame)
+    source.obs = source.obs.rename(columns={"cell_type": "cell type"})
+    source.uns["cell type_colors"] = source.uns.pop("cell_type_colors")
+    source.write_h5ad(path)
+    before = path.read_bytes()
+    with pytest.warns(UserWarning, match="cell type"):
+        result = dbit(tmp_path, dataset_id="table")
+    assert path.read_bytes() == before
+    assert list(result.tables) == ["table"]
+    assert list(result.shapes) == ["spot_squares"]
+    assert not result.images
+    assert result.attrs["dbit"] == {"dataset_id": "table", "grid_side": 2, "grid_axes": ["B", "A"], "spot_inset": 0.125}
+    assert isinstance(result.tables["table"].X, sparse.csr_array)
+    assert isinstance(result.tables["table"].layers["counts"], sparse.csr_array)
+    result.tables["table"].write_h5ad(tmp_path / "out.h5ad")
+    result.write(tmp_path / "out.zarr")
+    stored = sd.read_zarr(tmp_path / "out.zarr")
+    for data in (result, stored):
+        squares = data.shapes["spot_squares"]
+        assert squares.index.tolist() == IDS
+        assert squares.index.name == "spot_id"
+        np.testing.assert_array_equal(squares.centroid.get_coordinates(), [[0.5, 1.5], [1.5, 0.5]])
+        assert get_transformation(squares, get_all=True) == {"dbit_table_grid": Identity()}
+    for table in (result.tables["table"], stored.tables["table"], ad.read_h5ad(tmp_path / "out.h5ad")):
+        _check_table(table, source)
+    assert result.attrs["spatialdata_io_reader"] == "dbit"
+    assert result.attrs["spatialdata_io_software_version"] == __version__
+    assert "spatialdata_io_format_version" not in result.attrs
 
 
-class TestDbit:
-    """Check the public reader against small format-faithful inputs."""
-
-    @pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "zarr"])
-    def test_inherited_slots_and_raw_survive_persistence(self, tmp_path: Path, storage: str) -> None:
-        """Keep inherited values aligned, including raw's independent feature vocabulary."""
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        rows, features = source.shape
-        source.obs["nullable_annotation"] = pd.array([1] + [None] * (rows - 1), dtype="Int16")
-        source.layers["counts"] = sparse.csc_matrix(np.arange(rows * features).reshape(rows, features))
-        source.layers["dense_metadata"] = np.arange(rows * features, dtype=np.float32).reshape(rows, features)
-        source.layers["sparse_metadata"] = sparse.csc_matrix(source.layers["dense_metadata"])
-        source.obsm["inherited"] = np.arange(rows * 2).reshape(rows, 2)
-        source.varm["inherited"] = np.arange(features * 2).reshape(features, 2)
-        source.obsp["inherited"] = sparse.csr_matrix(np.arange(rows * rows).reshape(rows, rows))
-        source.varp["inherited"] = sparse.csr_matrix(np.arange(features * features).reshape(features, features))
-        source.uns["inherited"] = {"nested": {"meaning": "unchanged", "number": 3}}
-        raw = ad.AnnData(
-            sparse.csr_matrix(np.arange(rows * 4, dtype=np.int32).reshape(rows, 4)),
-            obs=pd.DataFrame(index=source.obs_names),
-            var=pd.DataFrame({"annotation": [1.0, np.nan, 3.0, 4.0]}, index=["raw-z", "raw-a", "raw-b", "raw-c"]),
-        )
-        source.raw = raw
-        source.write_h5ad(path)
-        original = ad.read_h5ad(path)
-
-        result = dbit(tmp_path)
-        table = result.tables["table"]
-        assert isinstance(table.X, sparse.csr_array)
-        assert isinstance(table.layers["counts"], sparse.csr_array)
-        assert isinstance(table.layers["sparse_metadata"], sparse.csc_matrix)
-        destination = tmp_path / f"inherited.{storage}"
-        if storage == "h5ad":
-            table.write_h5ad(destination)
-            restored = ad.read_h5ad(destination)
-        elif storage == "anndata_zarr":
-            table.write_zarr(destination)
-            restored = ad.read_zarr(destination)
-        else:
-            result.write(destination)
-            restored = read_zarr(destination).tables["table"]
-
-        order = [1, 0]
-        expected = original[order].copy()
-        for actual in (table, restored):
-            assert actual.obs_names.tolist() == expected.obs_names.tolist()
-            assert isinstance(actual.obs, pd.DataFrame)
-            assert isinstance(expected.obs, pd.DataFrame)
-            pd.testing.assert_series_equal(actual.obs["nullable_annotation"], expected.obs["nullable_annotation"])
-            for name in ("counts", "dense_metadata", "sparse_metadata"):
-                assert_equal(actual.layers[name], expected.layers[name], exact=True)
-            for mapping in ("obsm", "varm", "obsp", "varp"):
-                assert_equal(getattr(actual, mapping)["inherited"], getattr(expected, mapping)["inherited"], exact=True)
-            assert_equal(actual.raw, expected.raw, exact=True)
-            assert actual.raw is not None
-            assert actual.raw.obs_names.tolist() == expected.obs_names.tolist()
-            assert actual.uns["inherited"] == expected.uns["inherited"]
-            assert get_table_keys(actual) == get_table_keys(table)
-            np.testing.assert_array_equal(actual.obsm["spatial_grid"], table.obsm["spatial_grid"])
-        unchanged = ad.read_h5ad(path)
-        assert unchanged.obs_names.equals(original.obs_names)
-        assert "region" not in unchanged.obs
-
-    @pytest.mark.parametrize("storage", [sparse.csr_array, sparse.csc_array])
-    @pytest.mark.parametrize("slot", ["X", "counts"])
-    @pytest.mark.parametrize("dtype", ["int8", "uint8"])
-    @pytest.mark.parametrize("unsafe", [False, True])
-    def test_real_h5ad_duplicates_preserve_values_and_promote_if_needed(
-        self,
-        tmp_path: Path,
-        storage: type[sparse.csr_array | sparse.csc_array],
-        slot: str,
-        dtype: str,
-        *,
-        unsafe: bool,
-    ) -> None:
-        """Keep duplicate storage through H5AD and exercise both public expression slots."""
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        value = 100 if dtype == "int8" else 150
-        values = [value, value, 7] if unsafe else [20, 30, 7]
-        expression = storage((np.array(values, dtype=dtype), np.array([0, 0, 1]), np.array([0, 2, 3])), shape=(2, 2))
-        if slot == "X":
-            source.X = expression
-        else:
-            source.layers[slot] = expression
-        source.write_h5ad(path)
-        persisted = ad.read_h5ad(path)
-        before = persisted.X if slot == "X" else persisted.layers[slot]
-        assert isinstance(before, sparse.csr_matrix | sparse.csc_matrix | sparse.csr_array | sparse.csc_array)
-        assert before.format == expression.format
-        assert before.dtype == np.dtype(dtype)
-        assert not before.has_canonical_format
-        np.testing.assert_array_equal(before.data, values)
-        np.testing.assert_array_equal(before.indices, [0, 0, 1])
-        np.testing.assert_array_equal(before.indptr, [0, 2, 3])
-        original_bytes = path.read_bytes()
-
-        with pytest.warns(UserWarning, match="combined") as reported:
-            table = dbit(tmp_path).tables["table"]
-        assert len(reported) == 1
-        assert path.name in str(reported[0].message)
-        actual = table.X if slot == "X" else table.layers[slot]
-        assert isinstance(actual, sparse.csr_array)
-        assert actual.has_canonical_format
-        output_dtype = "float32" if unsafe else dtype
-        assert actual.dtype == np.dtype(output_dtype)
-        np.testing.assert_array_equal(actual.data, [7, sum(values[:2])])
-        np.testing.assert_array_equal(actual.indices, [1, 0])
-        np.testing.assert_array_equal(actual.indptr, [0, 1, 2])
-        assert table.obs_names.tolist() == ORDERED_NAMES
-        assert table.var_names.tolist() == ["gene-b", "gene-a"]
-        assert path.read_bytes() == original_bytes
-
-    @pytest.mark.parametrize("sparse_source", [True, False])
-    @pytest.mark.parametrize("policy", ["keep", "drop", "raise"])
-    def test_synthetic_layout_preserves_public_contract(
-        self, tmp_path: Path, *, sparse_source: bool, policy: Literal["keep", "drop", "raise"]
-    ) -> None:
-        write_layout(tmp_path, sparse_source=sparse_source)
-
-        result = dbit(tmp_path, dataset_id="sample", include_border=True, border_scale=1.0, invalid_geometries=policy)
-
-        assert list(result.shapes) == ["sample"]
-        assert list(result.tables) == ["table"]
-        assert not result.images
-        assert not result.labels
-        assert not result.points
-        assert result.attrs == {
-            "spatialdata_io_reader": "dbit",
-            "spatialdata_io_software_version": __version__,
-        }
-
-        shapes = result.shapes["sample"]
-        assert shapes.index.tolist() == [0, 1]
-        assert shapes.geometry.geom_type.tolist() == ["Polygon", "Polygon"]
-        np.testing.assert_allclose(shapes.total_bounds, [0.125, 0.125, 1.875, 1.875])
-        assert get_transformation(shapes, get_all=True) == {"grid_pixels": Identity()}
-        assert result.coordinate_systems == ["grid_pixels"]
-
-        table = result.tables["table"]
-        assert isinstance(table.X, sparse.csr_array)
-        assert not isinstance(table.X, sparse.spmatrix)
-        expression = table.X.toarray()
-        np.testing.assert_array_equal(expression, np.asarray([[1, 2], [3, 4]], dtype=np.int32))
-        assert expression.dtype == np.int32
-
-        assert table.obs_names.tolist() == ORDERED_NAMES
-        assert table.var_names.tolist() == ["gene-b", "gene-a"]
-        assert table.var["feature_id"].tolist() == ["id-b", "id-a"]
-        assert table.obs["array_A"].tolist() == [1, 2]
-        assert table.obs["array_B"].tolist() == [1, 2]
-        assert table.obs["pixel_id"].tolist() == [0, 1]
-        assert table.obs["sample"].tolist() == ["sample", "sample"]
-        assert table.obs["region"].tolist() == ["sample", "sample"]
-        assert isinstance(table.obs["region"].dtype, pd.CategoricalDtype)
-
-        np.testing.assert_allclose(table.obs["quality"], [0.7, 0.2])
-        assert table.obs["quality"].dtype == np.float32
-        assert table.obs["annotation"].tolist() == ["first", "second"]
-        np.testing.assert_array_equal(table.obsm["spatial_grid"], [[1, 1], [2, 2]])
-        np.testing.assert_array_equal(table.obsm["embedding"], [[10, 11], [20, 21]])
-
-        weights = table.varm["weights"]
-        assert isinstance(weights, np.ndarray)
-        np.testing.assert_allclose(weights, [[0.5], [0.25]])
-
-        counts = table.layers["counts"]
-        assert isinstance(counts, sparse.csr_array)
-        np.testing.assert_array_equal(counts.toarray(), [[2, 4], [6, 8]])
-
-        quality = table.layers["quality"]
-        assert isinstance(quality, np.ndarray)
-        np.testing.assert_allclose(quality, [[0.1, 0.2], [0.3, 0.4]])
-
-        assert table.uns["experiment"] == {"assay": "DBiT", "replicate": 4}
-        assert get_table_keys(table) == ("sample", "region", "pixel_id")
-        assert set(table.obs["pixel_id"]) == set(shapes.index)
-        assert not table.is_view
-
-    @pytest.mark.parametrize(
-        ("border", "border_scale", "inset"), [(True, 1.0, 0.125), (True, 2.0, 0.25), (False, 2.0, 0)]
+def _check_table(table: ad.AnnData, source: ad.AnnData) -> None:
+    assert isinstance(source.obs, pd.DataFrame)
+    assert table.obs_names.tolist() == IDS
+    assert table.var_names.tolist() == ["007", "gene-a"]
+    assert get_table_keys(table) == ("spot_squares", "region", "spot_id")
+    assert isinstance(table.obs, pd.DataFrame)
+    assert table.obs["spot_id"].tolist() == IDS
+    assert table.obs["region"].tolist() == ["spot_squares"] * 2
+    np.testing.assert_array_equal(
+        table.obs[["array_B", "array_A"]].to_numpy(), np.array([[1, 2], [2, 1]], dtype=np.uint16), strict=True
     )
-    def test_border_geometry(self, tmp_path: Path, *, border: bool, border_scale: float, inset: float) -> None:
-        write_layout(tmp_path)
+    np.testing.assert_array_equal(table.obsm["spatial_grid"], [[0.5, 1.5], [1.5, 0.5]], strict=True)
+    assert "spatial" not in table.obsm
+    np.testing.assert_array_equal(table.obsm["spatial_source"], source.obsm["spatial"], strict=True)
+    assert isinstance(table.var, pd.DataFrame)
+    assert isinstance(source.var, pd.DataFrame)
+    pd.testing.assert_frame_equal(table.var, source.var)
+    pd.testing.assert_frame_equal(
+        table.obs[["sample", "pixel_id", "cell_type", "score"]],
+        source.obs.rename(columns={"cell type": "cell_type"}),
+    )
+    assert table.obs["cell_type"].cat.categories.tolist() == ["T", "unused", "B"]
+    assert table.var["class"].cat.categories.tolist() == ["x", "y", "z"]
+    np.testing.assert_array_equal(table.uns["cell_type_colors"], ["red", "grey", "blue"])
+    np.testing.assert_array_equal(table.uns["class_colors"], ["orange", "green", "purple"])
+    assert table.uns["experiment"]["nested key"] == 4
+    positions = table.uns["spatialdata_io_positions"]
+    assert positions["schema_version"] == 1
+    grid = positions["coordinates"]["spatial_grid"]
+    assert grid["units"] == "grid"
+    assert grid["frame"] == "dbit_table_grid"
+    np.testing.assert_array_equal(grid["axes"], ["x", "y"])
+    assert "centres" in grid["position"]
+    for actual, values in ((table.X, [3, 1, 2]), (table.layers["counts"], [6, 2, 4])):
+        assert isinstance(actual, sparse.csr_array | sparse.csr_matrix)
+        assert actual.has_canonical_format
+        np.testing.assert_array_equal(actual.data, np.array(values, dtype=np.int32), strict=True)
+        np.testing.assert_array_equal(actual.indices, [0, 0, 1])
+        np.testing.assert_array_equal(actual.indptr, [0, 1, 3])
+    np.testing.assert_array_equal(table.layers["quality"], source.layers["quality"], strict=True)
+    np.testing.assert_array_equal(table.varm["weights"], source.varm["weights"], strict=True)
+    np.testing.assert_array_equal(table.varp["links"], source.varp["links"], strict=True)
+    assert table.raw is not None
+    assert source.raw is not None
+    assert table.raw.var_names.tolist() == ["a", "b", "c"]
+    for actual, expected in ((table.raw.X, source.raw.X), (table.obsp["distances"], source.obsp["distances"])):
+        assert isinstance(actual, sparse.csr_array | sparse.csr_matrix)
+        assert isinstance(expected, sparse.csr_array | sparse.csr_matrix)
+        np.testing.assert_array_equal(actual.data, expected.data, strict=True)
+        np.testing.assert_array_equal(actual.indices, expected.indices)
+        np.testing.assert_array_equal(actual.indptr, expected.indptr)
 
-        result = dbit(tmp_path, include_border=border, border_scale=border_scale)
 
-        first = result.shapes["sample"].geometry.iloc[0]
-        assert isinstance(first, shapely.Polygon)
-        np.testing.assert_allclose(
-            first.exterior.coords,
-            [[inset, inset], [inset, 1 - inset], [1 - inset, 1 - inset], [1 - inset, inset], [inset, inset]],
+class TestDbitImages:
+    """Keep image semantics and grid coordinates correct without eager pixel I/O."""
+
+    @pytest.mark.parametrize("compressed", [False, True])
+    def test_stored_tile_chunks_partial_reads_serialization_and_closure(
+        self, tmp_path: Path, mocker: MockerFixture, *, compressed: bool
+    ) -> None:
+        source = np.arange(2 * 32 * 48, dtype=np.uint16).reshape(2, 32, 48)
+        path = tmp_path / "histology.tif"
+        tifffile.imwrite(
+            path,
+            source,
+            tile=(16, 16),
+            compression="deflate" if compressed else None,
+            photometric="minisblack",
+            metadata={"axes": "CYX"},
         )
-        np.testing.assert_allclose(result.shapes["sample"].total_bounds, [inset, inset, 2 - inset, 2 - inset])
+        decode = mocker.spy(tiff_tasks, "_read_tiff_selection")
+        tasks: list[str] = []
 
-    @pytest.mark.parametrize("image_name", ["tissue_lowres_image.png", "histology.tif"])
-    @pytest.mark.parametrize("border", [True, False])
-    def test_rgb_image_values_axes_scale_and_transforms(self, tmp_path: Path, image_name: str, *, border: bool) -> None:
-        write_layout(tmp_path)
-        image_path = tmp_path / image_name
-        pixels = _write_image(image_path)
+        # Chunks equal to the 16-pixel stored tiles; default tiles would merge
+        # every tile of a channel into one chunk.
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = dbit(
+                tmp_path,
+                dataset_id="run",
+                elements=("tissue_image",),
+                tissue_image_file="histology.tif",
+                chunks=(1, 16, 16),
+                scale_factors=(),
+            )
 
-        result = dbit(tmp_path, image_file=str(image_path), include_border=border, border_scale=2.0)
+        assert not tasks
+        assert decode.call_count == 0
 
-        assert list(result.images) == ["sample_image"]
-        image = result.images["sample_image"]
+        image = result.images["tissue_image"]
+        assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
-        assert image.shape == (3, 8, 10)
-        assert image.dtype == np.uint8
-        assert isinstance(image.data, da.Array)
-        np.testing.assert_array_equal(image.c, ["r", "g", "b"])
-        np.testing.assert_array_equal(image.data.compute(), pixels.transpose(2, 0, 1))
+        assert image.shape == source.shape
+        assert image.dtype == np.dtype(np.uint16)
+        assert image.data.chunksize == (1, 16, 16)
+        assert image.coords["c"].to_numpy().tolist() == [0, 1]
+        assert get_transformation(image, get_all=True) == {"dbit_run_tiff_s0_l0_pixels": Identity()}
 
-        assert get_transformation(image, get_all=True) == {"image_pixels": Identity()}
-        assert get_transformation(result.shapes["sample"], get_all=True) == {
-            "grid_pixels": Identity(),
-            "image_pixels": Scale([5.0, 5.0], axes=("x", "y")),
-        }
-        assert sorted(result.coordinate_systems) == ["grid_pixels", "image_pixels"]
-        # Table positions stay grid ordinals of the grid_pixels frame.
-        positions = result.tables["table"].uns["spatialdata_io_positions"]["coordinates"]["spatial_grid"]
-        assert positions["frame"] == "grid_pixels"
-        assert positions["units"] == "grid"
+        # Pickle before installing resource trackers: the graph must retain only paths and selection state.
+        restored = pickle.loads(pickle.dumps(image.data))  # noqa: S301, RUF100 - Only deserialize this test's own graph.
+        close_file = mocker.spy(tifffile.FileHandle, "close")
 
-        inset = 0.25 if border else 0
-        np.testing.assert_allclose(result.shapes["sample"].total_bounds, [inset, inset, 2 - inset, 2 - inset])
-        overlay = transform(result.shapes["sample"], to_coordinate_system="image_pixels")
-        np.testing.assert_allclose(overlay.total_bounds, [5 * inset, 5 * inset, 10 - 5 * inset, 10 - 5 * inset])
-        np.testing.assert_array_equal(result.tables["table"].obsm["spatial_grid"], [[1, 1], [2, 2]])
+        np.testing.assert_array_equal(
+            restored[1:, 17:19, 34:37].compute(scheduler="synchronous"), source[1:, 17:19, 34:37]
+        )
 
-    def test_filename_stem_with_space_is_sanitized_and_persists(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        (tmp_path / "sample.h5ad").rename(tmp_path / "my run.h5ad")
-        _write_image(tmp_path / "tissue_lowres_image.png")
+        assert decode.call_count == 1
+        assert decode.call_args.args[1] == (slice(1, 2), slice(16, 32), slice(32, 48))
+        assert close_file.call_count >= 1
 
-        with pytest.warns(UserWarning, match=r"'my run' is not a usable SpatialData element name; using 'my_run'"):
-            result = dbit(tmp_path)
-        result.write(tmp_path / "out.zarr")
-        restored = read_zarr(tmp_path / "out.zarr")
-
-        for sdata in (result, restored):
-            assert list(sdata.shapes) == ["my_run"]
-            assert list(sdata.images) == ["my_run_image"]
-            assert get_table_keys(sdata.tables["table"]) == ("my_run", "region", "pixel_id")
-            assert sdata.tables["table"].obs["sample"].tolist() == ["my_run", "my_run"]
-
-    def test_image_auto_discovery(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        _write_image(tmp_path / "tissue_lowres_image.png")
-
-        assert list(dbit(tmp_path).images) == ["sample_image"]
-
-    def test_absolute_overrides_outside_root(self, tmp_path: Path) -> None:
-        root = tmp_path / "empty"
-        root.mkdir()
-        source = tmp_path / "source"
-        source.mkdir()
-        write_layout(source)
-        _write_image(source / "histology.tif")
+    @pytest.mark.parametrize("suffix", [".png", ".jpeg"])
+    def test_encoded_rgb_is_lazy_and_closes_whole_frame_decode(
+        self, tmp_path: Path, mocker: MockerFixture, suffix: str
+    ) -> None:
+        source = np.arange(8 * 10 * 3, dtype=np.uint8).reshape(8, 10, 3)
+        path = tmp_path / f"histology{suffix}"
+        if suffix == ".png":
+            path.write_bytes(imagecodecs.png_encode(source))
+            expected = source
+        else:
+            path.write_bytes(imagecodecs.jpeg8_encode(source, level=95))
+            expected = imagecodecs.jpeg8_decode(path.read_bytes())
+        decode = mocker.spy(encoded.imagecodecs, "png_decode" if suffix == ".png" else "jpeg8_decode")
 
         result = dbit(
-            root,
-            table_file=str(source / "sample.h5ad"),
-            barcode_positions_file=str(source / "barcode_list.txt"),
-            image_file=str(source / "histology.tif"),
-            dataset_id="override",
-        )
-
-        assert list(result.shapes) == ["override"]
-        assert list(result.images) == ["override_image"]
-        assert get_table_keys(result.tables["table"]) == ("override", "region", "pixel_id")
-
-    def test_relative_override_is_resolved_from_dataset_root(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        source = tmp_path / "source"
-        source.mkdir()
-        write_layout(source)
-        monkeypatch.chdir(tmp_path)
-
-        result = dbit(source, table_file="sample.h5ad", barcode_positions_file="barcode_list.txt")
-
-        assert list(result.shapes) == ["sample"]
-
-    def test_missing_explicit_optional_image_raises(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-
-        with pytest.raises(FileNotFoundError, match=r"absent\.tif"):
-            dbit(tmp_path, image_file="absent.tif")
-
-    def test_missing_required_table(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError):
-            dbit(tmp_path)
-
-    @pytest.mark.parametrize("sparse_source", [True, False])
-    def test_expression_normalization_does_not_densify(
-        self, tmp_path: Path, mocker: MockerFixture, *, sparse_source: bool
-    ) -> None:
-        write_layout(tmp_path, sparse_source=sparse_source)
-
-        def reject_densification(*_args: object, **_kwargs: object) -> None:
-            pytest.fail("DBiT expression data was densified")
-
-        for sparse_type in (sparse.csr_matrix, sparse.csc_matrix, sparse.csr_array, sparse.csc_array):
-            mocker.patch.object(sparse_type, "toarray", side_effect=reject_densification)
-
-        result = dbit(tmp_path)
-
-        matrix = result.tables["table"].X
-        assert isinstance(matrix, sparse.csr_array)
-        assert matrix.has_canonical_format
-        np.testing.assert_array_equal(matrix.data, [1, 2, 3, 4])
-        np.testing.assert_array_equal(matrix.indices, [0, 1, 0, 1])
-        np.testing.assert_array_equal(matrix.indptr, [0, 2, 4])
-
-    @pytest.mark.parametrize(("lower_map", "lower_names"), [(True, False), (False, True), (True, True)])
-    def test_case_insensitive_barcode_lookup_preserves_observation_identifiers(
-        self, tmp_path: Path, *, lower_map: bool, lower_names: bool
-    ) -> None:
-        write_layout(tmp_path)
-        if lower_map:
-            barcode_file = tmp_path / "barcode_list.txt"
-            rows = barcode_file.read_text(encoding="utf-8").splitlines()
-            barcode_file.write_text(
-                "".join(
-                    f"{position}\t{sequence.lower()}\n" for position, sequence in (row.split("\t") for row in rows)
-                ),
-                encoding="utf-8",
-            )
-
-        source = ad.read_h5ad(tmp_path / "sample.h5ad")
-        source.obs_names = [f"{name.lower() if lower_names else name}-sample" for name in SOURCE_NAMES]
-        source.write_h5ad(tmp_path / "sample.h5ad")
-
-        result = dbit(tmp_path)
-
-        expected_names = [f"{name.lower() if lower_names else name}-sample" for name in ORDERED_NAMES]
-        assert result.tables["table"].obs_names.tolist() == expected_names
-        np.testing.assert_array_equal(result.tables["table"].obsm["spatial_grid"], [[1, 1], [2, 2]])
-
-    def test_case_insensitive_h5ad_suffix_and_multidot_identifier(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        (tmp_path / "sample.h5ad").rename(tmp_path / "assay.rep1.H5AD")
-
-        result = dbit(tmp_path)
-
-        assert list(result.shapes) == ["assay.rep1"]
-        assert get_table_keys(result.tables["table"]) == ("assay.rep1", "region", "pixel_id")
-
-    def test_reader_does_not_mutate_source_h5ad(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        original_bytes = (tmp_path / "sample.h5ad").read_bytes()
-
-        result = dbit(tmp_path)
-        result.tables["table"].obs["quality"] = 0
-
-        assert (tmp_path / "sample.h5ad").read_bytes() == original_bytes
-
-        source = ad.read_h5ad(tmp_path / "sample.h5ad")
-        assert source.obs_names.tolist() == SOURCE_NAMES
-        assert "region" not in source.obs
-        assert "spatialdata_attrs" not in source.uns
-        np.testing.assert_allclose(source.obs["quality"], [0.2, 0.7])
-
-    def test_imported_annotation_types_and_missingness_are_preserved(self, tmp_path: Path) -> None:
-        """Retain imported extension metadata while enriching the owned table."""
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        source.obs["nullable_count"] = pd.array([2**53 + 1, None], dtype="Int64")
-        source.obs["nullable_flag"] = pd.array([True, None], dtype="boolean")
-        source.obs["classification"] = pd.Categorical(["T", "B"], categories=["B", "T"], ordered=True)
-        source.var["confidence"] = np.asarray([0.25] * source.n_vars, dtype=np.float32)
-        source.var["nullable_rank"] = pd.array([1] + [None] * (source.n_vars - 1), dtype="UInt16")
-        source.write_h5ad(path)
-        original = ad.read_h5ad(path)
-
-        result = dbit(tmp_path)
-
-        table = result.tables["table"]
-        assert isinstance(table.obs, pd.DataFrame)
-        assert isinstance(table.var, pd.DataFrame)
-        assert isinstance(original.obs, pd.DataFrame)
-        assert isinstance(original.var, pd.DataFrame)
-        expected_obs = original.obs.iloc[[1, 0]]
-        for column in ("nullable_count", "nullable_flag", "classification"):
-            pd.testing.assert_series_equal(table.obs[column], expected_obs[column], check_exact=True)
-        for column in ("confidence", "nullable_rank"):
-            pd.testing.assert_series_equal(table.var[column], original.var[column], check_exact=True)
-        unchanged = ad.read_h5ad(path).obs
-        assert isinstance(unchanged, pd.DataFrame)
-        pd.testing.assert_frame_equal(unchanged, original.obs, check_exact=True)
-
-        table.write_h5ad(tmp_path / "roundtrip.h5ad", convert_strings_to_categoricals=False)
-        restored = ad.read_h5ad(tmp_path / "roundtrip.h5ad")
-        assert isinstance(restored.obs, pd.DataFrame)
-        assert isinstance(restored.var, pd.DataFrame)
-        pd.testing.assert_frame_equal(restored.obs, table.obs, check_exact=True)
-        pd.testing.assert_frame_equal(restored.var, table.var, check_exact=True)
-        table.write_zarr(tmp_path / "table.zarr", convert_strings_to_categoricals=False)
-        restored = ad.read_zarr(tmp_path / "table.zarr")
-        assert isinstance(restored.obs, pd.DataFrame)
-        assert isinstance(restored.var, pd.DataFrame)
-        pd.testing.assert_frame_equal(restored.obs, table.obs, check_exact=True)
-        pd.testing.assert_frame_equal(restored.var, table.var, check_exact=True)
-
-        result.write(tmp_path / "metadata.zarr")
-        restored = read_zarr(tmp_path / "metadata.zarr").tables["table"]
-        assert isinstance(restored.obs, pd.DataFrame)
-        assert isinstance(restored.var, pd.DataFrame)
-        pd.testing.assert_frame_equal(restored.obs, table.obs, check_exact=True)
-        pd.testing.assert_frame_equal(restored.var, table.var, check_exact=True)
-
-    def test_h5ad_column_names_are_sanitized(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        source = ad.read_h5ad(tmp_path / "sample.h5ad")
-        source.obs["my note"] = ["b", "a"]
-        source.obs["Region"] = ["r", "r"]
-        source.var["my note"] = ["g", "h"]
-        source.write_h5ad(tmp_path / "sample.h5ad")
-
-        with pytest.warns(UserWarning, match="column names") as caught:
-            result = dbit(tmp_path)
-
-        assert [str(warning.message) for warning in caught] == [
-            (
-                "dbit: the H5AD obs has column names that a SpatialData table does not accept; using 'my note' -> "
-                "'my_note', 'Region' -> 'Region_1'. Rename the source columns to choose the names explicitly."
-            ),
-            (
-                "dbit: the H5AD var has column names that a SpatialData table does not accept; using 'my note' -> "
-                "'my_note'. Rename the source columns to choose the names explicitly."
-            ),
-        ]
-        table = result.tables["table"]
-        # Rows are sorted by grid position, so the second source row comes first.
-        assert table.obs["my_note"].tolist() == ["a", "b"]
-        assert table.obs["Region_1"].tolist() == ["r", "r"]
-        assert table.obs["region"].tolist() == ["sample", "sample"]
-        assert table.var["my_note"].tolist() == ["g", "h"]
-        assert get_table_keys(table) == ("sample", "region", "pixel_id")
-        result.write(tmp_path / "output.zarr")
-        assert read_zarr(tmp_path / "output.zarr").tables["table"].obs.columns.tolist() == table.obs.columns.tolist()
-
-    def test_invalid_h5ad_uns_key_is_sanitized_and_linked(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        source = ad.read_h5ad(tmp_path / "sample.h5ad")
-        source.uns["my key"] = {"nested key": "kept"}
-        source.write_h5ad(tmp_path / "sample.h5ad")
-
-        with pytest.warns(UserWarning, match="as uns keys; using 'my key' -> 'my_key'"):
-            result = dbit(tmp_path)
-
-        table = result.tables["table"]
-        assert "my key" not in table.uns
-        assert table.uns["my_key"] == {"nested key": "kept"}
-        assert get_table_keys(table) == ("sample", "region", "pixel_id")
-        result.write(tmp_path / "output.zarr")
-        assert read_zarr(tmp_path / "output.zarr").tables["table"].uns["my_key"] == {"nested key": "kept"}
-
-    @pytest.mark.parametrize("kind", ["equal", "conflicting", "null", "categorical"])
-    def test_reserved_output_columns_are_overwritten(self, tmp_path: Path, kind: str) -> None:
-        """Replace all generated columns and prior linkage while preserving imported state."""
-        write_layout(tmp_path)
-        path = tmp_path / "sample.h5ad"
-        source = ad.read_h5ad(path)
-        for field in ("array_A", "array_B", "sample", "region", "pixel_id"):
-            if kind == "categorical":
-                source.obs[field] = pd.Categorical(["stale", None], categories=["stale"], ordered=True)
-            elif kind == "null":
-                source.obs[field] = pd.array([None, None], dtype="Int16")
-            elif field in {"sample", "region"}:
-                source.obs[field] = ["other" if kind == "conflicting" else "sample"] * 2
-            elif field == "pixel_id":
-                source.obs[field] = [90, 91] if kind == "conflicting" else [1, 0]
-            else:
-                source.obs[field] = [90, 91] if kind == "conflicting" else [2, 1]
-        linkages = {
-            "equal": {"region": "old", "region_key": "region", "instance_key": "pixel_id"},
-            "conflicting": {"region": "old", "region_key": "custom_region", "instance_key": "custom_id"},
-            "null": {"region": 42, "region_key": "region", "instance_key": "pixel_id"},
-            "categorical": {"region_key": "missing_column", "instance_key": "also_missing"},
-        }
-        source.uns["spatialdata_attrs"] = linkages[kind]
-        source.obs["custom_region"] = pd.Categorical(["old", "older"])
-        source.obs["custom_id"] = np.asarray([90, 91], dtype=np.int16)
-        native = np.arange(6, dtype=np.int16).reshape(2, 3)
-        source.obsm["spatial"] = native
-        source.write_h5ad(path)
-        original = ad.read_h5ad(path)
-        original_bytes = path.read_bytes()
-
-        result = dbit(tmp_path)
-
-        table = result.tables["table"]
-        assert isinstance(table.obs, pd.DataFrame)
-        assert isinstance(original.obs, pd.DataFrame)
-        assert table.obs_names.tolist() == ORDERED_NAMES
-        for field in ("array_A", "array_B"):
-            np.testing.assert_array_equal(table.obs[field], [1, 2])
-            assert table.obs[field].dtype == np.dtype(np.uint16)
-        np.testing.assert_array_equal(table.obs["pixel_id"], [0, 1])
-        assert table.obs["pixel_id"].dtype == np.dtype(np.uint16)
-        assert table.obs["sample"].tolist() == ["sample", "sample"]
-        assert table.obs["region"].tolist() == ["sample", "sample"]
-        assert isinstance(table.obs["region"].dtype, pd.CategoricalDtype)
-        assert table.obs["region"].cat.categories.tolist() == ["sample"]
-        assert get_table_keys(table) == ("sample", "region", "pixel_id")
-        np.testing.assert_array_equal(table.obs["pixel_id"], result.shapes["sample"].index)
-        np.testing.assert_array_equal(table.obsm["spatial_grid"], [[1, 1], [2, 2]])
-        np.testing.assert_array_equal(table.obsm["spatial_source"], native[::-1])
-        assert table.obsm["spatial_source"].dtype == np.int16
-        assert "spatial" not in table.obsm
-        pd.testing.assert_frame_equal(
-            table.obs[["quality", "annotation", "custom_region", "custom_id"]],
-            original.obs.iloc[::-1][["quality", "annotation", "custom_region", "custom_id"]],
-        )
-        assert table.uns["experiment"] == original.uns["experiment"]
-        assert path.read_bytes() == original_bytes
-
-    def test_default_h5ad_writer_preserves_sample_categories(self, tmp_path: Path) -> None:
-        """Check the default writer's exact category normalization separately."""
-        write_layout(tmp_path)
-        default_table = dbit(tmp_path).tables["table"]
-
-        default_table.write_h5ad(tmp_path / "default.h5ad")
-        default_restored = ad.read_h5ad(tmp_path / "default.h5ad")
-        assert isinstance(default_table.obs, pd.DataFrame)
-        assert isinstance(default_restored.obs, pd.DataFrame)
-        for column in (default_restored.obs["sample"], default_table.obs["sample"]):
-            assert isinstance(column.dtype, pd.CategoricalDtype)
-            assert column.cat.categories.tolist() == ["sample"]
-            assert not column.cat.ordered
-            np.testing.assert_array_equal(column.cat.codes.to_numpy(), [0, 0])
-        pd.testing.assert_frame_equal(
-            default_restored.obs.drop(columns="sample"), default_table.obs.drop(columns="sample"), check_exact=True
-        )
-
-
-class TestDbitPathPolicy:
-    """Discovered artifacts follow the dataset root's symlink policy."""
-
-    def test_in_root_links_preserve_discovered_names_and_formats(self, tmp_path: Path) -> None:
-        write_layout(tmp_path)
-        table = tmp_path / "sample.h5ad"
-        image = tmp_path / "tissue_lowres_image.png"
-        _write_image(image)
-        expected = dbit(tmp_path)
-        payloads = tmp_path / "payloads"
-        payloads.mkdir()
-        table.symlink_to(table.rename(payloads / "expression"))
-        image.symlink_to(image.rename(payloads / "histology"))
-
-        assert_spatial_data_objects_are_identical(dbit(tmp_path), expected)
-        assert_spatial_data_objects_are_identical(dbit(tmp_path, path_policy="relaxed"), expected)
-
-    def test_out_of_root_symlinks_require_the_relaxed_policy(
-        self, tmp_path: Path, link_outside_root: Callable[[Path], Path]
-    ) -> None:
-        write_layout(tmp_path)
-        _write_image(tmp_path / "tissue_lowres_image.png")
-        expected = dbit(tmp_path)
-        # The dataset ID comes from the table's own name, not from its hash-named target.
-        link_outside_root(tmp_path / "sample.h5ad")
-        link_outside_root(tmp_path / "tissue_lowres_image.png")
-
-        with pytest.raises(ReaderFormatError, match="path_policy='relaxed'"):
-            dbit(tmp_path)
-
-        assert_spatial_data_objects_are_identical(dbit(tmp_path, path_policy="relaxed"), expected)
-
-    def test_relative_overrides_follow_the_path_policy(
-        self, tmp_path: Path, link_outside_root: Callable[[Path], Path]
-    ) -> None:
-        write_layout(tmp_path)
-        (tmp_path / "sample.h5ad").rename(tmp_path / "selected.h5ad")
-        (tmp_path / "barcode_list.txt").rename(tmp_path / "positions.txt")
-        _write_image(tmp_path / "histology.png")
-        expected = dbit(
-            tmp_path, table_file="selected.h5ad", barcode_positions_file="positions.txt", image_file="histology.png"
-        )
-        for name in ("selected.h5ad", "positions.txt", "histology.png"):
-            link_outside_root(tmp_path / name)
-
-        with pytest.raises(ReaderFormatError, match="path_policy='relaxed'"):
-            dbit(
-                tmp_path, table_file="selected.h5ad", barcode_positions_file="positions.txt", image_file="histology.png"
-            )
-
-        relaxed = dbit(
             tmp_path,
-            table_file="selected.h5ad",
-            barcode_positions_file="positions.txt",
-            image_file="histology.png",
-            path_policy="relaxed",
+            dataset_id="run",
+            elements=("tissue_image",),
+            tissue_image_file=path,
+            chunks=(1, 4, 5),
+            scale_factors=(),
         )
-        # The dataset ID still comes from the caller's table name.
-        assert set(relaxed.shapes) == set(expected.shapes)
-        assert_spatial_data_objects_are_identical(relaxed, expected)
+
+        assert decode.call_count == 0
+        image = result.images["tissue_image"]
+        assert isinstance(image, DataArray)
+        assert image.data.chunksize == (1, 4, 5)
+        assert image.coords["c"].to_numpy().tolist() == ["r", "g", "b"]
+
+        np.testing.assert_array_equal(
+            image.data[:, :2, :3].compute(scheduler="synchronous"), expected[:2, :3].transpose(2, 0, 1)
+        )
+
+        assert decode.call_count == 1
+        assert decode.call_args.args[0].closed is True
+
+    @pytest.mark.parametrize(
+        ("name", "samples", "expected"),
+        [
+            ("rgba.png", 4, ["r", "g", "b", "a"]),
+            ("gray-alpha.png", 2, [0, 1]),
+            ("gray.png", 1, [0]),
+            ("gray.jpeg", 1, [0]),
+        ],
+    )
+    def test_encoded_channels_follow_the_declared_colour_type(
+        self, tmp_path: Path, name: str, samples: int, expected: list[str | int]
+    ) -> None:
+        shape = (8, 10) if samples == 1 else (8, 10, samples)
+        source = np.arange(np.prod(shape), dtype=np.uint8).reshape(shape)
+        path = tmp_path / name
+        encode = imagecodecs.png_encode if path.suffix == ".png" else imagecodecs.jpeg8_encode
+        path.write_bytes(encode(source))
+
+        image = dbit(tmp_path, dataset_id="run", elements=("tissue_image",), tissue_image_file=path).images[
+            "tissue_image"
+        ]
+
+        assert image.coords["c"].to_numpy().tolist() == expected
+        assert image.shape == (samples, 8, 10)
+
+    @pytest.mark.parametrize("fail", [False, True])
+    def test_compute_closes_tiff_and_store_on_success_and_failure(
+        self, tmp_path: Path, mocker: MockerFixture, *, fail: bool
+    ) -> None:
+        path = tmp_path / "histology.tif"
+        # Compressed strips use the Zarr store whose closure is observed.
+        tifffile.imwrite(path, np.ones((16, 16), dtype=np.uint8), rowsperstrip=4, compression="zlib")
+        image = dbit(tmp_path, dataset_id="run", elements=("tissue_image",), tissue_image_file=path).images[
+            "tissue_image"
+        ]
+
+        # Install trackers after metadata inspection to observe only task-owned resources.
+        closed_handles: list[tifffile.FileHandle] = []
+        closed_stores: list[ZarrTiffStore] = []
+        original_file_close = tifffile.FileHandle.close
+        original_store_close = ZarrTiffStore.close
+
+        def close_file(handle: tifffile.FileHandle) -> None:
+            original_file_close(handle)
+            closed_handles.append(handle)
+
+        def close_store(store: ZarrTiffStore) -> None:
+            original_store_close(store)
+            closed_stores.append(store)
+
+        mocker.patch.object(tifffile.FileHandle, "close", new=close_file)
+        mocker.patch.object(ZarrTiffStore, "close", new=close_store)
+
+        if fail:
+            mocker.patch.object(tiff_tasks.zarr, "open_array", side_effect=RuntimeError("injected source failure"))
+            with pytest.raises(RuntimeError, match="injected source failure"):
+                image.data.compute(scheduler="synchronous")
+        else:
+            np.testing.assert_array_equal(
+                image.data.compute(scheduler="synchronous"), np.ones((1, 16, 16), dtype=np.uint8)
+            )
+
+        assert closed_handles
+        assert all(handle.closed for handle in closed_handles)
+        assert len(closed_stores) == 1
+
+    def test_selected_series_and_level_determine_spatial_scale(self, tmp_path: Path) -> None:
+        write_layout(tmp_path)
+        path = tmp_path / "histology.tif"
+        with tifffile.TiffWriter(path) as writer:
+            writer.write(np.zeros((12, 16), dtype=np.uint8), metadata={"axes": "YX"})
+            writer.write(
+                np.ones((4, 12, 16), dtype=np.uint16),
+                subifds=1,
+                photometric="minisblack",
+                metadata={"axes": "CYX"},
+            )
+            writer.write(
+                np.full((4, 6, 8), 17, dtype=np.uint16),
+                subfiletype=1,
+                photometric="minisblack",
+                metadata={"axes": "CYX"},
+            )
+
+        for level, width, height, marker, landmark in ((0, 16, 12, 1, [4, 9]), (1, 8, 6, 17, [2, 4.5])):
+            result = dbit(
+                tmp_path,
+                dataset_id="sample",
+                tissue_image_file=path,
+                tiff_series=1,
+                tiff_level=level,
+                image_alignment="grid_extent",
+                scale_factors=(2,),
+            )
+            frame = f"dbit_sample_tiff_s1_l{level}_pixels"
+            dest = tmp_path / f"level{level}.zarr"
+            result.write(dest)
+            for data in (result, sd.read_zarr(dest)):
+                meta = data.attrs["dbit"]
+                assert (meta["image_frame"], meta["image_width"], meta["image_height"]) == (frame, width, height)
+                assert (meta["tiff_series"], meta["tiff_level"]) == (1, level)
+                assert meta["image_alignment"] == "grid_extent"
+                image = data.images["tissue_image"]
+                assert isinstance(image, DataTree)
+                assert get_transformation(image, get_all=True) == {frame: Identity()}
+                native = next(iter(image["scale0"].data_vars.values()))
+                np.testing.assert_array_equal(
+                    native.data.compute(), np.full((4, height, width), marker, dtype=np.uint16), strict=True
+                )
+                squares = data.shapes["spot_squares"]
+                transform = get_transformation(squares, to_coordinate_system=frame)
+                assert transform == Scale([width / 2, height / 2], axes=("x", "y"))
+                assert isinstance(transform, Scale)
+                matrix = transform.to_affine_matrix(("x", "y"), ("x", "y"))
+                np.testing.assert_array_equal(matrix @ [0.5, 1.5, 1], [*landmark, 1])
+            image_only = dbit(
+                tmp_path,
+                elements=["tissue_image"],
+                dataset_id="sample",
+                tissue_image_file=path,
+                tiff_series=1,
+                tiff_level=level,
+            )
+            assert image_only.coordinate_systems == [frame]
+        first = dbit(tmp_path, elements=["tissue_image"], dataset_id="sample", tissue_image_file=path, tiff_series=0)
+        assert first.coordinate_systems == ["dbit_sample_tiff_s0_l0_pixels"]
+
+
+@pytest.mark.parametrize("height", [8, 10])
+def test_unregistered_frames_and_independent_selection(tmp_path: Path, height: int) -> None:
+    write_layout(tmp_path)
+    path = tmp_path / "tissue_lowres_image.png"
+    path.write_bytes(imagecodecs.png_encode(np.arange(height * 10, dtype=np.uint8).reshape(height, 10)))
+    default = dbit(tmp_path, dataset_id="_")
+    both = dbit(tmp_path, dataset_id="_", elements=["tissue_image", "spots"])
+    for data in (default, both):
+        assert set(data.coordinate_systems) == {"dbit___grid", "dbit___image_pixels"}
+        assert get_transformation(data.shapes["spot_squares"], get_all=True) == {"dbit___grid": Identity()}
+        assert get_transformation(data.images["tissue_image"], get_all=True) == {"dbit___image_pixels": Identity()}
+        assert data.attrs["dbit"]["image_alignment"] == "unregistered"
+        assert data.tables["table"].obs_names.tolist() == IDS
+    path.rename(tmp_path / "pixels")
+    path.symlink_to("missing")
+    spots = dbit(tmp_path, elements=["spots"], dataset_id="other")
+    assert not spots.images
+    assert spots.coordinate_systems == ["dbit_other_grid"]
+    np.testing.assert_array_equal(spots.tables["table"].obsm["spatial_grid"], both.tables["table"].obsm["spatial_grid"])
+    path.unlink()
+    path.symlink_to("pixels")
+    (tmp_path / "more.h5ad").touch()
+    (tmp_path / "barcode_list.txt").write_bytes(b"malformed")
+    image = dbit(tmp_path, elements=["tissue_image"], dataset_id="other")
+    assert not image.tables
+    assert not image.shapes
+    assert image.attrs["dbit"] == {
+        "dataset_id": "other",
+        "image_frame": "dbit_other_image_pixels",
+        "image_width": 10,
+        "image_height": height,
+    }
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"elements": ["tissue_image", "spots"]},
+        {"tissue_image_file": "other.png"},
+        {"image_alignment": "grid_extent"},
+        {"scale_factors": ()},
+        {"chunks": 64},
+    ],
+)
+def test_missing_required_image(tmp_path: Path, options: dict[str, object]) -> None:
+    write_layout(tmp_path)
+    with pytest.raises(FileNotFoundError, match=r"\.png"):
+        dbit(tmp_path, **options)  # pyrefly: ignore[bad-argument-type] - Exercise independent optional keyword combinations.
+
+
+def test_bad_raster_precedes_table_allocation(tmp_path: Path, mocker: MockerFixture) -> None:
+    write_layout(tmp_path)
+    (tmp_path / "tissue_lowres_image.png").write_bytes(b"broken")
+    read = mocker.spy(ad, "read_h5ad")
+    with pytest.raises(ValueError, match="PNG"):
+        dbit(tmp_path)
+    read.assert_not_called()
+
+
+def test_sparse_fifty_channel_grid(tmp_path: Path, mocker: MockerFixture) -> None:
+    # Fixed-width base-four sequences, identical on both axes.
+    bases = ["".join("ACGT"[(i >> shift) & 3] for shift in range(14, -1, -2)) for i in range(50)]
+    (tmp_path / "barcode_list.txt").write_text(
+        "".join(f"{axis}{n}\t{seq}\n" for axis in "AB" for n, seq in enumerate(bases, 1)), encoding="utf-8"
+    )
+    ids = [b + a for b in reversed(bases) for a in bases]
+    matrix = sparse.csr_array(
+        (np.ones(2500, dtype=np.uint32), (np.arange(2500), np.arange(2500) * 10)), shape=(2500, 25000)
+    )
+    path = tmp_path / "source.h5ad"
+    table = ad.AnnData(matrix, obs=pd.DataFrame(index=ids))
+    table.write_h5ad(path)
+    for cls in (sparse.csr_array, sparse.csr_matrix):
+        mocker.patch.object(cls, "toarray", side_effect=AssertionError("dense expression"))
+    result = dbit(tmp_path)
+    actual = result.tables["table"]
+    assert isinstance(actual.X, sparse.csr_array)
+    np.testing.assert_array_equal(actual.X.indices, matrix.indices)
+    assert actual.obs_names.tolist() == ids
+    assert {"sample", "pixel_id"}.isdisjoint(actual.obs)
+    np.testing.assert_array_equal(actual.obsm["spatial_grid"][[0, -1]], [[49.5, 0.5], [0.5, 49.5]])
+    table[[2450, 1802]].copy().write_h5ad(path)
+    tifffile.imwrite(tmp_path / "image.tif", np.zeros((100, 200), dtype=np.uint8))
+    subset = dbit(tmp_path, tissue_image_file="image.tif", image_alignment="grid_extent", dataset_id="run")
+    squares = subset.shapes["spot_squares"]
+    assert squares.index.tolist() == [ids[2450], ids[1802]]
+    np.testing.assert_array_equal(squares.centroid.get_coordinates(), [[0.5, 0.5], [13.5, 2.5]])
+    assert get_transformation(squares, to_coordinate_system="dbit_run_tiff_s0_l0_pixels") == Scale(
+        [4, 2], axes=("x", "y")
+    )
+
+
+def test_expression_slots_and_duplicate_sums(tmp_path: Path) -> None:
+    write_layout(tmp_path)
+    path = tmp_path / "sample.h5ad"
+    source = ad.read_h5ad(path)
+    source.X = sparse.csr_array((np.array([100, 100, 7], dtype=np.int8), [0, 0, 1], [0, 2, 3]), shape=(2, 2))
+    source.layers["counts"] = sparse.csc_array(
+        (np.array([20, 30, 7], dtype=np.uint8), [0, 0, 1], [0, 2, 3]), shape=(2, 2)
+    )
+    source.write_h5ad(path)
+    with pytest.warns(UserWarning, match="sample.h5ad.*combined") as messages:
+        table = dbit(tmp_path).tables["table"]
+    assert len(messages) == 1
+    assert isinstance(table.X, sparse.csr_array)
+    assert table.X.has_canonical_format
+    np.testing.assert_array_equal(table.X.data, np.array([200, 7], dtype=np.float32), strict=True)
+    counts = table.layers["counts"]
+    assert isinstance(counts, sparse.csr_array)
+    np.testing.assert_array_equal(counts.data, np.array([50, 7], dtype=np.uint8), strict=True)
+    source.layers["counts"] = sparse.csr_array(
+        (np.array([2**63, 2**63, 1], dtype=np.uint64), [0, 0, 1], [0, 2, 3]), shape=(2, 2)
+    )
+    source.write_h5ad(path)
+    with pytest.raises(ValueError, match="exceed"):
+        dbit(tmp_path)
+    source.X = np.array([[1, np.nan], [0, 1]])
+    source.write_h5ad(path)
+    with pytest.raises(ValueError, match="finite"):
+        dbit(tmp_path)
+
+
+@pytest.mark.cli
+def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "dataset"
+    root.mkdir()
+    write_layout(root)
+    pixels = np.arange(2 * 8 * 10, dtype=np.uint16).reshape(2, 8, 10)
+    tifffile.imwrite(root / "payload", pixels, metadata={"axes": "CYX"}, photometric="minisblack")
+    (root / "crop.tif").symlink_to("payload")
+    (tmp_path / "crop.tif").write_bytes(b"wrong file")
+    data = dbit(
+        "dataset",
+        elements=("spots", "tissue_image"),
+        dataset_id="embryo",
+        tissue_image_file="crop.tif",
+        image_alignment="grid_extent",
+        spot_inset=0.0,
+        scale_factors=(),
+        chunks=(1, 256, 256),
+    )
+    data.write("python.zarr")
+    args = [
+        "dbit",
+        "-i",
+        "dataset",
+        "-o",
+        "cli.zarr",
+        "--elements",
+        "spots",
+        "--elements",
+        "tissue_image",
+        "--dataset-id",
+        "embryo",
+        "--tissue-image-file",
+        "crop.tif",
+        "--image-alignment",
+        "grid_extent",
+        "--spot-inset",
+        "0",
+        "--scale-factors",
+        "none",
+        "--chunks",
+        "1",
+        "--chunks",
+        "256",
+        "--chunks",
+        "256",
+    ]
+    response = runner.invoke(cli, args)
+    assert response.exit_code == 0, response.exception
+    (root / "crop.tif").unlink()
+    failure = runner.invoke(cli, ["dbit", "-i", "dataset", "-o", "missing.zarr", "--elements", "tissue_image"])
+    assert failure.exit_code != 0
+    assert not (tmp_path / "missing.zarr").exists()
+    root.rename(tmp_path / "removed")
+    for path in ("cli.zarr", "python.zarr"):
+        stored = sd.read_zarr(path)
+        assert set(stored.images) == {"tissue_image"}
+        assert set(stored.shapes) == {"spot_squares"}
+        assert set(stored.tables) == {"table"}
+        table = stored.tables["table"]
+        assert get_table_keys(table) == ("spot_squares", "region", "spot_id")
+        assert table.obs["spot_id"].tolist() == IDS
+        assert table.obs["region"].tolist() == ["spot_squares"] * 2
+        np.testing.assert_array_equal(table.obsm["spatial_grid"], [[0.5, 1.5], [1.5, 0.5]])
+        squares = stored.shapes["spot_squares"]
+        np.testing.assert_array_equal(squares.bounds, [[0, 1, 1, 2], [1, 0, 2, 1]])
+        image = stored.images["tissue_image"]
+        frame = "dbit_embryo_tiff_s0_l0_pixels"
+        assert get_transformation(image, get_all=True) == {frame: Identity()}
+        np.testing.assert_array_equal(image.data.compute(), pixels, strict=True)
+        transform = get_transformation(squares, to_coordinate_system=frame)
+        assert isinstance(transform, Scale)
+        matrix = transform.to_affine_matrix(("x", "y"), ("x", "y"))
+        np.testing.assert_array_equal(matrix @ [[0.5, 1.5], [1.5, 0.5], [1, 1]], [[2.5, 7.5], [6, 2], [1, 1]])
+
+
+@pytest.mark.cli
+def test_staged_external_image(tmp_path: Path, runner: CliRunner) -> None:
+    root = tmp_path / "dataset"
+    root.mkdir()
+    external = tmp_path / "payload"
+    pixels = np.arange(48, dtype=np.uint8).reshape(6, 8)
+    tifffile.imwrite(external, pixels)
+    (root / "image.tif").symlink_to(external)
+    args = [
+        "dbit",
+        "-i",
+        str(root),
+        "--elements",
+        "tissue_image",
+        "--tissue-image-file",
+        "image.tif",
+        "--tiff-series",
+        "0",
+    ]
+    strict = tmp_path / "strict.zarr"
+    failed = runner.invoke(cli, [*args, "-o", str(strict)])
+    assert isinstance(failed.exception, ReaderFormatError)
+    assert not strict.exists()
+    relaxed = tmp_path / "relaxed.zarr"
+    response = runner.invoke(cli, [*args, "-o", str(relaxed), "--path-policy", "relaxed"])
+    assert response.exit_code == 0, response.exception
+    stored = sd.read_zarr(relaxed)
+    assert stored.coordinate_systems == ["dbit_dataset_tiff_s0_l0_pixels"]
+    np.testing.assert_array_equal(stored.images["tissue_image"].data.compute()[0], pixels)
+    absolute = dbit(root, elements=["tissue_image"], tissue_image_file=root / "image.tif")
+    assert absolute.coordinate_systems == stored.coordinate_systems
+    for policy in ("strict", "relaxed"):
+        with pytest.raises(ReaderFormatError):
+            dbit(root, elements=["tissue_image"], tissue_image_file="../payload.tif", path_policy=policy)
