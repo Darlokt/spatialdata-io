@@ -78,19 +78,13 @@ class TestCliPackage:
                 # Empty repeated options mean the caller supplied no values;
                 # the reader resolves that absence instead of receiving a default.
                 absent_sequence = parameter.multiple and parameter.default == ()
-                if (
-                    name != "generic"
-                    and parameter.default is not None
-                    and not parameter.required
-                    and not absent_sequence
-                ):
+                if parameter.default is not None and not parameter.required and not absent_sequence:
                     assert parameter.show_default, f"{name} --{parameter.name} hides its default"
                     visible_defaults += 1
 
-            if name != "generic":
-                help_result = CliRunner().invoke(command, ["--help"])
-                assert help_result.exit_code == 0
-                assert help_result.output.count("[default:") == visible_defaults
+            help_result = CliRunner().invoke(command, ["--help"])
+            assert help_result.exit_code == 0
+            assert help_result.output.count("[default:") == visible_defaults
 
     def test_help_imports_no_readers_or_heavy_scientific_packages(self, tmp_path: Path) -> None:
         code = """
@@ -99,9 +93,10 @@ import sys
 from click.testing import CliRunner
 from spatialdata_io._cli import cli
 
-result = CliRunner().invoke(cli, ["--help"])
-if result.exit_code != 0:
-    raise SystemExit(result.output)
+for args in (["--help"], ["generic", "--help"]):
+    result = CliRunner().invoke(cli, args)
+    if result.exit_code != 0:
+        raise SystemExit(result.output)
 reader_modules = sorted(name for name in sys.modules if name.startswith("spatialdata_io.readers"))
 heavy_packages = sorted(
     {

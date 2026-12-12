@@ -30,8 +30,9 @@ Readers with `--scale-factors` size their pyramids by chunks by default.
 Pass `--scale-factors none` for one scale or repeat the option with integer
 factors to specify each coarser level.
 [Pyxa reader guide](readers/pyxa.md) · [Pyramid options](user/rasters.md)
-The `generic` command takes a single file and can also append an element to a
-store. For the expected input layout and interpretation of the output, see the
+The [`generic` command](readers/generic.md#coordinate-systems-and-stores) takes
+one file and requires `--coordinate-system`. Creation requires an absent path.
+Use `--append` to add an unused key to an existing store. For the expected input layout and interpretation of the output, see the
 [reader guides](readers/index.md). For datasets stored with git-annex or DVC,
 see [dataset paths and symlinks](user/paths.md).
 

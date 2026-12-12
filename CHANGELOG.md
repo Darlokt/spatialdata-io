@@ -150,10 +150,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   dataset root by default. Use `path_policy="relaxed"` or `--path-policy relaxed` for
   supported layouts with externally linked files, such as git-annex or DVC datasets.
   [Dataset paths and symlinks](docs/user/paths.md)
-- **Generic.** Rename the Python `input` keyword to `path`. Pass options to
-  `generic()` by keyword and supply `data_axes` for an image. GeoJSON rejects
-  image-only options. Appending with `generic_to_zarr()` requires an explicit
-  coordinate system. Use the CLI for write status output.
+- **Generic.** Pass all options after `path` by keyword, including the required
+  `coordinate_system` and the converter's `output`. Use integer or tuple chunks.
+  Default store keys are `image` and `shapes`. Appending requires `append=True`
+  or `--append` and a validated SpatialData 0.2 store on Zarr 3. GeoJSON Features
+  require object or null properties and reject explicit raster factors.
+  OME inspection rejects inconsistent physical plane layouts, conflicting member
+  UUIDs and malformed or duplicate channel IDs before exposing pixels.
   [Generic images and GeoJSON](docs/readers/generic.md)
 - **Classic Visium.** Select `spots` for `table` linked to `spot_circles`.
   Select `fullres_image`, `hires_image` and `lowres_image` independently

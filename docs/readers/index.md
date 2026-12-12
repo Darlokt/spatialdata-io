@@ -55,7 +55,8 @@ xenium
 ## Individual image and shape files
 
 Use the [generic reader](generic.md) for a single TIFF, BTF, PNG, JPEG or polygonal
-GeoJSON file.
+GeoJSON file. Supply a coordinate frame for every read. The converter and CLI
+create a store by default and require explicit append for existing stores.
 
 ```{toctree}
 :hidden:

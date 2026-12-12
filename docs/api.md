@@ -37,6 +37,9 @@ relative file options against the selected file's parent directory. See
 
 ## Single-file readers
 
+These operations return one image or shapes element. Use
+{func}`spatialdata_io.generic_to_zarr` to create a store or append one element.
+
 ```{eval-rst}
 .. autosummary::
     :toctree: generated

@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import inspect
 from typing import TYPE_CHECKING
 
-import click
 import pytest
 
 from spatialdata_io._cli.commands.generic import generic_command
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.converters.generic_to_zarr import generic_to_zarr
-from spatialdata_io.readers.generic import generic, geojson, image
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -22,32 +18,6 @@ if TYPE_CHECKING:
 
 class TestGenericCommand:
     """Verify Click conversion to the Generic converter contract."""
-
-    def test_option_order_follows_the_converter_signature(self) -> None:
-        options = [parameter.name for parameter in generic_command.params]
-        _path, _output, _name, *reader_options = inspect.signature(generic_to_zarr).parameters
-
-        assert options == ["input_path", "output_path", "element_name", *reader_options]
-
-    def test_data_axes_is_one_string_like_the_readers(self) -> None:
-        option = next(parameter for parameter in generic_command.params if parameter.name == "data_axes")
-
-        assert option.type is click.STRING
-        assert not option.multiple
-        assert inspect.signature(generic).parameters["data_axes"].annotation == "str | None"
-        assert inspect.signature(image).parameters["data_axes"].annotation == "str"
-        assert inspect.signature(generic_to_zarr).parameters["data_axes"].annotation == "str | None"
-
-    def test_feature_ids_are_a_boolean_opt_in(self) -> None:
-        option = next(parameter for parameter in generic_command.params if parameter.name == "use_feature_ids")
-
-        assert isinstance(option, click.Option)
-        assert option.is_flag
-        assert option.default is False
-        for entry in (geojson, generic, generic_to_zarr):
-            parameter = inspect.signature(entry).parameters["use_feature_ids"]
-            assert parameter.annotation == "bool"
-            assert parameter.default is False
 
     def test_forwards_options_and_reports_new_output(
         self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture
@@ -95,6 +65,7 @@ class TestGenericCommand:
             path=image,
             output=output,
             name="raster",
+            append=False,
             data_axes="cyx",
             coordinate_system="cells",
             tiff_series=2,
@@ -106,7 +77,7 @@ class TestGenericCommand:
             raster_compressor={"zstd": 3},
             shapes_geometry_encoding=None,
         )
-        assert result.output == f"Data written to {output}\n"
+        assert result.output == f"Created {output}\n"
 
     @pytest.mark.parametrize(("arguments", "expected"), [((), None), (("--chunks", "64"), 64)])
     def test_forwards_reader_defaults_and_one_size_for_every_axis(
@@ -123,7 +94,17 @@ class TestGenericCommand:
 
         result = runner.invoke(
             generic_command,
-            ["--input", str(image), "--output", str(tmp_path / "output.zarr"), "--data-axes", "yx", *arguments],
+            [
+                "--coordinate-system",
+                "pixels",
+                "--input",
+                str(image),
+                "--output",
+                str(tmp_path / "output.zarr"),
+                "--data-axes",
+                "yx",
+                *arguments,
+            ],
         )
 
         assert result.exit_code == 0, result.output
@@ -131,3 +112,43 @@ class TestGenericCommand:
         assert converter.call_args.kwargs["chunks"] == expected
         assert converter.call_args.kwargs["scale_factors"] == DEFAULT_SCALE_FACTORS
         assert converter.call_args.kwargs["tiff_series"] is None
+
+    def test_append_shapes(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+        converter = mocker.patch("spatialdata_io.converters.generic_to_zarr.generic_to_zarr")
+        path = tmp_path / "shapes.geojson"
+        path.touch()
+        result = runner.invoke(
+            generic_command,
+            [
+                "-i",
+                str(path),
+                "-o",
+                str(tmp_path),
+                "--coordinate-system",
+                " px ",
+                "--use-feature-ids",
+                "--invalid-geometries",
+                "drop",
+                "--append",
+                "--shapes-geometry-encoding",
+                "geoarrow",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        converter.assert_called_once_with(
+            path=path,
+            output=tmp_path,
+            name=None,
+            append=True,
+            coordinate_system=" px ",
+            data_axes=None,
+            tiff_series=None,
+            tiff_level=0,
+            scale_factors="auto",
+            chunks=None,
+            use_feature_ids=True,
+            invalid_geometries="drop",
+            raster_compressor=None,
+            shapes_geometry_encoding="geoarrow",
+        )
+        assert result.output == f"Appended to {tmp_path}\n"

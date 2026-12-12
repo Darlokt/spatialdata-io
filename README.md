@@ -43,7 +43,8 @@ The guides list the supported layouts and versions, expected inputs, output
 elements and coordinate units. See the [reader guide index](docs/readers/index.md).
 
 The [generic reader](docs/readers/generic.md) handles individual TIFF, BTF, PNG,
-JPEG and polygonal GeoJSON files. The [in situ sequencing (ISS) reader](docs/readers/iss.md)
+JPEG and polygonal GeoJSON files. Use `generic_to_zarr()` to create a store
+or append one element with `append=True`. The [in situ sequencing (ISS) reader](docs/readers/iss.md)
 and [Stellaromics Pyxa reader](docs/readers/pyxa.md) are available from
 `spatialdata_io.experimental`.
 

@@ -52,15 +52,14 @@ precise overlays on such grids.
 | 3D labels | `(8, 256, 256)` | z, y, x |
 
 One positive integer sets the same size on all axes. Dataset readers accept
-`(c, y, x)` sizes. Atera and Pyxa also accept `(c, z, y, x)`. With three
+`(c, y, x)` sizes. Atera, Pyxa and [Generic](../readers/generic.md) also accept `(c, z, y, x)`. With three
 sizes their volumes use the default depth of eight Z planes per chunk. Planar rasters omit Z,
-and labels omit C. The [generic reader](../readers/generic.md) accepts sizes
-in the canonical axis order or a mapping keyed by axis name. The same chunk
+and labels omit C. Generic requires a volume for four sizes. The same chunk
 sizes apply at every generated level, up to the level's extent.
 
 On the CLI, repeat `--chunks` to give the sizes in axis order. For example,
 `--chunks 1 --chunks 4 --chunks 512 --chunks 512` uses four-plane 512 × 512
-tiles for Atera or Pyxa volumes.
+tiles for Atera, Pyxa or Generic volumes.
 
 Smaller spatial chunks can help if you repeatedly read small windows. A single
 channel per chunk lets you read a channel independently. The original file's

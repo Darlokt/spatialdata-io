@@ -1,46 +1,47 @@
-"""Tests for physical geometry in the OME base grid."""
+"""Source channel identity must survive XML normalization."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from importlib.util import find_spec
+from pathlib import Path
 
-import numpy as np
 import pytest
-import tifffile
-from ome_types.model import Pixels, Pixels_DimensionOrder, PixelType
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image.tiff._ome import validate_ome_grid
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from spatialdata_io.readers._utils.errors import RasterFormatError
+from spatialdata_io.readers._utils.image.tiff._ome import _member_uuid, parse_ome_xml
 
 
-class TestValidateOmeGrid:
-    """Verify the real IFD when a linked frame has no inherited tags."""
+def _document(second: str, version: str = "2016-06") -> str:
+    images = "".join(
+        f'<Image ID="Image:{i}"><Pixels ID="Pixels:{i}" DimensionOrder="XYZCT" Type="uint8" '
+        f'SizeX="4" SizeY="3" SizeZ="1" SizeC="1" SizeT="1"><Channel {channel} Name="marker{i}"/>'
+        f'<TiffData IFD="{i}"/></Pixels></Image>'
+        for i, channel in enumerate(('ID="Channel:unique"', second))
+    )
+    return f'<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/{version}">{images}</OME>'
 
-    def test_reads_the_grid_of_an_unattached_frame(self, tmp_path: Path) -> None:
-        path = ArtifactFile(tmp_path / "source.tif")
-        linked = tmp_path / "linked.tif"
-        tifffile.imwrite(path, np.zeros((3, 5), dtype=np.uint8))
-        tifffile.imwrite(linked, np.zeros((3, 4), dtype=np.uint8))
-        pixels = Pixels(
-            id="Pixels:0",
-            dimension_order=Pixels_DimensionOrder.XYCZT,
-            type=PixelType.UINT8,
-            size_x=5,
-            size_y=3,
-            size_c=2,
-            size_z=1,
-            size_t=1,
-        )
-        with tifffile.TiffFile(path) as root, tifffile.TiffFile(linked) as member:
-            frame = tifffile.TiffFrame(member, 0, offset=member.pages.first.offset)
-            assert frame.keyframe is None
-            series = tifffile.TiffPageSeries([root.pages.first, frame], (2, 3, 5), axes="CYX", multifile=True)
 
-            with pytest.raises(ReaderFormatError, match=r"linked\.tif with YX grid \(3, 4\)"):
-                validate_ome_grid(
-                    pixels, {"X": 5, "Y": 3}, series, context=ReaderErrorContext("test", "OME"), path=path
-                )
+@pytest.mark.parametrize("second", ["", 'ID="bad"', 'ID="Channel:unique"'])
+def test_channel_identity_precedes_model_repair(second: str) -> None:
+    for _ in range(2):
+        with pytest.raises(RasterFormatError, match="OME Channel ID"):
+            parse_ome_xml(Path("markers.ome.tif"), _document(second))
+
+
+@pytest.mark.parametrize("version", ["2015-01", "2016-06"])
+def test_accepts_lsid_in_normalized_xml(version: str) -> None:
+    identifier = "urn:lsid:example.org:Channel:marker-2"
+    if version == "2015-01" and find_spec("lxml") is None:
+        with pytest.raises(RasterFormatError, match="Cannot parse OME") as caught:
+            parse_ome_xml(Path("markers.ome.tif"), _document(f'ID="{identifier}"', version))
+        assert isinstance(caught.value.__cause__, ImportError)
+        return
+    ome = parse_ome_xml(Path("markers.ome.tif"), _document(f'ID="{identifier}"', version))
+    assert ome is not None
+    assert ome.images[1].pixels.channels[0].id == identifier
+
+
+@pytest.mark.parametrize("xml", ["<OME>", "<!DOCTYPE OME><OME/>"])
+def test_invalid_member_declaration_has_source_context(xml: str) -> None:
+    with pytest.raises(RasterFormatError, match=r"peer.ome.tif"):
+        _member_uuid(Path("peer.ome.tif"), xml)

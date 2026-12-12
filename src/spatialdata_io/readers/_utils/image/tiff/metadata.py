@@ -26,6 +26,7 @@ TIFF and its temporary stores before returning either selection.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from operator import index
 from pathlib import Path
@@ -215,7 +216,7 @@ def _sample_color(image: TiffImage, axes: tuple[str, ...], shape: tuple[int, ...
     return color
 
 
-def _plane_metadata(stored: tifffile.TiffPage | tifffile.TiffFrame | None) -> TiffPlaneMetadata:
+def _directory(stored: tifffile.TiffPage | tifffile.TiffFrame | None) -> tifffile.TiffPage:
     """Read each real directory's own tags, including those in linked OME members."""
     if stored is None:
         message = "TIFF series has a missing image plane."
@@ -225,6 +226,11 @@ def _plane_metadata(stored: tifffile.TiffPage | tifffile.TiffFrame | None) -> Ti
     if page is None:
         message = f"Virtual TIFF plane {stored.index} has no keyframe."
         raise RasterFormatError(message)
+    return page
+
+
+def _plane_metadata(page: tifffile.TiffPage) -> TiffPlaneMetadata:
+    """Read orientation and compression from a physical IFD."""
     source = Path(page.parent.filehandle.path)
     for code in (274, 259):
         if len(page.tags.getall(code) or ()) > 1:
@@ -233,18 +239,53 @@ def _plane_metadata(stored: tifffile.TiffPage | tifffile.TiffFrame | None) -> Ti
     return TiffPlaneMetadata(source, page.index, integer_tag(page, 274), index(page.compression))
 
 
-def _level_metadata(
+def _check_plane(page: tifffile.TiffPage, expected: tifffile.TiffPage, series: int, level: int) -> None:
+    """Require one decoded sample and segment layout per OME level, independent of codec."""
+    # A keyframe supplies both the decoder grid and the interpretation of each segment.
+    # Equal-area tiles of different shapes silently reorder pixels.
+    if (
+        page.dtype != expected.dtype
+        or page.axes != expected.axes
+        or page.shaped != expected.shaped
+        or page.planarconfig != expected.planarconfig
+        or page.chunks != expected.chunks
+        or page.chunked != expected.chunked
+    ):
+        message = (
+            f"OME TIFF {page.parent.filehandle.path} series {series} level {level} IFD {page.index} "
+            f"has {page.dtype} {page.axes} {page.shaped} planar {page.planarconfig} "
+            f"segments {page.chunks} grid {page.chunked}, "
+            f"expected {expected.dtype} {expected.axes} {expected.shaped} planar {expected.planarconfig} "
+            f"segments {expected.chunks} grid {expected.chunked}."
+        )
+        raise RasterFormatError(message)
+
+
+def _level_metadata(  # noqa: PLR0913
     tiff: tifffile.TiffFile,
     level: tifffile.TiffPageSeries,
     *,
+    members: ExitStack,
     series_index: int,
     level_index: int,
     include_base_planes: bool = False,
 ) -> TiffLevelMetadata:
     """Describe one pyramid level with consistent shape, axes, and native chunks."""
-    if tiff.is_ome and any(page is None for page in level.pages):
-        message = f"OME series {series_index} level {level_index} has a missing image plane."
-        raise RasterFormatError(message)
+    planes = []
+    collect = include_base_planes and level_index == 0
+    if tiff.is_ome or collect:
+        for stored in level.pages:
+            # tifffile closes linked handles after series discovery. Reopen each
+            # member once for all its inherited frames, including SubIFDs.
+            if isinstance(stored, tifffile.TiffFrame) and not stored.is_virtual and stored.parent.filehandle.closed:
+                handle = stored.parent.filehandle
+                handle.open()
+                members.callback(handle.close)
+            page = _directory(stored)
+            if tiff.is_ome:
+                _check_plane(page, level.keyframe, series_index, level_index)
+            if collect:
+                planes.append(_plane_metadata(page))
 
     shape = tuple(level.shape)
     axes = tuple(level.axes)
@@ -275,7 +316,7 @@ def _level_metadata(
         native_chunks=native_chunks,
         color=_sample_color(level, axes, shape),
         direct_row_axis=direct_row_axis(tiff, level, shape),
-        planes=tuple(_plane_metadata(page) for page in level.pages) if include_base_planes and level_index == 0 else (),
+        planes=tuple(planes),
     )
 
 
@@ -368,6 +409,9 @@ def inspect_tiff(
     Nonspatial singleton axes are omitted explicitly; X and Y remain present
     even when their length is one, independently of TIFF metadata defaults.
     OME spatial dimensions must describe the base level in its storage axes.
+    Each physical plane must agree with the level's sample type, sample
+    layout, decoded tile or strip shape and segment grid. Linked files may
+    use different codecs or byte orders when this contract holds.
     A selected SubIFD level retains its own shape and does not inherit that
     grid directly.
     Failures keep their type and gain a note naming ``context`` and ``path``.
@@ -421,7 +465,7 @@ def _inspect(
     include_imagej_labels: bool,
 ) -> TiffMetadata:
     """Open the TIFF once and describe every series and level without reading pixels."""
-    with tifffile.TiffFile(path) as tiff:
+    with tifffile.TiffFile(path) as tiff, ExitStack() as members:
         ome = parse_ome_xml(path, tiff.ome_metadata)
         if ome is not None:
             validate_ome_mappings(path, tiff, ome)
@@ -438,6 +482,7 @@ def _inspect(
                 _level_metadata(
                     tiff,
                     level,
+                    members=members,
                     series_index=series_index,
                     level_index=level_index,
                     include_base_planes=include_base_planes,
@@ -449,7 +494,6 @@ def _inspect(
                 validate_ome_grid(
                     ome.images[series_index].pixels,
                     dict(zip(base.axes, base.shape, strict=True)),
-                    series,
                     context=context,
                     path=path,
                 )

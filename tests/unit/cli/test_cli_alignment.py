@@ -339,6 +339,8 @@ class TestGenericCommandContract:
                 "-m",
                 "generic and cli",
                 "tests/unit/cli/commands/test_generic.py",
+                "tests/unit/cli/test_cli_alignment.py",
+                "tests/unit/converters/test_generic_to_zarr.py",
                 "tests/integration/readers/generic",
             ],
             cwd=Path(__file__).parents[3],
@@ -347,22 +349,35 @@ class TestGenericCommandContract:
             text=True,
         )
 
-        assert "TestGenericCommand::test_forwards_options_and_reports_new_output" in completed.stdout
-        assert "TestReadGenericWrapper::test_writes_selected_tiff_series" in completed.stdout
-        assert "TestImage::" not in completed.stdout
+        for name in (
+            "unit/cli/commands/test_generic.py",
+            "integration/readers/generic/test_cli.py",
+            "unit/cli/test_cli_alignment.py",
+        ):
+            assert name in completed.stdout
+        assert "generic/test_reader.py" not in completed.stdout
+        assert "converters/test_generic_to_zarr.py" not in completed.stdout
 
-    def test_uses_typed_paths_and_exact_chunk_cardinality(self) -> None:
-        options = {parameter.name: parameter for parameter in generic_command.params}
-
-        assert isinstance(options["input_path"].type, click.Path)
-        assert options["input_path"].type.type is Path
-        assert options["input_path"].required
-        assert isinstance(options["output_path"].type, click.Path)
-        assert options["output_path"].type.type is Path
-        assert options["output_path"].required
+    def test_converter_and_reader_agree_with_command(self) -> None:
+        converter = inspect.signature(importlib.import_module("spatialdata_io").generic_to_zarr)
+        reader = inspect.signature(importlib.import_module("spatialdata_io").generic)
+        mapping = {"input_path": "path", "output_path": "output"}
+        options = {mapping.get(p.name, p.name): p for p in generic_command.params}
+        assert list(options) == list(converter.parameters)
+        assert [
+            p for k, p in converter.parameters.items() if k not in _WRITER_OPTIONS | {"output", "name", "append"}
+        ] == list(reader.parameters.values())
+        for key, p in converter.parameters.items():
+            option = options[key]
+            assert option.required == (p.default is inspect.Parameter.empty)
+            if not option.required:
+                assert option.default == ((p.default,) if key == "scale_factors" else p.default)
+        for key in ("path", "output"):
+            path_type = options[key].type
+            assert isinstance(path_type, click.Path)
+            assert path_type.type is Path
+        assert options["data_axes"].type is click.STRING
         assert options["chunks"].multiple
-        assert options["chunks"].default == ()
         assert options["scale_factors"].multiple
-        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
-        assert options["tiff_series"].default is None
-        assert options["tiff_level"].default == 0
+        assert isinstance(options["append"].type, click.types.BoolParamType)
+        assert isinstance(options["use_feature_ids"].type, click.types.BoolParamType)

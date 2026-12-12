@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -12,6 +13,7 @@ from ome_types.model import Image, Pixels
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
 from spatialdata_io.readers._utils.image.tiff.metadata import (
+    _directory,
     _level_metadata,
     _plane_metadata,
     _sample_color,
@@ -81,7 +83,7 @@ class TestLevelMetadata:
         level.keyframe = mocker.Mock(axes="YX", is_final=False)
         tiff = mocker.Mock(spec=tifffile.TiffFile, is_ome=False)
         mocker.patch("spatialdata_io.readers._utils.image.tiff.metadata._native_chunks", return_value=(8, 1))
-        metadata = _level_metadata(tiff, level, series_index=0, level_index=0)
+        metadata = _level_metadata(tiff, level, members=ExitStack(), series_index=0, level_index=0)
         assert metadata.shape == (8, 1)
         assert metadata.axes == ("Y", "X")
         assert metadata.native_chunks == (8, 1)
@@ -100,7 +102,13 @@ class TestLevelMetadata:
         mocker.patch("spatialdata_io.readers._utils.image.tiff.metadata._native_chunks", return_value=chunks)
 
         with pytest.raises(RasterFormatError, match=match):
-            _level_metadata(mocker.Mock(spec=tifffile.TiffFile, is_ome=False), level, series_index=0, level_index=0)
+            _level_metadata(
+                mocker.Mock(spec=tifffile.TiffFile, is_ome=False),
+                level,
+                members=ExitStack(),
+                series_index=0,
+                level_index=0,
+            )
 
 
 class TestSampleColor:
@@ -215,6 +223,6 @@ def test_virtual_plane_uses_the_shared_directory(tmp_path: Path) -> None:
             tiff, 1, offset=0, keyframe=page, dataoffsets=page.dataoffsets, databytecounts=page.databytecounts
         )
         assert virtual.is_virtual
-        assert _plane_metadata(virtual).orientation == 3
+        assert _plane_metadata(_directory(virtual)).orientation == 3
         with pytest.raises(RasterFormatError, match="missing image plane"):
-            _plane_metadata(None)
+            _directory(None)

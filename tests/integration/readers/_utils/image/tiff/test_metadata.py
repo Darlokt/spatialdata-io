@@ -300,10 +300,37 @@ class TestInspectTiff:
         assert isinstance(description, str)
         tifffile.imwrite(member, data[1, :, :-1], description=description, metadata=None)
 
-        with pytest.raises(ReaderFormatError, match=r"linked OME TIFF .*second\.ome\.tif.*grid \(4, 4\)") as caught:
+        with pytest.raises(RasterFormatError, match=r"second\.ome\.tif.*IFD 0.*4, 4") as caught:
             inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
 
-        assert caught.value.path == path
+        assert str(path) in caught.value.__notes__[0]
+
+    @pytest.mark.parametrize("change", ["dtype", "tiles", "strips", "uuid"])
+    def test_rejects_incompatible_linked_member(
+        self, linked_ome_tiff: tuple[Path, NDArray[np.uint16]], change: str
+    ) -> None:
+        path, _ = linked_ome_tiff
+        for position, file in enumerate((path, path.with_name("second.ome.tif"))):
+            xml = tifffile.tiffcomment(file)
+            assert isinstance(xml, str)
+            xml = xml.replace('SizeX="5" SizeY="4"', 'SizeX="64" SizeY="64"')
+            pixels = np.arange(4096, dtype=np.uint16).reshape(64, 64) + 31
+            if position and change == "uuid":
+                xml = xml.replace("22222222-", "33333333-", 1)
+            if position and change == "dtype":
+                pixels = pixels.view(np.int16)
+                pixels[0, 0] = -23
+            tifffile.imwrite(
+                file,
+                pixels,
+                description=xml,
+                metadata=None,
+                compression="deflate",
+                tile=None if change == "strips" else (16, 64) if position and change == "tiles" else (32, 32),
+                rowsperstrip=4 if position else 16,
+            )
+        with pytest.raises(RasterFormatError, match=r"second.ome.tif.*(?:UUID|series 0 level 0 IFD 0)"):
+            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
 
     def test_rejects_missing_linked_ome_source(
         self,
@@ -593,6 +620,7 @@ class TestInspectTiff:
             (("first.tif", None), (0, 0), "reuses TIFF IFD"),
             ((None, None), (0, 1), "FileName"),
             (("first.tif", None), (0, 1), None),
+            (("first.tif", "first.tif"), (0, 1), "has UUID"),
         ],
     )
     def test_external_uuid_identifies_one_file(
@@ -602,6 +630,8 @@ class TestInspectTiff:
         external_uuid = "urn:uuid:22222222-2222-4222-8222-222222222222"
         images = []
         for image, (name, ifd) in enumerate(zip(references, ifds, strict=True)):
+            if image and references[0] == references[1] == "first.tif":
+                external_uuid = "urn:uuid:33333333-3333-4333-8333-333333333333"
             attribute = "" if name is None else f' FileName="{name}"'
             images.append(
                 f'<Image ID="Image:{image}"><Pixels ID="Pixels:{image}" DimensionOrder="XYZCT" Type="uint8" '

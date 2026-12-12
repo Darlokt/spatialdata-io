@@ -19,8 +19,15 @@ class TestGenericPackage:
         assert spatialdata_io.geojson is generic_package.geojson
         assert spatialdata_io.image is generic_package.image
 
-    def test_image_selection_and_raster_options_are_keyword_only(self) -> None:
-        parameters = inspect.signature(generic_package.image).parameters
-
-        for name in ("tiff_series", "tiff_level", "chunks", "scale_factors"):
-            assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+    def test_artifact_options_are_keyword_only(self) -> None:
+        for entry in (
+            spatialdata_io.generic,
+            spatialdata_io.image,
+            spatialdata_io.geojson,
+            spatialdata_io.generic_to_zarr,
+        ):
+            path, *options = inspect.signature(entry).parameters.values()
+            assert path.name == "path"
+            assert path.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+            assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in options)
+            assert inspect.signature(entry).parameters["coordinate_system"].default is inspect.Parameter.empty

@@ -238,7 +238,8 @@ Use the [implementation contracts](contracts.md#choose-a-shared-utility) to
 choose the right decoder and validation boundary. Keep coordinate meaning,
 feature roles, identity and geometry filtering in the reader. Generic image
 and GeoJSON entry points build a single element directly and need no dataset
-layout object.
+layout object. The Generic converter shares reader validation and construction
+with Python reads. Only the converter checks destinations and persists elements.
 
 [Follow the Xenium workflow](reader-workflow.md) for a complete example.
 

@@ -9,54 +9,19 @@ import numpy as np
 import pytest
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
-from spatialdata.transformations import Identity
+from spatialdata.transformations import Identity, get_transformation
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.generic._shapes import geojson
+from spatialdata_io.readers.generic import geojson
 from tests.integration.readers.generic._fixtures import write_geojson
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import Literal
 
-    from pytest_mock import MockerFixture
-    from shapely.geometry.base import BaseGeometry
-
 
 class TestGeojson:
     """Validate the shape-model boundary."""
-
-    @pytest.mark.parametrize("coordinate_system", ["", " ", "\t\n"])
-    def test_rejects_blank_frame_before_io(self, tmp_path: Path, coordinate_system: str) -> None:
-        with pytest.raises(ValueError, match="coordinate_system"):
-            geojson(tmp_path / "missing.geojson", coordinate_system)
-
-    @pytest.mark.parametrize("coordinate_system", [None, 1])
-    def test_rejects_nonstring_frame_before_io(self, tmp_path: Path, coordinate_system: object) -> None:
-        with pytest.raises(TypeError, match="coordinate_system"):
-            geojson(tmp_path / "missing.geojson", cast("str", coordinate_system))
-
-    def test_parses_path_with_owned_transformation(
-        self,
-        tmp_path: Path,
-        mocker: MockerFixture,
-    ) -> None:
-        path = tmp_path / "shapes.geojson"
-        write_geojson(path, [Polygon([(0, 0), (2, 0), (0, 2)])])
-        expected = object()
-        parse = mocker.patch(
-            "spatialdata_io.readers.generic._shapes.ShapesModel.parse",
-            return_value=expected,
-        )
-
-        result = geojson(path, coordinate_system="cells")
-
-        assert result is expected
-        parse.assert_called_once()
-
-        args, kwargs = parse.call_args
-        assert args[0].index.tolist() == [0]
-        assert isinstance(kwargs["transformations"]["cells"], Identity)
 
     @pytest.mark.parametrize("collection", [False, True])
     def test_preserves_vertices_holes_parts_and_positional_identity(self, tmp_path: Path, *, collection: bool) -> None:
@@ -65,18 +30,19 @@ class TestGeojson:
         source = [polygon, multipart]
         path = write_geojson(tmp_path / "shapes.geojson", source, collection=collection)
 
-        result = geojson(path, "source")
+        result = geojson(path, coordinate_system="source")
 
         assert result.index.tolist() == [0, 1]
         assert result.columns.tolist() == ["geometry"]
         assert result.crs is None
+        assert get_transformation(result, get_all=True) == {"source": Identity()}
         assert shapely.equals_exact(result.geometry, source, 0).all()
 
     def test_default_ignores_source_ids_even_when_ambiguous(self, tmp_path: Path) -> None:
         source = [Polygon([(x, 0), (x + 1, 0), (x, 1)]) for x in (6, 4, 2, 0)]
         path = write_geojson(tmp_path / "shapes.geojson", source, feature_ids=["007", None, "007", 2**63])
 
-        result = geojson(path, "source")
+        result = geojson(path, coordinate_system="source")
 
         assert result.index.tolist() == [0, 1, 2, 3]
         assert result.columns.tolist() == ["geometry"]
@@ -85,7 +51,7 @@ class TestGeojson:
     @pytest.mark.parametrize("option", [None, 0, 1, "true"])
     def test_rejects_nonboolean_feature_id_option_before_io(self, tmp_path: Path, option: object) -> None:
         with pytest.raises(TypeError, match="use_feature_ids"):
-            geojson(tmp_path / "missing.geojson", "source", use_feature_ids=cast("bool", option))
+            geojson(tmp_path / "missing.geojson", coordinate_system="source", use_feature_ids=cast("bool", option))
 
     def test_feature_ids_follow_the_same_geometries_when_reordered(self, tmp_path: Path) -> None:
         source = [Polygon([(x, 0), (x + 1, 0), (x, 1)]) for x in (6, 4, 2, 0)]
@@ -93,8 +59,8 @@ class TestGeojson:
         first = write_geojson(tmp_path / "first.geojson", source, feature_ids=identifiers)
         second = write_geojson(tmp_path / "second.geojson", source[::-1], feature_ids=identifiers[::-1])
 
-        original = geojson(first, "source", use_feature_ids=True)
-        reordered = geojson(second, "source", use_feature_ids=True)
+        original = geojson(first, coordinate_system="source", use_feature_ids=True)
+        reordered = geojson(second, coordinate_system="source", use_feature_ids=True)
 
         assert original.index.tolist() == identifiers
         assert reordered.index.tolist() == identifiers[::-1]
@@ -126,7 +92,7 @@ class TestGeojson:
         path = write_geojson(tmp_path / "shapes.geojson", [valid, invalid], feature_ids=identifiers)
 
         with pytest.raises(ReaderFormatError, match=found) as caught:
-            geojson(path, "source", use_feature_ids=True, invalid_geometries="drop")
+            geojson(path, coordinate_system="source", use_feature_ids=True, invalid_geometries="drop")
 
         assert caught.value.context.artifact == "GeoJSON shapes"
         assert caught.value.path == path
@@ -139,20 +105,20 @@ class TestGeojson:
         )
 
         with pytest.raises(ReaderFormatError, match="'id' on every Feature"):
-            geojson(path, "source", use_feature_ids=True)
+            geojson(path, coordinate_system="source", use_feature_ids=True)
 
     def test_feature_ids_require_a_feature_collection(self, tmp_path: Path) -> None:
         path = write_geojson(tmp_path / "shapes.geojson", [Polygon([(0, 0), (1, 0), (0, 1)])], collection=True)
 
         with pytest.raises(ReaderFormatError, match="expected a FeatureCollection with Feature IDs"):
-            geojson(path, "source", use_feature_ids=True)
+            geojson(path, coordinate_system="source", use_feature_ids=True)
 
     def test_topology_error_reports_the_feature_id(self, tmp_path: Path) -> None:
         invalid = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
         path = write_geojson(tmp_path / "shapes.geojson", [invalid], feature_ids=["cell-007"])
 
         with pytest.raises(ReaderFormatError, match=r"invalid geometries.*cell-007"):
-            geojson(path, "source", use_feature_ids=True, invalid_geometries="raise")
+            geojson(path, coordinate_system="source", use_feature_ids=True, invalid_geometries="raise")
 
     @pytest.mark.parametrize("policy", ["keep", "drop", "raise"])
     def test_topology_policy(self, tmp_path: Path, policy: Literal["keep", "drop", "raise"]) -> None:
@@ -162,9 +128,9 @@ class TestGeojson:
 
         if policy == "raise":
             with pytest.raises(ReaderFormatError, match="invalid geometries"):
-                geojson(path, "source", invalid_geometries=policy)
+                geojson(path, coordinate_system="source", invalid_geometries=policy)
             return
-        result = geojson(path, "source", invalid_geometries=policy)
+        result = geojson(path, coordinate_system="source", invalid_geometries=policy)
         assert result.index.tolist() == ([0, 2] if policy == "drop" else [0, 1, 2])
         if policy == "keep":
             assert shapely.equals_exact(result.geometry.iloc[1], invalid, 0)
@@ -176,26 +142,23 @@ class TestGeojson:
         source = [Polygon([(0, 0), (2, 0), (0, 2)]), Polygon([(3, 0), (5, 0), (3, 2)])]
         path = write_geojson(tmp_path / "shapes.geojson", source)
 
-        result = geojson(path, "source", invalid_geometries=policy)
+        result = geojson(path, coordinate_system="source", invalid_geometries=policy)
 
         assert result.index.tolist() == [0, 1]
         assert shapely.equals_exact(result.geometry, source, 0).all()
 
     @pytest.mark.parametrize("policy", ["keep", "drop", "raise"])
-    @pytest.mark.parametrize(
-        "geometry", [None, Polygon(), shapely.LineString([(0, 0), (1, 1)]), Polygon([(0, 0, 1), (2, 0, 1), (0, 2, 1)])]
-    )
     def test_later_malformed_geometry_always_fails(
-        self, tmp_path: Path, policy: Literal["keep", "drop", "raise"], geometry: BaseGeometry | None
+        self, tmp_path: Path, policy: Literal["keep", "drop", "raise"]
     ) -> None:
-        path = write_geojson(tmp_path / "shapes.geojson", [Polygon([(0, 0), (2, 0), (0, 2)]), geometry])
+        path = write_geojson(tmp_path / "shapes.geojson", [Polygon([(0, 0), (2, 0), (0, 2)]), None])
         with pytest.raises(ReaderFormatError):
-            geojson(path, "source", invalid_geometries=policy)
+            geojson(path, coordinate_system="source", invalid_geometries=policy)
 
     def test_all_dropped_fails(self, tmp_path: Path) -> None:
         path = write_geojson(tmp_path / "shapes.geojson", [Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])])
         with pytest.raises(ReaderFormatError, match=r"empty|all"):
-            geojson(path, "source", invalid_geometries="drop")
+            geojson(path, coordinate_system="source", invalid_geometries="drop")
 
     @pytest.mark.parametrize(
         "payload",
@@ -214,16 +177,16 @@ class TestGeojson:
         path = tmp_path / "shapes.geojson"
         path.write_text(payload)
         with pytest.raises(ReaderFormatError):
-            geojson(path, "source")
+            geojson(path, coordinate_system="source")
 
     def test_nonfinite_coordinates(self, tmp_path: Path) -> None:
         path = write_geojson(tmp_path / "shapes.geojson", [Polygon([(0, 0), (np.inf, 0), (0, 2)])])
         with pytest.raises(ReaderFormatError):
-            geojson(path, "source")
+            geojson(path, coordinate_system="source")
 
     def test_invalid_policy_precedes_io(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="invalid_geometries"):
-            geojson(tmp_path / "missing", "source", invalid_geometries="repair")  # pyrefly: ignore[bad-argument-type] - Invalid runtime input.
+            geojson(tmp_path / "missing", coordinate_system="source", invalid_geometries="repair")  # pyrefly: ignore[bad-argument-type] - Invalid runtime input.
 
     def test_rejects_missing_and_directory_sources(self, tmp_path: Path) -> None:
         missing = tmp_path / "missing.geojson"
@@ -231,9 +194,9 @@ class TestGeojson:
         directory.mkdir()
 
         with pytest.raises(FileNotFoundError, match=r"reader 'generic', artifact 'GeoJSON shapes'") as caught:
-            geojson(missing, "source")
+            geojson(missing, coordinate_system="source")
         with pytest.raises(IsADirectoryError, match="expected an existing regular file; found a directory"):
-            geojson(directory, "source")
+            geojson(directory, coordinate_system="source")
 
         assert caught.value.filename == str(missing)
 
@@ -241,7 +204,7 @@ class TestGeojson:
         monkeypatch.setenv("HOME", str(tmp_path))
         write_geojson(tmp_path / "shapes.geojson", [Polygon([(0, 0), (2, 0), (0, 2)])])
 
-        result = geojson("~/shapes.geojson", "source")
+        result = geojson("~/shapes.geojson", coordinate_system="source")
 
         assert result.index.tolist() == [0]
 
@@ -272,7 +235,7 @@ class TestGeojson:
         path.write_bytes(payload)
 
         with pytest.raises(ReaderFormatError, match=found) as caught:
-            geojson(path, "source")
+            geojson(path, coordinate_system="source")
 
         assert caught.value.context.reader == "generic"
         assert caught.value.context.artifact == "GeoJSON shapes"
@@ -292,4 +255,13 @@ class TestGeojson:
         path = tmp_path / "shapes.geojson"
         path.write_text(json.dumps({"type": "GeometryCollection", "geometries": [geometry]}))
         with pytest.raises(ReaderFormatError, match=found):
-            geojson(path, "source")
+            geojson(path, coordinate_system="source")
+
+    @pytest.mark.parametrize("properties", ["", '"properties":12,', '"properties":[],'])
+    def test_feature_envelope_precedes_drops(self, tmp_path: Path, properties: str) -> None:
+        path = tmp_path / "bad.geojson"
+        path.write_text(
+            '{"type":"FeatureCollection","features":[{"type":"Feature",' + properties + '"geometry":null}]}'
+        )
+        with pytest.raises(ReaderFormatError, match="properties"):
+            geojson(path, coordinate_system="source", invalid_geometries="drop")

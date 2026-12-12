@@ -50,7 +50,10 @@ Use the declared factors for the transforms.
 ## Read channel identity from the acquisition
 
 For a linked OME series, inspect the entry TIFF once. Use its logical C axis,
-ordered OME channel records and plane-to-file mappings together. Preserve
+ordered OME channel records and plane-to-file mappings together. Shared
+inspection checks source Channel IDs before model normalization, verifies
+declared member UUIDs and compares physical sample and segment layouts
+at each level. Equal tile areas do not establish equal pixel order. Preserve
 each recorded channel and verify that the count agrees with the data. Use the
 shared OME convention for missing or duplicate display names when stable OME
 IDs are available. A vendor guide may illustrate a two- or four-stain panel.
@@ -121,8 +124,8 @@ level with its own translation.
 Select the native grid and its transformation first. Pass the factors returned
 by `RasterOptions.image_scale_factors()` or `RasterOptions.label_scale_factors()`
 to the SpatialData model. Use the same `RasterOptions` to get image and label
-chunks, including Z for a volume. Readers with a separate axis-aware chunk
-contract, such as Generic, pass their normalized spatial sizes explicitly.
+chunks, including Z for a volume. Generic accepts volume chunk sizes only for
+axes containing Z. It checks rank before the shared planar projection.
 SpatialData owns resampling and the generated level coordinates. Test
 that `scale0` retains the source channels, values and calibration, and that
 the requested levels survive a Zarr round trip.

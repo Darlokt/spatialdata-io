@@ -36,7 +36,7 @@ this image has no physical calibration.
 ```python
 from spatialdata_io import generic
 
-image = generic("slide.tif", data_axes="cyx", coordinate_system="slide_pixels")
+image = generic("slide.tif", coordinate_system="slide_pixels", data_axes="cyx")
 print(image.dims, image.shape)
 ```
 
@@ -46,7 +46,8 @@ before loading any pixels.
 
 ## Write and reopen the store
 
-Give the image a name inside a SpatialData container and write it.
+Use the [single-file converter](../readers/generic.md#coordinate-systems-and-stores)
+to read and write the slide in one call. Start with a new destination.
 
 ```{important}
 Writing reads the pixels from the TIFF, so keep the source file available
@@ -54,10 +55,11 @@ until this finishes.
 ```
 
 ```python
-from spatialdata import SpatialData, read_zarr
+from spatialdata import read_zarr
 
-sdata = SpatialData(images={"slide": image})
-sdata.write("slide.zarr")
+from spatialdata_io import generic_to_zarr
+
+generic_to_zarr("slide.tif", output="slide.zarr", name="slide", coordinate_system="slide_pixels", data_axes="cyx")
 reopened = read_zarr("slide.zarr")
 print(reopened.images["slide"].isel(c=0, y=1).values.tolist())
 ```
