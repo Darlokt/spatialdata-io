@@ -11,10 +11,22 @@ annotate radius-one display circles at the measured centroids, or a supplied
 instance mask when the regional image is registered to the table. Mask
 association preserves cell IDs and their native table positions. All raster
 pixels remain lazy.
+
+Image and mask share one resolved placement. When a table registration
+is supplied its mapping into native table pixels precedes calibration.
+Unregistered OME and CIM rasters keep their own measurement frames.
+
+References
+----------
+- `Akoya, CODEX Processor outputs
+  <https://help.codex.bio/codex/processor/technical-notes/expected-output>`_
+- `Akoya, Phenochart 2.2.0, Appendix B, QPTIFF specification
+  <https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf#page=53>`_
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
@@ -23,6 +35,9 @@ from spatialdata.transformations import Identity, Scale
 from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._akoya._images import inspect_scan, read_scan, scan_attributes
+from spatialdata_io.readers._akoya._labels import read_mask
+from spatialdata_io.readers._akoya._transforms import Placement, scan_placements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -32,12 +47,8 @@ from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.codex._calibration import image_transformation, resolve_calibration, validate_calibration
 from spatialdata_io.readers.codex._geometry import make_shapes
 from spatialdata_io.readers.codex._images import read_image, validate_image_options
-from spatialdata_io.readers.codex._layout import MarkerSet, discover_layout, validate_region_options
+from spatialdata_io.readers.codex._layout import CimImage, MarkerSet, discover_layout, validate_region_options
 from spatialdata_io.readers.codex._tables import read_cell_table, set_positions
-from spatialdata_io.readers.phenocycler._images import inspect_scan, read_scan, scan_attributes
-from spatialdata_io.readers.phenocycler._labels import read_mask
-from spatialdata_io.readers.phenocycler._layout import ScanFiles
-from spatialdata_io.readers.phenocycler._transforms import scan_transformations
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -340,7 +351,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
     )
 
     calibration = resolve_calibration(pixel_size_um, layout.experiment)
-    images, metadata = _read_images(
+    rasters, metadata = _read_images(
         layout, raster, calibration, data_axes=data_axes, tiff_series=tiff_series, registration=image_to_table
     )
 
@@ -354,7 +365,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
             image_name = "images" if source.name is None else f"{source.name}_image"
             mask = read_mask(
                 source.mask,
-                images[image_name],
+                rasters[image_name][1],
                 options=raster,
                 context=ReaderErrorContext("codex", "segmentation mask"),
             )
@@ -376,6 +387,7 @@ def codex(  # noqa: PLR0913, RUF100 - explicit format choices keep the public bo
             shapes[target] = geometry
         tables["table" if source.name is None else f"{source.name}_table"] = table
 
+    images = {key: image for key, (image, _) in rasters.items()}
     result = SpatialData(images=images, labels=masks, tables=tables, shapes=shapes)
     akoya: dict[str, object] = {"regions": metadata} if metadata else {}
     if calibration is not None and calibration.producer_version is not None:
@@ -413,7 +425,7 @@ def _validate_sources(  # noqa: PLR0913 - Independent image and calibration opti
     ):
         message = "image_to_table, data_axes, tiff_series, and nondefault scale_factors or chunks require an image."
         raise ValueError(message)
-    if tiff_options and any(isinstance(source, ScanFiles) for source in images):
+    if tiff_options and any(isinstance(source, CimImage) for source in images):
         message = "data_axes and tiff_series cannot be used with a CIM QPTIFF."
         raise ValueError(message)
     if image_to_table is not None and (len(layout.regions) != 1 or not has_table):
@@ -506,11 +518,11 @@ def _read_images(  # noqa: PLR0913 - Explicit raster axis, series and registrati
     data_axes: str | None,
     tiff_series: int | None,
     registration: Affine | None,
-) -> tuple[dict[str, DataArray | DataTree], dict[str, dict[str, object]]]:
+) -> tuple[dict[str, tuple[DataArray | DataTree, Placement]], dict[str, dict[str, object]]]:
     """Construct each regional raster and retain the source identities of measured channels."""
-    images: dict[str, DataArray | DataTree] = {}
+    images: dict[str, tuple[DataArray | DataTree, Placement]] = {}
     multiple = len(layout.regions) > 1
-    scans = {source.image.region: source.image for source in layout.regions if isinstance(source.image, ScanFiles)}
+    scans = {source.image.region: source.image for source in layout.regions if isinstance(source.image, CimImage)}
     qpi, metadata = (
         _read_cim_scans(
             layout,
@@ -527,7 +539,7 @@ def _read_images(  # noqa: PLR0913 - Explicit raster axis, series and registrati
         if source.image is None:
             continue
         name = "images" if source.name is None else f"{source.name}_image"
-        if isinstance(source.image, ScanFiles):
+        if isinstance(source.image, CimImage):
             images[name] = qpi[source.image.region]
             continue
 
@@ -545,6 +557,7 @@ def _read_images(  # noqa: PLR0913 - Explicit raster axis, series and registrati
             frame=frame,
             transformation=image_transformation(registration, calibration),
             physical_frame=physical_frame,
+            unit="micrometer" if registration is not None and calibration is not None else "pixel",
         )
         if isinstance(source.image, MarkerSet) and source.name is not None:
             metadata[source.name] = {
@@ -558,11 +571,11 @@ def _read_images(  # noqa: PLR0913 - Explicit raster axis, series and registrati
 
 def _read_cim_scans(
     layout: CodexLayout,
-    files: dict[str, ScanFiles],
+    files: dict[str, CimImage],
     raster: RasterOptions,
     calibration: Calibration | None,
     registration: Affine | None,
-) -> tuple[dict[str, DataArray | DataTree], dict[str, dict[str, object]]]:
+) -> tuple[dict[str, tuple[DataArray | DataTree, Placement]], dict[str, dict[str, object]]]:
     """Apply CODEX table registration, when supplied, to validated Instrument Manager scans."""
     context = ReaderErrorContext("codex", "CIM QPTIFF")
     scans = {region: inspect_scan(source.image, context=context) for region, source in files.items()}
@@ -576,28 +589,31 @@ def _read_cim_scans(
                 expected="a CODEX Instrument Manager scan",
             )
 
-    transformations = scan_transformations(scans)
+    placements = scan_placements(scans)
     if len(scans) == 1:
         ((region, scan),) = scans.items()
         multiple = len(layout.regions) > 1
         lone_image = not multiple and layout.regions[0].cell_table is None
         if registration is not None:
             frame = _table_frame(region, multiple=False, calibrated=calibration is not None)
-            transformations[region] = {frame: image_transformation(registration, calibration)}
+            placements[region] = Placement(
+                scan.shape,
+                frame,
+                "micrometer" if calibration is not None else "pixel",
+                image_transformation(registration, calibration),
+            )
         elif not lone_image or scan.pixel_size_um is None:
             prefix = f"{region}_" if multiple else ""
             frame = f"{prefix}image_pixels" if scan.pixel_size_um is None else f"{prefix}image_um"
-            (transformation,) = transformations[region].values()
-            transformations[region] = {frame: transformation}
+            placements[region] = replace(placements[region], frame=frame)
 
     images = {
-        region: read_scan(
-            scan,
-            options=raster,
-            channel_names=None,
-            transformations=transformations[region],
-            context=context,
+        region: (
+            read_scan(
+                scan, options=raster, channel_names=scan.channel_ids, placement=placements[region], context=context
+            ),
+            placements[region],
         )
         for region, scan in scans.items()
     }
-    return images, {region: scan_attributes(scan) for region, scan in scans.items()}
+    return images, {region: scan_attributes(scan, scan.channel_ids) for region, scan in scans.items()}

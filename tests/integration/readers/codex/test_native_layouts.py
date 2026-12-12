@@ -410,3 +410,29 @@ class TestLabelLinkage:
         assert get_transformation(result.labels["reg001_labels"], get_all=True) == get_transformation(
             result.images["reg001_image"], get_all=True
         )
+
+
+def test_independent_ome_mask_uses_final_grid(tmp_path: Path) -> None:
+    image = tmp_path / "slide.ome.tif"
+    mask = tmp_path / "mask.ome.tif"
+    pixels = np.ones((16, 24), dtype=np.uint16)
+    sizes = {"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 0.75}
+    tifffile.imwrite(image, pixels, metadata=sizes)
+    tifffile.imwrite(mask, pixels, metadata=sizes)
+    result = codex(image, labels=mask)
+    for raster in (result.images["images"], result.labels["labels"]):
+        transform = get_transformation(raster, "global")
+        assert not isinstance(transform, dict)
+        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.75, 1]))
+    tifffile.imwrite(mask, pixels, metadata=sizes | {"PhysicalSizeY": 0.5})
+    with pytest.raises(ReaderFormatError, match="mask OME physical sizes"):
+        codex(image, labels=mask)
+
+
+def test_cim_mask_alias_preserves_preference(tmp_path: Path) -> None:
+    high = tmp_path / "A.er.qptiff"
+    high.touch()
+    (tmp_path / "A.qptiff").touch()
+    (tmp_path / "cells.tif").symlink_to(high)
+    with pytest.raises(ValueError, match="same file"):
+        codex(tmp_path, labels="cells.tif")

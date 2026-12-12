@@ -13,7 +13,11 @@ The `atera` command opens the 2D focus image and cell labels by default. Use `--
 
 For `merscope`, repeat `--polygon-z-layer` to request source outlines at specific planes. Mosaic planes are selected independently with `--z-layers`. [MERSCOPE reader guide](readers/merscope.md#cell-boundaries-and-coordinates)
 
-CODEX and PhenoCycler also accept an individual scan as input. The `pyxa` command
+CODEX and [PhenoCycler](readers/phenocycler.md#cli-examples) also accept an
+individual scan. For PhenoCycler, repeat `--elements` to request the full
+selection. Pair each `--label-files REGION FILE` with `--elements instance_labels`.
+
+The `pyxa` command
 accepts `--label-level` to write `cell_labels` on a native mosaic grid. The highest
 label ID wins where outlines overlap at a voxel centre.
 Readers with `--scale-factors` size their pyramids by chunks by default.

@@ -81,6 +81,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Changed
 
+- [PhenoCycler](docs/readers/phenocycler.md#selecting-elements) selects
+  `fullres_image`, `companion_image` and `instance_labels` through `elements`.
+  Use exact scan stems for `regions`, `label_files` and `labels_to_image`.
+  Product keys and regional metadata now distinguish acquisitions from their
+  bit-depth encodings. The CLI accepts repeated region/file and affine tuples.
+
 - CODEX and MACSima recognize their acquisition metadata by its fields.
   Visium and Visium HD record the producing Space Ranger software separately
   from the encodings of their selected files. PhenoCycler reads the Fusion

@@ -1,4 +1,4 @@
-"""Decode explicit Akoya label associations and XY registrations for the CLI.
+"""Decode explicit CODEX label associations and XY registrations for the CLI.
 
 A single mask uses a path and an optional JSON affine matrix. With several
 regions, JSON objects use the same region keys as the Python API. XY matrices

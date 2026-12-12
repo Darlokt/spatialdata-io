@@ -32,12 +32,23 @@ to register the raster to a cell table, including a downsampled montage.
 Axes the file declares that cannot be normalized raise ``ReaderFormatError``;
 axes from ``data_axes`` that do not fit the file
 raise ``ValueError`` with a note naming the image.
+
+After applying any independent OME spacing, return the resolved YX extent
+and XY placement with the raster. This ensures a supplied mask inherits the
+effective grid even when the caller initially supplied pixel coordinates.
+
+References
+----------
+- `Akoya, CODEX Processor outputs
+  <https://help.codex.bio/codex/processor/technical-notes/expected-output>`_
+- `Open Microscopy Environment, OME-TIFF specification
+  <https://docs.openmicroscopy.org/ome-model/6.3.1/ome-tiff/specification.html>`_
 """
 
 from __future__ import annotations
 
 import codecs
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import dask.array as da
 import pandas as pd
@@ -45,6 +56,7 @@ from anndata.utils import make_index_unique
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 
+from spatialdata_io.readers._akoya._transforms import Placement
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes, validate_data_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
@@ -220,7 +232,8 @@ def read_image(  # noqa: PLR0913, RUF100 - Explicit raster and registration stat
     frame: str,
     transformation: BaseTransformation,
     physical_frame: str | None = None,
-) -> DataArray | DataTree:
+    unit: Literal["pixel", "micrometer"] = "pixel",
+) -> tuple[DataArray | DataTree, Placement]:
     """Build a lazy CYX image and apply its verifiable independent OME scale, when eligible."""
     if isinstance(source, MarkerSet):
         image, channel_names, sizes = _read_marker_set(source, data_axes, tiff_series)
@@ -231,10 +244,11 @@ def read_image(  # noqa: PLR0913, RUF100 - Explicit raster and registration stat
 
     x, y = sizes
     if physical_frame is not None and x is not None and y is not None:
+        unit = "micrometer"
         frame, transformation = physical_frame, Scale([x, y], axes=("x", "y"))
 
     scale_factors = raster.image_scale_factors(image, element="the stitched image")
-    return Image2DModel.parse(
+    model = Image2DModel.parse(
         image,
         dims=_IMAGE_AXES,
         c_coords=channel_names,
@@ -243,3 +257,4 @@ def read_image(  # noqa: PLR0913, RUF100 - Explicit raster and registration stat
         rgb=False,
         transformations={frame: transformation},
     )
+    return model, Placement((int(image.shape[1]), int(image.shape[2])), frame, unit, transformation)

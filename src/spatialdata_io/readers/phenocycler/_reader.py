@@ -1,262 +1,325 @@
-"""Assemble processed PhenoCycler and other QPI scans into a SpatialData dataset.
+"""Read selected Akoya products on the grids of their measured QPI acquisitions.
 
-Each selected region contributes a lazy ``<region>_image`` in channel, row,
-column order. Inspecting the primary scans together establishes their
-coordinate systems. A requested ordinary 8-bit companion contributes a
-second image on the primary scan's grid once the pair has been validated.
-An explicitly paired segmentation TIFF adds one lazy YX labels element in
-the primary image's coordinate system.
+One inventory fixes scan keys. Metadata-only references establish calibration
+for masks and identity for alternate bit depths. Only emitted rasters build
+pixel graphs. Their source files must remain available until conversion.
 
-The region entries in ``attrs["akoya"]["regions"]`` preserve measured channel
-metadata and summaries of any acquisition sidecars. Reader provenance
-records the QPI description version when it is known and common to every
-returned scan. Later pixel reads reopen the original TIFF paths.
+An extended-range reference and an ordinary 8-bit encoding are products of
+one region. A supplied integer segmentation can stand alone on its measured
+reference grid. Only selected images need acquisition protocol summaries.
+The reader records exact region IDs in attributes and assigns ordinal keys
+before subsetting to avoid coupling element names to the specimen.
+
+References
+----------
+- `Akoya, Phenochart 2.2.0, Appendix B, QPTIFF specification
+  <https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf#page=52>`_
+- `HuBMAP, PhenoCycler-Fusion file organization
+  <https://docs.hubmapconsortium.org/doi-pages/phenocycler>`_
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._akoya._images import display_names, read_scan, scan_attributes
+from spatialdata_io.readers._akoya._labels import read_mask
+from spatialdata_io.readers._akoya._metadata import portable_text
+from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.names import colliding_element_names, validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.phenocycler._images import inspect_scan, read_scan, scan_attributes
-from spatialdata_io.readers.phenocycler._labels import read_mask
-from spatialdata_io.readers.phenocycler._layout import discover_layout, normalize_regions
+from spatialdata_io.readers.phenocycler._layout import Element, Region, ScanPair, discover_layout
 from spatialdata_io.readers.phenocycler._sidecars import read_sidecars
-from spatialdata_io.readers.phenocycler._transforms import scan_transformations, validate_companion
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from pathlib import Path
-
     from spatialdata.transformations import Affine
+    from xarray import DataArray, DataTree
 
-_CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
+    from spatialdata_io.readers._akoya._images import QpiScan
+    from spatialdata_io.readers._akoya._transforms import Placement
+    from spatialdata_io.readers._utils.image.options import RasterOptions
 
 
-def _normalize_channel_names(channel_names: Sequence[str] | None) -> tuple[str, ...] | None:
-    """Validate and freeze the caller's literal channel coordinates before discovery."""
-    if channel_names is None:
+def _names[T: str](values: Sequence[T] | None, option: str) -> tuple[T, ...] | None:
+    if values is None:
         return None
-    if isinstance(channel_names, str | bytes) or not isinstance(channel_names, Sequence):
-        message = "channel_names must be a sequence of strings."
-        raise TypeError(message)
-    if any(not isinstance(name, str) for name in channel_names):
-        message = "channel_names must contain strings."
-        raise TypeError(message)
     if (
-        not channel_names
-        or any(not name.strip() for name in channel_names)
-        or len(set(channel_names)) != len(channel_names)
+        isinstance(values, str | bytes)
+        or not isinstance(values, Sequence)
+        or any(not isinstance(value, str) for value in values)
     ):
-        message = "channel_names must contain unique, nonempty names."
-        raise ValueError(message)
-    return tuple(channel_names)
-
-
-def phenocycler(  # noqa: PLR0913 - explicit reader options share the repository raster defaults.
-    path: str | Path,
-    *,
-    regions: Sequence[str] | None = None,
-    channel_names: Sequence[str] | None = None,
-    read_all_bit_depths: bool = False,
-    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
-    chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
-    labels: str | Path | Mapping[str, str | Path] | None = None,
-    labels_to_image: Affine | Mapping[str, Affine] | None = None,
-    path_policy: Literal["strict", "relaxed"] = "strict",
-) -> SpatialData:
-    """Read processed PhenoCycler-Fusion, CODEX Instrument Manager, or other Akoya QPI imagery.
-
-    Supports Fusion 1.x and 2.x (including Opal), CODEX Instrument Manager,
-    Vectra/PhenoImager RGB brightfield and fluorescence, and inForm floating
-    point components in the PerkinElmer-QPI TIFF container. A source directory
-    can contain several processed `<scan>.qptiff` files and optional
-    `<scan>.er.qptiff`, `<scan>.xpd`, and `<scan>.channels.csv` artifacts.
-    A HuBMAP deposit can store scans in `raw/images/` and channel annotations
-    in `lab_processed/images/`. A generic `qptiff.channels.csv` applies to a
-    single scan including its bit-depth variants. A directory with several
-    scans uses scan-specific sidecar names. Directory discovery omits hidden
-    files, AppleDouble artifacts, Zarr stores, and per-cycle acquisition files.
-
-    Parameters
-    ----------
-    path
-        Processed `.qptiff` or QPI `.tif`/`.tiff` file, or a directory of
-        processed QPTIFFs. Sidecars for an explicit file are searched in its
-        parent directory.
-    regions
-        Names of scan regions to return in order. Defaults to deterministic
-        path order. Names come from a CODEX `regNNN` token or the scan stem,
-        with a trailing `_Scan<N>` removed when possible without merging names.
-        Only selected scan artifacts and their sidecars are validated.
-    channel_names
-        Optional unique, nonempty channel coordinates shared across all
-        selected images. There must be one name per channel. Defaults to
-        QPI `Biomarker`, then `Name`, then `channel_<zero-based position>`.
-        Repeated source names receive suffixes ` (2)`, ` (3)`, and so on in
-        page order, skipping spellings already used by a source channel.
-        Declared RGB samples use `r`, `g`, and `b` by default.
-    read_all_bit_depths
-        Directory discovery prefers `.er.qptiff` over the ordinary file.
-        An explicit file is read as selected by default. When this option
-        finds both variants, even after an explicit ordinary-file input,
-        the extended-range scan becomes `<region>_image` and the ordinary
-        scan becomes `<region>_8bit_image`. A pair needs unsigned 8-bit and
-        higher-bit-depth samples, matching channel identities and shapes, and agreement on
-        slide, calibration, and stage metadata. Compare profile cycle, channel
-        number and reagent identifiers wherever both variants declare them.
-        The counterpart uses the primary image's transformations.
-    scale_factors
-        Integer downsampling factors of at least two for generated pyramid
-        levels. Empty for a single scale. The levels derive from the
-        full-resolution image using SpatialData's image model.
-        The default ``"auto"`` sizes the pyramid from the output chunks.
-    chunks
-        Positive integer chunk size or three sizes in `c, y, x` order.
-        Defaults to one channel and 1024 by 1024 pixels per chunk. The
-        source graph uses TIFF-native geometry before rechunking.
-    labels
-        Integer instance-label TIFF for one selected image, or a mapping from
-        selected region names to files. Relative paths resolve against the
-        input directory (the parent for a direct file). Supplying a mask
-        asserts it segments that image. On the same grid their YX extents must
-        agree. Zero is background. Only singleton nonspatial axes are removed.
-    labels_to_image
-        Optional invertible XY affine mapping mask pixel coordinates into
-        full-resolution image pixels. Supply the measured registration for
-        cropped, rotated or resized masks. A mapping can specify different
-        affines by mask region. An omitted affine declares the same grid.
-    path_policy
-        `"strict"` keeps visited directories, selected artifacts and relative
-        paths inside the dataset directory or explicit file's parent directory.
-        `"relaxed"` also permits external symlink targets. An explicitly supplied
-        absolute file path may refer to a target elsewhere under either policy.
-        Directory symlink ancestry cycles always raise an error.
-
-    Returns
-    -------
-    SpatialData
-        Images named `<region>_image` with `c, y, x` axes. Full-resolution
-        channel planes follow physical TIFF page order and keep their stored
-        values and dtypes, including unsigned integer and floating point
-        signal. RGB samples become the leading channel axis. Thumbnail,
-        overview, label, and reduced-resolution TIFF pages are excluded.
-
-        A supplied mask adds `<region>_labels`, a lazy YX raster with the
-        source integer dtype. It belongs to the primary scan. Generated label
-        pyramids preserve discrete IDs and require at most 32-bit labels.
-
-        A calibrated single scan uses `global` in micrometres. An uncalibrated
-        single scan uses `image_pixels`. Multiple scans use `global` when
-        they share a slide identifier and have calibrated grids and measured
-        stage positions. Other groups have independent `<region>_um` or
-        `<region>_pixels` frames. The scale comes from positive, consistent
-        square-pixel TIFF centimetre resolutions. Nominal XML resolution is
-        retained as metadata. The 96 dpi display fallback supplies no
-        physical scale. When present, the TIFF X and Y stage positions locate
-        the upper-left pixel edge in the corresponding physical frame.
-
-        `attrs["akoya"]["regions"]` records the acquisition generation, QPI
-        description version, selected channel measurements, calibration, and
-        optional sidecar summaries. Pixel sizes are X then Y in micrometres
-        per pixel. Stage positions are X then Y in micrometres. The page
-        exposure is in microseconds and supported protocol exposures are in
-        milliseconds. The TIFF sample minimum and maximum describe stored
-        pixel values. Signal unit codes and normalization factors describe
-        the acquisition and do not rescale the data.
-
-        Matched Fusion profiles can identify the antibody clone, reporter, reagent
-        barcode and dye. CIM profiles can identify the dye and marker class.
-
-        An XPD protocol's cycle and distinct marker counts and a channel CSV's
-        optional `Marker` list are summarized there. HuBMAP annotation files
-        supply one row per channel with a unique `channel id` and Yes/No
-        flags for nuclei segmentation, cell segmentation, and antibody
-        status. They retain source order under `channels_csv["annotations"]`.
-        Sidecar annotations leave the channel identities from QPI unchanged.
-
-        Image pixels remain lazy, and computing a slice reads the TIFF tiles
-        or scanline bands needed by the requested output chunks. The files
-        close on return and must remain available for later reads. The
-        function leaves caller-owned options unchanged.
-
-    Warns
-    -----
-    UserWarning
-        If file names need sanitizing or sidecar marker names differ from
-        the QPI channel names.
-
-    Raises
-    ------
-    TypeError, ValueError
-        If a reader option is invalid or requested regions are unavailable.
-    OSError
-        If an artifact is missing, has the wrong kind, or cannot be opened.
-    ReaderFormatError
-        If a layout, QPI scan, calibration, bit-depth pair or sidecar is
-        ambiguous or malformed. A supplied XPD or channel sidecar is
-        limited to 4 MiB.
-    """
-    selected_regions = normalize_regions(regions)
-    names = _normalize_channel_names(channel_names)
-    if not isinstance(read_all_bit_depths, bool):
-        message = "read_all_bit_depths must be a boolean."
+        message = f"{option} must be a sequence of strings."
         raise TypeError(message)
-    options = make_raster_options(scale_factors, chunks)
+    names = tuple(values)
+    if not names or len(set(names)) != len(names) or any(portable_text(name) is None for name in names):
+        message = f"{option} must contain unique, nonempty portable names."
+        raise ValueError(message)
+    return names
 
-    layout = discover_layout(
-        path,
-        regions=selected_regions,
-        read_all_bit_depths=read_all_bit_depths,
-        path_policy=path_policy,
-        labels=labels,
-        labels_to_image=labels_to_image,
-    )
 
-    scans = {files.scan.region: inspect_scan(files.scan.image, context=_CONTEXT) for files in layout.regions}
-    transformations = scan_transformations(scans)
-    region_attrs = {}
-    for files in layout.regions:
-        region = files.scan.region
-        scan = scans[region]
-        region_attrs[region] = scan_attributes(scan, names) | read_sidecars(
-            files, (channel.source_name for channel in scan.channels), detected_version=scan.format_version
-        )
+def _check_mapping(values: Mapping[str, object], option: str) -> None:
+    if not isinstance(values, Mapping):
+        message = f"{option} must be a mapping keyed by region."
+        raise TypeError(message)
+    if not values or any(not isinstance(key, str) or portable_text(key) is None for key in values):
+        message = f"{option} requires nonempty portable region names."
+        raise ValueError(message)
 
-        if files.scan.lower_bit_depth is not None:
-            companion = inspect_scan(files.scan.lower_bit_depth, context=_CONTEXT)
-            validate_companion(scan, companion, context=_CONTEXT)
-            companion_region = f"{region}_8bit"
-            scans[companion_region] = companion
-            transformations[companion_region] = transformations[region]
-            region_attrs[companion_region] = scan_attributes(companion, names) | {"primary_region": region}
 
-    images = {
-        f"{region}_image": read_scan(
-            scan, options=options, channel_names=names, transformations=transformations[region], context=_CONTEXT
-        )
-        for region, scan in scans.items()
+def _check_files(files: Mapping[str, str | Path], chosen: tuple[str, ...] | None) -> None:
+    _check_mapping(files, "label_files")
+    if any(not isinstance(file, str | Path) for file in files.values()):
+        message = "label_files values must be paths."
+        raise TypeError(message)
+    if any(not str(file).strip() for file in files.values()):
+        message = "label_files paths cannot be blank."
+        raise ValueError(message)
+    if chosen is not None and files.keys() - set(chosen):
+        message = "label_files must name selected regions."
+        raise ValueError(message)
+
+
+def _selection(
+    elements: Sequence[Element] | None,
+    regions: Sequence[str] | None,
+    files: Mapping[str, str | Path] | None,
+    registrations: Mapping[str, Affine] | None,
+    channel_names: Sequence[str] | None,
+) -> tuple[tuple[Element, ...], tuple[str, ...] | None]:
+    selected: tuple[Element, ...] = _names(elements, "elements") or ("fullres_image",)
+    chosen = _names(regions, "regions")
+    if unknown := set(selected).difference(get_args(Element)):
+        message = f"Unknown elements {sorted(unknown)}. Choose from {get_args(Element)}."
+        raise ValueError(message)
+    if ("instance_labels" in selected) != (files is not None):
+        message = "instance_labels and label_files must be supplied together."
+        raise ValueError(message)
+    if files is not None:
+        _check_files(files, chosen)
+        if selected == ("instance_labels",):
+            if channel_names is not None:
+                message = "channel_names requires an intensity image."
+                raise ValueError(message)
+            if chosen is not None and set(chosen) != files.keys():
+                message = "A labels-only read requires a mask for every requested region."
+                raise ValueError(message)
+            chosen = tuple(files)
+    if registrations is not None:
+        _check_mapping(registrations, "labels_to_image")
+        if files is None or registrations.keys() - files.keys():
+            message = "labels_to_image keys must identify supplied label_files."
+            raise ValueError(message)
+        for affine in registrations.values():
+            validate_xy_affine(affine, option="labels_to_image")
+    return selected, chosen
+
+
+def _intensities(region: Region, elements: tuple[Element, ...]) -> dict[str, QpiScan]:
+    scans = {}
+    if "fullres_image" in elements:
+        scans["fullres_image"] = region.reference
+    if isinstance(region.scans, ScanPair):
+        scans["companion_image"] = region.scans.ordinary
+    return scans
+
+
+def _region_attributes(region: Region, grid: Placement) -> dict[str, object]:
+    scan = region.reference
+    reference: dict[str, object] = {"role": region.role, "shape_yx": list(grid.shape)}
+    if scan.format_version is not None:
+        reference["description_version"] = scan.format_version
+    elif len(set(scan.page_versions)) > 1:
+        reference["page_versions"] = list(scan.page_versions)
+    if scan.pixel_size_um is not None:
+        reference["pixel_size_um"] = list(scan.pixel_size_um)
+    if scan.stage_position_um is not None:
+        reference["stage_position_um"] = list(scan.stage_position_um)
+    marker_names = {ch.marker for ch in scan.channels if ch.marker is not None}
+    return {
+        "reference": reference,
+        "frame": grid.frame,
+        "unit": grid.unit,
+        **read_sidecars(
+            region.xpd,
+            region.channels_csv,
+            names=marker_names,
+            channel_count=len(scan.channels),
+            detected_version=scan.format_version,
+        ),
     }
-    masks = {
-        f"{files.scan.region}_labels": read_mask(
-            files.mask,
-            images[f"{files.scan.region}_image"],
-            options=options,
-            context=ReaderErrorContext("phenocycler", "segmentation mask"),
-        )
-        for files in layout.regions
-        if files.mask is not None
-    }
 
-    result = SpatialData(images=images, labels=masks, attrs={"akoya": {"regions": region_attrs}})
-    versions = {scan.format_version for scan in scans.values()}
+
+def _assemble(
+    regions: tuple[Region, ...], elements: tuple[Element, ...], names: tuple[str, ...] | None, raster: RasterOptions
+) -> SpatialData:
+    grids = scan_placements({region.prefix.removesuffix("_"): region.reference for region in regions})
+    images: dict[str, DataArray | DataTree] = {}
+    labels: dict[str, DataArray | DataTree] = {}
+    attrs: dict[str, dict[str, object]] = {}
+    versions = set()
+    for region in regions:
+        grid = grids[region.prefix.removesuffix("_")]
+        products: dict[str, dict[str, object]] = {}
+        versions.add(region.reference.format_version)
+        attrs[region.name] = _region_attributes(region, grid) | {"products": products}
+        for product, scan in _intensities(region, elements).items():
+            key = region.prefix + product
+            coordinates = display_names(scan, names)
+            images[key] = read_scan(
+                scan,
+                options=raster,
+                channel_names=coordinates,
+                placement=grid,
+                context=ReaderErrorContext("phenocycler", product),
+            )
+            products[product] = {"key": key, **scan_attributes(scan, coordinates)}
+            versions.add(scan.format_version)
+        if region.mask is not None:
+            key = region.prefix + "instance_labels"
+            labels[key] = read_mask(
+                region.mask, grid, options=raster, context=ReaderErrorContext("phenocycler", "segmentation mask")
+            )
+            matrix = region.mask.to_image or ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+            products["instance_labels"] = {"key": key, "labels_to_image": [list(row) for row in matrix]}
+    result = SpatialData(images=images, labels=labels, attrs={"akoya": {"regions": attrs}})
     set_reader_provenance(
         result.attrs, reader="phenocycler", format_version=next(iter(versions)) if len(versions) == 1 else None
     )
     return result
+
+
+def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster options.
+    path: str | Path,
+    *,
+    elements: Sequence[Element] | None = None,
+    regions: Sequence[str] | None = None,
+    label_files: Mapping[str, str | Path] | None = None,
+    labels_to_image: Mapping[str, Affine] | None = None,
+    channel_names: Sequence[str] | None = None,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
+    chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
+    path_policy: Literal["strict", "relaxed"] = "strict",
+) -> SpatialData:
+    """Read processed PhenoCycler, Instrument Manager or other Akoya QPI scans.
+
+    Supported inputs include PhenoCycler-Fusion 1 and 2, CODEX Instrument
+    Manager, Vectra brightfield, PhenoImager fluorescence and inForm components.
+    For a HuBMAP deposit, pass the parent of both ``raw/images`` and
+    ``lab_processed/images`` to include processed channel annotations.
+    Directory discovery groups ordinary and extended variants by complete
+    stem. For example, a single paired acquisition can contain::
+
+        scans/
+        ├── Tonsil_Scan1.er.qptiff
+        ├── Tonsil_Scan1.qptiff
+        ├── Tonsil_Scan1.xpd
+        └── cells.tif
+
+    Parameters
+    ----------
+    path
+        Directory, processed QPTIFF or individual QPI component TIFF. A
+        file fixes the reference. Directories prefer extended-range pixels.
+    elements
+        Default requires only ``fullres_image`` per selected region. Explicit
+        choices replace defaults. ``companion_image`` requires a matching
+        ordinary uint8 encoding of every extended reference.
+        ``instance_labels`` requires all masks in ``label_files``.
+    regions
+        Exact scan stems including any scan suffix. Default selects all,
+        or the mapped regions alone for a labels-only request.
+    label_files
+        Integer TIFF paths keyed by selected stem. Relative paths start at
+        the input directory or direct file's parent. Supplying a mask without
+        registration asserts the same extent, origin and orientation.
+    labels_to_image
+        Optional XY affine per supplied mask mapping label pixel coordinates
+        to reference pixels. Required for cropped or resampled masks.
+    channel_names
+        Unique display coordinates in measurement order for every emitted
+        image. By default use biomarker, band or positional names.
+    scale_factors
+        Relative downsampling factors. The default ``"auto"`` uses the
+        shared pyramid policy. Use an empty sequence for one resolution.
+    chunks
+        Image CYX chunks, default (1, 1024, 1024). Labels use the YX pair.
+    path_policy
+        Default ``"strict"`` requires contained discovered targets.
+        ``"relaxed"`` permits staged links. Absolute overrides are allowed.
+
+    Returns
+    -------
+    SpatialData
+        Lazy CYX images and YX labels named by product. Multi-scan directories
+        prefix keys with ``region_001_``, etc., in lexical inventory order
+        before selection. ``attrs["akoya"]["regions"]`` maps exact stems to
+        reference grids, product keys, measured channels and sidecar summaries.
+        Stored intensities retain their dtype and order, including negative
+        inForm values. Integer labels preserve instance IDs and background zero.
+        No table is constructed.
+
+    Raises
+    ------
+    TypeError
+        An option has the wrong type.
+    ValueError
+        A selection or registration is invalid, or the source is malformed,
+        ambiguous or inconsistent (ReaderFormatError).
+    FileNotFoundError
+        A required path is missing.
+
+    Warns
+    -----
+    UserWarning
+        A nonempty marker panel differs from the measured source names.
+
+    Notes
+    -----
+    Positive square TIFF pixels per centimetre establish micrometres.
+    Calibrated scans share ``global`` only with a common known slide and
+    stage origins, or when selected alone. Otherwise frames are regional
+    or ``image_pixels`` for a single uncalibrated scan. Metadata is eager.
+    A calibrated pixel centre maps to stage origin plus pixel spacing
+    times (column + 0.5, row + 0.5). The label transform applies the
+    supplied registration first. Shape ratios never establish registration.
+    Keep inputs available until all requested pixels have been computed.
+    A compressed strip can require decoding the entire strip even for a
+    narrow crop. The reader leaves caller-owned mappings and affines intact.
+
+    References
+    ----------
+    https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf#page=52
+
+    Examples
+    --------
+    >>> from spatialdata_io import phenocycler
+    >>> sdata = phenocycler("scans", elements=["fullres_image"], regions=["Tonsil_Scan1"])  # doctest: +SKIP
+    """
+    selected, chosen = _selection(elements, regions, label_files, labels_to_image, channel_names)
+    names = _names(channel_names, "channel_names")
+    raster = make_raster_options(scale_factors, chunks)
+    layout = discover_layout(
+        path,
+        elements=selected,
+        regions=chosen,
+        label_files=label_files or {},
+        labels_to_image=labels_to_image or {},
+        path_policy=path_policy,
+    )
+    keys = [
+        validate_element_name(region.prefix + product, parameter="elements")
+        for region in layout.regions
+        for product in selected
+        if product != "instance_labels" or region.mask is not None
+    ]
+    if collisions := colliding_element_names(keys):
+        message = f"Duplicate output keys: {collisions}"
+        raise ValueError(message)
+    return _assemble(layout.regions, selected, names, raster)

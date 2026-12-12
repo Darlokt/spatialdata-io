@@ -6,23 +6,24 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers.phenocycler._metadata import (
+from spatialdata_io.readers._akoya._metadata import (
     ProfileChannel,
-    description_version,
     fusion_protocol,
     match_profile,
     nominal_pixel_size_um,
     page_quantities,
     parse_description,
+    portable_text,
     profile_channels,
     scan_generation,
 )
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, FUSION_PROFILE
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
 _CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
 _ROOT = "PerkinElmer-QPI-ImageDescription"
 
@@ -55,7 +56,6 @@ class TestProfileChannels:
         document, _ = parse_description(description, context=_CONTEXT, path=tmp_path, page_index=0)
         assert scan_generation(document) == "cim_qptiff"
         assert nominal_pixel_size_um(document) == 0.5
-        assert description_version(document) is None
         assert profile_channels(document, context=_CONTEXT, path=tmp_path) == (
             ProfileChannel("DAPI", 1, 1, 20.0, 458.0),
             ProfileChannel("CD3", 1, 2, 100.0, 520.0),
@@ -101,24 +101,20 @@ class TestFusionProtocol:
         assert protocol.channels == (ProfileChannel("CD3", 2, 3, None),)
 
     @pytest.mark.parametrize(
-        "missing",
+        "value",
         [
-            pytest.param(None, id="null"),
-            pytest.param("", id="empty"),
-            pytest.param("None", id="vendor-placeholder"),
-            pytest.param(12, id="number"),
-            pytest.param(False, id="boolean"),
-            pytest.param(["BX003"], id="list"),
-            pytest.param({"id": "BX003"}, id="object"),
-            pytest.param("/private/panel", id="absolute-path"),
-            pytest.param("../panel", id="relative-path"),
-            pytest.param("C:\\private\\panel", id="windows-path"),
-            pytest.param("file:///private/panel", id="file-url"),
-            pytest.param("https://example.test/panel", id="https-url"),
-            pytest.param("first\nsecond", id="newline"),
+            "/private/panel",
+            "../panel",
+            r"C:\private\panel",
+            "file:///private/panel",
+            "https://example.test/panel",
+            "first\nsecond",
         ],
     )
-    def test_reagent_fields_use_named_text_only(self, missing: object) -> None:
+    def test_unsafe_text(self, value: str) -> None:
+        assert portable_text(value) is None
+
+    def test_reagent_fields_use_named_text_only(self) -> None:
         protocol = fusion_protocol(
             {
                 "wells": [
@@ -126,13 +122,13 @@ class TestFusionProtocol:
                         "items": [
                             {
                                 "markerName": "DAPI",
-                                "clone": missing,
-                                "barcode": missing,
-                                "reporter": missing,
+                                "clone": ["ignored"],
+                                "barcode": "None",
+                                "reporter": 12,
                                 "dye": "DAPI",
                             },
                             {
-                                "markerName": "CD4",
+                                "markerName": "F4/80",
                                 "clone": " EPR6855 ",
                                 "barcode": "BX003",
                                 "reporter": "RX003",
@@ -145,11 +141,17 @@ class TestFusionProtocol:
         )
         assert protocol.channels == (
             ProfileChannel("DAPI", 1, 1, None, dye="DAPI"),
-            ProfileChannel("CD4", 1, 2, None, clone="EPR6855", reporter="RX003", reagent_barcode="BX003", dye="CY5"),
+            ProfileChannel("F4/80", 1, 2, None, clone="EPR6855", reporter="RX003", reagent_barcode="BX003", dye="CY5"),
         )
 
 
 class TestMatchProfile:
+    def test_cim_cycle_precedes_occurrence(self) -> None:
+        first = ProfileChannel("CD3", 1, 1, None)
+        second = ProfileChannel("CD3", 2, 1, None)
+        assert match_profile(("CD3", "CD3"), (first, second), cim_cycles=(1, 0)) == (second, first)
+        assert match_profile(("CD3",), (first, second), cim_cycles=(0,)) == (first,)
+
     def test_match_by_marker_then_occurrence_leaves_missing_markers_unassigned(self) -> None:
         first = ProfileChannel("CD3", 1, 2, 10)
         second = ProfileChannel("CD3", 2, 1, 20)

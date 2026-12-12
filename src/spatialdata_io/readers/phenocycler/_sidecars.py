@@ -9,6 +9,15 @@ flags in submission order. These annotations leave the image channels intact.
 
 Each sidecar is read once with a 4 MiB limit and closed before parsing.
 The result contains only the selected protocol summaries or annotation fields.
+
+Count label-free and repeated measurements toward HuBMAP row cardinality.
+Only genuine target or band names contribute to marker agreement. The
+Fusion JSON interpretation follows the observed well and item structure.
+
+References
+----------
+- `HuBMAP, PhenoCycler-Fusion file organization
+  <https://docs.hubmapconsortium.org/doi-pages/phenocycler>`_
 """
 
 from __future__ import annotations
@@ -19,18 +28,17 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
+from spatialdata_io.readers._akoya._metadata import fusion_protocol, marker_name
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context, warn_user
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
-from spatialdata_io.readers.phenocycler._metadata import _marker, fusion_protocol
 from spatialdata_io.readers.phenocycler._schemas import channel_schema, hubmap_annotations
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Mapping
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.phenocycler._layout import RegionFiles
 
 _SIDECAR_BYTES = 4 * 1024 * 1024
 
@@ -75,14 +83,16 @@ def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int
     return details, {channel.marker for channel in protocol.channels}
 
 
-def _channels_csv(path: ArtifactFile, context: ReaderErrorContext, names: tuple[str, ...]) -> Mapping[str, object]:
+def _channels_csv(
+    path: ArtifactFile, context: ReaderErrorContext, names: set[str], channel_count: int
+) -> Mapping[str, object]:
     """Read a bounded marker list or HuBMAP panel and project its supported fields."""
     with open_csv_stream(path, context=context, compressed=False) as source:
         data = source.read(_SIDECAR_BYTES + 1)
     _check_size(data, path, context)
 
     header = csv_header(path, source=io.BytesIO(data), context=context)
-    schema = channel_schema(header, context=context, path=path)
+    dialect, schema = channel_schema(header, context=context, path=path)
     with csv_errors(context=context, path=path):
         rows = pacsv.read_csv(
             pa.py_buffer(data),
@@ -98,37 +108,43 @@ def _channels_csv(path: ArtifactFile, context: ReaderErrorContext, names: tuple[
             ),
         )
 
-    if len(schema) > 1:
-        return {"annotations": hubmap_annotations(rows, len(names), context=context, path=path)}
+    if dialect == "hubmap":
+        return {"annotations": hubmap_annotations(rows, channel_count, context=context, path=path)}
     markers: set[str] = set()
     for value in rows.column(0):
-        if (name := _marker(value.as_py())) is not None:
+        if (name := marker_name(value.as_py())) is not None:
             markers.add(name)
-    return _summary(markers, set(names), context)
+    return _summary(markers, names, context, path)
 
 
-def _summary(markers: set[str], scan_markers: set[str], context: ReaderErrorContext) -> dict[str, int]:
+def _summary(
+    markers: set[str], scan_markers: set[str], context: ReaderErrorContext, path: ArtifactFile
+) -> dict[str, int]:
     """Count marker agreement and warn when the sidecar and measured vocabularies differ."""
     matching = markers & scan_markers
     if markers and markers != scan_markers:
         warn_user(
-            f"{context.artifact} contains {len(markers)} distinct markers, of which "
+            f"{context.artifact} {path} contains {len(markers)} distinct markers, of which "
             f"{len(matching)} match the {len(scan_markers)} QPI marker names."
         )
     return {"marker_count": len(markers), "matching_marker_count": len(matching)}
 
 
 def read_sidecars(
-    files: RegionFiles, marker_names: Iterable[str], *, detected_version: str | None
+    xpd: ArtifactFile | None,
+    channels_csv: ArtifactFile | None,
+    *,
+    names: set[str],
+    channel_count: int,
+    detected_version: str | None,
 ) -> dict[str, object]:
-    """Read the selected sidecars and retain panel annotations or marker agreement summaries."""
+    """Compare distinct biological names independently of the measured sample count."""
     result: dict[str, object] = {}
-    names = tuple(marker_names)
-    if files.xpd is not None:
+    if xpd is not None:
         context = ReaderErrorContext("phenocycler", "XPD protocol", detected_version)
-        details, markers = _xpd(files.xpd, context)
-        result["xpd"] = details | _summary(markers, set(names), context)
-    if files.channels_csv is not None:
+        details, markers = _xpd(xpd, context)
+        result["xpd"] = details | _summary(markers, names, context, xpd)
+    if channels_csv is not None:
         context = ReaderErrorContext("phenocycler", "channels.csv", detected_version)
-        result["channels_csv"] = _channels_csv(files.channels_csv, context, names)
+        result["channels_csv"] = _channels_csv(channels_csv, context, names, channel_count)
     return result

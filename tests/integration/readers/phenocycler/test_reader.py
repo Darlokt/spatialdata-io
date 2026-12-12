@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import dask.array as da
 import numpy as np
 import pytest
+import tifffile
 from cloudpickle import dumps, loads
 from spatialdata import read_zarr
 from spatialdata.models import get_channel_names
-from spatialdata.transformations import Identity, Scale, Sequence, Translation, get_transformation
+from spatialdata.transformations import Affine, Identity, Scale, Sequence, Translation, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io import phenocycler
+from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from tests.integration.readers.phenocycler._fixtures import (
@@ -29,6 +33,7 @@ from tests.integration.readers.phenocycler._fixtures import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
@@ -70,19 +75,19 @@ class TestPhenocycler:
         source = tmp_path / filename
         expected = write_qptiff(source, software=software, scan_profile=profile, dtype=dtype, rgb=rgb)
         result = phenocycler(source, chunks=(1, 16, 16), scale_factors=())
-        assert list(result.images) == ["Tonsil_image"]
+        assert list(result.images) == ["fullres_image"]
         assert not result.labels
         assert not result.shapes
         assert not result.tables
         assert not result.points
-        image = result.images["Tonsil_image"]
+        image = result.images["fullres_image"]
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
         assert image.dtype == expected.dtype
         assert get_channel_names(image) == (["r", "g", "b"] if rgb else ["DAPI", "CD3"])
         np.testing.assert_array_equal(image.data.compute(), expected)
         assert get_transformation(image, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
-        scan = result.attrs["akoya"]["regions"]["Tonsil"]
+        scan = result.attrs["akoya"]["regions"]["Tonsil_Scan1"]["products"]["fullres_image"]
         assert scan["generation"] == generation
         assert scan["software"] == software
         assert scan["description_version"] == result.attrs["spatialdata_io_format_version"] == "5"
@@ -98,13 +103,13 @@ class TestPhenocycler:
         expected = write_qptiff(path, shape=(64, 96), compression=compressed, tiled=tiled)
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 16 * 96 * expected.dtype.itemsize)
         reads = mocker.spy(tiff_dask, "_read_tiff_selection")
-        image = phenocycler(path, chunks=(1, 16, 16), scale_factors=()).images["tiled_image"]
+        image = phenocycler(path, chunks=(1, 16, 16), scale_factors=()).images["fullres_image"]
         assert isinstance(image, DataArray)
         assert isinstance(image.data, da.Array)
         assert image.data.chunks == ((1, 1), (16,) * 4, (16,) * 6)
         assert reads.call_count == 0
         graph = loads(dumps(image.data))
-        np.testing.assert_array_equal(graph[1:, :2, :3].compute(), expected[1:, :2, :3])
+        np.testing.assert_array_equal(graph[1:, 34:36, 68:71].compute(), expected[1:, 34:36, 68:71])
         assert reads.call_count == 1
 
     def test_hubmap_sidecars_and_round_trip(self, tmp_path: Path) -> None:
@@ -131,17 +136,17 @@ class TestPhenocycler:
         )
         expected = write_qptiff(raw / "Slide_Scan1.qptiff", scan_profile=FUSION_PROFILE)
         result = phenocycler(tmp_path, scale_factors=(2,), channel_names=("Nuclei", "T cells"))
-        image = result.images["Slide_image"]
+        image = result.images["fullres_image"]
         assert isinstance(image, DataTree)
         assert list(image.children) == ["scale0", "scale1"]
         assert list(image["scale0"].data_vars) == ["image"]
         assert image["scale1"]["image"].shape == (2, 16, 24)
-        attrs = result.attrs["akoya"]["regions"]["Slide"]
+        attrs = result.attrs["akoya"]["regions"]["Slide_Scan1"]
         assert attrs["channels_csv"] == {"marker_count": 2, "matching_marker_count": 2}
         assert attrs["xpd"] == {"marker_count": 2, "matching_marker_count": 2, "cycle_count": 1, "format_version": 2}
-        assert attrs["channels"][0]["id"] == "DAPI"
-        assert attrs["channels"][0]["name"] == "Nuclei"
-        assert attrs["channels"][0]["profile_cycle"] == 1
+        assert attrs["products"]["fullres_image"]["channels"][0]["id"] == "DAPI"
+        assert attrs["products"]["fullres_image"]["channels"][0]["name"] == "Nuclei"
+        assert attrs["products"]["fullres_image"]["channels"][0]["profile_cycle"] == 1
         assert "/private/" not in json.dumps(result.attrs)
         assert "private-host" not in json.dumps(result.attrs)
         assert str(tmp_path) not in json.dumps(result.attrs)
@@ -150,12 +155,12 @@ class TestPhenocycler:
         result.write(dest)
         reread = read_zarr(dest)
         assert reread.attrs == result.attrs
-        tree = reread.images["Slide_image"]
+        tree = reread.images["fullres_image"]
         assert isinstance(tree, DataTree)
         np.testing.assert_array_equal(tree["scale0"]["image"].data.compute(), expected)
 
         explicit = phenocycler(raw / "Slide_Scan1.qptiff")
-        assert "channels_csv" not in explicit.attrs["akoya"]["regions"]["Slide"]
+        assert "channels_csv" not in explicit.attrs["akoya"]["regions"]["Slide_Scan1"]
 
     def test_extended_range_and_physical_region_placement(self, tmp_path: Path) -> None:
         first = tmp_path / "A_Scan1.qptiff"
@@ -168,32 +173,32 @@ class TestPhenocycler:
             extended, dtype="uint16", stage_position=(1.0, 2.0), scan_id="00000000-0000-0000-0000-000000000002"
         )
         write_qptiff(second, stage_position=(1.02, 2.01), resolution=(40000, 40000))
-        result = phenocycler(tmp_path, regions=["B", "A"], read_all_bit_depths=True)
-        assert list(result.images) == ["B_image", "A_image", "A_8bit_image"]
-        ordinary = result.images["A_8bit_image"]
-        preferred = result.images["A_image"]
-        assert isinstance(ordinary, DataArray)
-        assert isinstance(preferred, DataArray)
-        np.testing.assert_array_equal(ordinary.data.compute(), normal)
-        np.testing.assert_array_equal(preferred.data.compute(), high)
-        first_t = get_transformation(preferred, get_all=True)
-        assert first_t == get_transformation(ordinary, get_all=True)
-        transform = get_transformation(result.images["B_image"], "global")
+        result = phenocycler(tmp_path, regions=["B_Scan1", "A_Scan1"])
+        assert list(result.images) == ["region_001_fullres_image", "region_002_fullres_image"]
+        transform = get_transformation(result.images["region_002_fullres_image"], "global")
         assert isinstance(transform, Sequence)
         scale, offset = transform.transformations
         assert scale == Scale([0.25, 0.25], axes=("x", "y"))
         assert isinstance(offset, Translation)
-        np.testing.assert_allclose(offset.translation, [10_200, 20_100])
-        subset = phenocycler(tmp_path, regions=["B"])
-        assert get_transformation(subset.images["B_image"], "global") == transform
-        assert list(phenocycler(extended).images) == ["A_image"]
-        assert phenocycler(first).images["A_image"].dtype == np.dtype("uint8")
-        for source in (first, extended):
-            variants = phenocycler(source, read_all_bit_depths=True)
-            assert list(variants.images) == ["A_image", "A_8bit_image"]
-            assert variants.images["A_image"].dtype == np.dtype("uint16")
-            assert variants.images["A_8bit_image"].dtype == np.dtype("uint8")
-        assert phenocycler(tmp_path, regions=["A"]).images["A_image"].dtype == np.dtype("uint16")
+        np.testing.assert_allclose(offset.translation, [10200, 20100])
+        subset = phenocycler(tmp_path, regions=["B_Scan1"])
+        assert get_transformation(subset.images["region_002_fullres_image"], "global") == transform
+        with pytest.raises(ReaderFormatError, match="incomplete pair"):
+            phenocycler(tmp_path, elements=["companion_image"])
+        with pytest.raises(ValueError, match="explicit"):
+            phenocycler(first, elements=["companion_image"])
+        assert phenocycler(first).images["fullres_image"].dtype == np.dtype("uint8")
+        pair = phenocycler(extended, elements=["companion_image", "fullres_image"])
+        assert list(pair.images) == ["fullres_image", "companion_image"]
+        ordinary, preferred = pair.images["companion_image"], pair.images["fullres_image"]
+        assert isinstance(ordinary, DataArray)
+        assert isinstance(preferred, DataArray)
+        np.testing.assert_array_equal(ordinary.data.compute(), normal, strict=True)
+        np.testing.assert_array_equal(preferred.data.compute(), high, strict=True)
+        assert get_transformation(preferred, get_all=True) == get_transformation(ordinary, get_all=True)
+        product = phenocycler(tmp_path, elements=["companion_image"], regions=["A_Scan1"])
+        assert list(product.images) == ["region_001_companion_image"]
+        assert list(product.attrs["akoya"]["regions"]["A_Scan1"]["products"]) == ["companion_image"]
 
     def test_unrelated_and_uncalibrated_frames(self, tmp_path: Path) -> None:
         write_qptiff(tmp_path / "A.qptiff", slide_id="A")
@@ -201,10 +206,16 @@ class TestPhenocycler:
             tmp_path / "B.qptiff", slide_id="B", resolution_unit="INCH", resolution=(96.0, 96.0), stage_position=(1, 2)
         )
         data = phenocycler(tmp_path)
-        assert get_transformation(data.images["A_image"], get_all=True) == {"A_um": Scale([0.5, 0.5], axes=("x", "y"))}
-        assert get_transformation(data.images["B_image"], get_all=True) == {"B_pixels": Identity()}
+        assert get_transformation(data.images["region_001_fullres_image"], get_all=True) == {
+            "region_001_um": Scale([0.5, 0.5], axes=("x", "y"))
+        }
+        assert get_transformation(data.images["region_002_fullres_image"], get_all=True) == {
+            "region_002_pixels": Identity()
+        }
         single = phenocycler(tmp_path, regions=["B"])
-        assert get_transformation(single.images["B_image"], get_all=True) == {"image_pixels": Identity()}
+        assert get_transformation(single.images["region_002_fullres_image"], get_all=True) == {
+            "image_pixels": Identity()
+        }
 
     def test_nominal_calibration_and_quantitative_fields(self, tmp_path: Path) -> None:
         values = np.full((16, 16), -0.4, dtype=np.float32)
@@ -234,10 +245,10 @@ class TestPhenocycler:
             software="inForm",
         )
         result = phenocycler(source)
-        im = result.images["component_image"]
+        im = result.images["fullres_image"]
         assert isinstance(im, DataArray)
         np.testing.assert_array_equal(im.data.compute(), values[None])
-        scan = result.attrs["akoya"]["regions"]["component"]
+        scan = result.attrs["akoya"]["regions"]["component"]["products"]["fullres_image"]
         assert scan["pixel_size_um"] is None
         assert scan["nominal_pixel_size_um"] == 0.5
         channel = scan["channels"][0]
@@ -257,18 +268,45 @@ class TestPhenocycler:
         assert channel["camera_bit_depth"] == 14
         assert channel["camera_offset_counts"] == 0
 
+    def test_mixed_versions_and_portable_fields(self, tmp_path: Path) -> None:
+        path = tmp_path / "mixed.qptiff"
+        pixels = np.ones((16, 16), dtype="uint16")
+        profile = json.dumps(
+            {"experimentDescription": {"wells": [{"items": [{"markerName": "channel_0", "clone": "spurious"}]}]}}
+        )
+        second = (
+            "<PerkinElmer-QPI-ImageDescription><DescriptionVersion>6</DescriptionVersion>"
+            "<ImageType>FullResolution</ImageType><Biomarker>F4/80</Biomarker></PerkinElmer-QPI-ImageDescription>"
+        )
+        first = QpiPage(pixels, name="../secret", scan_profile=profile)
+        write_pages(path, [first, QpiPage(pixels, description=second)], software="https://example.test/secret")
+        result = phenocycler(path)
+        assert "spatialdata_io_format_version" not in result.attrs
+        store = tmp_path / "safe.zarr"
+        result.write(store)
+        reopened = read_zarr(store)
+        assert get_channel_names(reopened.images["fullres_image"]) == ["channel_0", "F4/80"]
+        info = reopened.attrs["akoya"]["regions"]["mixed"]
+        assert info["reference"]["page_versions"] == ["5", "6"]
+        assert "spurious" not in json.dumps(info)
+        assert "secret" not in json.dumps(info)
+        other = second.replace("<ImageType>", "<AcquisitionSoftware>Fusion 1.0</AcquisitionSoftware><ImageType>")
+        write_pages(path, [first, QpiPage(pixels, description=other)])
+        with pytest.raises(ReaderFormatError, match="conflicting acquisition generations"):
+            phenocycler(path)
+
     def test_invalid_companion_is_not_registered(self, tmp_path: Path) -> None:
         write_qptiff(tmp_path / "sample.qptiff", dtype="uint8", stage_position=(1.0, 0.0))
         write_qptiff(tmp_path / "sample.er.qptiff", stage_position=(1.1, 0.0))
-        assert list(phenocycler(tmp_path).images) == ["sample_image"]
-        with pytest.raises(ReaderFormatError, match="different channel or spatial grid"):
-            phenocycler(tmp_path, read_all_bit_depths=True)
+        assert list(phenocycler(tmp_path).images) == ["fullres_image"]
+        with pytest.raises(ReaderFormatError, match="stage position"):
+            phenocycler(tmp_path, elements=["companion_image"])
 
     def test_distinct_fusion_generations_cannot_be_bit_depth_variants(self, tmp_path: Path) -> None:
         write_qptiff(tmp_path / "sample.qptiff", dtype="uint8", software="Fusion 14.2")
         write_qptiff(tmp_path / "sample.er.qptiff", dtype="uint16", software="Fusion 12.8")
-        with pytest.raises(ReaderFormatError, match="same-generation variants"):
-            phenocycler(tmp_path, read_all_bit_depths=True)
+        with pytest.raises(ReaderFormatError, match="generation"):
+            phenocycler(tmp_path, elements=["companion_image"])
 
     def test_region_selection_defers_path_validation(self, tmp_path: Path) -> None:
         write_qptiff(tmp_path / "selected.er.qptiff")
@@ -276,8 +314,264 @@ class TestPhenocycler:
         (tmp_path / "other.qptiff").symlink_to(tmp_path / "missing")
 
         chosen = phenocycler(tmp_path, regions=["selected"])
-        assert list(chosen.images) == ["selected_image"]
+        assert list(chosen.images) == ["region_002_fullres_image"]
         with pytest.raises(IsADirectoryError, match=r"selected\.qptiff"):
-            phenocycler(tmp_path, regions=["selected"], read_all_bit_depths=True)
+            phenocycler(tmp_path, regions=["selected"], elements=["companion_image"])
         with pytest.raises(FileNotFoundError, match=r"other\.qptiff"):
             phenocycler(tmp_path, regions=["other"])
+
+    def test_mask_cannot_replace_the_preferred_reference(self, tmp_path: Path) -> None:
+        high = tmp_path / "B.er.qptiff"
+        write_qptiff(high)
+        write_qptiff(tmp_path / "B.qptiff", dtype="uint8")
+        (tmp_path / "mask.tif").symlink_to(high)
+        assert next(iter(phenocycler(tmp_path).images.values())).dtype == np.dtype("uint16")
+        with pytest.raises(ValueError, match="same file"):
+            phenocycler(tmp_path, elements=["fullres_image", "instance_labels"], label_files={"B": "mask.tif"})
+
+    def test_masks_require_readable_grids(self, tmp_path: Path) -> None:
+        reference = tmp_path / "A.qptiff"
+        mask = tmp_path / "mask.tif"
+        tifffile.imwrite(mask, np.zeros((32, 48), dtype=np.uint16))
+        write_pages(reference, [QpiPage(np.zeros((32, 48), dtype=np.uint16), description="<bad")])
+        with pytest.raises(ReaderFormatError, match="malformed ImageDescription"):
+            phenocycler(tmp_path, elements=["instance_labels"], label_files={"A": mask})
+        with pytest.raises(ValueError, match="same file"):
+            phenocycler(tmp_path, elements=["instance_labels"], label_files={"A": reference})
+        write_qptiff(reference, resolution_unit="INCH", resolution=(96, 96))
+        result = phenocycler(tmp_path, elements=["instance_labels"], label_files={"A": mask})
+        assert get_transformation(result.labels["instance_labels"], get_all=True) == {"image_pixels": Identity()}
+
+    def test_cim_cycle_across_sources(self, tmp_path: Path) -> None:
+        high = tmp_path / "S.er.qptiff"
+        low = tmp_path / "S.qptiff"
+        software = "CODEX Instrument Manager"
+        write_qptiff(high, software=software, markers=["CD3"], extra_xml="<ImagingCycle>3</ImagingCycle>")
+        write_qptiff(low, software=software, markers=["CD3"], dtype="uint8", scan_profile=CIM_PROFILE)
+        with pytest.raises(ReaderFormatError, match="cycle"):
+            phenocycler(tmp_path, elements=["companion_image"])
+        for profile in (CIM_PROFILE.replace("<Index>1", "<Index>4", 1), None):
+            write_qptiff(low, software=software, markers=["CD3"], dtype="uint8", scan_profile=profile)
+            result = phenocycler(tmp_path, elements=["companion_image"])
+            assert list(result.images) == ["companion_image"]
+
+    def test_channel_ids_segmentation_roles_and_qpi_channel_order(self, tmp_path: Path) -> None:
+        raw = tmp_path / "raw" / "images"
+        processed = tmp_path / "lab_processed" / "images"
+        raw.mkdir(parents=True)
+        processed.mkdir(parents=True)
+        write_qptiff(raw / "Sample.qptiff", markers=("CD3", "CD3", None))
+        (processed / "Sample.qptiff.channels.csv").write_text(
+            "channel id,is channel used for nuclei segmentation,"
+            "is channel used for cell segmentation,is antibody,notes\n"
+            "Channel:0:2,No,Yes,Yes,extra\nChannel:0:1,No,Yes,Yes,extra\n"
+            'Channel:0:0,Yes,No,No,"multi\nline"\n'
+        )
+        (raw / "Sample.xpd").write_text(
+            json.dumps({"wells": [{"items": [{"markerName": name} for name in ("CD3", "CD3", "--", "channel_2")]}]})
+        )
+        with pytest.warns(UserWarning, match="2 distinct markers.*1 match"):
+            sdata = phenocycler(tmp_path)
+        output = tmp_path / "out.zarr"
+        sdata.write(output)
+        stored = read_zarr(output)
+        assert stored.images["fullres_image"].c.values.tolist() == ["CD3", "CD3 (2)", "channel_2"]
+        assert stored.attrs["akoya"]["regions"]["Sample"]["channels_csv"]["annotations"] == [
+            {
+                "channel id": "Channel:0:2",
+                "is channel used for nuclei segmentation": False,
+                "is channel used for cell segmentation": True,
+                "is antibody": True,
+            },
+            {
+                "channel id": "Channel:0:1",
+                "is channel used for nuclei segmentation": False,
+                "is channel used for cell segmentation": True,
+                "is antibody": True,
+            },
+            {
+                "channel id": "Channel:0:0",
+                "is channel used for nuclei segmentation": True,
+                "is channel used for cell segmentation": False,
+                "is antibody": False,
+            },
+        ]
+        assert not stored.labels
+
+    def test_labels_only_skips_unrelated_declarations(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        write_qptiff(tmp_path / "Tonsil Scan 2.er.qptiff", stage_position=(1, 2), scan_profile="{bad")
+        (tmp_path / "Tonsil Scan 2.qptiff").touch()
+        (tmp_path / "Tonsil Scan 2.channels.csv").write_text("wrong")
+        (tmp_path / "A.qptiff").touch()
+        mask = np.arange(16 * 24, dtype=np.uint64).reshape(16, 24) + 2**40
+        tifffile.imwrite(tmp_path / "mask.tif", mask, tile=(16, 16), compression="deflate")
+        region = "Tonsil Scan 2"
+        xy = ("x", "y")
+        affine = Affine(np.array([[-2.0, 0, 48], [0, -2.0, 32], [0, 0, 1.0]]), xy, xy)
+        reads = mocker.spy(tiff_dask, "_read_tiff_selection")
+        data = phenocycler(
+            tmp_path,
+            elements=["instance_labels"],
+            label_files={region: "mask.tif"},
+            labels_to_image={region: affine},
+            scale_factors=(),
+            chunks=(1, 16, 16),
+        )
+        key = "region_002_instance_labels"
+        assert not data.images
+        assert list(data.labels) == [key]
+        assert reads.call_count == 0
+        labels = data.labels[key]
+        assert isinstance(labels, DataArray)
+        np.testing.assert_array_equal(loads(dumps(labels.data))[4:7, 18:21].compute(), mask[4:7, 18:21], strict=True)
+        assert reads.call_count == 1
+        with pytest.raises(ReaderFormatError, match="malformed JSON"):
+            phenocycler(tmp_path, regions=[region])
+        store = tmp_path / "labels.zarr"
+        data.write(store)
+        stored = read_zarr(store)
+        assert stored.attrs["akoya"]["regions"] == {
+            region: {
+                "reference": {
+                    "role": "extended",
+                    "description_version": "5",
+                    "shape_yx": [32, 48],
+                    "pixel_size_um": [0.5, 0.5],
+                    "stage_position_um": [10000.0, 20000.0],
+                },
+                "frame": "global",
+                "unit": "micrometer",
+                "products": {"instance_labels": {"key": key, "labels_to_image": affine.matrix.tolist()}},
+            }
+        }
+        transform = get_transformation(stored.labels[key], "global")
+        assert not isinstance(transform, dict)
+        np.testing.assert_allclose(transform.to_affine_matrix(xy, xy) @ [5.5, 9.5, 1.0], [10018.5, 20006.5, 1.0])
+
+    @pytest.mark.cli
+    def test_cli_pair_and_mask(self, tmp_path: Path) -> None:
+        scans = tmp_path / "scans"
+        scans.mkdir()
+        target = tmp_path / "payload"
+        high = write_qptiff(target, stage_position=(1, 2))
+        (scans / "Tonsil_Scan1.er.qptiff").symlink_to(target)
+        mask = np.arange(16 * 24, dtype=np.uint32).reshape(16, 24)
+        tifffile.imwrite(scans / "cells.tif", mask)
+        tifffile.imwrite(tmp_path / "cells.tif", np.zeros_like(mask))
+        store = tmp_path / "tonsil.zarr"
+        args = [
+            sys.executable,
+            "-m",
+            "spatialdata_io",
+            "phenocycler",
+            "-i",
+            "scans",
+            "-o",
+            "tonsil.zarr",
+            "--elements",
+            "fullres_image",
+            "--elements",
+            "companion_image",
+            "--elements",
+            "instance_labels",
+            "--regions",
+            "Tonsil_Scan1",
+            "--label-files",
+            "Tonsil_Scan1",
+            "cells.tif",
+            "--labels-to-image",
+            "Tonsil_Scan1",
+            "-2",
+            "0",
+            "48",
+            "0",
+            "-2",
+            "32",
+            "--scale-factors",
+            "none",
+        ]
+        relaxed = [*args, "--path-policy", "relaxed"]
+        for command, reason in ((args, "outside"), (relaxed, "incomplete pair")):
+            failed = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)  # noqa: S603 - Fixed local command.
+            assert failed.returncode != 0
+            assert reason in failed.stderr
+            assert not store.exists()
+        low = write_qptiff(scans / "Tonsil_Scan1.qptiff", dtype="uint8", stage_position=(1, 2))
+        subprocess.run(relaxed, cwd=tmp_path, check=True)  # noqa: S603 - Fixed local command.
+        scans.rename(tmp_path / "retired")
+        target.unlink()
+        data = read_zarr(store)
+        assert set(data.images) == {"fullres_image", "companion_image"}
+        assert list(data.labels) == ["instance_labels"]
+        for name, expected in (("fullres_image", high), ("companion_image", low), ("instance_labels", mask)):
+            raster = data[name]
+            assert isinstance(raster, DataArray)
+            np.testing.assert_array_equal(raster.values, expected, strict=True)
+        t = get_transformation(data.labels["instance_labels"], "global")
+        assert not isinstance(t, dict)
+        np.testing.assert_allclose(
+            t.to_affine_matrix(("x", "y"), ("x", "y")) @ [5.5, 9.5, 1.0], [10018.5, 20006.5, 1.0]
+        )
+
+    @pytest.mark.cli
+    def test_cli_regional_pyramids(self, tmp_path: Path, runner: CliRunner) -> None:
+        scans = tmp_path / "scans"
+        scans.mkdir()
+        for region in ("A", "B", "C"):
+            write_qptiff(scans / f"{region}.qptiff", stage_position=(1, 2))
+        full = np.full((32, 48), 65533, dtype=np.uint16)
+        crop = np.arange(80, dtype=np.int32).reshape(8, 10)
+        tifffile.imwrite(scans / "full.tif", full)
+        tifffile.imwrite(scans / "crop.tif", crop)
+        output = tmp_path / "segmented.zarr"
+        result = runner.invoke(
+            cli,
+            [
+                "phenocycler",
+                "-i",
+                str(scans),
+                "-o",
+                str(output),
+                "--elements",
+                "fullres_image",
+                "--elements",
+                "instance_labels",
+                "--label-files",
+                "B",
+                "crop.tif",
+                "--label-files",
+                "A",
+                "full.tif",
+                "--labels-to-image",
+                "B",
+                "2",
+                "0",
+                "8",
+                "0",
+                "2",
+                "6",
+                "--scale-factors",
+                "2",
+                "--channel-names",
+                "Nuclei",
+                "--channel-names",
+                "T cells",
+            ],
+        )
+        assert result.exit_code == 0, (result.output, result.exception)
+        scans.rename(tmp_path / "retired")
+        stored = read_zarr(output)
+        assert set(stored.labels) == {"region_001_instance_labels", "region_002_instance_labels"}
+        assert set(stored.images) == {f"region_{k:03d}_fullres_image" for k in (1, 2, 3)}
+        assert get_channel_names(stored.images["region_003_fullres_image"]) == ["Nuclei", "T cells"]
+        channels = stored.attrs["akoya"]["regions"]["C"]["products"]["fullres_image"]["channels"]
+        assert [ch["id"] for ch in channels] == ["DAPI", "CD3"]
+        for rank, expected, centre in ((1, full, [10000.25, 20000.25, 1]), (2, crop, [10004.5, 20003.5, 1])):
+            tree = stored.labels[f"region_{rank:03d}_instance_labels"]
+            assert isinstance(tree, DataTree)
+            assert set(tree.children) == {"scale0", "scale1"}
+            np.testing.assert_array_equal(tree["scale0"]["image"].values, expected, strict=True)
+            assert tree["scale1"]["image"].shape == tuple(d // 2 for d in expected.shape)
+            transform = get_transformation(tree, "global")
+            assert not isinstance(transform, dict)
+            np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")) @ [0.5, 0.5, 1], centre)

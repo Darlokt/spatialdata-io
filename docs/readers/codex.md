@@ -185,7 +185,9 @@ its centroid circles and records the mask element name in
 `uns["spatialdata_io_mask_region"]`. Centroid queries then use the table's
 own frame. A flat region named `labels` uses `cell_centroids` for its centroid
 element when a mask occupies `labels`.
-[Mask coordinates and CLI example](phenocycler.md#segmentation-masks)
+CODEX and [PhenoCycler](phenocycler.md#segmentation-masks) share the same
+mask-to-image coordinate convention. CODEX accepts a single path or a JSON
+region mapping through `--labels`.
 
 ## Calibration and registration
 

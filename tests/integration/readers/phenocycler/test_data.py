@@ -48,7 +48,7 @@ class TestPhenoCyclerPublicScans:
                 "phenocycler_fusion1_aml",
                 _PublicScan(
                     "AML2_183_Scan1.qptiff",
-                    "AML2_183",
+                    "AML2_183_Scan1",
                     "fusion1",
                     "4",
                     (54, 10800, 7680),
@@ -74,7 +74,7 @@ class TestPhenoCyclerPublicScans:
                 "phenocycler_fusion2_opal",
                 _PublicScan(
                     "Tonsil-ctrl_Scan1.qptiff",
-                    "Tonsil-ctrl",
+                    "Tonsil-ctrl_Scan1",
                     "fusion2",
                     "6",
                     (6, 11520, 19200),
@@ -113,7 +113,7 @@ class TestPhenoCyclerPublicScans:
                 "phenocycler_vectra_brightfield",
                 _PublicScan(
                     "HandEcompressed_Scan1.qptiff",
-                    "HandEcompressed",
+                    "HandEcompressed_Scan1",
                     "qpi_other",
                     "2",
                     (3, 26640, 30720),
@@ -131,7 +131,7 @@ class TestPhenoCyclerPublicScans:
     ) -> None:
         source = require_test_dataset(dataset) / scan.filename
         sdata = phenocycler(source, scale_factors=(), chunks=(1, 512, 512))
-        element = f"{scan.region}_image"
+        element = "fullres_image"
         assert list(sdata.images) == [element]
         image = sdata.images[element]
         assert isinstance(image, DataArray)
@@ -144,7 +144,7 @@ class TestPhenoCyclerPublicScans:
         assert len(set(names)) == scan.shape[0]
         assert sdata.attrs["spatialdata_io_reader"] == "phenocycler"
         assert sdata.attrs["spatialdata_io_format_version"] == scan.version
-        metadata = sdata.attrs["akoya"]["regions"][scan.region]
+        metadata = sdata.attrs["akoya"]["regions"][scan.region]["products"][element]
         assert metadata["generation"] == scan.generation
         assert metadata["description_version"] == scan.version
         if scan.reagent is not None:
@@ -182,10 +182,14 @@ class TestPhenoCyclerPublicScans:
         codex_data = codex(source, scale_factors=(), chunks=(1, 512, 512))
         assert codex_data.attrs["spatialdata_io_reader"] == "codex"
         assert codex_data.attrs["spatialdata_io_format_version"] == "3"
-        assert codex_data.attrs["akoya"] == pheno.attrs["akoya"]
+        region = "Arlene_Tonsil_9x9"
+        cim = codex_data.attrs["akoya"]["regions"][region]
+        product = pheno.attrs["akoya"]["regions"][region]["products"]["fullres_image"]
+        for field in ("channels", "description_version", "generation", "stage_position_um", "pixel_size_um"):
+            assert cim[field] == product[field]
         element = "Arlene_Tonsil_9x9_image"
         assert list(codex_data.images) == [element]
-        pheno_image = pheno.images[element]
+        pheno_image = pheno.images["fullres_image"]
         codex_image = codex_data.images[element]
         assert isinstance(pheno_image, DataArray)
         assert isinstance(codex_image, DataArray)

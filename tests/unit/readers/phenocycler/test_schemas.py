@@ -19,7 +19,7 @@ _CONTEXT = ReaderErrorContext("phenocycler", "channels.csv")
 class TestChannelSchema:
     def test_marker_list_with_unrelated_ids(self, tmp_path: Path) -> None:
         actual = channel_schema(("Timestamp", " marker ", "Channel ID"), context=_CONTEXT, path=tmp_path)
-        assert actual == pa.schema([(" marker ", pa.string())])
+        assert actual == ("markers", pa.schema([(" marker ", pa.string())]))
 
     @pytest.mark.parametrize("header", [("Name",), ("Marker", "MARKER")])
     def test_absent_or_ambiguous_marker(self, tmp_path: Path, header: tuple[str, ...]) -> None:
@@ -28,7 +28,7 @@ class TestChannelSchema:
 
     def test_hubmap_identifiers_and_roles_in_arbitrary_column_order(self, tmp_path: Path) -> None:
         header = (*reversed(HUBMAP_CHANNEL_FIELDS.names), "note")
-        assert channel_schema(header, context=_CONTEXT, path=tmp_path) == HUBMAP_CHANNEL_FIELDS
+        assert channel_schema(header, context=_CONTEXT, path=tmp_path) == ("hubmap", HUBMAP_CHANNEL_FIELDS)
 
     @pytest.mark.parametrize(
         "header", [("channel id",), ("Marker", "is antibody"), (*HUBMAP_CHANNEL_FIELDS.names, "CHANNEL ID")]
@@ -40,7 +40,8 @@ class TestChannelSchema:
 
 class TestHubmapAnnotations:
     @pytest.mark.parametrize(
-        "identifiers", [["one", "one"], ["", "two"], ["/local/channel", "two"], ["one", "t\x00wo"]]
+        "identifiers",
+        [["file:///private", "two"], ["one", "one"], ["", "two"], ["/local/channel", "two"], ["one", "t\x00wo"]],
     )
     def test_invalid_identifiers(self, tmp_path: Path, identifiers: list[str]) -> None:
         table = pa.Table.from_arrays(

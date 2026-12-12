@@ -1,13 +1,14 @@
 """Interpret QPI page descriptions and acquisition profiles.
 
 The PerkinElmer-QPI-ImageDescription XML gives each physical TIFF page its
-image type. The first full-resolution page supplies the description version
-and acquisition profile. CODEX Instrument Manager (CIM) stores cycle and
+image type. Each measured page can declare a description version.
+The baseline page carries the acquisition profile. CODEX Instrument Manager (CIM) stores cycle and
 channel indices in ExperimentV4 XML. Fusion stores an experiment description
 as JSON in ScanProfile, with one-based positions in its well and item lists.
 
 Protocol order can differ from measured page order. Matching uses marker
-names and requires equal occurrence counts for repeated names. A spelling
+names and, for repeated CIM markers, the measured cycle when known.
+Occurrence order resolves remaining groups of equal multiplicity. A spelling
 difference caused by punctuation is accepted only for an unambiguous match.
 Unmatched channels retain their measured page metadata.
 
@@ -18,6 +19,19 @@ Page exposure is recorded in microseconds and protocol exposure in
 milliseconds. Signal units and normalization factors describe the stored
 values. The nominal pixel size from XML is recorded separately from the
 TIFF calibration used to place the image.
+
+Akoya defines ImagingCycle as zero-based for CODEX. The one-based XML
+profile index is an observation from the published CIM tonsil scan. Of its
+43 channels, 42 declare both values and agree after subtracting one. Fusion
+well positions have no such inferred relationship. Reject unsafe identifiers
+where required and omit optional descriptive text resembling paths or URLs.
+
+References
+----------
+- `Akoya, Phenochart 2.2.0, Appendix B, QPTIFF specification
+  <https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf#page=55>`_
+- `Instrument Manager tonsil QPTIFF
+  <https://zenodo.org/records/22107401>`_
 """
 
 from __future__ import annotations
@@ -43,7 +57,7 @@ _XML_DTD = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _XML_ROOT = "PerkinElmer-QPI-ImageDescription"
 _FUSION_VERSION = re.compile(r"Fusion\s+([0-9]+)(?:\.[0-9]+)*(?=$|\s)", re.IGNORECASE)
 _IMAGE_TYPES = {"FullResolution", "ReducedResolution", "Thumbnail", "Overview", "Label"}
-_PATH_LIKE_TEXT = re.compile(r"^(?:[/\\~]|\.{1,2}[/\\]|[A-Z]:[/\\]|file:)", re.IGNORECASE)
+_PATH_LIKE_TEXT = re.compile(r"^(?:[/\\~]|[A-Z]:[/\\]|file:)|(?:^|[/\\\s])\.{1,2}[/\\]|\s/", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +85,7 @@ class FusionProtocol:
     channels: tuple[ProfileChannel, ...]
 
 
-type PageQuantity = int | float | bool | list[int]
+type PageQuantity = int | float | bool | tuple[int | float, ...]
 
 
 def text(element: ET.Element, tag: str) -> str | None:
@@ -80,11 +94,13 @@ def text(element: ET.Element, tag: str) -> str | None:
     return value.strip() or None if value is not None else None
 
 
-def _profile_text(value: str | None) -> str | None:
+def portable_text(value: str | None) -> str | None:
     """Return printable source text while excluding path-like values and URLs."""
-    return (
-        value if value and value.isprintable() and "://" not in value and _PATH_LIKE_TEXT.match(value) is None else None
-    )
+    if not value or not value.strip() or not value.isprintable():
+        return None
+    if "://" in value or _PATH_LIKE_TEXT.search(value.strip()) or "\\" in value:
+        return None
+    return value
 
 
 def _nonnegative_integer(value: str | None, *, maximum: int | None = None) -> int | None:
@@ -119,12 +135,12 @@ def _bool(value: str | None) -> bool | None:
     return {"true": True, "false": False}.get(value.lower())
 
 
-def _integers(value: str | None, *, maximum: int | None = None) -> list[int] | None:
+def _integers(value: str | None, *, maximum: int | None = None) -> tuple[int, ...] | None:
     """Parse a comma- or whitespace-delimited integer list only when every item is valid."""
     if value is None:
         return None
     numbers = [_nonnegative_integer(item, maximum=maximum) for item in re.split(r"[,\s]+", value)]
-    return [number for number in numbers if number is not None] if None not in numbers else None
+    return tuple(number for number in numbers if number is not None) if None not in numbers else None
 
 
 def parse_description(
@@ -158,12 +174,6 @@ def parse_description(
     return root, image_type
 
 
-def description_version(root: ET.Element) -> str | None:
-    """Return the numeric version of the page description, when supplied."""
-    version = text(root, "DescriptionVersion")
-    return version if _nonnegative_integer(version) is not None else None
-
-
 def scan_generation(root: ET.Element) -> str:
     """Recognize the acquisition family from the acquisition software or CIM profile."""
     software = text(root, "AcquisitionSoftware") or ""
@@ -194,12 +204,12 @@ def _items(value: object) -> Sequence[object]:
     return value if isinstance(value, list) else ()
 
 
-def _marker(value: object) -> str | None:
+def marker_name(value: object) -> str | None:
     """Keep portable marker text and omit placeholders for empty channels."""
     if not isinstance(value, str):
         return None
     marker = value.strip()
-    return _profile_text(marker) if marker.casefold() not in {"--", "blank", "empty"} else None
+    return portable_text(marker) if marker.casefold() not in {"--", "blank", "empty"} else None
 
 
 def _reagent_text(value: object) -> str | None:
@@ -208,7 +218,7 @@ def _reagent_text(value: object) -> str | None:
         return None
     label = value.strip()
     # Fusion writes "None" when a reagent field does not apply.
-    return _profile_text(label) if label.casefold() != "none" else None
+    return portable_text(label) if label.casefold() != "none" else None
 
 
 def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
@@ -219,7 +229,7 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
     for cycle_index, well in enumerate(wells, start=1):
         for channel_index, item in enumerate(_items(_object(well).get("items")), start=1):
             record = _object(item)
-            marker = _marker(record.get("markerName"))
+            marker = marker_name(record.get("markerName"))
             if marker is None:
                 continue
 
@@ -248,14 +258,28 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
     return FusionProtocol(version if type(version) is int and version >= 0 else None, len(wells), tuple(channels))
 
 
+def declared_index(
+    root: ET.Element, field: str, *, context: ReaderErrorContext, path: Path, minimum: int = 0
+) -> int | None:
+    """Distinguish a missing XML integer from an invalid declaration."""
+    if root.find(field) is None:
+        return None
+    number = _nonnegative_integer(text(root, field))
+    if number is None or number < minimum or len(root.findall(field)) != 1:
+        raise ReaderFormatError(
+            context=context, path=path, found=f"invalid or repeated {field}", expected=f"a single integer >= {minimum}"
+        )
+    return number
+
+
 def profile_channels(root: ET.Element, *, context: ReaderErrorContext, path: Path) -> tuple[ProfileChannel, ...]:
     """Extract the supported Fusion or CIM metadata from the first full-resolution page."""
     if (experiment := root.find("ScanProfile/ExperimentV4")) is not None:
         return tuple(
             ProfileChannel(
                 marker,
-                _nonnegative_integer(text(cycle, "Index")),
-                _nonnegative_integer(text(channel, "Index")),
+                declared_index(cycle, "Index", context=context, path=path, minimum=1),
+                declared_index(channel, "Index", context=context, path=path, minimum=1),
                 _number(text(channel, "ExposureTime_ms")),
                 _positive(text(channel, "Wavelength_nm")),
                 dye=_reagent_text(text(channel, "DyeName")),
@@ -263,7 +287,8 @@ def profile_channels(root: ET.Element, *, context: ReaderErrorContext, path: Pat
             )
             for cycle in experiment.iterfind("Cycles/Cycle")
             for channel in cycle.iterfind("Channels/Channel")
-            if (marker := _marker(text(channel, "MarkerName"))) is not None and text(channel, "MarkerClass") != "Blank"
+            if (marker := marker_name(text(channel, "MarkerName"))) is not None
+            and text(channel, "MarkerClass") != "Blank"
         )
 
     content = text(root, "ScanProfile")
@@ -279,14 +304,17 @@ def _marker_key(name: str) -> str:
     return "".join(character for character in name.casefold() if character.isalnum()) or name
 
 
-def match_profile(names: Sequence[str], channels: Sequence[ProfileChannel]) -> tuple[ProfileChannel | None, ...]:
+def match_profile(
+    names: Sequence[str | None], channels: Sequence[ProfileChannel], *, cim_cycles: Sequence[int | None] | None = None
+) -> tuple[ProfileChannel | None, ...]:
     """Assign profile metadata only where the page marker and occurrence are supported."""
     profile: dict[str, dict[str, list[ProfileChannel]]] = defaultdict(lambda: defaultdict(list))
     for channel in channels:
         profile[_marker_key(channel.marker)][channel.marker.casefold()].append(channel)
     pages: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index, name in enumerate(names):
-        pages[_marker_key(name)][name.casefold()].append(index)
+        if name is not None:
+            pages[_marker_key(name)][name.casefold()].append(index)
 
     result: list[ProfileChannel | None] = [None] * len(names)
     for key, page_names in pages.items():
@@ -296,10 +324,34 @@ def match_profile(names: Sequence[str], channels: Sequence[ProfileChannel]) -> t
             # Use punctuation-normalized matching only for an unambiguous spelling pair.
             if not records and len(page_names) == len(profile_names) == 1:
                 records = next(iter(profile_names.values()))
-            if len(indices) == len(records):
+            if cim_cycles is not None and len(records) > 1:
+                _assign_cycles(result, indices, records, cim_cycles)
+            elif len(indices) == len(records):
                 for index, record in zip(indices, records, strict=True):
                     result[index] = record
     return tuple(result)
+
+
+def _assign_cycles(
+    result: list[ProfileChannel | None],
+    indices: list[int],
+    records: Sequence[ProfileChannel],
+    cycles: Sequence[int | None],
+) -> None:
+    """Resolve repeated CIM markers by cycle before using occurrence order."""
+    remaining = list(records)
+    pending = list(indices)
+    for cycle in {cycles[i] for i in indices} - {None}:
+        matches = [record for record in records if record.cycle is not None and record.cycle - 1 == cycle]
+        pages = [i for i in indices if cycles[i] == cycle]
+        if len(pages) == len(matches):
+            for page, match in zip(pages, matches, strict=True):
+                result[page] = match
+                pending.remove(page)
+                remaining.remove(match)
+    if len(remaining) == len(pending):
+        for page, record in zip(pending, remaining, strict=True):
+            result[page] = record
 
 
 def page_quantities(root: ET.Element) -> dict[str, PageQuantity]:
@@ -308,7 +360,6 @@ def page_quantities(root: ET.Element) -> dict[str, PageQuantity]:
         "exposure_us": _nonnegative_integer(text(root, "ExposureTime")),
         "exposure_times_us": _integers(text(root, "ExposureTimeArray")),
         "signal_units_code": _nonnegative_integer(text(root, "SignalUnits"), maximum=255),
-        "imaging_cycle_zero_based": _nonnegative_integer(text(root, "ImagingCycle")),
         "scale_factor": _positive(text(root, "ScaleFactor")),
         "normalized_units_factor": _positive(text(root, "NormalizedUnitsFactor")),
         "is_unmixed_component": _bool(text(root, "IsUnmixedComponent")),

@@ -1,104 +1,119 @@
-"""Check region, channel and bit-depth selection in the PhenoCycler command."""
+"""Translate Click choices into exact PhenoCycler reader and writer arguments."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from inspect import Parameter, signature
+from pathlib import Path
+from typing import TYPE_CHECKING, get_args
 
+import click
+import numpy as np
 import pytest
 
 from spatialdata_io._cli.commands.phenocycler import phenocycler_command
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers.phenocycler import phenocycler
+from spatialdata_io.readers.phenocycler._layout import Element
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from unittest.mock import MagicMock
 
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
 class TestPhenoCyclerCommand:
-    def test_file_and_selection(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
-        source = tmp_path / "sample.qptiff"
-        source.touch()
+    def test_defaults_match_the_reader(
+        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
+    ) -> None:
+        reader = mocker.patch("spatialdata_io.readers.phenocycler.phenocycler", return_value=reader_result)
         output = tmp_path / "out.zarr"
-        reader = mocker.patch("spatialdata_io.readers.phenocycler.phenocycler")
-
-        result = runner.invoke(
-            phenocycler_command,
-            [
-                "-i",
-                str(source),
-                "-o",
-                str(output),
-                "--regions",
-                "sample",
-                "--channel-names",
-                "DNA",
-                "--channel-names",
-                "CD3",
-                "--read-all-bit-depths",
-                "--chunks",
-                "64",
-            ],
-        )
+        result = runner.invoke(phenocycler_command, ["-i", str(tmp_path), "-o", str(output)])
         assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(
-            source,
-            regions=("sample",),
-            channel_names=("DNA", "CD3"),
-            read_all_bit_depths=True,
-            chunks=64,
-            scale_factors="auto",
-            labels=None,
-            labels_to_image=None,
-            path_policy="strict",
-        )
-        reader.return_value.write.assert_called_once_with(output, raster_compressor=None)
+        defaults = {
+            key: p.default for key, p in signature(phenocycler).parameters.items() if p.kind == Parameter.KEYWORD_ONLY
+        }
+        reader.assert_called_once_with(tmp_path, **defaults)
+        reader_result.write.assert_called_once_with(output, raster_compressor=None)
+        params = {param.name: param for param in phenocycler_command.params if param.name in defaults}
+        assert list(params) == list(defaults)
+        option = params["elements"]
+        assert option.multiple
+        assert isinstance(option.type, click.Choice)
+        assert tuple(option.type.choices) == get_args(Element)
+        assert "default fullres_image" in runner.invoke(phenocycler_command, ["--help"]).output
 
-    def test_directory_defaults(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
-        reader = mocker.patch("spatialdata_io.readers.phenocycler.phenocycler")
-        result = runner.invoke(phenocycler_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out")])
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(
-            tmp_path,
-            regions=None,
-            channel_names=None,
-            read_all_bit_depths=False,
-            chunks=DEFAULT_CHUNKS,
-            scale_factors=DEFAULT_SCALE_FACTORS,
-            labels=None,
-            labels_to_image=None,
-            path_policy="strict",
-        )
-
-    @pytest.mark.parametrize(
-        ("arguments", "message"),
-        [
-            (["--labels", '{"A":"x","A":"y"}'], "must be unique"),
-            (["--labels", '{"A":1}'], "mask paths"),
-            (["--labels-to-image", '{"A": [2,0,1]}'], "3-by-3"),
-        ],
-    )
-    def test_invalid_mask_mapping(self, tmp_path: Path, runner: CliRunner, arguments: list[str], message: str) -> None:
-        result = runner.invoke(phenocycler_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out"), *arguments])
-        assert result.exit_code == 2
-        assert message in result.output
-
-    def test_single_file_and_affine(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
-        reader = mocker.patch("spatialdata_io.readers.phenocycler.phenocycler")
+    def test_typed_associations(
+        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
+    ) -> None:
+        reader = mocker.patch("spatialdata_io.readers.phenocycler.phenocycler", return_value=reader_result)
+        output = tmp_path / "out.zarr"
         result = runner.invoke(
             phenocycler_command,
             [
                 "-i",
                 str(tmp_path),
                 "-o",
-                str(tmp_path / "out"),
-                "--labels",
-                "mask.tif",
+                str(output),
+                "--elements",
+                "instance_labels",
+                "--elements",
+                "fullres_image",
+                "--regions",
+                "B",
+                "--regions",
+                "Scan A",
+                "--label-files",
+                "Scan A",
+                "rel.tif",
+                "--label-files",
+                "B",
+                "other.tif",
                 "--labels-to-image",
-                "[[1,0,3],[0,1,4],[0,0,1]]",
+                "B",
+                "-2",
+                "0",
+                "48",
+                "0",
+                "-2",
+                "32",
+                "--channel-names",
+                "T cells",
+                "--channel-names",
+                "DNA",
+                "--scale-factors",
+                "none",
+                "--chunks",
+                "64",
+                "--path-policy",
+                "relaxed",
+                "--raster-compressor",
+                "zstd",
+                "4",
             ],
         )
         assert result.exit_code == 0, result.output
-        assert reader.call_args.kwargs["labels"] == "mask.tif"
-        assert reader.call_args.kwargs["labels_to_image"].matrix.tolist() == [[1, 0, 3], [0, 1, 4], [0, 0, 1]]
+        kwargs = reader.call_args.kwargs
+        assert kwargs["elements"] == ("instance_labels", "fullres_image")
+        assert kwargs["regions"] == ("B", "Scan A")
+        assert kwargs["label_files"] == {"Scan A": Path("rel.tif"), "B": Path("other.tif")}
+        assert kwargs["channel_names"] == ("T cells", "DNA")
+        assert kwargs["scale_factors"] == ()
+        assert kwargs["chunks"] == 64
+        assert kwargs["path_policy"] == "relaxed"
+        assert "raster_compressor" not in kwargs
+        np.testing.assert_array_equal(kwargs["labels_to_image"]["B"].matrix, [[-2, 0, 48], [0, -2, 32], [0, 0, 1]])
+        reader_result.write.assert_called_once_with(output, raster_compressor={"zstd": 4})
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--label-files", "A", "first", "--label-files", "A", "second"],
+            ["--labels-to-image", "A", "1", "0", "0", "0", "1", "0"] * 2,
+            ["--labels-to-image", "A", "1", "0"],
+            ["--elements", "labels"],
+        ],
+    )
+    def test_invalid_syntax(self, tmp_path: Path, runner: CliRunner, args: list[str]) -> None:
+        result = runner.invoke(phenocycler_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr"), *args])
+        assert result.exit_code == 2
+        assert args[0] in result.output

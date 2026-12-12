@@ -126,7 +126,7 @@ class TestReadImage:
         self, tmp_path: Path, labels: list[str] | None
     ) -> None:
         path, pixels = write_uploader_montage(tmp_path, "reg001", labels=labels)
-        image = read_image(
+        image, _ = read_image(
             Montage(ArtifactFile(path), None),
             data_axes=None,
             tiff_series=None,
@@ -194,7 +194,7 @@ class TestReadImage:
     def test_montage_names_follow_explicit_axis_reinterpretation(self, tmp_path: Path) -> None:
         labels = ["A", "B", "C", "D", "E", "F"]
         path, source_pixels = write_uploader_montage(tmp_path, "reg001", labels=labels)
-        image = read_image(
+        image, _ = read_image(
             Montage(ArtifactFile(path), None),
             data_axes="CTYX",
             tiff_series=None,
@@ -219,7 +219,7 @@ class TestReadImage:
                 "PhysicalSizeYUnit": "µm",
             },
         )
-        image = read_image(
+        image, _ = read_image(
             path,
             data_axes=None,
             tiff_series=None,
@@ -232,7 +232,7 @@ class TestReadImage:
         assert isinstance(transform, BaseTransformation)
         np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.8, 0.4, 1]))
 
-        swapped = read_image(
+        swapped, _ = read_image(
             path,
             data_axes="XY",
             tiff_series=None,
@@ -263,7 +263,7 @@ class TestReadImage:
         path = tmp_path / "image.tif"
         image = write_image(path)
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes=None,
             tiff_series=None,
@@ -281,7 +281,7 @@ class TestReadImage:
         path = tmp_path / "image.tif"
         image = write_image(path)
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes=None,
             tiff_series=None,
@@ -302,7 +302,7 @@ class TestReadImage:
         path = tmp_path / "image.tif"
         tifffile.imwrite(path, np.ones((2, 3), dtype=np.uint8), metadata={"axes": "YX"})
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes=None,
             tiff_series=None,
@@ -322,7 +322,7 @@ class TestReadImage:
             path, np.zeros((channels, 8, 10), dtype=np.uint16), metadata={"axes": "CYX"}, photometric="minisblack"
         )
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes=None,
             tiff_series=None,
@@ -338,7 +338,7 @@ class TestReadImage:
         image = np.arange(8 * 10 * 3, dtype=np.uint8).reshape(8, 10, 3)
         tifffile.imwrite(path, image, photometric="rgb")
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes=None,
             tiff_series=None,
@@ -368,7 +368,7 @@ class TestReadImage:
         assert caught.value.path == path
         assert type(caught.value.__cause__) is ValueError
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes="CYX",
             tiff_series=None,
@@ -396,7 +396,7 @@ class TestReadImage:
         tifffile.imwrite(
             path, source, ome=True, photometric="minisblack", metadata={"axes": "CYX", "Channel": {"Name": names}}
         )
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes=None,
             tiff_series=None,
@@ -458,7 +458,7 @@ class TestReadImage:
             path, source, ome=True, photometric="minisblack", metadata={"axes": "ZYX", "Channel": {"Name": ["DAPI"]}}
         )
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes="CYX",
             tiff_series=None,
@@ -501,7 +501,7 @@ class TestReadImage:
             path, image, ome=ome, photometric=photometric, planarconfig="contig", extrasamples=extrasamples
         )
 
-        result = read_image(
+        result, _ = read_image(
             ArtifactFile(path),
             data_axes=None,
             tiff_series=None,

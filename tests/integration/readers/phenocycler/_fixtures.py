@@ -141,6 +141,8 @@ def write_qptiff(  # noqa: PLR0913 - each fixture parameter selects a distinct f
     """Write channels with intervening thumbnail and reduced-spectrum IFDs."""
     full_shape = (*shape, 3) if rgb else (len(markers), *shape)
     data = (np.arange(np.prod(full_shape)).reshape(full_shape) % 246).astype(dtype)
+    if dtype == "uint16":
+        data += np.uint16(1024)
     bands = (
         [(None, None, data)]
         if rgb

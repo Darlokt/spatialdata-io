@@ -1,187 +1,90 @@
-"""Resolve processed QPI scans, bit-depth pairs and sidecars to regional paths.
+"""Discover selected regional QPI measurements and their native grids.
 
-A local scan may have three siblings, for example::
+Directory names define an inventory before paths are resolved. An explicit
+file fixes one reference. HuBMAP panels are eligible only within the input
+deposit. A mask never changes a scan's role, rank or annotations.
 
-    Tonsil_Scan1.qptiff
-    Tonsil_Scan1.er.qptiff
-    Tonsil_Scan1.xpd
+For ``raw/images/A.qptiff``, check the scan directory first and then
+``lab_processed/images`` under the same deposit. An unqualified panel
+requires exactly one scan in that deposit. A direct input never searches
+ancestors. These precedence rules are reader policy. QPI roles and channel
+identities come from the selected physical IFDs. Inspection closes the files
+before returning, leaving selection metadata for lazy pixel reads.
 
-Directory discovery pairs ordinary and extended-range files by directory and
-basename and prefers the extended-range image. An explicit file selects that
-variant unless both bit depths are requested. A scan suffix is removed only
-when the shortened region name is unique.
-
-In a HuBMAP deposit, a scan under ``raw/images/`` can have channel annotations
-under ``lab_processed/images/``. A scan-specific sidecar takes precedence. A
-generic ``qptiff.channels.csv`` requires a single associated scan in the deposit,
-even when the caller selects one region. Discovery skips the acquisition tree
-``raw/images/phenocycler/`` and returns validated paths before TIFF inspection.
+References
+----------
+- `HuBMAP, PhenoCycler-Fusion file organization
+  <https://docs.hubmapconsortium.org/doi-pages/phenocycler>`_
+- `Akoya, Phenochart 2.2.0, Appendix B, QPTIFF specification
+  <https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf#page=54>`_
 """
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._akoya._images import QpiChannel, QpiScan, inspect_scan
+from spatialdata_io.readers._akoya._labels import MaskSource
+from spatialdata_io.readers._akoya._layout import ScanGroup, group_scans, is_qptiff, scan_stem
+from spatialdata_io.readers._akoya._metadata import portable_text
+from spatialdata_io.readers._akoya._transforms import matching_pixel_sizes, matching_stage_positions
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
-from spatialdata_io.readers._utils.paths.artifacts import (
-    DatasetRoot,
-)
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
-from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, exclude_mask_files, resolve_mask_files
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterator, Mapping
 
     from spatialdata.transformations import Affine
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
 
+Element = Literal["fullres_image", "companion_image", "instance_labels"]
 _LAYOUT = ReaderErrorContext("phenocycler", "QPI scan layout")
 _IMAGE = ReaderErrorContext("phenocycler", "QPI scan")
 _XPD = ReaderErrorContext("phenocycler", "XPD protocol")
 _CHANNELS = ReaderErrorContext("phenocycler", "channels.csv")
-_EXTENSION = re.compile(r"(?:\.er\.qptiff|\.qptiff|\.ome\.tiff?|\.tiff?)$", re.IGNORECASE)
-_SCAN_SUFFIX = re.compile(r"_Scan[0-9]+$", re.IGNORECASE)
-_REGION = re.compile(r"(?<![a-z])reg([0-9]+)", re.IGNORECASE)
 _ACQUISITION_DIR = ("raw", "images", "phenocycler")
 _GENERIC_CHANNELS = "qptiff.channels.csv"
-_SIDECAR_SUFFIX = re.compile(r"\.xpd$|[._-]channels\.csv$")
+
+_MASK = ReaderErrorContext("phenocycler", "segmentation mask")
 
 
 @dataclass(frozen=True, slots=True)
-class ScanFiles:
-    """One scan with the selected bit-depth variant and an optional ordinary counterpart."""
+class ScanPair:
+    """An extended reference and its validated ordinary encoding."""
 
-    region: str
-    image: ArtifactFile
-    lower_bit_depth: ArtifactFile | None
-
-
-@dataclass(frozen=True, slots=True)
-class ScanCandidate:
-    """Logical filenames grouped before artifact validation."""
-
-    region: str
-    primary: tuple[Path, ...]
-    lower_bit_depth: tuple[Path, ...] = ()
-
-    def resolve(
-        self,
-        root: DatasetRoot,
-        *,
-        context: ReaderErrorContext,
-        read_all_bit_depths: bool = False,
-        explicit: tuple[Path, ArtifactFile] | None = None,
-    ) -> ScanFiles:
-        """Validate only the primary raster and any requested companion."""
-        primary = _resolve_variant(root, self.primary, context=context, explicit=explicit)
-        lower = (
-            _resolve_variant(root, self.lower_bit_depth, context=context, explicit=explicit)
-            if read_all_bit_depths and self.lower_bit_depth
-            else None
-        )
-        return ScanFiles(self.region, primary, lower)
+    extended: QpiScan
+    ordinary: QpiScan
 
 
 @dataclass(frozen=True, slots=True)
-class RegionFiles:
-    """One scan and its optional metadata artifacts."""
+class Region:
+    """Closed source facts for one acquisition and its requested products."""
 
-    scan: ScanFiles
+    name: str
+    prefix: str
+    role: Literal["extended", "ordinary", "component"]
+    scans: QpiScan | ScanPair
     xpd: ArtifactFile | None
     channels_csv: ArtifactFile | None
-    mask: MaskSource | None = None
+    mask: MaskSource | None
+
+    @property
+    def reference(self) -> QpiScan:
+        """Return the grid owner even for companion-only or labels-only reads."""
+        return self.scans.extended if isinstance(self.scans, ScanPair) else self.scans
 
 
 @dataclass(frozen=True, slots=True)
 class QpiLayout:
-    """Validated input paths in the requested region order."""
+    """Selected regions in stable lexical order."""
 
     root: DatasetRoot
-    regions: tuple[RegionFiles, ...]
-
-
-def _base(path: Path) -> str:
-    """Strip the complete raster extension so ordinary and extended-range paths pair."""
-    return _EXTENSION.sub("", path.name)
-
-
-def _extended(path: Path) -> bool:
-    """Identify the extended-range QPTIFF variant by its compound suffix."""
-    return path.name.lower().endswith(".er.qptiff")
-
-
-def is_qptiff(path: Path) -> bool:
-    """Check the filename of a processed QPTIFF, without accessing it."""
-    return path.name.lower().endswith(".qptiff") and not path.name.lower().endswith(".raw.qptiff")
-
-
-def _region_name(base: str) -> str | None:
-    """Normalize an embedded CODEX region token to its padded numeric name."""
-    match = _REGION.search(base)
-    if match is None:
-        return None
-    return "reg" + (match.group(1).lstrip("0") or "0").zfill(3)
-
-
-def _resolve_variant(
-    root: DatasetRoot,
-    paths: tuple[Path, ...],
-    *,
-    context: ReaderErrorContext,
-    explicit: tuple[Path, ArtifactFile] | None,
-) -> ArtifactFile:
-    """Resolve one unambiguous bit-depth variant, reusing an explicitly validated path."""
-    path = paths[0]
-    if len(paths) > 1:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"two files at the same bit-depth rank ({path.name!r} and {paths[1].name!r})",
-            expected="one ordinary QPI and at most one extended-range companion per scan",
-        )
-    if explicit is not None and path == explicit[0]:
-        return explicit[1]
-    return root.file(path, context=context)
-
-
-def discover_scans(files: Iterable[Path]) -> tuple[ScanCandidate, ...]:
-    """Pair QPI variants and assign scan names using only directory entries."""
-    groups: dict[tuple[Path, str], dict[bool, list[Path]]] = defaultdict(lambda: {True: [], False: []})
-    for path in sorted(files):
-        groups[path.parent, _base(path).lower()][_extended(path)].append(path)
-
-    primary = tuple(
-        (variants[True], variants[False]) if variants[True] else (variants[False], []) for variants in groups.values()
-    )
-    raw_bases = (_base(paths[0]) for paths, _ in primary)
-    bases = tuple(
-        _region_name(base) or sanitize_element_name(base, source="QPI filename", parameter=None) for base in raw_bases
-    )
-    shortened = tuple(_SCAN_SUFFIX.sub("", base) or base for base in bases)
-    counts = Counter(name.lower() for name in shortened)
-    regions = tuple(base if counts[short.lower()] > 1 else short for base, short in zip(bases, shortened, strict=True))
-    return tuple(
-        ScanCandidate(region, tuple(paths), tuple(other))
-        for region, (paths, other) in zip(regions, primary, strict=True)
-    )
-
-
-def validate_scan_names(scans: Sequence[ScanCandidate], *, context: ReaderErrorContext) -> None:
-    """Reject name collisions among the requested scans."""
-    if clashes := colliding_element_names(scan.region for scan in scans):
-        raise ReaderFormatError(
-            context=context,
-            path=next(scan.primary[0] for scan in scans if scan.region in clashes),
-            found=f"multiple scans mapping to region names {clashes}",
-            expected="distinct region names after removing the QPI extension and scan suffix",
-        )
+    regions: tuple[Region, ...]
 
 
 def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
@@ -213,207 +116,248 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
     return tuple(sorted(entries))
 
 
-def _processed_dir(scan: Path, root: DatasetRoot) -> Path | None:
-    """Find the HuBMAP processed image directory associated with a raw scan."""
-    for ancestor in scan.parents:
-        if ancestor.name == "raw":
-            candidate = ancestor.parent / "lab_processed" / "images"
-            return candidate if candidate.is_relative_to(root.path) else None
-        if ancestor == root.path:
-            break
+def _processed_dir(group: ScanGroup, root: DatasetRoot) -> Path | None:
+    raw = group.parent.parent
+    if group.parent.name == "images" and raw.name == "raw" and raw.parent.is_relative_to(root.path):
+        return raw.parent / "lab_processed" / "images"
     return None
 
 
-def _index_sidecars(entries: Sequence[Path]) -> dict[tuple[Path, str, str], list[Path]]:
-    """Group sidecars by directory, scan stem and type for nearest-file lookup."""
-    sidecars: dict[tuple[Path, str, str], list[Path]] = defaultdict(list)
-    for path in entries:
-        name = path.name.lower()
-        if name == _GENERIC_CHANNELS:
-            sidecars[path.parent, "", "channels.csv"].append(path)
-        elif match := _SIDECAR_SUFFIX.search(name):
-            scan = _EXTENSION.sub("", name[: match.start()])
-            sidecars[path.parent, scan, name[match.start() + 1 :]].append(path)
-    return sidecars
-
-
-def _match_sidecar(
-    root: DatasetRoot,
-    image: Path,
-    candidates: Mapping[tuple[Path, str, str], Sequence[Path]],
-    context: ReaderErrorContext,
-    suffix: str,
-) -> ArtifactFile | None:
-    """Resolve the nearest uniquely named scan sidecar in the local or processed directory."""
-    name = _base(image).lower()
-    processed = _processed_dir(image, root)
-    for directory in (image.parent, processed):
-        if directory is None:
+def _matching_sidecars(
+    group: ScanGroup, processed: Path | None, index: Mapping[tuple[Path, str], list[Path]]
+) -> Iterator[tuple[str, list[Path]]]:
+    """Match only complete stems and actual filenames, nearest directory first."""
+    stems = {group.stem.casefold(), *(path.name.casefold() for path in (*group.extended, *group.ordinary))}
+    for folder in (group.parent, processed):
+        if folder is None:
             continue
-        matches = candidates.get((directory, name, suffix), ())
-        if len(matches) > 1:
-            raise ReaderFormatError(
-                context=context,
-                path=directory,
-                found=f"multiple sidecars matching {image.name!r}: {[path.name for path in matches]}",
-                expected="at most one matching sidecar in the nearest directory",
-            )
-        if matches:
-            return root.file(matches[0], context=context)
+        for kind, suffixes in (("xpd", (".xpd",)), ("csv", (".channels.csv", "_channels.csv", "-channels.csv"))):
+            matches = [
+                file for stem in sorted(stems) for suffix in suffixes for file in index.get((folder, stem + suffix), ())
+            ]
+            if matches:
+                yield kind, matches
+
+
+def _sidecars(
+    root: DatasetRoot, entries: tuple[Path, ...], groups: tuple[ScanGroup, ...], selected: tuple[ScanGroup, ...]
+) -> dict[tuple[ScanGroup, str], ArtifactFile]:
+    """Resolve local, processed and generic sidecars in decreasing specificity."""
+    index: dict[tuple[Path, str], list[Path]] = defaultdict(list)
+    for entry in entries:
+        index[entry.parent, entry.name.casefold()].append(entry)
+    processed_dirs = {group: _processed_dir(group, root) for group in groups}
+    counts = Counter(processed_dirs.values())
+    owners: Counter[Path] = Counter()
+    candidates: dict[tuple[ScanGroup, str], list[Path]] = {}
+    for group, folder in processed_dirs.items():
+        for kind, paths in _matching_sidecars(group, folder, index):
+            candidates.setdefault((group, kind), paths)
+            owners.update(paths)
+    result: dict[tuple[ScanGroup, str], ArtifactFile] = {}
+    for group in selected:
+        for kind, context in (("xpd", _XPD), ("csv", _CHANNELS)):
+            matches = candidates.get((group, kind), [])
+            processed = processed_dirs[group]
+            if not matches and kind == "csv" and processed is not None:
+                matches = index.get((processed, _GENERIC_CHANNELS), [])
+                if matches and counts[processed] != 1:
+                    raise ReaderFormatError(
+                        context=context,
+                        path=processed,
+                        found=f"generic channels CSV for {counts[processed]} scans",
+                        expected="one scan per generic panel or a scan-specific channels CSV",
+                    )
+            if matches:
+                if len(matches) > 1 or owners[matches[0]] > 1:
+                    raise ReaderFormatError(
+                        context=context,
+                        path=matches[0],
+                        found=f"multiple sidecars or competing scan owners for {group.stem!r}: {matches}",
+                        expected="one unambiguous owner and sidecar",
+                    )
+                result[group, kind] = root.file(matches[0], context=context)
+    return result
+
+
+def _channel_conflict(high: QpiChannel, low: QpiChannel) -> str | None:
+    """Compare measured identities before rendering display labels or attributes."""
+    if high.sample != low.sample:
+        return "sample role"
+    if high.biomarker != low.biomarker:
+        return "biomarker"
+    if high.band != low.band:
+        return "band"
+    if high.cycle is not None and low.cycle is not None and high.cycle != low.cycle:
+        return "cycle"
+    a, b = high.profile, low.profile
+    if a is not None and b is not None:
+        for field, x, y in (
+            ("cycle", a.cycle, b.cycle),
+            ("channel", a.channel, b.channel),
+            ("clone", a.clone, b.clone),
+            ("reporter", a.reporter, b.reporter),
+            ("reagent_barcode", a.reagent_barcode, b.reagent_barcode),
+            ("dye", a.dye, b.dye),
+            ("marker_class", a.marker_class, b.marker_class),
+        ):
+            if x is not None and y is not None and x != y:
+                return f"profile_{field}"
     return None
 
 
-def _generic_channels(
-    root: DatasetRoot,
-    image: Path,
-    candidates: Mapping[tuple[Path, str, str], Sequence[Path]],
-    scan_counts: Counter[Path],
-) -> ArtifactFile | None:
-    """Use a generic HuBMAP panel only when it can identify a single scan."""
-    processed = _processed_dir(image, root)
-    if processed is None:
-        return None
-    matches = candidates.get((processed, "", "channels.csv"), ())
-    if not matches:
-        return None
-    if len(matches) != 1 or scan_counts[processed] != 1:
+def _pair_conflict(high: QpiScan, low: QpiScan) -> str | None:
+    if high.dtype.kind != "u" or high.dtype.itemsize <= 1 or low.dtype.name != "uint8":
+        return "dtype (require an unsigned extended-range image and unsigned 8-bit companion)"
+    for label, equal in (
+        ("YX shape", high.shape == low.shape),
+        ("generation", high.generation == low.generation),
+        ("slide ID", high.slide_id == low.slide_id),
+    ):
+        if not equal:
+            return label
+    for field, a, b, compare in (
+        ("pixel size", high.pixel_size_um, low.pixel_size_um, matching_pixel_sizes),
+        ("stage position", high.stage_position_um, low.stage_position_um, matching_stage_positions),
+    ):
+        if (a is None) != (b is None) or (a is not None and b is not None and not compare(a, b)):
+            return field
+    if len(high.channels) != len(low.channels):
+        return "channel count"
+    for high_ch, low_ch in zip(high.channels, low.channels, strict=True):
+        if field_name := _channel_conflict(high_ch, low_ch):
+            return f"{field_name} at channel {high_ch.channel_id!r} (IFDs {high_ch.page_index}, {low_ch.page_index})"
+    return None
+
+
+def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_only: bool) -> QpiScan | ScanPair:
+    primary = inspect_scan(reference, context=_IMAGE, grid_only=grid_only)
+    if ordinary is None:
+        return primary
+    companion = inspect_scan(ordinary, context=_IMAGE)
+    if issue := _pair_conflict(primary, companion):
         raise ReaderFormatError(
-            context=_CHANNELS,
-            path=processed,
-            found=f"{len(matches)} generic channels CSV files for {scan_counts[processed]} scans",
-            expected="one qptiff.channels.csv corresponding to one scan, or a scan-specific channels CSV",
+            context=ReaderErrorContext("phenocycler", "ordinary companion", companion.format_version),
+            path=ordinary,
+            found=f"incompatible {issue} relative to {reference} (version {primary.format_version})",
+            expected="the same acquisition, ordered measurements and spatial grid",
         )
-    return root.file(matches[0], context=_CHANNELS)
+    return ScanPair(primary, companion)
 
 
-def _select_regions(scans: tuple[ScanCandidate, ...], regions: tuple[str, ...] | None) -> tuple[ScanCandidate, ...]:
-    """Select scans in caller order and reject missing or ambiguous region names."""
-    if regions is None:
-        selected = scans
-    else:
-        sources: dict[str, list[ScanCandidate]] = defaultdict(list)
-        for scan in scans:
-            sources[scan.region.lower()].append(scan)
-        if unknown := [region for region in regions if region.lower() not in sources]:
-            message = f"Unknown regions {unknown}. Available regions: {[scan.region for scan in scans]}."
-            raise ValueError(message)
-        selected = tuple(scan for region in regions for scan in sources[region.lower()])
-    validate_scan_names(selected, context=_LAYOUT)
-    return selected
-
-
-def normalize_regions(regions: Sequence[str] | None) -> tuple[str, ...] | None:
-    """Validate requested coordinate regions before inspecting any artifacts."""
-    if regions is None:
-        return None
-    if isinstance(regions, str | bytes) or not isinstance(regions, Sequence):
-        message = "regions must be a sequence of region names."
-        raise TypeError(message)
-    if not regions:
-        message = "regions must contain at least one name."
-        raise ValueError(message)
-    if any(not isinstance(name, str) for name in regions):
-        message = "regions must contain strings."
-        raise TypeError(message)
-    if any(not name.strip() for name in regions):
-        message = "regions must contain nonempty names."
-        raise ValueError(message)
-    names = tuple(
-        _region_name(name) or sanitize_element_name(name, source="QPI region", parameter=None) for name in regions
-    )
-    if clashes := colliding_element_names(names):
-        message = f"Repeated region selections: {clashes}."
-        raise ValueError(message)
-    return names
-
-
-def _single_source(
-    source: Path, *, read_all_bit_depths: bool, path_policy: PathPolicy
-) -> tuple[DatasetRoot, tuple[Path, ...], tuple[Path, ...], tuple[Path, ArtifactFile]]:
-    """Bind an explicit TIFF and discover its requested bit-depth counterpart beside it."""
-    root = DatasetRoot.open(source.parent, context=_LAYOUT, path_policy=path_policy)
-    lexical: Path = root.path / source.name
-    selected = root.caller_file(source if source.is_absolute() else source.name, context=_IMAGE)
-    if _EXTENSION.search(source.name) is None or source.name.lower().endswith(".raw.qptiff"):
-        raise ReaderFormatError(
-            context=_IMAGE, path=source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff"
-        )
-    neighbors = list_directory(lexical.parent, context=_LAYOUT)
-    scans = [lexical]
-    if read_all_bit_depths and is_qptiff(lexical):
-        base = _base(lexical).lower()
-        scans.extend(
-            entry for entry in neighbors if entry != lexical and is_qptiff(entry) and _base(entry).lower() == base
-        )
-    return root, neighbors, tuple(scans), (lexical, selected)
-
-
-def discover_layout(  # noqa: PLR0913 - Scan selection and explicit label registrations.
-    path: str | Path,
-    *,
-    regions: tuple[str, ...] | None,
-    read_all_bit_depths: bool,
-    path_policy: PathPolicy,
-    labels: str | Path | Mapping[str, str | Path] | None = None,
-    labels_to_image: Affine | Mapping[str, Affine] | None = None,
-) -> QpiLayout:
-    """Find the selected QPI scans and their bounded sidecar inputs."""
-    source = Path(path).expanduser()
-    explicit = None
-    if source.is_dir():
-        root = DatasetRoot.open(source, context=_LAYOUT, path_policy=path_policy)
-        entries = _visible_entries(root)
-        candidates = tuple(entry for entry in entries if is_qptiff(entry))
-    else:
-        root, entries, candidates, explicit = _single_source(
-            source, read_all_bit_depths=read_all_bit_depths, path_policy=path_policy
-        )
-
-    mask_files = resolve_mask_files(root, labels, context=ReaderErrorContext("phenocycler", "segmentation mask"))
-    if mask_files:
-        excluded = {file.resolve() for file in mask_files.values()}
-        if explicit is not None and explicit[1].resolve() in excluded:
-            message = "The same file cannot supply the image and labels."
-            raise ValueError(message)
-        candidates = tuple(exclude_mask_files(candidates, excluded))
-    if not candidates:
+def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root: DatasetRoot) -> tuple[ScanGroup, ...]:
+    if not groups:
         raise ReaderFormatError(
             context=_LAYOUT, path=root.path, found="no processed QPTIFF scans", expected="at least one .qptiff scan"
         )
+    available = [group.stem for group in groups]
+    if regions is not None and (unknown := set(regions).difference(available)):
+        message = f"Unknown regions {sorted(unknown)}. Available regions: {available}."
+        raise ValueError(message)
+    counts = Counter(name.casefold() for name in available)
+    selected = tuple(group for group in groups if regions is None or group.stem in regions)
+    for group in selected:
+        if portable_text(group.stem) is None:
+            raise ReaderFormatError(
+                context=_LAYOUT,
+                path=group.parent,
+                found="empty or unsafe scan stem",
+                expected="a portable acquisition identifier",
+            )
+        if counts[group.stem.casefold()] > 1:
+            paths = [str(g.parent / g.stem) for g in groups if g.stem.casefold() == group.stem.casefold()]
+            raise ReaderFormatError(
+                context=_LAYOUT,
+                path=group.parent,
+                found=f"ambiguous region {group.stem!r}: {paths}",
+                expected="one exact scan stem, or an explicit file",
+            )
+    return selected
 
-    sidecars = _index_sidecars(entries)
-    scans = discover_scans(candidates)
-    # A generic panel must identify one scan in the deposit, even for a regional subset.
-    processed_counts = Counter(
-        directory for scan in scans if (directory := _processed_dir(scan.primary[0], root)) is not None
-    )
-    selected_scans = _select_regions(scans, regions)
-    if read_all_bit_depths and (
-        clashes := colliding_element_names(
-            [scan.region for scan in selected_scans]
-            + [f"{scan.region}_8bit" for scan in selected_scans if scan.lower_bit_depth]
-        )
-    ):
+
+def _inventory(
+    source: Path, root: DatasetRoot, *, direct: bool, companion: bool
+) -> tuple[tuple[Path, ...], tuple[ScanGroup, ...]]:
+    if not direct:
+        entries = _visible_entries(root)
+        return entries, group_scans(path for path in entries if is_qptiff(path))
+    if not is_qptiff(source) and source.suffix.lower() not in {".tif", ".tiff"}:
         raise ReaderFormatError(
-            context=_LAYOUT,
-            path=root.path,
-            found=f"derived bit-depth names colliding with region names {clashes}",
-            expected="distinct region names including the _8bit companion name",
+            context=_IMAGE, path=source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff"
         )
+    if companion and not source.name.lower().endswith(".er.qptiff"):
+        message = "companion_image requires a directory or an explicit .er.qptiff reference."
+        raise ValueError(message)
+    entries = list_directory(root.path, context=_LAYOUT)
+    paths: list[Path] = [root.path / source.name]
+    if companion:
+        paths.extend(
+            path
+            for path in entries
+            if path.name.casefold() == (scan_stem(source) + ".qptiff").casefold()
+            and scan_stem(path) == scan_stem(source)
+        )
+    return entries, group_scans(paths)
 
-    masks = bind_masks(
-        mask_files,
-        labels_to_image,
-        image_regions=[scan.region for scan in selected_scans],
-        region_count=len(selected_scans),
-    )
-    result = []
-    for candidate in selected_scans:
-        entry = candidate.primary[0]
-        scan = candidate.resolve(root, context=_IMAGE, read_all_bit_depths=read_all_bit_depths, explicit=explicit)
-        xpd = _match_sidecar(root, entry, sidecars, _XPD, "xpd")
-        channels = _match_sidecar(root, entry, sidecars, _CHANNELS, "channels.csv") or _generic_channels(
-            root, entry, sidecars, processed_counts
+
+def _file_id(path: ArtifactFile) -> tuple[int, int]:
+    """Compare selected roles across aliases and hard links with one stat per entry."""
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino
+
+
+def discover_layout(  # noqa: PLR0913 - Separate source, selection and registration inputs.
+    path: str | Path,
+    *,
+    elements: tuple[Element, ...],
+    regions: tuple[str, ...] | None,
+    label_files: Mapping[str, str | Path],
+    labels_to_image: Mapping[str, Affine],
+    path_policy: PathPolicy,
+) -> QpiLayout:
+    """Select by lexical role, verify identity and inspect each required scan once."""
+    source = Path(path).expanduser()
+    direct = not source.is_dir()
+    root = DatasetRoot.open(source.parent if direct else source, context=_LAYOUT, path_policy=path_policy)
+    explicit = root.caller_file(source if source.is_absolute() else source.name, context=_IMAGE) if direct else None
+    pair = "companion_image" in elements
+    entries, groups = _inventory(source, root, direct=direct, companion=pair)
+    selected = _select(groups, regions, root)
+    if missing := label_files.keys() - {g.stem for g in selected}:
+        message = f"label_files must name selected regions. Unknown regions: {sorted(missing)}."
+        raise ValueError(message)
+    files = {
+        g: (
+            explicit or root.file(g.preferred(_IMAGE), context=_IMAGE),
+            root.file(g.companion(_IMAGE), context=_IMAGE) if pair else None,
         )
-        result.append(RegionFiles(scan, xpd, channels, masks.get(scan.region)))
+        for g in selected
+    }
+    masks = {
+        key: MaskSource.from_affine(root.caller_file(file, context=_MASK), labels_to_image.get(key))
+        for key, file in label_files.items()
+    }
+    if masks:
+        image_ids = {_file_id(image) for variants in files.values() for image in variants if image is not None}
+        for mask in masks.values():
+            if _file_id(mask.path) in image_ids:
+                message = f"The same file cannot supply an image and labels: {mask.path}."
+                raise ValueError(message)
+    grid_only = elements == ("instance_labels",)
+    annotations = {} if grid_only else _sidecars(root, entries, groups, selected)
+    prefixes = {g: f"region_{rank:03d}_" if len(groups) > 1 else "" for rank, g in enumerate(groups, 1)}
+    result = []
+    for group, (reference, ordinary) in files.items():
+        name = group.stem
+        result.append(
+            Region(
+                name,
+                prefixes[group],
+                "extended" if group.extended else "component" if direct and not is_qptiff(source) else "ordinary",
+                _inspect(reference, ordinary, grid_only=grid_only),
+                annotations.get((group, "xpd")),
+                annotations.get((group, "csv")),
+                masks.get(name),
+            )
+        )
     return QpiLayout(root, tuple(result))

@@ -12,6 +12,14 @@ its calibration to locate those positions in micrometres.
 
 If both calibrations are given they must agree exactly. The caller's
 ``image_to_table`` affine relates the stitched image grid to table pixels.
+
+Read the selected JSON declaration once. Only the resulting numerical
+scale and producer version survive into assembly.
+
+References
+----------
+- `HuBMAP, CODEX acquisition units
+  <https://github.com/hubmapconsortium/codex-pipeline/blob/23ee6afac99c5b22caf17da03b0018da67f5ed34/README.md#L61-L71>`_
 """
 
 from __future__ import annotations
@@ -23,9 +31,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.transformations import Affine, Identity
 
+from spatialdata_io.readers._akoya._transforms import has_finite_inverse, validate_xy_affine
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.metadata.json import read_json_object
-from spatialdata_io.readers.phenocycler._transforms import has_finite_inverse, validate_xy_affine
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile

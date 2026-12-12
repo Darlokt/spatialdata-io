@@ -46,9 +46,10 @@ formats.
 
 When two vendor entry points read the same on-disk format, give its metadata
 parser and image builder one owner. For example, CODEX Instrument Manager and
-PhenoCycler both use the Akoya QPI format. They can call the same private QPI
-implementation with validated paths and normalized raster options. TIFF IFD
-access and resource lifetimes belong in `image`. The meanings of
+PhenoCycler both use the Akoya QPI format. They call the private
+`readers._akoya` implementation with validated paths and normalized raster
+options. TIFF IFD access and resource lifetimes belong in `image`.
+The meanings of
 `FullResolution`, `Biomarker` and vendor intensity units belong with QPI.
 
 Atera and Xenium share the 10x Explorer registration format. The private

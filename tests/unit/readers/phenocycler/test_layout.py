@@ -2,16 +2,37 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from dataclasses import replace
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
+from spatialdata_io import phenocycler
+from spatialdata_io.readers._akoya._images import QpiChannel
+from spatialdata_io.readers._akoya._metadata import ProfileChannel
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.phenocycler._layout import discover_layout, normalize_regions
+from spatialdata_io.readers.phenocycler._layout import QpiLayout, _channel_conflict, discover_layout
+from tests.integration.readers.phenocycler._fixtures import write_qptiff
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
+
+
+def _discover(
+    path: Path,
+    *,
+    regions: tuple[str, ...] | None = None,
+    path_policy: Literal["strict", "relaxed"] = "strict",
+    masks: dict[str, str] | None = None,
+) -> QpiLayout:
+    return discover_layout(
+        path,
+        elements=("fullres_image",) if masks is None else ("fullres_image", "instance_labels"),
+        regions=regions,
+        label_files=masks or {},
+        labels_to_image={},
+        path_policy=path_policy,
+    )
 
 
 class TestDiscoverLayout:
@@ -25,59 +46,68 @@ class TestDiscoverLayout:
         repeat = images / "Tonsil_repeat.qptiff"
         protocol = sidecars / "Tonsil_repeat.xpd"
         channels = sidecars / "Tonsil_repeat.qptiff.channels.csv"
-        for path in (first, repeat, protocol, channels):
-            path.touch()
-        layout = discover_layout(tmp_path, regions=None, read_all_bit_depths=False, path_policy="strict")
+        write_qptiff(first)
+        write_qptiff(repeat)
+        protocol.touch()
+        channels.touch()
+        layout = _discover(tmp_path)
         assert [(r.xpd, r.channels_csv) for r in layout.regions] == [(None, None), (protocol, channels)]
-        selected = discover_layout(tmp_path, regions=("Tonsil",), read_all_bit_depths=False, path_policy="strict")
+        selected = _discover(tmp_path, regions=("Tonsil",))
         assert (selected.regions[0].xpd, selected.regions[0].channels_csv) == (None, None)
         if location == "local":
-            direct = discover_layout(first, regions=None, read_all_bit_depths=False, path_policy="strict")
+            direct = _discover(first)
             assert (direct.regions[0].xpd, direct.regions[0].channels_csv) == (None, None)
 
-    def test_scan_cannot_be_its_own_mask(self, tmp_path: Path) -> None:
-        scan = tmp_path / "scan.qptiff"
-        scan.touch()
-        alias = tmp_path / "instances.tif"
-        alias.symlink_to(scan)
+    def test_invalid_mask_owner(self, tmp_path: Path) -> None:
+        (tmp_path / "A.qptiff").touch()
+        with pytest.raises(ValueError, match="Unknown regions"):
+            phenocycler(tmp_path, elements=["fullres_image", "instance_labels"], label_files={"B": "mask"})
+
+    @pytest.mark.parametrize(
+        ("dtype", "markers", "error"),
+        [
+            ("uint16", ("DAPI", "CD3"), "unsigned 8-bit"),
+            ("uint8", ("DAPI",), "channel count"),
+            ("uint8", ("CD3", "DAPI"), "biomarker"),
+        ],
+    )
+    def test_wrong_ordinary_encoding(self, tmp_path: Path, dtype: str, markers: tuple[str, ...], error: str) -> None:
+        write_qptiff(tmp_path / "S.er.qptiff")
+        write_qptiff(tmp_path / "S.qptiff", dtype=dtype, markers=markers)
+        with pytest.raises(ReaderFormatError, match=error) as exc:
+            phenocycler(tmp_path, elements=["companion_image"])
+        assert "S.er.qptiff" in str(exc.value)
+        assert exc.value.path == tmp_path / "S.qptiff"
+
+    def test_hard_link_to_companion(self, tmp_path: Path) -> None:
+        (tmp_path / "A.er.qptiff").touch()
+        ordinary = tmp_path / "A.qptiff"
+        ordinary.touch()
+        (tmp_path / "mask.tif").hardlink_to(ordinary)
         with pytest.raises(ValueError, match="same file"):
-            discover_layout(scan, regions=None, read_all_bit_depths=False, path_policy="strict", labels=alias)
+            phenocycler(tmp_path, elements=["instance_labels", "companion_image"], label_files={"A": "mask.tif"})
 
-    def test_mask_aliases_are_excluded_before_scan_naming(self, tmp_path: Path) -> None:
-        scan = tmp_path / "sample_Scan1.qptiff"
-        scan.touch()
-        mask = tmp_path / "labels.tif"
-        mask.touch()
-        (tmp_path / "sample_Scan2.qptiff").symlink_to(mask)
-        broken = tmp_path / "unselected.qptiff"
-        broken.symlink_to(broken)
-
-        layout = discover_layout(
-            tmp_path, regions=("sample",), read_all_bit_depths=False, path_policy="strict", labels=mask
-        )
-        (region,) = layout.regions
-        assert region.scan.image == scan
-        assert region.mask is not None
-        assert region.mask.path == mask
-
-    def test_retains_scan_suffix_when_needed_and_normalizes_codex_region(self, tmp_path: Path) -> None:
-        names = ("dataset_REG0007.qptiff", "A_Scan1.qptiff", "A_scan2.qptiff")
-        for name in names:
-            (tmp_path / name).touch()
-        layout = discover_layout(tmp_path, regions=None, read_all_bit_depths=False, path_policy="strict")
-        assert [(entry.scan.image.name, entry.scan.region) for entry in layout.regions] == [
-            ("A_Scan1.qptiff", "A_Scan1"),
-            ("A_scan2.qptiff", "A_scan2"),
-            ("dataset_REG0007.qptiff", "reg007"),
+    def test_complete_stems_and_sidecar_ownership(self, tmp_path: Path) -> None:
+        for name in ("A.qptiff", "A.tif.qptiff", "A.er.qptiff", "A_8bit.qptiff", "My slide_REG1_Scan2.qptiff"):
+            write_qptiff(tmp_path / name)
+        sidecar = tmp_path / "A.tif.xpd"
+        sidecar.touch()
+        groups = _discover(tmp_path).regions
+        assert [(g.name, g.xpd) for g in groups] == [
+            ("A", None),
+            ("A.tif", sidecar),
+            ("A_8bit", None),
+            ("My slide_REG1_Scan2", None),
         ]
+        with pytest.raises(ValueError, match="Unknown regions"):
+            _discover(tmp_path, regions=("reg001",))
 
     @pytest.mark.parametrize(
         ("paths", "match"),
         [
             (("nothing.txt",), "no processed QPTIFF"),
-            (("a_reg1.QPTIFF", "b_reg001.qptiff"), "multiple scans mapping to region names"),
-            (("A.qptiff", "a.qptiff"), "same bit-depth rank"),
-            (("A.qptiff", "A.er.qptiff", "A_8bit.qptiff"), "colliding with region names"),
+            (("A.qptiff", "a.qptiff"), "ambiguous region"),
+            (("A.qptiff", "A.QPTIFF"), "same bit-depth rank"),
             (("A.qptiff", "A.xpd", "A.qptiff.xpd"), "multiple sidecars"),
         ],
     )
@@ -85,92 +115,99 @@ class TestDiscoverLayout:
         for name in paths:
             (tmp_path / name).touch()
         with pytest.raises(ReaderFormatError, match=match):
-            discover_layout(tmp_path, regions=None, read_all_bit_depths=True, path_policy="strict")
+            _discover(tmp_path)
 
     def test_reports_missing_file_wrong_suffix_directory_named_qpi(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match=r"absent.qptiff"):
-            discover_layout(tmp_path / "absent.qptiff", regions=None, read_all_bit_depths=False, path_policy="strict")
+            _discover(tmp_path / "absent.qptiff")
         unsupported = tmp_path / "unsupported.png"
         unsupported.touch()
         with pytest.raises(ReaderFormatError, match=r"QPI \.tif"):
-            discover_layout(unsupported, regions=None, read_all_bit_depths=False, path_policy="strict")
+            _discover(unsupported)
         (tmp_path / "image.qptiff").mkdir()
         with pytest.raises(IsADirectoryError, match=r"image.qptiff"):
-            discover_layout(tmp_path, regions=None, read_all_bit_depths=False, path_policy="strict")
+            _discover(tmp_path)
 
     def test_selection_error_has_available_names(self, tmp_path: Path) -> None:
         (tmp_path / "name.qptiff").touch()
         with pytest.raises(ValueError, match=r"Unknown regions.*Available regions.*name"):
-            discover_layout(tmp_path, regions=("missing",), read_all_bit_depths=False, path_policy="strict")
+            _discover(tmp_path, regions=("missing",))
 
     def test_path_policy_and_symlink_cycle(self, tmp_path: Path) -> None:
         external = tmp_path / "data"
         external.mkdir()
-        (external / "sample.qptiff").touch()
+        write_qptiff(external / "sample.qptiff")
         root = tmp_path / "dataset"
         root.mkdir()
         (root / "linked").symlink_to(external, target_is_directory=True)
         with pytest.raises(ReaderFormatError, match="outside"):
-            discover_layout(root, regions=None, read_all_bit_depths=False, path_policy="strict")
-        result = discover_layout(root, regions=None, read_all_bit_depths=False, path_policy="relaxed")
-        assert result.regions[0].scan.region == "sample"
+            _discover(root)
+        result = _discover(root, path_policy="relaxed")
+        assert result.regions[0].name == "sample"
 
         (root / "recursion").symlink_to(root, target_is_directory=True)
         with pytest.raises(ReaderFormatError, match="recursive directory symlink"):
-            discover_layout(root, regions=None, read_all_bit_depths=False, path_policy="relaxed")
+            _discover(root, path_policy="relaxed")
 
     def test_use_symlink_name_to_find_sidecar(self, tmp_path: Path) -> None:
         target = tmp_path / "payload"
-        target.touch()
+        write_qptiff(target)
         (tmp_path / "sample.qptiff").symlink_to(target)
         sidecar = tmp_path / "sample.xpd"
         sidecar.touch()
-        result = discover_layout(tmp_path, regions=None, read_all_bit_depths=False, path_policy="strict")
+        result = _discover(tmp_path)
         assert result.regions[0].xpd == sidecar
-        assert result.regions[0].scan.region == "sample"
+        assert result.regions[0].name == "sample"
 
     def test_documented_hubmap_sidecar_needs_one_corresponding_scan(self, tmp_path: Path) -> None:
         images = tmp_path / "raw" / "images"
         images.mkdir(parents=True)
         (images / "sample.qptiff").touch()
-        (images / "sample.er.qptiff").touch()
+        write_qptiff(images / "sample.er.qptiff")
         processed = tmp_path / "lab_processed" / "images"
         processed.mkdir(parents=True)
         generic = processed / "qptiff.channels.csv"
         generic.touch()
-        result = discover_layout(tmp_path, regions=None, read_all_bit_depths=False, path_policy="strict")
+        result = _discover(tmp_path)
         assert result.regions[0].channels_csv == generic
 
-        (images / "another.qptiff").touch()
-        with pytest.raises(ReaderFormatError, match="1 generic channels CSV files for 2 scans"):
-            discover_layout(tmp_path, regions=("sample",), read_all_bit_depths=False, path_policy="strict")
+        mask = tmp_path / "mask.tif"
+        mask.touch()
+        (images / "another.qptiff").symlink_to(mask)
+        with pytest.raises(ReaderFormatError, match="generic channels CSV for 2 scans"):
+            _discover(tmp_path, regions=("sample",), masks={"sample": "mask.tif"})
 
         specific = processed / "sample.qptiff.channels.csv"
         specific.touch()
-        scoped = discover_layout(tmp_path, regions=("sample",), read_all_bit_depths=False, path_policy="strict")
+        scoped = _discover(tmp_path, regions=("sample",))
         assert scoped.regions[0].channels_csv == specific
 
         local = images / "sample.er.qptiff_CHANNELS.CSV"
         local.touch()
-        scoped = discover_layout(tmp_path, regions=("sample",), read_all_bit_depths=True, path_policy="strict")
+        scoped = _discover(tmp_path, regions=("sample",))
         assert scoped.regions[0].channels_csv == local
 
+        masked = _discover(tmp_path, regions=("sample",), masks={"sample": "mask.tif"})
+        assert masked.regions[0].prefix == scoped.regions[0].prefix == "region_002_"
 
-class TestNormalizeRegions:
+
+class TestCompanionIdentity:
     @pytest.mark.parametrize(
-        ("value", "error", "message"),
-        [
-            ("region", TypeError, "sequence"),
-            ((1,), TypeError, "contain strings"),
-            ((), ValueError, "at least one"),
-            ((" ",), ValueError, "nonempty"),
-            (("A", "a"), ValueError, "Repeated region"),
-        ],
+        "field", ["cycle", "channel", "clone", "reporter", "reagent_barcode", "dye", "marker_class"]
     )
-    def test_invalid_options(self, value: object, error: type[Exception], message: str) -> None:
-        with pytest.raises(error, match=message):
-            normalize_regions(cast("Sequence[str]", value))
+    def test_profile_fields(self, field: str) -> None:
+        profile = ProfileChannel(
+            "CD3", 1, 2, 20, clone="C", reporter="R", reagent_barcode="B", dye="D", marker_class="M"
+        )
+        channel = QpiChannel("CD3", 0, "CD3", "Cy5", None, None, None, profile, ())
+        other = ProfileChannel(
+            "CD3", 2, 3, 20, clone="other", reporter="other", reagent_barcode="other", dye="other", marker_class="other"
+        )
+        different = replace(channel, profile=replace(profile, **{field: getattr(other, field)}))
+        assert _channel_conflict(channel, different) == f"profile_{field}"
 
-    def test_sanitizes_names_and_accepts_codex_tokens(self) -> None:
-        with pytest.warns(UserWarning, match=r"My slide.*My_slide"):
-            assert normalize_regions(("reg1", "My slide")) == ("reg001", "My_slide")
+    def test_one_sided_profile_and_rgb(self) -> None:
+        high = QpiChannel("CD3", 0, "CD3", "Cy5", None, None, None, ProfileChannel("CD3", 1, 2, 20), ())
+        assert _channel_conflict(high, replace(high, profile=None)) is None
+        assert _channel_conflict(high, replace(high, band="Cy3")) == "band"
+        assert _channel_conflict(high, replace(high, sample="r")) == "sample role"

@@ -11,15 +11,26 @@ Marker-list exports instead supply a ``Marker`` column for comparison with
 the scan's marker set. Both schemas project fields by name, ignore extra
 columns and reject ambiguous spellings of a required name after trimming
 whitespace and folding case.
+
+The returned dialect determines whether the caller compares a marker
+vocabulary or validates one row per sample. Empty string IDs, paths and
+URIs cannot serve as portable channel identities.
+
+References
+----------
+- `HuBMAP, PhenoCycler-Fusion file organization
+  <https://docs.hubmapconsortium.org/doi-pages/phenocycler>`_
+- `HuBMAP, PhenoCycler channel fields
+  <https://docs.google.com/spreadsheets/d/1JikzRNyDErspgPSel4P9Y6gx6N_mrAGIMDcJZd8TucA/edit#gid=0>`_
 """
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pyarrow as pa
 
+from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
@@ -37,7 +48,9 @@ HUBMAP_CHANNEL_FIELDS = pa.schema(
 )
 
 
-def channel_schema(header: tuple[str, ...], *, context: ReaderErrorContext, path: Path) -> pa.Schema:
+def channel_schema(
+    header: tuple[str, ...], *, context: ReaderErrorContext, path: Path
+) -> tuple[Literal["hubmap", "markers"], pa.Schema]:
     """Project the HuBMAP channel annotations or the marker list using the file's actual field names.
 
     HuBMAP defines four required fields and allows additional columns. Resolve the
@@ -63,7 +76,7 @@ def channel_schema(header: tuple[str, ...], *, context: ReaderErrorContext, path
                 context=context, path=path, found=f"{len(matches)} fields matching {field.name!r}", expected=expected
             )
         fields.append((matches[0], field.type))
-    return pa.schema(fields)
+    return ("hubmap" if hubmap else "markers"), pa.schema(fields)
 
 
 def hubmap_annotations(
@@ -89,10 +102,7 @@ def hubmap_annotations(
             expected="a channel identifier and three Yes/No values in every row",
         )
     identifiers = rows.column(0).to_pylist()
-    if len(set(identifiers)) != channel_count or any(
-        not name.strip() or "\x00" in name or PureWindowsPath(name).is_absolute() or PurePosixPath(name).is_absolute()
-        for name in identifiers
-    ):
+    if len(set(identifiers)) != channel_count or any(portable_text(name) is None for name in identifiers):
         raise ReaderFormatError(
             context=context,
             path=path,

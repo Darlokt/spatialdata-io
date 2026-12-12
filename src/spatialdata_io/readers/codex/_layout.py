@@ -21,34 +21,45 @@ tables are distinct signal products. The selected directory entry declares
 both encoding and compensation, including when it links to a differently
 named file. An equivalent CSV/FCS pair in the same folder is read from CSV.
 QPI scan names follow the QPI layout rules.
+
+CIM scans share QPTIFF variant grouping with PhenoCycler. CODEX retains
+numeric region tokens and shortens unique scan suffixes for matching its
+regional products. A supplied mask cannot displace the preferred CIM file.
+
+References
+----------
+- `Akoya, CODEX Processor outputs
+  <https://help.codex.bio/codex/processor/technical-notes/expected-output>`_
+- `Akoya, Phenochart 2.2.0, Appendix B, QPTIFF specification
+  <https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf#page=52>`_
 """
 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._akoya._layout import ScanGroup, group_scans, is_qptiff
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.names import validate_element_name
+from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name, validate_element_name
 from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
     DatasetRoot,
 )
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
-from spatialdata_io.readers.phenocycler._labels import MaskSource, bind_masks, exclude_mask_files, resolve_mask_files
-from spatialdata_io.readers.phenocycler._layout import ScanFiles, discover_scans, is_qptiff, validate_scan_names
+from spatialdata_io.readers.codex._masks import bind_masks, exclude_mask_files, resolve_mask_files
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from spatialdata.transformations import Affine
 
+    from spatialdata_io.readers._akoya._labels import MaskSource
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
-    from spatialdata_io.readers.phenocycler._layout import ScanCandidate
 
 _CELL_FORMATS: dict[str, Literal["csv", "fcs"]] = {".csv": "csv", ".fcs": "fcs"}
 _TABLE_SIDECARS = frozenset({"channels.csv", "channelnames_report.csv", "tilemap.csv", "regionmap.csv"})
@@ -101,7 +112,35 @@ class Montage:
     channel_names: ArtifactFile | None
 
 
-type ImageSource = ArtifactFile | MarkerSet | Montage | ScanFiles
+@dataclass(frozen=True, slots=True)
+class CimImage:
+    """A selected Instrument Manager image with its CODEX region ID."""
+
+    region: str
+    image: ArtifactFile
+
+
+def _cim_groups(files: Iterable[Path]) -> list[tuple[str, ScanGroup]]:
+    """Resolve CODEX region tokens and shorten only unique scan names."""
+    groups = group_scans(files)
+    bases = []
+    for group in groups:
+        match = re.search(r"(?<![a-z])reg([0-9]+)", group.stem, re.IGNORECASE)
+        name = (
+            "reg" + (match[1].lstrip("0") or "0").zfill(3)
+            if match
+            else sanitize_element_name(group.stem, source="QPI filename", parameter=None)
+        )
+        bases.append(name)
+    short = [re.sub(r"_Scan[0-9]+$", "", name, flags=re.IGNORECASE) or name for name in bases]
+    counts = Counter(name.lower() for name in short)
+    return [
+        (base if counts[name.lower()] > 1 else name, group)
+        for base, name, group in zip(bases, short, groups, strict=True)
+    ]
+
+
+type ImageSource = ArtifactFile | MarkerSet | Montage | CimImage
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,8 +327,8 @@ def _image_override(
     path = root.caller_file(override, context=_IMAGE_CONTEXT)
     logical = root.path / Path(override).expanduser()
     if is_qptiff(logical) and not _MASK.search(logical.name):
-        (scan,) = discover_scans((logical,))
-        return scan.region, scan.resolve(root, context=_IMAGE_CONTEXT, explicit=(logical, path))
+        ((region, _),) = _cim_groups((logical,))
+        return region, CimImage(region, path)
     if logical.suffix.casefold() not in _IMAGE_SUFFIXES or _MASK.search(logical.name):
         raise ReaderFormatError(
             context=_IMAGE_CONTEXT,
@@ -386,7 +425,7 @@ def _names_by_directory(entries: Iterable[Path]) -> dict[Path, list[Path]]:
 
 def _group_images(
     entries: tuple[Path, ...],
-) -> tuple[dict[str, list[tuple[Path, re.Match[str]]]], dict[str, list[Path]], tuple[ScanCandidate, ...]]:
+) -> tuple[dict[str, list[tuple[Path, re.Match[str]]]], dict[str, list[Path]], list[tuple[str, ScanGroup]]]:
     """Group marker planes, montages and QPTIFF candidates by vendor naming conventions."""
     markers: dict[str, list[tuple[Path, re.Match[str]]]] = defaultdict(list)
     montages: dict[str, list[Path]] = defaultdict(list)
@@ -402,7 +441,7 @@ def _group_images(
             montages[_regional_name(match[1])].append(path)
         elif is_qptiff(path):
             qptiffs.append(path)
-    return markers, montages, discover_scans(qptiffs)
+    return markers, montages, _cim_groups(qptiffs)
 
 
 def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file semantics.
@@ -411,7 +450,7 @@ def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file se
     *,
     markers: list[tuple[Path, re.Match[str]]] | None,
     montages: list[Path] | None,
-    scan: ScanCandidate | None,
+    scan: ScanGroup | None,
     names: dict[Path, list[Path]],
 ) -> ImageSource | None:
     """Resolve one native image layout and reject competing products for the same region."""
@@ -427,7 +466,7 @@ def _native_image(  # noqa: PLR0913 - Each candidate group owns distinct file se
     if montages is not None:
         candidate = require_unique_path(montages, context=_IMAGE_CONTEXT, search_path=root.path)
         return Montage(root.file(candidate, context=_IMAGE_CONTEXT), _channel_file(root, candidate, names))
-    return None if scan is None else scan.resolve(root, context=_IMAGE_CONTEXT)
+    return None if scan is None else CimImage(region, root.file(scan.preferred(_IMAGE_CONTEXT), context=_IMAGE_CONTEXT))
 
 
 def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
@@ -444,7 +483,7 @@ def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
     tables, flat_tables = _group_tables(root, entries if read_tables else ())
     override_name, override_image = (None, None) if image_override is None else image_override
     markers, montages, scans = _group_images(entries if image_override is None else ())
-    image_regions = set(markers) | set(montages) | {scan.region for scan in scans}
+    image_regions = set(markers) | set(montages) | {name for name, _ in scans}
     if override_name is not None:
         image_regions.add(override_name)
 
@@ -455,9 +494,15 @@ def _named_sources(  # noqa: PLR0913 - Each option selects a specific artifact.
 
     available = image_regions | set(tables)
     chosen = _selected_regions(available, regions, root)
-    selected_scans = [scan for scan in scans if scan.region in chosen]
-    validate_scan_names(selected_scans, context=_IMAGE_CONTEXT)
-    scans_by_region = {scan.region: scan for scan in selected_scans}
+    selected_scans = [(name, group) for name, group in scans if name in chosen]
+    if clashes := colliding_element_names(name for name, _ in selected_scans):
+        raise ReaderFormatError(
+            context=_IMAGE_CONTEXT,
+            path=root.path,
+            found=f"multiple scans mapping to region names {clashes}",
+            expected="distinct CODEX regions",
+        )
+    scans_by_region = dict(selected_scans)
 
     if (cell_table_file is not None or image_override is not None) and len(chosen) != 1:
         message = "cell_table_file and image_file overrides require exactly one selected CODEX region."
@@ -568,6 +613,14 @@ def discover_layout(  # noqa: PLR0913 - Public format choices select independent
         message = "compensation requires a CODEX cell table in at least one selected region."
         raise ValueError(message)
 
+    if any(
+        source.image.image.samefile(mask)
+        for source in named
+        if isinstance(source.image, CimImage)
+        for mask in mask_files.values()
+    ):
+        message = "The same file cannot supply the image and labels."
+        raise ValueError(message)
     masks = bind_masks(
         mask_files,
         labels_to_image,

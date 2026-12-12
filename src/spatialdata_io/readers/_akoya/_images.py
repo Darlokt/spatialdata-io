@@ -18,57 +18,63 @@ demand, and the raster model builds the requested chunks and pyramid levels.
 
 The page roles, resolution convention and signal fields are specified in
 Appendix B of the Akoya Phenochart User Guide, version 2.2.0.
+
+The reader compares measured descriptions, retains page versions when they
+differ and accepts compatible unfamiliar releases. A grid-only inspection
+skips reagent parsing. RGB sample roles remain separate from marker names.
+Only the projected measurement fields enter public attributes.
+
+References
+----------
+- `Akoya, Phenochart 2.2.0, Appendix B, QPTIFF specification
+  <https://www.quanterix.com/wp-content/uploads/2026/01/Phenochart-User-Guide-for-version-2.2.0.pdf#page=52>`_
 """
 
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import dask.array as da
 from spatialdata.models import Image2DModel
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._akoya._metadata import (
+    PageQuantity,
+    ProfileChannel,
+    declared_index,
+    match_profile,
+    nominal_pixel_size_um,
+    page_quantities,
+    parse_description,
+    portable_text,
+    profile_channels,
+    scan_generation,
+    text,
+)
+from spatialdata_io.readers._akoya._transforms import Placement, scan_grid
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import raster_channel_names
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_page
-from spatialdata_io.readers.phenocycler._metadata import (
-    description_version,
-    match_profile,
-    nominal_pixel_size_um,
-    page_quantities,
-    parse_description,
-    profile_channels,
-    scan_generation,
-    text,
-)
 
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     import numpy as np
-    from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata, TiffPageMetadata
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_CENTIMETRE = 3  # TIFF ResolutionUnit
-_UM_PER_CM = 10_000
-_TIFF_POSITION_TOLERANCE_UM = 1e-3
-_TIFF_RESOLUTION_RTOL = 1e-6
 _TIFF_RGB_AXES = {"S", "Y", "X"}
 _TIFF_MONO_AXES = {"Y", "X"}
 _BLACK_IS_ZERO = 1  # TIFF PhotometricInterpretation
-_PATH_LIKE_TEXT = re.compile(r"^[/\\~]|^(?:[A-Z]:[/\\]|file:)", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,9 +82,46 @@ class QpiChannel:
     """One measured channel and its selected quantitative and reagent metadata."""
 
     channel_id: str
-    source_name: str
     page_index: int
-    metadata: Mapping[str, object]
+    biomarker: str | None
+    band: str | None
+    sample: str | None
+    page_cycle: int | None
+    cycle: int | None
+    profile: ProfileChannel | None
+    quantities: tuple[tuple[str, PageQuantity], ...]
+
+    @property
+    def marker(self) -> str | None:
+        """A declared name usable for matching, independent of display names."""
+        return self.biomarker or self.band
+
+    def attributes(self, name: str) -> dict[str, object]:
+        """Project the original vendor declarations in measured channel order."""
+        details: dict[str, object] = {k: list(v) if isinstance(v, tuple) else v for k, v in self.quantities}
+        details.update(
+            id=self.channel_id,
+            source_name=self.sample or self.marker or self.channel_id,
+            name=name,
+            page_index=self.page_index,
+            biomarker=self.biomarker,
+            band_name=self.band,
+            imaging_cycle_zero_based=self.page_cycle,
+        )
+        if self.profile is not None:
+            profile = self.profile
+            details.update(
+                profile_cycle=profile.cycle,
+                profile_channel=profile.channel,
+                profile_exposure_ms=profile.exposure_ms,
+                profile_wavelength_nm=profile.wavelength_nm,
+                profile_clone=profile.clone,
+                profile_reporter=profile.reporter,
+                profile_reagent_barcode=profile.reagent_barcode,
+                profile_dye=profile.dye,
+                profile_marker_class=profile.marker_class,
+            )
+        return {key: value for key, value in details.items() if value is not None}
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +134,7 @@ class QpiScan:
     dtype: np.dtype[np.generic]
     generation: str
     format_version: str | None
+    page_versions: tuple[str | None, ...]
     software: str | None
     slide_id: str | None
     pixel_size_um: tuple[float, float] | None
@@ -102,88 +146,6 @@ class QpiScan:
     def channel_ids(self) -> tuple[str, ...]:
         """The source-derived channel coordinates in pixel array order."""
         return tuple(channel.channel_id for channel in self.channels)
-
-
-def matching_pixel_sizes(first: tuple[float, float], second: tuple[float, float]) -> bool:
-    """Compare scales while allowing a TIFF rational encoding to round."""
-    return all(math.isclose(a, b, rel_tol=_TIFF_RESOLUTION_RTOL) for a, b in zip(first, second, strict=True))
-
-
-def matching_stage_positions(first: tuple[float, float], second: tuple[float, float]) -> bool:
-    """Compare micrometre positions while allowing subnanometre rounding."""
-    return all(
-        math.isclose(a, b, rel_tol=0.0, abs_tol=_TIFF_POSITION_TOLERANCE_UM) for a, b in zip(first, second, strict=True)
-    )
-
-
-def _tiff_pixel_size(
-    page: TiffPageMetadata, *, context: ReaderErrorContext, path: ArtifactFile
-) -> tuple[float, float] | None:
-    """Convert calibrated TIFF resolutions to square-pixel XY spacing in micrometres."""
-    # In QPI, the inch unit (typically 96 px/in) is an uncalibrated display default.
-    if page.resolution_unit != _CENTIMETRE:
-        return None
-    x, y = page.x_resolution, page.y_resolution
-    if x is None or y is None or min(*x, *y) <= 0:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"invalid XResolution/YResolution in IFD {page.index}",
-            expected="two positive pixels-per-centimetre TIFF rationals",
-        )
-    scales = (_UM_PER_CM * x[1] / x[0], _UM_PER_CM * y[1] / y[0])
-    if not math.isclose(*scales, rel_tol=_TIFF_RESOLUTION_RTOL):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"different XResolution and YResolution in IFD {page.index}",
-            expected="matching X and Y pixel sizes for a square-pixel QPI raster",
-        )
-    return scales
-
-
-def _tiff_stage_position(
-    page: TiffPageMetadata, *, context: ReaderErrorContext, path: ArtifactFile
-) -> tuple[float, float] | None:
-    """Read paired stage coordinates in micrometres when the TIFF declares centimetres."""
-    if page.resolution_unit != _CENTIMETRE or page.x_position is None or page.y_position is None:
-        return None
-    x, y = page.x_position, page.y_position
-    if x[1] <= 0 or y[1] <= 0:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"invalid stage position in IFD {page.index}",
-            expected="XPosition and YPosition TIFF rationals with positive denominators",
-        )
-    return _UM_PER_CM * x[0] / x[1], _UM_PER_CM * y[0] / y[1]
-
-
-def _scan_grid(
-    pages: Sequence[TiffPageMetadata], *, context: ReaderErrorContext, path: ArtifactFile
-) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
-    """Reconcile the calibrated size and stage position declared across full-resolution pages."""
-    sizes = [
-        (page.index, size) for page in pages if (size := _tiff_pixel_size(page, context=context, path=path)) is not None
-    ]
-    positions = [
-        (page.index, position)
-        for page in pages
-        if (position := _tiff_stage_position(page, context=context, path=path)) is not None
-    ]
-
-    for tag, measures, agree in (
-        ("pixel sizes", sizes, matching_pixel_sizes),
-        ("stage positions", positions, matching_stage_positions),
-    ):
-        if measures and any(not agree(value, measures[0][1]) for _, value in measures[1:]):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"conflicting {tag} in full-resolution IFDs {measures}",
-                expected="a single registered grid for the full-resolution channels",
-            )
-    return sizes[0][1] if sizes else None, positions[0][1] if positions else None
 
 
 def _spatial_shape(page: TiffPageMetadata) -> tuple[int, int]:
@@ -245,17 +207,12 @@ def _channel_ids(names: Sequence[str]) -> tuple[str, ...]:
     return tuple(ids)
 
 
-def _source_text(value: str | None) -> str | None:
-    """Suppress TIFF text that looks like a local path before exposing it as metadata."""
-    return value if value is not None and _PATH_LIKE_TEXT.match(value) is None else None
-
-
-def _sample_value(value: float | tuple[int | float, ...] | None) -> int | float | list[int | float] | None:
+def _sample_value(value: float | tuple[int | float, ...] | None) -> int | float | tuple[int | float, ...] | None:
     """Retain finite TIFF sample extrema and serialize multiple values as a list."""
     if isinstance(value, tuple):
         if not all(math.isfinite(item) for item in value):
             return None
-        return value[0] if len(value) == 1 else list(value)
+        return value[0] if len(value) == 1 else value
     return value if value is not None and math.isfinite(value) else None
 
 
@@ -263,56 +220,62 @@ def _channels(
     pages: Sequence[TiffPageMetadata],
     descriptions: Sequence[ET.Element],
     *,
+    cim: bool,
     context: ReaderErrorContext,
     path: ArtifactFile,
 ) -> tuple[QpiChannel, ...]:
-    """Combine measured channel identities with matched acquisition profile annotations."""
-    color_names = raster_channel_names(pages[0].color, samples=True, ome=None)
-    if color_names is not None:
-        pages = [pages[0]] * len(color_names)
-        descriptions = [descriptions[0]] * len(color_names)
-        names = color_names
-    else:
-        names = [
-            _source_text(text(root, "Biomarker")) or _source_text(text(root, "Name")) or f"channel_{index}"
-            for index, root in enumerate(descriptions)
-        ]
-
-    records = match_profile(names, profile_channels(descriptions[0], context=context, path=path))
-    result = []
-    for channel_id, name, page, root, profile in zip(
-        _channel_ids(names), names, pages, descriptions, records, strict=True
-    ):
-        details: dict[str, object] = {
-            "biomarker": _source_text(text(root, "Biomarker")),
-            "band_name": _source_text(text(root, "Name")),
-            "sample_min": _sample_value(page.min_sample_value),
-            "sample_max": _sample_value(page.max_sample_value),
-            **page_quantities(root),
-        }
-        if profile is not None:
-            details.update(
-                {
-                    "profile_cycle": profile.cycle,
-                    "profile_channel": profile.channel,
-                    "profile_exposure_ms": profile.exposure_ms,
-                    "profile_wavelength_nm": profile.wavelength_nm,
-                    "profile_clone": profile.clone,
-                    "profile_reporter": profile.reporter,
-                    "profile_reagent_barcode": profile.reagent_barcode,
-                    "profile_dye": profile.dye,
-                    "profile_marker_class": profile.marker_class,
-                }
-            )
-        result.append(
-            QpiChannel(channel_id, name, page.index, {key: val for key, val in details.items() if val is not None})
+    """Bind profile evidence to measured pages before creating display coordinates."""
+    colors = raster_channel_names(pages[0].color, samples=True, ome=None)
+    if colors is not None:
+        pages = [pages[0]] * len(colors)
+        descriptions = [descriptions[0]] * len(colors)
+    markers = [text(root, "Biomarker") for root in descriptions]
+    if any(value is not None and portable_text(value) is None for value in markers):
+        raise ReaderFormatError(
+            context=context, path=path, found="unsafe Biomarker", expected="portable target identifiers"
         )
-    return tuple(result)
+    bands = [portable_text(text(root, "Name")) for root in descriptions]
+    names = [marker or band for marker, band in zip(markers, bands, strict=True)]
+    ids = _channel_ids(colors or [name or f"channel_{i}" for i, name in enumerate(names)])
+    cycles = [declared_index(root, "ImagingCycle", context=context, path=path) for root in descriptions]
+    records = match_profile(
+        names, profile_channels(descriptions[0], context=context, path=path), cim_cycles=cycles if cim else None
+    )
+    channels = []
+    for i, (page, root, profile) in enumerate(zip(pages, descriptions, records, strict=True)):
+        cycle = cycles[i]
+        if cim and profile is not None and profile.cycle is not None:
+            if cycle is not None and cycle != profile.cycle - 1:
+                raise ReaderFormatError(
+                    context=context,
+                    path=path,
+                    found=f"IFD {page.index} page cycle {cycle}, CIM profile cycle {profile.cycle}",
+                    expected="zero-based ImagingCycle equal to one-based CIM profile cycle minus one",
+                )
+            cycle = profile.cycle - 1
+        quantities = page_quantities(root)
+        for key, value in (("sample_min", page.min_sample_value), ("sample_max", page.max_sample_value)):
+            if (bound := _sample_value(value)) is not None:
+                quantities[key] = bound
+        channels.append(
+            QpiChannel(
+                ids[i],
+                page.index,
+                markers[i],
+                bands[i],
+                colors[i] if colors else None,
+                cycles[i],
+                cycle,
+                profile,
+                tuple(quantities.items()),
+            )
+        )
+    return tuple(channels)
 
 
 def _full_resolution(
     metadata: TiffMetadata, *, context: ReaderErrorContext
-) -> tuple[tuple[TiffPageMetadata, ...], tuple[ET.Element, ...], str | None]:
+) -> tuple[tuple[TiffPageMetadata, ...], tuple[ET.Element, ...], tuple[str | None, ...]]:
     """Select physical IFDs tagged FullResolution and retain their QPI description version."""
     pages = metadata.pages or ()
     if not pages or not pages[0].software.startswith("PerkinElmer-QPI"):
@@ -325,14 +288,16 @@ def _full_resolution(
 
     full_pages: list[TiffPageMetadata] = []
     full_descriptions: list[ET.Element] = []
-    version = None
+    versions: list[str | None] = []
     for page in pages:
         root, image_type = parse_description(
             page.description, page_index=page.index, context=context, path=metadata.path
         )
         if image_type == "FullResolution":
+            number = declared_index(root, "DescriptionVersion", context=context, path=metadata.path)
+            version = str(number) if number is not None else None
+            versions.append(version)
             if not full_pages:
-                version = description_version(root)
                 context = replace(context, detected_version=version)
             full_pages.append(page)
             full_descriptions.append(root)
@@ -344,7 +309,7 @@ def _full_resolution(
             found="no FullResolution pages",
             expected="at least one IFD declaring ImageType FullResolution",
         )
-    return tuple(full_pages), tuple(full_descriptions), version
+    return tuple(full_pages), tuple(full_descriptions), tuple(versions)
 
 
 def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext, path: ArtifactFile) -> str | None:
@@ -355,26 +320,40 @@ def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext
         for root in descriptions
         if (slide := text(root, "SlideID")) is not None and slide.casefold() not in {"unknown", "none", "n/a"}
     }
-    if len(slides) > 1:
+    if len(slides) > 1 or any(portable_text(slide) is None for slide in slides):
         raise ReaderFormatError(
             context=context,
             path=path,
-            found="conflicting SlideID fields in the full-resolution pages",
+            found="conflicting SlideID fields or unsafe identifiers in the full-resolution pages",
             expected="one slide per full-resolution scan",
         )
     return next(iter(slides), None)
 
 
-def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext) -> QpiScan:
+def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext, grid_only: bool = False) -> QpiScan:
     """Inspect the physical IFDs, grid and channel identities without reading pixels."""
     metadata = inspect_tiff(path, context=context, include_pages=True)
-    pages, descriptions, version = _full_resolution(metadata, context=context)
+    pages, descriptions, versions = _full_resolution(metadata, context=context)
+    version = versions[0] if len(set(versions)) == 1 else None
 
     # The first full-resolution description carries the scan-wide profile.
     baseline = descriptions[0]
-    context = replace(context, detected_version=version)
+    known_versions = set(versions) - {None}
+    context = replace(context, detected_version=next(iter(known_versions)) if len(known_versions) == 1 else None)
+    generations = {scan_generation(root) for root in descriptions} - {"qpi_other"}
+    if len(generations) > 1 or (
+        any(g.startswith("fusion") for g in generations)
+        and any(root.find("ScanProfile/ExperimentV4") is not None for root in descriptions)
+    ):
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"conflicting acquisition generations {sorted(generations)}",
+            expected="a single QPI acquisition family and generation",
+        )
+    generation = next(iter(generations), "qpi_other")
     shape = _validate_pages(pages, context=context, path=path)
-    calibrated, stage = _scan_grid(pages, context=context, path=path)
+    calibrated, stage = scan_grid(pages, context=context, path=path)
     nominal = nominal_pixel_size_um(baseline)
 
     return QpiScan(
@@ -382,27 +361,30 @@ def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext) -> QpiScan:
         pages=tuple(page.index for page in pages),
         shape=shape,
         dtype=pages[0].dtype,
-        generation=scan_generation(baseline),
+        generation=generation,
+        page_versions=versions,
         format_version=version,
-        software=_source_text(text(baseline, "AcquisitionSoftware")),
+        software=portable_text(text(baseline, "AcquisitionSoftware")),
         slide_id=_slide_id(descriptions, context=context, path=path),
         pixel_size_um=calibrated,
         nominal_pixel_size_um=nominal,
         stage_position_um=stage,
-        channels=_channels(pages, descriptions, context=context, path=path),
+        channels=()
+        if grid_only
+        else _channels(pages, descriptions, cim=generation == "cim_qptiff", context=context, path=path),
     )
 
 
-def _names(scan: QpiScan, names: Sequence[str] | None) -> list[str]:
+def display_names(scan: QpiScan, names: tuple[str, ...] | None) -> tuple[str, ...]:
     """Choose source channel coordinates or check the length of the caller's override."""
     if names is None:
-        return list(scan.channel_ids)
+        return scan.channel_ids
     if len(names) != len(scan.channels):
         message = (
             f"channel_names has {len(names)} entries, but {scan.tiff.path.name!r} has {len(scan.channels)} channels."
         )
         raise ValueError(message)
-    return list(names)
+    return names
 
 
 def _read_pixels(scan: QpiScan, context: ReaderErrorContext) -> da.Array:
@@ -420,42 +402,35 @@ def read_scan(
     scan: QpiScan,
     *,
     options: RasterOptions,
-    channel_names: Sequence[str] | None,
-    transformations: Mapping[str, BaseTransformation],
+    channel_names: tuple[str, ...],
+    placement: Placement,
     context: ReaderErrorContext,
 ) -> DataArray | DataTree:
     """Construct one lazy QPI CYX image and optional generated pyramid."""
-    names = _names(scan, channel_names)
-    pixels = _read_pixels(scan, context)
+    pixels = _read_pixels(scan, replace(context, detected_version=scan.format_version))
     scale_factors = options.image_scale_factors(pixels, element=f"QPI scan {scan.tiff.path.name!r}")
     return Image2DModel.parse(
         pixels,
         dims=("c", "y", "x"),
-        c_coords=names,
-        transformations=dict(transformations),
+        c_coords=list(channel_names),
+        rgb=False,
+        transformations={placement.frame: placement.transform},
         scale_factors=scale_factors,
         chunks=options.image_chunks(),
     )
 
 
-def scan_attributes(scan: QpiScan, channel_names: Sequence[str] | None = None) -> dict[str, object]:
+def scan_attributes(scan: QpiScan, channel_names: tuple[str, ...]) -> dict[str, object]:
     """Build a portable summary of the scan, independent of filenames or raw XML."""
-    names = _names(scan, channel_names)
-    return {
+    attrs: dict[str, object] = {
         "generation": scan.generation,
         "description_version": scan.format_version,
         "software": scan.software,
         "pixel_size_um": None if scan.pixel_size_um is None else list(scan.pixel_size_um),
         "nominal_pixel_size_um": scan.nominal_pixel_size_um,
         "stage_position_um": None if scan.stage_position_um is None else list(scan.stage_position_um),
-        "channels": [
-            {
-                "id": channel.channel_id,
-                "source_name": channel.source_name,
-                "name": name,
-                "page_index": channel.page_index,
-                **channel.metadata,
-            }
-            for channel, name in zip(scan.channels, names, strict=True)
-        ],
+        "channels": [ch.attributes(name) for ch, name in zip(scan.channels, channel_names, strict=True)],
     }
+    if len(set(scan.page_versions)) > 1:
+        attrs["page_versions"] = list(scan.page_versions)
+    return attrs

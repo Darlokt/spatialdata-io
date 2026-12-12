@@ -99,6 +99,12 @@ class TestCliAlignment:
                 marks=pytest.mark.mcmicro,
             ),
             pytest.param(
+                "phenocycler",
+                "test_defaults_match_the_reader",
+                "test_reader.py::TestPhenocycler::test_cli_pair_and_mask",
+                marks=pytest.mark.phenocycler,
+            ),
+            pytest.param(
                 "stereoseq",
                 "test_defaults",
                 "test_cli.py::TestStereoseqCommand::test_cells_to_zarr",

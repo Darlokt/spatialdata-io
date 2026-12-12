@@ -8,7 +8,6 @@ import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
-from spatialdata_io.readers.phenocycler._layout import RegionFiles, ScanFiles
 from spatialdata_io.readers.phenocycler._sidecars import read_sidecars
 
 if TYPE_CHECKING:
@@ -19,12 +18,14 @@ if TYPE_CHECKING:
 _CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
 
 
-def _files(source: Path) -> RegionFiles:
+def _read(source: Path, *names: str) -> dict[str, object]:
     path = require_file(source, context=_CONTEXT)
-    return RegionFiles(
-        ScanFiles("sample", path, None),
+    return read_sidecars(
         path if path.suffix == ".xpd" else None,
         path if path.suffix == ".csv" else None,
+        names=set(names),
+        channel_count=len(names),
+        detected_version="5",
     )
 
 
@@ -46,7 +47,10 @@ class TestReadSidecars:
         path = tmp_path / f"sample{suffix}"
         path.write_bytes(data)
         with pytest.raises(ReaderFormatError, match=failure) as exc:
-            read_sidecars(_files(path), ("CD3",), detected_version="5")
+            _read(
+                path,
+                "CD3",
+            )
         assert exc.value.context.detected_version == "5"
         assert exc.value.path == path
 
@@ -56,13 +60,16 @@ class TestReadSidecars:
         path = tmp_path / f"sample{suffix}"
         path.write_bytes(b"Marker\nCD3\n")
         with pytest.raises(ReaderFormatError, match="exceeding 7 bytes"):
-            read_sidecars(_files(path), ("CD3",), detected_version=None)
+            _read(
+                path,
+                "CD3",
+            )
 
     def test_reports_mismatched_distinct_marker_counts(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.channels.csv"
         path.write_text("Marker,Ignored\nDAPI,c\nDAPI,d\nCD4,e\nBLANK,foo\n,F\n")
         with pytest.warns(UserWarning, match="2 distinct markers.*1 match"):
-            result = read_sidecars(_files(path), ("DAPI", "CD3"), detected_version=None)
+            result = _read(path, "DAPI", "CD3")
         assert result == {"channels_csv": {"marker_count": 2, "matching_marker_count": 1}}
 
     @pytest.mark.parametrize(
@@ -76,4 +83,4 @@ class TestReadSidecars:
             + "\n"
         )
         with pytest.raises(ReaderFormatError, match=failure):
-            read_sidecars(_files(path), ("DAPI", "CD3"), detected_version="5")
+            _read(path, "DAPI", "CD3")
