@@ -1,4 +1,9 @@
-"""Visium command."""
+"""Convert a classic Visium selection to Zarr.
+
+Repeat ``--elements`` to require individual images or the linked spot pair.
+Keep artifact paths lexical until the reader resolves them under the input
+directory, including in staged workflow tasks.
+"""
 
 from __future__ import annotations
 
@@ -17,16 +22,16 @@ from spatialdata_io._cli._common import (
 )
 
 if TYPE_CHECKING:
-    from typing import Literal, Unpack
+    from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io.readers.visium._layout import Element
 
     class _VisiumOptions(RasterWriteOptions, ShapesWriteOptions):
+        elements: tuple[Element, ...]
         dataset_id: str | None
         counts_source: Path | None
         fullres_image_file: Path | None
-        positions_file: Path | None
-        scale_factors_file: Path | None
         make_var_names_unique: bool
         data_axes: str | None
         tiff_series: int | None
@@ -38,34 +43,31 @@ if TYPE_CHECKING:
 @click.command(name="visium")
 @dataset_io_options
 @click.option(
+    "--elements",
+    type=click.Choice(["spots", "fullres_image", "hires_image", "lowres_image"]),
+    multiple=True,
+    default=(),
+    help="Repeat for each required product. Spots include table and spot_circles. "
+    "Defaults to spots, available previews and any supplied original.",
+)
+@click.option(
     "--dataset-id",
     type=str,
     default=None,
-    help="Name of the circles element and full-resolution frame. Defaults to the HDF5 library ID.",
+    help="Library key and pixel frame prefix. Spots default to the HDF5 ID or filename prefix. "
+    "Image-only reads default to local pixel frames.",
 )
 @click.option(
     "--counts-source",
-    type=click.Path(path_type=Path),
+    type=Path,
     default=None,
     help="Optional HDF5 file or MEX directory. Relative paths resolve below the dataset root.",
 )
 @click.option(
     "--fullres-image-file",
-    type=click.Path(path_type=Path, file_okay=True, dir_okay=False),
+    type=Path,
     default=None,
     help="Optional full-resolution TIFF/BigTIFF/BTF, PNG or JPEG. Relative paths resolve below the dataset root.",
-)
-@click.option(
-    "--positions-file",
-    type=click.Path(path_type=Path, file_okay=True, dir_okay=False),
-    default=None,
-    help="Optional tissue-position CSV override. Relative paths resolve below the dataset root.",
-)
-@click.option(
-    "--scale-factors-file",
-    type=click.Path(path_type=Path, file_okay=True, dir_okay=False),
-    default=None,
-    help="Optional scale-factor JSON override. Relative paths resolve below the dataset root.",
 )
 @click.option(
     "--make-var-names-unique/--no-make-var-names-unique",
@@ -101,11 +103,10 @@ def visium_command(
 
     result = visium(
         input_path,
+        elements=options["elements"] or None,
         dataset_id=options["dataset_id"],
         counts_source=options["counts_source"],
         fullres_image_file=options["fullres_image_file"],
-        positions_file=options["positions_file"],
-        scale_factors_file=options["scale_factors_file"],
         make_var_names_unique=options["make_var_names_unique"],
         data_axes=options["data_axes"],
         tiff_series=options["tiff_series"],

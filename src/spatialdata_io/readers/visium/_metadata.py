@@ -11,13 +11,12 @@ pixels, for example::
         "fiducial_diameter_fullres": 144.48502629,
     }
 
-The three named keys are required positive numbers; every key, including any
-not listed, is kept unchanged in ``uns["spatial"]``. Space Ranger estimates
-the diameters from the fiducial registration and the nominal spot size, not
-from the image's pixel size, so they draw spots but do not calibrate the
-image in micrometres. The inverse scale factors register the PNGs to the
-full-resolution frame. See
-https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs
+The two preview scales and spot diameter must be positive. Their reciprocals
+and the derived display radius must be representable. Neither the radius nor
+the nominal spot diameter establishes a physical calibration. The complete
+flat scalar mapping goes into the spatial library entry. A 64 KiB read limit
+leaves room for vendor extensions to the four-field document while bounding
+allocation. Nested structures cannot be round-tripped reliably through Zarr.
 
 A 10x HDF5 count matrix carries the run's identity as root attributes::
 
@@ -27,14 +26,22 @@ A 10x HDF5 count matrix carries the run's identity as root attributes::
     version = 2  # optional; matrix format version
 
 Text may be stored as fixed- or variable-length strings and must be nonempty
-UTF-8 (shared ``decode_hdf5_text``). The producer label retains its literal
-value and a form with the ``spaceranger-`` prefix removed when present. The
-matrix schema version is separate. A MEX count directory has no such attributes.
+UTF-8. Only a declared ``spaceranger-<release>`` supplies a producer
+version. Retain the literal label alongside the chemistry in the table.
+The matrix schema version is independent of the producer release.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from math import isfinite
 from typing import TYPE_CHECKING
 
 import h5py
@@ -42,11 +49,12 @@ import numpy as np
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
-from spatialdata_io.readers._utils.metadata.json import read_json_object
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
+MAX_SCALE_BYTES = 64 * 1024
 HIRES_SCALE = "tissue_hires_scalef"
 LOWRES_SCALE = "tissue_lowres_scalef"
 SPOT_DIAMETER = "spot_diameter_fullres"
@@ -58,7 +66,7 @@ class ScaleFactors:
 
     hires: float
     lowres: float
-    spot_diameter: float
+    radius: float
     values: dict[str, object]
 
 
@@ -70,14 +78,67 @@ class CountMetadata:
     chemistry_description: str | None
     software_version: str | None
     matrix_format_version: int | None = None
-    spaceranger_version: str | None = field(init=False)
+    spaceranger_version: str | None = None
 
-    def __post_init__(self) -> None:
-        """Normalize the version while retaining the literal vendor attribute."""
-        version = self.software_version
-        if version is not None:
-            version = version.removeprefix("spaceranger-") or version
-        object.__setattr__(self, "spaceranger_version", version)
+    def table_metadata(self) -> dict[str, str]:
+        """Retain the literal 10x annotations in the spatial library entry."""
+        return {
+            key: value
+            for key, value in (
+                ("chemistry_description", self.chemistry_description),
+                ("software_version", self.software_version),
+            )
+            if value is not None
+        }
+
+
+def dataset_metadata(dataset_id: str | None, counts: CountMetadata | None) -> dict[str, str | int]:
+    """Publish only declared or resolved identity fields."""
+    values: dict[str, str | int] = {}
+    if dataset_id is not None:
+        values["dataset_id"] = dataset_id
+    if counts is not None:
+        if counts.spaceranger_version is not None:
+            values["spaceranger_version"] = counts.spaceranger_version
+        if counts.matrix_format_version is not None:
+            values["count_matrix_format_version"] = counts.matrix_format_version
+    return values
+
+
+def _scale_document(path: ArtifactFile, context: ReaderErrorContext) -> dict[str, object]:
+    """Read a bounded JSON object whose scalar entries can be stored without coercion."""
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(MAX_SCALE_BYTES + 1)
+    except OSError as error:
+        add_reader_context(error, context=context, path=path)
+        raise
+    if len(data) > MAX_SCALE_BYTES:
+        raise ReaderFormatError(
+            context=context, path=path, found="oversized scale document", expected=f"at most {MAX_SCALE_BYTES} bytes"
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ReaderFormatError(context=context, path=path, found="invalid encoding", expected="UTF-8 JSON") from error
+    values = parse_json_object(text, context=context, path=path)
+    for key, value in values.items():
+        if (
+            not key
+            or "/" in key
+            or "\x00" in key
+            or key in {".", ".."}
+            or not isinstance(value, str | int | float)
+            or (isinstance(value, str) and "\x00" in value)
+            or (isinstance(value, int) and not -(2**63) <= value < 2**63)
+        ):
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found=f"unsupported scale entry {key!r}",
+                expected="flat scalar scale metadata with finite numbers, positive required scales and valid keys",
+            )
+    return values
 
 
 def _positive_number(values: dict[str, object], key: str, *, path: ArtifactFile, context: ReaderErrorContext) -> float:
@@ -94,11 +155,24 @@ def _positive_number(values: dict[str, object], key: str, *, path: ArtifactFile,
 def read_scale_factors(path: ArtifactFile, *, version: str | None) -> ScaleFactors:
     """Read and validate the Space Ranger scale-factor object."""
     context = ReaderErrorContext("visium", "scale factors", version)
-    values = read_json_object(path, context=context)
+    values = _scale_document(path, context)
     hires = _positive_number(values, HIRES_SCALE, path=path, context=context)
     lowres = _positive_number(values, LOWRES_SCALE, path=path, context=context)
     spot_diameter = _positive_number(values, SPOT_DIAMETER, path=path, context=context)
-    return ScaleFactors(hires=hires, lowres=lowres, spot_diameter=spot_diameter, values=values)
+    for key, factor in ((HIRES_SCALE, hires), (LOWRES_SCALE, lowres)):
+        if not isfinite(1 / factor):
+            raise ReaderFormatError(
+                context=context, path=path, found=f"{key}={factor}", expected="finite inverse scale"
+            )
+    radius = spot_diameter / 2
+    if radius == 0:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"{SPOT_DIAMETER}={spot_diameter}",
+            expected="a positive representable radius",
+        )
+    return ScaleFactors(hires, lowres, radius, values)
 
 
 def _library_id(attributes: h5py.AttributeManager, *, path: ArtifactFile, context: ReaderErrorContext) -> str | None:
@@ -143,11 +217,15 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
                     found=f"version={matrix_version!r}",
                     expected="a positive integer matrix format version",
                 )
+            release = (
+                software.removeprefix("spaceranger-") if software and software.startswith("spaceranger-") else None
+            )
             return CountMetadata(
                 _library_id(attributes, path=path, context=context),
                 chemistry,
                 software,
                 None if matrix_version is None else int(matrix_version),
+                release if release and release.strip() else None,
             )
     except OSError as error:
         add_reader_context(error, context=context, path=path)

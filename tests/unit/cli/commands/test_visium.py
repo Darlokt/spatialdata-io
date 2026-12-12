@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from inspect import Parameter, signature
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-import click
+from typing import TYPE_CHECKING, get_args
 
 from spatialdata_io._cli.commands.visium import visium_command
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers.visium import visium
+from spatialdata_io.readers.visium._layout import Element
 
 if TYPE_CHECKING:
     from unittest.mock import MagicMock
@@ -43,10 +43,10 @@ class TestVisiumCommand:
                 "raw_feature_bc_matrix.h5",
                 "--fullres-image-file",
                 "image.tif",
-                "--positions-file",
-                "positions.csv",
-                "--scale-factors-file",
-                "scales.json",
+                "--elements",
+                "fullres_image",
+                "--elements",
+                "spots",
                 "--no-make-var-names-unique",
                 "--data-axes",
                 "ZCYX",
@@ -69,8 +69,7 @@ class TestVisiumCommand:
             dataset_id="sample",
             counts_source=Path("raw_feature_bc_matrix.h5"),
             fullres_image_file=Path("image.tif"),
-            positions_file=Path("positions.csv"),
-            scale_factors_file=Path("scales.json"),
+            elements=("fullres_image", "spots"),
             make_var_names_unique=False,
             data_axes="ZCYX",
             tiff_series=2,
@@ -80,45 +79,14 @@ class TestVisiumCommand:
         )
         reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
-    def test_option_types_and_defaults_match_reader_contract(self) -> None:
-        options = {parameter.name: parameter for parameter in visium_command.params}
-
-        assert list(options) == [
-            "input_path",
-            "output_path",
-            "dataset_id",
-            "counts_source",
-            "fullres_image_file",
-            "positions_file",
-            "scale_factors_file",
-            "make_var_names_unique",
-            "data_axes",
-            "tiff_series",
-            "scale_factors",
-            "chunks",
-            "raster_compressor",
-            "shapes_geometry_encoding",
-            "path_policy",
-        ]
-
-        for name in ("counts_source", "fullres_image_file", "positions_file", "scale_factors_file"):
-            option_type = options[name].type
-            assert isinstance(option_type, click.Path)
-            assert option_type.type is Path
-
-        assert options["make_var_names_unique"].default is True
-        assert options["data_axes"].default is None
-        assert options["tiff_series"].default is None
-        assert options["scale_factors"].multiple
-        assert options["scale_factors"].default == (DEFAULT_SCALE_FACTORS,)
-        assert options["chunks"].multiple
-        assert options["chunks"].default == DEFAULT_CHUNKS
-
-    def test_forwards_shared_raster_defaults(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+    def test_default_selection_and_choices(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
         reader = mocker.patch("spatialdata_io.readers.visium.visium")
-
-        result = runner.invoke(visium_command, ["--input", str(tmp_path), "--output", str(tmp_path / "out")])
-
+        result = runner.invoke(visium_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr")])
         assert result.exit_code == 0, result.output
-        assert reader.call_args.kwargs["scale_factors"] == DEFAULT_SCALE_FACTORS
-        assert reader.call_args.kwargs["chunks"] == DEFAULT_CHUNKS
+        assert reader.call_args.kwargs == {
+            key: value.default
+            for key, value in signature(visium).parameters.items()
+            if value.kind == Parameter.KEYWORD_ONLY
+        }
+        option = next(param for param in visium_command.params if param.name == "elements")
+        assert set(getattr(option.type, "choices", ())) == set(get_args(Element))

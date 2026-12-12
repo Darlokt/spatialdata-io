@@ -13,14 +13,23 @@ headerless, in 2.0 and later with this header)::
     pxl_col_in_fullres    spot centre x in full-resolution image pixels
 
 A header names its fields, so they may come in any order and further columns
-are ignored; empty or duplicate names are rejected before a CSV parser could
+are ignored. Empty or duplicate names are rejected before a CSV parser could
 rename them. A headerless file has exactly these six fields in this order.
 Arrow reads barcodes literally, tissue state as uint8, grid positions as
-uint64 and image-pixel positions directly as float64. Tissue state is binary;
-pixel positions must be finite and can extend beyond the image when the
+uint64 and image-pixel positions directly as float64. Tissue state is binary.
+Pixel positions must be finite and can extend beyond the image when the
 CytAssist field covers more of the capture area than the microscope image.
 Numeric token grammar and rounding follow Arrow's declared types, without a
-second text decoder.
+second text decoder. Validate unique grid sites before any subset is taken.
+Feature names can repeat, while count barcodes must be unique. Check the
+original strings before disambiguating any symbols.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
 """
 
 from __future__ import annotations
@@ -52,6 +61,7 @@ POSITION_SOURCE_SCHEMA = pa.schema(
     ]
 )
 POSITION_COLUMNS = tuple(POSITION_SOURCE_SCHEMA.names)
+XY_COLUMNS = ("pxl_col_in_fullres", "pxl_row_in_fullres")
 OBS_POSITION_COLUMNS = ("in_tissue", "array_row", "array_col")
 REGION_KEY = "region"
 INSTANCE_KEY = "spot_id"
@@ -61,7 +71,7 @@ SPOT_ID_DTYPE = pd.ArrowDtype(pa.string())
 def classify_position_row(columns: Sequence[str], *, path: Path, context: ReaderErrorContext) -> PositionFormat:
     """Recognize named fields before CSV parsers can repair duplicate headers.
 
-    Named fields may be reordered and extended; additional fields are projected
+    Named fields may be reordered and extended. Additional fields are projected
     away. Headerless input retains exactly six positional fields.
     """
     positional_width = len(columns) == len(POSITION_COLUMNS)
@@ -93,7 +103,7 @@ def classify_position_row(columns: Sequence[str], *, path: Path, context: Reader
 
 
 def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderErrorContext) -> pd.DataFrame:
-    """Normalize owned projected source fields; preserve barcode and row order.
+    """Normalize owned projected source fields and preserve barcode and row order.
 
     Source fields have their declared Arrow types and no nulls. Barcodes must
     be nonempty and unique, pixel coordinates finite, and in_tissue binary.
@@ -121,10 +131,29 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
             context=context, path=path, found="in_tissue values outside {0, 1}", expected="binary in_tissue values"
         )
 
-    for column in POSITION_COLUMNS[-2:]:
+    repeated = frame.duplicated(["array_row", "array_col"], keep=False)
+    if repeated.any():
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"duplicate array sites for barcodes {barcodes[repeated].head(6).tolist()!r}",
+            expected="one barcode per (array_row, array_col)",
+        )
+    for column in XY_COLUMNS:
         values = pa.array(frame[column])
         if not pc.call_function("all", [pc.call_function("is_finite", [values])]).as_py():
             raise ReaderFormatError(
                 context=context, path=path, found=f"nonfinite values in {column!r}", expected="finite numeric values"
             )
     return frame.set_index("barcode")
+
+
+def validate_axis(values: pd.Index, field: str, *, path: Path, context: ReaderErrorContext) -> None:
+    """Reject missing or unstorable spot and feature identifiers before building AnnData."""
+    if values.empty or values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any():
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"empty or NUL-containing {field}",
+            expected=f"nonempty {field} without NUL",
+        )

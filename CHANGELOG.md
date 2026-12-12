@@ -132,12 +132,16 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   image-only options. Appending with `generic_to_zarr()` requires an explicit
   coordinate system. Use the CLI for write status output.
   [Generic images and GeoJSON](docs/readers/generic.md)
-- **Visium and DBiT.** Visium uses `counts_source`, `positions_file`,
-  `scale_factors_file` and `make_var_names_unique`. Query classic Visium in
-  `<dataset_id>_pixels` and DBiT in `grid_pixels` or `image_pixels`.
-  DBiT uses `table_file`, `barcode_positions_file`, `image_file` and
-  `include_border`, and rebuilds table linkage to its barcode grid from source IDs.
-  [Visium](docs/readers/visium.md), [DBiT](docs/readers/dbit.md)
+- **Classic Visium.** Select `spots` for `table` linked to `spot_circles`.
+  Select `fullres_image`, `hires_image` and `lowres_image` independently
+  with `elements` or repeated `--elements`. The dataset ID names pixel frames
+  and library metadata. Positions and scale factors come from `spatial/`.
+  Use `counts_source` and `fullres_image_file` to select other inputs.
+  Duplicate array sites and off-tissue barcodes in known filtered matrices
+  raise errors. [Visium](docs/readers/visium.md)
+- **DBiT.** Use `table_file`, `barcode_positions_file`, `image_file` and
+  `include_border`. DBiT rebuilds table linkage to its barcode grid from
+  source IDs. Query `grid_pixels` or `image_pixels`. [DBiT](docs/readers/dbit.md)
 - **CODEX, ISS and Steinbock.** Select CODEX tables and images with `cell_table_file`
   and `image_file`. The table suffix selects CSV or FCS. Use `image_to_table` for
   explicit registration. For ISS, use `from spatialdata_io.experimental import iss`

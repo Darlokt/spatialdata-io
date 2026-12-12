@@ -7,9 +7,10 @@ from typing import TYPE_CHECKING
 import h5py
 import pytest
 
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.visium._layout import H5Counts, MtxCounts, VisiumLayout, _position_format, discover_layout
+from spatialdata_io.readers.visium._layout import H5Counts, SpatialLayout, SpotSource, _position_format, discover_layout
 from spatialdata_io.readers.visium._metadata import CountMetadata
 
 if TYPE_CHECKING:
@@ -36,14 +37,11 @@ def _write_required_spatial(root: Path, *, current: bool = True) -> None:
     (spatial / "scalefactors_json.json").write_text("{}", encoding="utf-8")
 
 
-def _discover(root: Path, **overrides: str | Path | None) -> VisiumLayout:
-    return discover_layout(
-        root,
-        counts_source=overrides.get("counts_source"),
-        fullres_image_file=overrides.get("fullres_image_file"),
-        positions_file=overrides.get("positions_file"),
-        scale_factors_file=overrides.get("scale_factors_file"),
-    )
+def _discover(root: Path, *, counts_source: str | None = None) -> SpotSource:
+    layout = discover_layout(root, dataset_id="sample", counts_source=counts_source)
+    assert isinstance(layout, SpatialLayout)
+    assert layout.spots is not None
+    return layout.spots
 
 
 def _write_mex(path: Path, *, prefix: str = "", compressed: bool = True) -> None:
@@ -75,12 +73,11 @@ class TestDiscoverLayout:
         for name in ("tissue_hires_image.png", "tissue_lowres_image.png"):
             (tmp_path / "spatial" / name).touch()
 
-        layout = _discover(tmp_path)
-
-        assert isinstance(layout.counts, H5Counts)
-        assert layout.counts.path == h5
-        assert layout.counts.filename_prefix is None
-        assert layout.position_format == "headered"
+        layout = discover_layout(tmp_path, dataset_id="sample")
+        assert isinstance(layout, SpatialLayout)
+        assert layout.spots is not None
+        assert isinstance(layout.spots.counts, H5Counts)
+        assert layout.spots.counts.path == h5
         assert layout.hires_image == tmp_path / "spatial" / "tissue_hires_image.png"
         assert layout.lowres_image == tmp_path / "spatial" / "tissue_lowres_image.png"
 
@@ -91,13 +88,9 @@ class TestDiscoverLayout:
 
         counts = _discover(tmp_path).counts
 
-        assert isinstance(counts, MtxCounts)
-        assert counts.files.matrix.file.name == "sample_matrix.mtx" + (".gz" if compressed else "")
-        assert all(
-            member.compressed is compressed
-            for member in (counts.files.matrix, counts.files.barcodes, counts.files.features)
-        )
-        assert counts.filename_prefix is None
+        assert isinstance(counts, MtxFiles)
+        assert counts.matrix.file.name == "sample_matrix.mtx" + (".gz" if compressed else "")
+        assert all(member.compressed is compressed for member in (counts.matrix, counts.barcodes, counts.features))
 
     @pytest.mark.parametrize("prefix", ["", "sample_"])
     @pytest.mark.parametrize("compressed", [False, True])
@@ -133,9 +126,9 @@ class TestDiscoverLayout:
 
         counts = _discover(tmp_path).counts
 
-        assert isinstance(counts, MtxCounts)
-        assert counts.files.matrix.file.name == f"{prefix}matrix.mtx" + (".gz" if compressed else "")
-        assert counts.files.matrix.compressed is compressed
+        assert isinstance(counts, MtxFiles)
+        assert counts.matrix.file.name == f"{prefix}matrix.mtx" + (".gz" if compressed else "")
+        assert counts.matrix.compressed is compressed
 
     @pytest.mark.parametrize("kind", ["h5", "mex"])
     def test_legacy_prefixed_count_source_infers_dataset_prefix(self, tmp_path: Path, kind: str) -> None:
@@ -147,33 +140,19 @@ class TestDiscoverLayout:
             _write_mex(mex, prefix="member_")
             (mex / "member_features.tsv.gz").rename(mex / "member_features.tsv")
 
-        counts = _discover(tmp_path).counts
+        layout = discover_layout(tmp_path)
+        assert layout.dataset_id == "library"
+        name = "library_filtered_feature_bc_matrix" + (".h5" if kind == "h5" else "")
+        assert discover_layout(tmp_path, counts_source=name) == layout
+        assert isinstance(layout, SpatialLayout)
+        assert layout.spots is not None
+        assert layout.spots.role == "filtered"
+        assert layout.spots.position_format == "headerless"
 
-        assert counts.filename_prefix == "library"
-        assert _discover(tmp_path).position_format == "headerless"
-
-    def test_relative_overrides_resolve_under_root(self, tmp_path: Path) -> None:
-        _write_required_spatial(tmp_path)
-        _write_h5(tmp_path / "raw_feature_bc_matrix.h5")
-        (tmp_path / "positions.csv").write_text(
-            "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\na,1,0,0,1,2\n",
-            encoding="utf-8",
-        )
-        (tmp_path / "scales.json").touch()
-        (tmp_path / "full.tif").touch()
-
-        layout = _discover(
-            tmp_path,
-            counts_source="raw_feature_bc_matrix.h5",
-            positions_file="positions.csv",
-            scale_factors_file="scales.json",
-            fullres_image_file="full.tif",
-        )
-
-        assert layout.counts.path == tmp_path / "raw_feature_bc_matrix.h5"
-        assert layout.positions == tmp_path / "positions.csv"
-        assert layout.scale_factors == tmp_path / "scales.json"
-        assert layout.fullres_image == tmp_path / "full.tif"
+    def test_requires_id_without_library_or_prefix(self, tmp_path: Path) -> None:
+        _write_mex(tmp_path / "filtered_feature_bc_matrix")
+        with pytest.raises(ValueError, match="dataset_id"):
+            discover_layout(tmp_path)
 
     def test_current_positions_take_precedence_over_legacy_file(self, tmp_path: Path) -> None:
         _write_required_spatial(tmp_path)
@@ -204,7 +183,7 @@ class TestDiscoverLayout:
         _write_h5(tmp_path / "sample_filtered_feature_bc_matrix.h5")
         _write_mex(tmp_path / "sample_filtered_feature_bc_matrix")
 
-        with pytest.raises(ReaderFormatError, match=r"both .* and"):
+        with pytest.raises(ReaderFormatError, match="sample_filtered_feature_bc_matrix"):
             _discover(tmp_path)
 
     def test_rejects_multiple_complete_mex_triplets(self, tmp_path: Path) -> None:
@@ -257,8 +236,10 @@ class TestDiscoverLayout:
         layout = _discover(tmp_path)
 
         assert isinstance(layout.counts, H5Counts)
-        assert layout.counts.metadata == CountMetadata("library", "Spatial 3' v1", "spaceranger-2.1.0")
-        assert layout.spaceranger_version == "2.1.0"
+        assert layout.counts.metadata == CountMetadata(
+            "library", "Spatial 3' v1", "spaceranger-2.1.0", spaceranger_version="2.1.0"
+        )
+        assert layout.version == "2.1.0"
 
         (tmp_path / "spatial" / "tissue_positions.csv").write_text("a,1,0,0,1\n", encoding="utf-8")
         with pytest.raises(ReaderFormatError, match="six positional") as caught:
@@ -272,12 +253,10 @@ class TestDiscoverLayout:
 
         layout = _discover(tmp_path, counts_source="selected")
 
-        assert isinstance(layout.counts, MtxCounts)
-        assert layout.counts.files.matrix.file == tmp_path / "selected" / (
-            "matrix.mtx.gz" if compressed else "matrix.mtx"
-        )
-        assert layout.counts.filename_prefix is None
-        assert layout.spaceranger_version is None
+        assert isinstance(layout.counts, MtxFiles)
+        assert layout.counts.matrix.file == tmp_path / "selected" / ("matrix.mtx.gz" if compressed else "matrix.mtx")
+        assert layout.role == "custom"
+        assert layout.version is None
 
     @pytest.mark.parametrize("name", ["counts.H5", "counts.hdf5"])
     def test_explicit_hdf5_is_selected_by_suffix(self, tmp_path: Path, name: str) -> None:
@@ -286,7 +265,7 @@ class TestDiscoverLayout:
 
         layout = _discover(tmp_path, counts_source=name)
 
-        assert layout.counts == H5Counts(ArtifactFile(tmp_path / name), None, CountMetadata(None, None, None))
+        assert layout.counts == H5Counts(ArtifactFile(tmp_path / name), CountMetadata(None, None, None))
 
 
 class TestPositionFormat:
@@ -322,6 +301,12 @@ class TestPositionFormat:
         assert caught.value.context.reader == "visium"
         assert caught.value.context.artifact == "tissue positions"
         assert opened.spy_return.closed
+
+    def test_wide_header_reports_the_parser_limit(self, tmp_path: Path) -> None:
+        path = tmp_path / "positions.csv"
+        path.write_text("barcode," + "x" * 140_000 + "\n")
+        with pytest.raises(ReaderFormatError, match="field limit"):
+            _position_format(ArtifactFile(path), context=_CONTEXT)
 
     def test_preserves_source_failure_with_artifact_context(self, tmp_path: Path) -> None:
         path = tmp_path / "missing.csv"

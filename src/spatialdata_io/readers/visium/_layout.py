@@ -1,7 +1,11 @@
 """Discover one single-library Space Ranger output directory for classic Visium.
 
-The count source is found first, so that the Space Ranger version read from an
-HDF5 matrix names every later error. Space Ranger 2.0 and later write::
+Resolve only dependencies of the selected products. A spot request uses the
+logical matrix name to identify tissue-filtered counts and infer a sample
+prefix, even for an explicit source or a symlink. An image-only request
+never consults count files. The original alone needs no spatial directory.
+
+Space Ranger 2.0 and later write::
 
     outs/
     ├── filtered_feature_bc_matrix.h5       # preferred count source
@@ -17,7 +21,7 @@ HDF5 matrix names every later error. Space Ranger 2.0 and later write::
         └── tissue_lowres_image.png         # optional
 
 Space Ranger 1.x writes the same tree with a headerless
-``spatial/tissue_positions_list.csv``; a ``tissue_positions_list.csv`` with a
+``spatial/tissue_positions_list.csv``. A ``tissue_positions_list.csv`` with a
 header is also accepted. ``tissue_positions.csv`` takes precedence when both
 exist. 10x sample downloads prefix the matrix with the dataset name and are
 recognized when the standard names are absent::
@@ -26,26 +30,27 @@ recognized when the standard names are absent::
     spatial/                                # extracted <prefix>_spatial.tar.gz
 
 The standard HDF5 matrix wins over the standard MEX directory, which wins over
-one prefixed source; a prefixed HDF5 file beside a prefixed MEX directory is
+one prefixed source. A prefixed HDF5 file beside a prefixed MEX directory is
 ambiguous. A MEX directory must hold exactly one complete
 ``[<prefix>]matrix.mtx``/``barcodes.tsv``/``features.tsv`` triplet. Each member
-can be plain or gzip-compressed; both spellings of a member are ambiguous. A matching
+can be plain or gzip-compressed. Both spellings of a member are ambiguous. A matching
 uncompressed ``[<prefix>]genes.tsv`` declares a competing legacy feature
 family and is rejected. Other files in ``spatial/`` (QC
 images, CytAssist images, enrichment tables) are ignored. The full-resolution
 tissue image is not part of the output and is read only from
 ``fullres_image_file``.
 
-Overrides (``counts_source``, ``positions_file``, ``scale_factors_file``,
-``fullres_image_file``) resolve relative paths against the dataset root and
-accept absolute paths anywhere. ``counts_source`` is an HDF5 file when its
-suffix is ``.h5`` or ``.hdf5`` and a MEX directory otherwise. Discovered
-artifacts, including the three MEX member files, follow the root's path
-policy.
+Relative caller overrides resolve under the dataset root. An explicit
+``.h5`` or ``.hdf5`` selects HDF5 and any other count source selects MEX.
+The position format follows the first logical CSV record, allowing quoted
+newlines and literal barcodes that happen to spell a field name.
 
-The position format is classified from the first logical CSV record (quoted
-newlines allowed): a record naming any position column is a header, any other
-record must be a six-field data row.
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
 """
 
 from __future__ import annotations
@@ -53,10 +58,11 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import (
     DatasetRoot,
     require_file,
@@ -67,6 +73,7 @@ from spatialdata_io.readers.visium._schemas import classify_position_row
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
+    from spatialdata_io.readers.visium._images import ImageKind
     from spatialdata_io.readers.visium._metadata import CountMetadata
     from spatialdata_io.readers.visium._schemas import PositionFormat
 
@@ -81,47 +88,69 @@ LOWRES_IMAGE = "tissue_lowres_image.png"
 _H5_SUFFIXES = frozenset({".h5", ".hdf5"})
 
 
+Element = Literal["spots", "fullres_image", "hires_image", "lowres_image"]
+type MatrixRole = Literal["filtered", "raw", "custom"]
+
+
 @dataclass(frozen=True, slots=True)
 class H5Counts:
-    """A 10x HDF5 count matrix, its identity attributes and any sample-download prefix."""
+    """One matrix with its already inspected identity."""
 
     path: ArtifactFile
-    filename_prefix: str | None
     metadata: CountMetadata
 
 
 @dataclass(frozen=True, slots=True)
-class MtxCounts:
-    """One complete MEX triplet and any sample-download prefix."""
+class SpotSource:
+    """A count population paired with its slide's position table."""
 
-    files: MtxFiles
-    filename_prefix: str | None
+    counts: H5Counts | MtxFiles
+    role: MatrixRole
+    positions: ArtifactFile
+    position_format: PositionFormat
 
     @property
-    def path(self) -> ArtifactFile:
-        """Return the expression artifact for table diagnostics."""
-        return self.files.matrix.file
+    def metadata(self) -> CountMetadata | None:
+        """Only HDF5 declares library and version attributes."""
+        return self.counts.metadata if isinstance(self.counts, H5Counts) else None
 
-
-type CountsLayout = H5Counts | MtxCounts
+    @property
+    def version(self) -> str | None:
+        """Identify the producer when the selected matrix declares it."""
+        return self.metadata.spaceranger_version if self.metadata else None
 
 
 @dataclass(frozen=True, slots=True)
-class VisiumLayout:
-    """Validated artifacts and the position format of one Visium dataset."""
+class Original:
+    """A validated file and its format from the caller's spelling."""
 
-    counts: CountsLayout
-    positions: ArtifactFile
-    position_format: PositionFormat
+    path: ArtifactFile
+    kind: ImageKind
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalOnly:
+    """An original image without Space Ranger registration inputs."""
+
+    root: DatasetRoot
+    dataset_id: str | None
+    fullres_image: Original
+
+
+@dataclass(frozen=True, slots=True)
+class SpatialLayout:
+    """A Space Ranger grid with the required scale document and selected products."""
+
+    root: DatasetRoot
+    dataset_id: str | None
+    fullres_image: Original | None
     scale_factors: ArtifactFile
     hires_image: ArtifactFile | None
     lowres_image: ArtifactFile | None
-    fullres_image: ArtifactFile | None
+    spots: SpotSource | None
 
-    @property
-    def spaceranger_version(self) -> str | None:
-        """Return the Space Ranger version recorded in an HDF5 count matrix, if present."""
-        return self.counts.metadata.spaceranger_version if isinstance(self.counts, H5Counts) else None
+
+type VisiumLayout = SpatialLayout | OriginalOnly
 
 
 def _context(artifact: str, version: str | None = None) -> ReaderErrorContext:
@@ -129,9 +158,7 @@ def _context(artifact: str, version: str | None = None) -> ReaderErrorContext:
     return ReaderErrorContext("visium", artifact, version)
 
 
-def _inspect_mtx_directory(
-    path: ArtifactDirectory, *, root: DatasetRoot | None, filename_prefix: str | None
-) -> MtxCounts:
+def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None) -> MtxFiles:
     """Resolve one complete MEX triplet with unambiguous member spellings."""
     context = _context("count matrix")
     names = frozenset(entry.name for entry in list_directory(path, context=context))
@@ -185,69 +212,50 @@ def _inspect_mtx_directory(
         file = require_file(candidate, context=context) if root is None else root.file(candidate, context=context)
         return MtxMember(file, compressed=compressed)
 
-    files = MtxFiles(member("matrix.mtx"), member("barcodes.tsv"), member("features.tsv"))
-    return MtxCounts(files, filename_prefix)
+    return MtxFiles(member("matrix.mtx"), member("barcodes.tsv"), member("features.tsv"))
 
 
-def _h5_counts(path: ArtifactFile, *, filename_prefix: str | None = None) -> H5Counts:
-    """Pair an HDF5 count matrix with its identity attributes."""
-    return H5Counts(path=path, filename_prefix=filename_prefix, metadata=read_count_metadata(path))
-
-
-def _explicit_counts(root: DatasetRoot, source: str | Path, *, context: ReaderErrorContext) -> CountsLayout:
-    """Read the caller's count source as HDF5 by suffix, otherwise as a MEX directory."""
-    if Path(source).suffix.lower() in _H5_SUFFIXES:
-        return _h5_counts(root.caller_file(source, context=context))
-    directory = root.caller_directory(source, context=context)
-    # Relative overrides in strict mode also constrain the targets of member symlinks.
-    contained = root.path_policy == "strict" and not Path(source).expanduser().is_absolute()
-    return _inspect_mtx_directory(directory, root=root if contained else None, filename_prefix=None)
-
-
-def _discover_counts(root: DatasetRoot, source: str | Path | None) -> CountsLayout:
-    """Resolve the explicit or preferred count source without ambiguous fallback."""
+def _count_source(root: DatasetRoot, source: str | Path | None) -> tuple[str, H5Counts | MtxFiles]:
+    """Resolve the preferred source and preserve its logical stem before following links."""
     context = _context("count matrix")
     if source is not None:
-        return _explicit_counts(root, source, context=context)
+        path = Path(source).expanduser()
+        if path.suffix.lower() not in _H5_SUFFIXES:
+            directory = root.caller_directory(path, context=context)
+            return path.name, _inspect_mtx_directory(directory, root=None if path.is_absolute() else root)
+        file = root.caller_file(path, context=context)
+        stem = path.stem
+    else:
+        stem = FILTERED_MTX
+        file = root.optional_file(FILTERED_H5, context=context)
+        if file is None:
+            directory = root.optional_directory(FILTERED_MTX, context=context)
+            if directory is not None:
+                return stem, _inspect_mtx_directory(directory, root=root)
+            candidate = optional_unique_path(
+                (
+                    entry
+                    for entry in list_directory(root.path, context=context)
+                    if entry.name.endswith((f"_{FILTERED_H5}", f"_{FILTERED_MTX}"))
+                ),
+                context=context,
+                search_path=root.path,
+            )
+            # Preserve the precise missing-file diagnostic for the standard path.
+            path = candidate or root.path / FILTERED_H5
+            if path.name.endswith(FILTERED_MTX):
+                return path.name, _inspect_mtx_directory(root.directory(path, context=context), root=root)
+            file = root.file(path, context=context)
+            stem = path.stem
+    return stem, H5Counts(file, read_count_metadata(file))
 
-    standard_h5 = root.optional_file(FILTERED_H5, context=context)
-    if standard_h5 is not None:
-        return _h5_counts(standard_h5)
 
-    standard_mtx = root.optional_directory(FILTERED_MTX, context=context)
-    if standard_mtx is not None:
-        return _inspect_mtx_directory(standard_mtx, root=root, filename_prefix=None)
-
-    entries = list_directory(root.path, context=context)
-    h5_candidate = optional_unique_path(
-        (entry for entry in entries if entry.name.endswith(f"_{FILTERED_H5}")),
-        context=_context("legacy prefixed HDF5 count matrix"),
-        search_path=root.path,
-    )
-    mtx_candidate = optional_unique_path(
-        (entry for entry in entries if entry.name.endswith(f"_{FILTERED_MTX}")),
-        context=_context("legacy prefixed MEX count matrix"),
-        search_path=root.path,
-    )
-    if h5_candidate is not None and mtx_candidate is not None:
-        raise ReaderFormatError(
-            context=context,
-            found=f"both {h5_candidate.name!r} and {mtx_candidate.name!r}",
-            expected="one legacy prefixed count source",
-            path=root.path,
-        )
-
-    if h5_candidate is not None:
-        prefix = h5_candidate.name.removesuffix(f"_{FILTERED_H5}")
-        return _h5_counts(root.file(h5_candidate, context=context), filename_prefix=prefix)
-
-    if mtx_candidate is not None:
-        prefix = mtx_candidate.name.removesuffix(f"_{FILTERED_MTX}")
-        directory = root.directory(mtx_candidate, context=context)
-        return _inspect_mtx_directory(directory, root=root, filename_prefix=prefix)
-
-    # Report the missing standard artifact with a precise FileNotFoundError.
-    return _h5_counts(root.file(FILTERED_H5, context=context))
+def _matrix_identity(stem: str) -> tuple[MatrixRole, str | None]:
+    """Only vendor feature matrices make a tissue-membership promise."""
+    for name, role in ((FILTERED_MTX, "filtered"), ("raw_feature_bc_matrix", "raw")):
+        if stem == name or stem.endswith(f"_{name}"):
+            return role, stem.removesuffix(name).removesuffix("_") or None
+    return "custom", None
 
 
 def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> PositionFormat:
@@ -266,68 +274,73 @@ def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> Posi
         raise ReaderFormatError(
             context=context,
             path=path,
-            found="malformed first CSV row",
+            found=f"cannot parse first CSV row ({error})",
             expected="a valid header or six-field data row",
         ) from error
 
     return classify_position_row(columns, path=path, context=context)
 
 
-def _discover_positions(
-    root: DatasetRoot, override: str | Path | None, *, version: str | None
-) -> tuple[ArtifactFile, PositionFormat]:
-    """Resolve the position artifact and classify its named or positional layout."""
+def _discover_spots(root: DatasetRoot, source: str | Path | None, dataset_id: str | None) -> tuple[SpotSource, str]:
+    """Resolve identity once before validating the slide's position artifact."""
+    stem, counts = _count_source(root, source)
+    role, prefix = _matrix_identity(stem)
+    library_id = counts.metadata.library_id if isinstance(counts, H5Counts) else None
+    version = counts.metadata.spaceranger_version if isinstance(counts, H5Counts) else None
+    if dataset_id is None:
+        identity = library_id or prefix
+        if identity is None:
+            message = "dataset_id is required when the count source has no HDF5 library ID or filename prefix."
+            raise ValueError(message)
+        dataset_id = sanitize_element_name(
+            identity,
+            source="visium: the HDF5 library ID" if library_id else "visium: the count filename prefix",
+            parameter="dataset_id",
+            reserved=("_",),
+        )
+
     context = _context("tissue positions", version)
-    if override is not None:
-        path = root.caller_file(override, context=context)
-    else:
-        current = root.optional_file(f"spatial/{POSITIONS_V2}", context=context)
-        path = current or root.file(f"spatial/{POSITIONS_V1}", context=context)
-
-    return path, _position_format(path, context=context)
+    positions = root.optional_file(f"spatial/{POSITIONS_V2}", context=context)
+    if positions is None:
+        positions = root.file(f"spatial/{POSITIONS_V1}", context=context)
+    return SpotSource(counts, role, positions, _position_format(positions, context=context)), dataset_id
 
 
-def discover_layout(  # noqa: PLR0913, RUF100 - mirrors the public artifact selections.
+def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     path: str | Path,
     *,
-    counts_source: str | Path | None,
-    fullres_image_file: str | Path | None,
-    positions_file: str | Path | None,
-    scale_factors_file: str | Path | None,
+    elements: frozenset[Element] | None = None,
+    dataset_id: str | None = None,
+    counts_source: str | Path | None = None,
+    original: tuple[str | Path, ImageKind] | None = None,
     path_policy: PathPolicy = "strict",
 ) -> VisiumLayout:
-    """Discover exactly one supported single-library Visium layout."""
+    """Resolve selected artifacts once. Only default discovery permits absent previews."""
     root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
-    counts = _discover_counts(root, counts_source)
-    version = counts.metadata.spaceranger_version if isinstance(counts, H5Counts) else None
+    spots = None
+    if elements is None or "spots" in elements:
+        spots, dataset_id = _discover_spots(root, counts_source, dataset_id)
+    version = spots.version if spots else None
+    fullres = None
+    if original is not None:
+        fullres = Original(
+            root.caller_file(original[0], context=_context("full-resolution image", version)), original[1]
+        )
+        if elements == {"fullres_image"}:
+            return OriginalOnly(root, dataset_id, fullres)
 
-    # Position and scale artifacts define the spot grid even without images.
-    positions, position_format = _discover_positions(root, positions_file, version=version)
-    scale_context = _context("scale factors", version)
-    scale_factors = (
-        root.caller_file(scale_factors_file, context=scale_context)
-        if scale_factors_file is not None
-        else root.file(f"spatial/{SCALE_FACTORS}", context=scale_context)
-    )
+    def preview(name: Element, filename: str) -> ArtifactFile | None:
+        context = _context(name.replace("_", " "), version)
+        if elements is None:
+            return root.optional_file(f"spatial/{filename}", context=context)
+        return root.file(f"spatial/{filename}", context=context) if name in elements else None
 
-    fullres = (
-        None
-        if fullres_image_file is None
-        else root.caller_file(fullres_image_file, context=_context("full-resolution image", version))
-    )
-
-    spatial = root.optional_directory("spatial", context=_context("spatial output", version))
-    hires, lowres = (
-        None if spatial is None else root.optional_file(spatial / name, context=_context(artifact, version))
-        for name, artifact in ((HIRES_IMAGE, "hires image"), (LOWRES_IMAGE, "lowres image"))
-    )
-
-    return VisiumLayout(
-        counts=counts,
-        positions=positions,
-        position_format=position_format,
-        scale_factors=scale_factors,
-        hires_image=hires,
-        lowres_image=lowres,
-        fullres_image=fullres,
+    return SpatialLayout(
+        root,
+        dataset_id,
+        fullres,
+        root.file(f"spatial/{SCALE_FACTORS}", context=_context("scale factors", version)),
+        preview("hires_image", HIRES_IMAGE),
+        preview("lowres_image", LOWRES_IMAGE),
+        spots,
     )

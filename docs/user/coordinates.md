@@ -36,7 +36,7 @@ the reader and frame. [SpatialData unit support](https://github.com/scverse/spat
 
 | Source | Interpretation |
 | --- | --- |
-| [Classic Visium](../readers/visium.md) | Spots and images share the full-resolution pixel frame. A matching original OME-TIFF with equal X and Y pixel sizes adds a micrometre frame for the spots and images. |
+| [Classic Visium](../readers/visium.md#coordinates-and-transformations) | Spots and images share the full-resolution pixel frame. A matching original OME-TIFF with equal X and Y pixel sizes adds a micrometre frame for the spots and images. |
 | [Visium HD](../readers/visium_hd.md) | The manufactured 2 µm grid establishes the slide's physical frame. |
 | [Xenium](../readers/xenium.md) | Vendor cell centroids and transcripts use micrometres. Morphology pixels map into the same frame. |
 | [Curio Seeker](../readers/curio.md) | Supported primary exports use the manufacturer's approximate 0.647 µm/pixel scale. |

@@ -25,6 +25,15 @@ store. For the expected input layout and interpretation of the output, see the
 [reader guides](readers/index.md). For datasets stored with git-annex or DVC,
 see [dataset paths and symlinks](user/paths.md).
 
+For [classic Visium](readers/visium.md#selecting-elements), repeat `--elements`
+to specify the complete selection. This command writes the linked `table`
+and `spot_circles` together with `hires_image`.
+
+```bash
+python -m spatialdata_io visium -i outs -o slide.zarr --dataset-id slide \
+    --elements spots --elements hires_image
+```
+
 ## Output encoding
 
 Commands that can write images or labels accept `--raster-compressor CODEC LEVEL`.

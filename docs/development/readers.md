@@ -117,7 +117,7 @@ product one way to select it.
 | Selection unit | Contract |
 | --- | --- |
 | Individual element | Use its exact output key, for example `cell_labels`. |
-| Inseparable linked product | Give the pair one name and list both output keys. For example, a `spots` product comprises `table` and `spot_circles`. |
+| Inseparable linked product | Give the pair one name and list both output keys. In [classic Visium](../readers/visium.md#selecting-elements), `spots` returns `table` and `spot_circles`. |
 | Parameterized family | Name the family once, for example `bins`. Select resolutions with `bin_sizes` and document the key pattern for each geometry and table. |
 
 Specify the **required** and **when present** parts of the standard

@@ -227,11 +227,13 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
         height, width = (int(size) for size in image.pixels.shape[1:])
         reference = fullres_shape if fullres_shape is not None else hires_shape
         if reference is not None:
+            ratio = scale if fullres_shape is not None else scale / scales.hires
             validate_preview_grid(
                 (width, height),
-                scale,
+                ratio,
                 reference,
-                reference_hires_scale=scales.hires if fullres_shape is None else None,
+                tolerance=1 if fullres_shape is not None else 1 + ratio,
+                reference_name="full-resolution image" if fullres_shape is not None else "hires image",
                 context=context,
                 path=path,
             )

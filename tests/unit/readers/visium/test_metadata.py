@@ -38,7 +38,7 @@ class TestReadScaleFactors:
 
         assert result.hires == 0.5
         assert result.lowres == 0.25
-        assert result.spot_diameter == 6.0
+        assert result.radius == 3.0
         assert result.values["fiducial_diameter_fullres"] == 8.5
 
     @pytest.mark.parametrize("value", [None, True, 0, -1, float("inf"), float("nan"), 10**400])
@@ -78,27 +78,26 @@ class TestReadScaleFactors:
 
         result = read_scale_factors(ArtifactFile(path), version=None)
 
-        assert result.spot_diameter / 2 == radius
-
-
-class TestCountMetadata:
-    """Normalize the Space Ranger software version once."""
+        assert result.radius == radius
 
     @pytest.mark.parametrize(
-        ("software_version", "expected"),
+        ("key", "value", "reason"),
         [
-            ("spaceranger-1.1.0", "1.1.0"),
-            ("spaceranger-2.1.0", "2.1.0"),
-            ("3.0.1", "3.0.1"),
-            ("spaceranger-2.1", "2.1"),
-            ("spaceranger-2.1.0-rc1", "2.1.0-rc1"),
-            ("cellranger-7.0.0", "cellranger-7.0.0"),
-            ("spaceranger-", "spaceranger-"),
-            (None, None),
+            ("tissue_lowres_scalef", 1e-310, "inverse scale"),
+            ("spot_diameter_fullres", 5e-324, "radius"),
+            ("extra", [{"x": 1}], "flat scalar"),
+            ("extra", "x" * 65536, "oversized"),
         ],
     )
-    def test_spaceranger_version(self, software_version: str | None, expected: str | None) -> None:
-        assert CountMetadata(None, None, software_version).spaceranger_version == expected
+    def test_rejects_unrepresentable_metadata(self, tmp_path: Path, key: str, value: object, reason: str) -> None:
+        path = tmp_path / "scales.json"
+        path.write_text(
+            json.dumps(
+                {"tissue_hires_scalef": 0.5, "tissue_lowres_scalef": 0.25, "spot_diameter_fullres": 6, key: value}
+            )
+        )
+        with pytest.raises(ReaderFormatError, match=reason):
+            read_scale_factors(ArtifactFile(path), version=None)
 
 
 class TestReadCountMetadata:
@@ -117,7 +116,9 @@ class TestReadCountMetadata:
 
         result = read_count_metadata(ArtifactFile(path))
 
-        assert result == CountMetadata("library", "chemistry", "spaceranger-2.1.0", matrix_format_version=2)
+        assert result == CountMetadata(
+            "library", "chemistry", "spaceranger-2.1.0", matrix_format_version=2, spaceranger_version="2.1.0"
+        )
 
     @pytest.mark.parametrize("value", [True, 0, -2, "2", np.asarray([2])])
     def test_rejects_malformed_matrix_format_version(self, tmp_path: Path, value: object) -> None:

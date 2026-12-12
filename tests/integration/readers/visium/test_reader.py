@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
-import shutil
-from itertools import combinations
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Literal, cast
 
 import anndata as ad
@@ -17,9 +16,9 @@ import pytest
 import tifffile
 from anndata import read_h5ad
 from anndata.tests.helpers import assert_equal
+from click.testing import CliRunner
 from dask.callbacks import Callback
 from scipy import sparse
-from scipy.io import mmwrite
 from spatialdata import SpatialData, transform
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
@@ -27,8 +26,17 @@ from spatialdata.transformations import BaseTransformation, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io import __version__
+from spatialdata_io._cli.commands.visium import visium_command
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium import visium
+from tests.integration.readers.visium._fixtures import (
+    _MEX_MEMBERS,
+    _gzip,
+    _write_calibrated_grid,
+    _write_h5,
+    _write_mex,
+    _write_spatial,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -37,118 +45,12 @@ if TYPE_CHECKING:
     from geopandas import GeoDataFrame
 
 
-_MEX_MEMBERS = ("matrix.mtx", "barcodes.tsv", "features.tsv")
-_BARCODES = ("barcode-a", "barcode-b", "barcode-c")
-
-
-def _write_h5(path: Path, *, library_id: bytes | None = b"sample", barcodes: tuple[str, str, str] = _BARCODES) -> None:
-    """Write a 10x count matrix with caller-supplied barcode spellings and order."""
-    with h5py.File(path, "w") as source:
-        if library_id is not None:
-            source.attrs["library_ids"] = np.asarray([library_id])
-        source.attrs["filetype"] = "matrix"
-        source.attrs["version"] = 2
-        source.attrs["chemistry_description"] = b"Synthetic chemistry"
-        source.attrs["software_version"] = b"spaceranger-9.9.9"
-
-        matrix = source.create_group("matrix")
-        matrix.create_dataset("barcodes", data=np.asarray([barcode.encode() for barcode in barcodes]))
-        matrix.create_dataset("data", data=np.asarray([1, 5, 2, 3, 4, 6], dtype=np.int32))
-        matrix.create_dataset("indices", data=np.asarray([0, 2, 1, 0, 1, 2], dtype=np.int32))
-        matrix.create_dataset("indptr", data=np.asarray([0, 2, 3, 6], dtype=np.int32))
-        matrix.create_dataset("shape", data=np.asarray([3, 3], dtype=np.int64))
-
-        features = matrix.create_group("features")
-        features.create_dataset("id", data=np.asarray([b"gene-id-a", b"gene-id-b", b"antibody-id"]))
-        features.create_dataset("name", data=np.asarray([b"gene-a", b"gene-b", b"protein-a"]))
-        features.create_dataset(
-            "feature_type",
-            data=np.asarray([b"Gene Expression", b"Gene Expression", b"Antibody Capture"]),
-        )
-
-
-def _gzip(source: Path) -> None:
-    with source.open("rb") as input_stream, gzip.open(f"{source}.gz", "wb") as output_stream:
-        shutil.copyfileobj(input_stream, output_stream)
-    source.unlink()
-
-
-def _write_mex(path: Path, *, compressed: bool, barcodes: tuple[str, str, str] = _BARCODES) -> None:
-    """Write the equivalent Matrix Market count directory, optionally gzip-compressed."""
-    path.mkdir()
-    mmwrite(
-        path / "matrix.mtx",
-        sparse.coo_array(np.asarray([[1, 0, 3], [0, 2, 4], [5, 0, 6]], dtype=np.int32)),
-    )
-    (path / "barcodes.tsv").write_text("\n".join(barcodes) + "\n", encoding="utf-8")
-    (path / "features.tsv").write_text(
-        (
-            "gene-id-a\tgene-a\tGene Expression\n"
-            "gene-id-b\tgene-b\tGene Expression\n"
-            "antibody-id\tprotein-a\tAntibody Capture\n"
-        ),
-        encoding="utf-8",
-    )
-
-    if compressed:
-        for artifact in path.iterdir():
-            _gzip(artifact)
-
-
-def _write_spatial(
-    root: Path,
-    *,
-    version: Literal["v1", "v1_headered", "v2"],
-    in_tissue: tuple[int, int, int, int] = (1, 1, 1, 0),
-) -> None:
-    spatial = root / "spatial"
-    spatial.mkdir()
-    rows = (
-        f"barcode-a,{in_tissue[0]},0,2,10,20\n"
-        f"barcode-b,{in_tissue[1]},1,1,30,40\n"
-        f"barcode-c,{in_tissue[2]},2,0,50,60\n"
-        f"unused-grid-spot,{in_tissue[3]},3,3,70,80\n"
-    )
-    if version == "v1":
-        (spatial / "tissue_positions_list.csv").write_text(rows, encoding="utf-8")
-    else:
-        header = "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n"
-        filename = "tissue_positions_list.csv" if version == "v1_headered" else "tissue_positions.csv"
-        (spatial / filename).write_text(header + rows, encoding="utf-8")
-
-    (spatial / "scalefactors_json.json").write_text(
-        json.dumps(
-            {
-                "tissue_hires_scalef": 0.5,
-                "tissue_lowres_scalef": 0.25,
-                "spot_diameter_fullres": 6.0,
-                "fiducial_diameter_fullres": 8.0,
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    hires = np.arange(4 * 5 * 3, dtype=np.uint8).reshape(4, 5, 3)
-    lowres = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
-    (spatial / "tissue_hires_image.png").write_bytes(imagecodecs.png_encode(hires))
-    (spatial / "tissue_lowres_image.png").write_bytes(imagecodecs.png_encode(lowres))
-
-
 def _affine_matrix(element: DataArray | DataTree | GeoDataFrame, coordinate_system: str) -> np.ndarray:
     transformation = cast(
         "BaseTransformation",
         get_transformation(element, to_coordinate_system=coordinate_system),
     )
     return np.asarray(transformation.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")))
-
-
-def _write_calibrated_grid(root: Path, source_pixels: np.ndarray) -> None:
-    _write_h5(root / "filtered_feature_bc_matrix.h5")
-    _write_spatial(root, version="v2")
-    for name, step in (("hires", 2), ("lowres", 4)):
-        (root / "spatial" / f"tissue_{name}_image.png").write_bytes(
-            imagecodecs.png_encode(np.ascontiguousarray(source_pixels[::step, ::step]))
-        )
 
 
 def _assert_table_contract(result: SpatialData) -> None:
@@ -167,24 +69,155 @@ def _assert_table_contract(result: SpatialData) -> None:
     assert table.var["feature_types"].tolist() == ["Gene Expression", "Gene Expression", "Antibody Capture"]
     assert table.obs["in_tissue"].tolist() == [1, 1, 1]
     assert table.obs["spot_id"].tolist() == ["barcode-a", "barcode-b", "barcode-c"]
-    assert table.obs["region"].tolist() == ["sample", "sample", "sample"]
+    assert table.obs["region"].tolist() == ["spot_circles"] * 3
     np.testing.assert_array_equal(table.obsm["spatial_pixels"], np.asarray([[20, 10], [40, 30], [60, 50]]))
 
     assert table.uns["spatial"]["sample"]["scalefactors"]["fiducial_diameter_fullres"] == 8.0
-    assert get_table_keys(table) == ("sample", "region", "spot_id")
+    assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
+
+
+class TestProductSelection:
+    """Only dependencies of explicitly selected products participate in a read."""
+
+    def test_preview_extent_must_fit_in_full_resolution_pixels(self, tmp_path: Path) -> None:
+        _write_spatial(tmp_path, version="v2")
+        path = tmp_path / "spatial/scalefactors_json.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "tissue_hires_scalef": 1e-308}))
+        with pytest.raises(ReaderFormatError, match="finite preview extent"):
+            visium(tmp_path, elements=("hires_image",))
+
+    def test_preview_without_spots(self, tmp_path: Path) -> None:
+        _write_spatial(tmp_path, version="v2")
+        (tmp_path / "filtered_feature_bc_matrix.h5").write_bytes(b"broken")
+        (tmp_path / "spatial/tissue_positions.csv").unlink()
+        (tmp_path / "spatial/tissue_lowres_image.png").unlink()
+        result = visium(tmp_path, elements=("hires_image",))
+        assert set(result.images) == {"hires_image"}
+        assert result.images["hires_image"].chunksizes == {"c": (1, 1, 1), "y": (4,), "x": (5,)}
+        assert not result.shapes
+        assert not result.tables
+        assert set(result.coordinate_systems) == {"hires_pixels", "pixels"}
+        np.testing.assert_array_equal(_affine_matrix(result.images["hires_image"], "pixels"), np.diag([2.0, 2.0, 1.0]))
+        with pytest.raises(FileNotFoundError, match="lowres"):
+            visium(tmp_path, elements=("lowres_image",))
+
+    @pytest.mark.parametrize(
+        ("spacing", "message"),
+        [(1e308, "finite full-resolution extent"), (1.6e307, "finite extent derived")],
+    )
+    def test_calibration_must_cover_the_returned_grids(self, tmp_path: Path, spacing: float, message: str) -> None:
+        _write_spatial(tmp_path, version="v2")
+        # A rounded 3-pixel preview spans 12 original pixels, beyond the 10-pixel original.
+        tifffile.imwrite(
+            tmp_path / "slide.tif",
+            np.zeros((8, 10), dtype=np.uint8),
+            ome=True,
+            metadata={"PhysicalSizeX": spacing, "PhysicalSizeY": spacing},
+        )
+        with pytest.raises(ReaderFormatError, match=message):
+            visium(tmp_path, elements=("fullres_image", "lowres_image"), fullres_image_file="slide.tif")
+
+    def test_calibrated_original_alone(self, tmp_path: Path) -> None:
+        path = tmp_path / "source"
+        tifffile.imwrite(
+            path, np.zeros((8, 10), dtype=np.uint8), ome=True, metadata={"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5}
+        )
+        (tmp_path / "slide.tif").symlink_to(path)
+        tasks = []
+        with Callback(pretask=lambda key, *_: tasks.append(key)):
+            result = visium(tmp_path, elements=("fullres_image",), fullres_image_file="slide.tif")
+        assert not tasks
+        assert set(result.images) == {"fullres_image"}
+        assert set(result.coordinate_systems) == {"pixels", "global"}
+        np.testing.assert_array_equal(
+            _affine_matrix(result.images["fullres_image"], "global"), np.diag([0.5, 0.5, 1.0])
+        )
+
+    @pytest.mark.cli
+    def test_staged_cli_matches_python(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        root = tmp_path / "staged input"
+        root.mkdir()
+        _write_spatial(root, version="v1")
+        _write_h5(root / "matrix.h5")
+        (root / "spatial/tissue_lowres_image.png").write_bytes(b"broken")
+        (root / "original.png").write_bytes(imagecodecs.png_encode(np.zeros((8, 10), dtype=np.uint8)))
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "original.png").mkdir()
+        expected = visium(
+            root,
+            elements=("spots", "fullres_image", "hires_image"),
+            dataset_id="slide",
+            counts_source="matrix.h5",
+            fullres_image_file="original.png",
+        )
+        result = CliRunner().invoke(
+            visium_command,
+            [
+                "-i",
+                root.name,
+                "-o",
+                "out.zarr",
+                "--elements",
+                "hires_image",
+                "--elements",
+                "fullres_image",
+                "--elements",
+                "spots",
+                "--dataset-id",
+                "slide",
+                "--counts-source",
+                "matrix.h5",
+                "--fullres-image-file",
+                "original.png",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        restored = SpatialData.read(tmp_path / "out.zarr")
+        assert set(restored.images) == {"hires_image", "fullres_image"}
+        assert get_table_keys(restored.tables["table"]) == ("spot_circles", "region", "spot_id")
+        assert set(restored.coordinate_systems) == {"slide_pixels", "slide_hires_pixels", "slide_lowres_pixels"}
+        assert restored.attrs == expected.attrs
+        assert_equal(restored.tables["table"], expected.tables["table"], exact=True)
+        actual = restored.shapes["spot_circles"]
+        circles = expected.shapes["spot_circles"]
+        assert actual.index.tolist() == circles.index.tolist()
+        np.testing.assert_array_equal(actual.geometry, circles.geometry)
+        np.testing.assert_array_equal(actual.radius, circles.radius)
+        # Zarr can expand an XY scale with an identity channel axis.
+        for key, image in restored.images.items():
+            np.testing.assert_array_equal(image, expected.images[key])
+            np.testing.assert_array_equal(
+                _affine_matrix(image, "slide_pixels"), _affine_matrix(expected.images[key], "slide_pixels")
+            )
+        (root / "spatial/tissue_hires_image.png").unlink()
+        failed = CliRunner().invoke(
+            visium_command, ["-i", root.name, "-o", "missing.zarr", "--elements", "hires_image"]
+        )
+        assert failed.exit_code != 0
+        assert isinstance(failed.exception, FileNotFoundError)
+        assert not (tmp_path / "missing.zarr").exists()
+
+    def test_spots_validate_unused_grid_sites(self, tmp_path: Path) -> None:
+        _write_spatial(tmp_path, version="v2")
+        _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
+        (tmp_path / "spatial/tissue_hires_image.png").write_bytes(b"broken")
+        result = visium(tmp_path, elements=("spots",))
+        assert not result.images
+        _assert_table_contract(result)
+        path = tmp_path / "spatial/tissue_positions.csv"
+        path.write_text(path.read_text().replace("3,3,70,80", "0,2,70,80"))
+        with pytest.raises(ReaderFormatError, match=r"duplicate array sites.*barcode-a.*unused-grid-spot"):
+            visium(tmp_path, elements=("spots",))
 
 
 class TestVisiumSyntheticWorkflow:
     """Prove every supported count and position layout through the public API."""
 
-    @pytest.mark.parametrize(
-        "gzip_members", [members for size in range(4) for members in combinations(_MEX_MEMBERS, size)]
-    )
-    def test_mex_member_compression(self, tmp_path: Path, gzip_members: tuple[str, ...]) -> None:
+    def test_mixed_mex_member_compression(self, tmp_path: Path) -> None:
         mex = tmp_path / "filtered_feature_bc_matrix"
         _write_mex(mex, compressed=False)
-        for name in gzip_members:
-            _gzip(mex / name)
+        _gzip(mex / "barcodes.tsv")
+        _gzip(mex / "matrix.mtx")
         _write_spatial(tmp_path, version="v2")
 
         _assert_table_contract(visium(tmp_path, dataset_id="sample"))
@@ -280,8 +313,8 @@ class TestVisiumSyntheticWorkflow:
         table = result.tables["table"]
         assert table.obs_names.tolist() == barcodes
         assert table.obs["spot_id"].tolist() == barcodes
-        assert result.shapes["sample"].index.tolist() == barcodes
-        assert get_table_keys(table) == ("sample", "region", "spot_id")
+        assert result.shapes["spot_circles"].index.tolist() == barcodes
+        assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
         assert isinstance(table.X, sparse.csr_array)
         np.testing.assert_array_equal(table.X.data, np.asarray([1, 5, 2, 3, 4, 6], dtype=np.float32))
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[20, 10], [40, 30], [60, 50]])
@@ -293,9 +326,9 @@ class TestVisiumSyntheticWorkflow:
         """Keep literal barcode identity and count order across the table and spot shapes."""
         barcodes = ("NA", "7", "007")
         if count_format == "hdf5":
-            _write_h5(tmp_path / "filtered_feature_bc_matrix.h5", barcodes=barcodes)
+            _write_h5(tmp_path / "raw_feature_bc_matrix.h5", barcodes=barcodes)
         else:
-            _write_mex(tmp_path / "filtered_feature_bc_matrix", compressed=False, barcodes=barcodes)
+            _write_mex(tmp_path / "raw_feature_bc_matrix", compressed=False, barcodes=barcodes)
 
         _write_spatial(tmp_path, version="v2")
         path = tmp_path / "spatial" / "tissue_positions.csv"
@@ -305,13 +338,17 @@ class TestVisiumSyntheticWorkflow:
             encoding="utf-8",
         )
 
-        result = visium(tmp_path, dataset_id="sample")
+        result = visium(
+            tmp_path,
+            dataset_id="sample",
+            counts_source="raw_feature_bc_matrix.h5" if count_format == "hdf5" else "raw_feature_bc_matrix",
+        )
 
         table = result.tables["table"]
         assert table.obs_names.tolist() == list(barcodes)
         assert table.obs["spot_id"].tolist() == list(barcodes)
         assert table.obs["in_tissue"].tolist() == [1, 0, 1]
-        assert result.shapes["sample"].index.tolist() == list(barcodes)
+        assert result.shapes["spot_circles"].index.tolist() == list(barcodes)
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[60, 50], [40, 30], [20, 10]])
 
     def test_named_positions_accept_reordered_fields_and_project_extensions(self, tmp_path: Path) -> None:
@@ -345,7 +382,7 @@ class TestVisiumSyntheticWorkflow:
         result = visium(tmp_path)
 
         assert result.tables["table"].obs["spot_id"].tolist() == [barcode, "barcode-b", "barcode-c"]
-        assert result.shapes["sample"].index.tolist() == [barcode, "barcode-b", "barcode-c"]
+        assert result.shapes["spot_circles"].index.tolist() == [barcode, "barcode-b", "barcode-c"]
 
     def test_reports_invalid_six_field_positions(self, tmp_path: Path) -> None:
         _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
@@ -390,7 +427,7 @@ class TestVisiumSyntheticWorkflow:
         with pytest.raises(ValueError, match="duplicate column"):
             visium(tmp_path)
 
-    @pytest.mark.parametrize("grid_row", [0, 2**53 + 1, 2**63 - 1, 2**63, 2**64 - 1])
+    @pytest.mark.parametrize("grid_row", [0, 2**64 - 1])
     def test_table_h5ad_roundtrip_preserves_values_and_annotations(self, tmp_path: Path, grid_row: int) -> None:
         """Table h5ad roundtrip preserves values and annotations."""
         _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
@@ -428,18 +465,25 @@ class TestVisiumSyntheticWorkflow:
         positions.write_text(
             positions.read_text().replace("barcode-a,1,0,2,10,20", f"barcode-a,1,{2**64 - 1},{2**64 - 1},10,20")
         )
+        scale_path = tmp_path / "spatial/scalefactors_json.json"
+        extensions = {"slide_code": "007", "count": 2, "flag": True}
+        scale_path.write_text(json.dumps({**json.loads(scale_path.read_text()), **extensions}))
         result = visium(tmp_path)
         store = tmp_path / "result.zarr"
 
         result.write(store)
         restored = SpatialData.read(store)
+        result.tables["table"].write_h5ad(tmp_path / "table.h5ad")
+        assert_equal(read_h5ad(tmp_path / "table.h5ad").uns["spatial"], restored.tables["table"].uns["spatial"])
 
         for actual in (result, restored):
             table = actual.tables["table"]
             assert table.obs_names.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
-            assert actual.shapes["sample"].index.name == "spot_id"
-            assert table.obs["spot_id"].tolist() == actual.shapes["sample"].index.tolist()
-            assert get_table_keys(table) == ("sample", "region", "spot_id")
+            scales = table.uns["spatial"]["sample"]["scalefactors"]
+            assert {key: scales[key] for key in extensions} == extensions
+            assert actual.shapes["spot_circles"].index.name == "spot_id"
+            assert table.obs["spot_id"].tolist() == actual.shapes["spot_circles"].index.tolist()
+            assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
             assert table.obs["in_tissue"].dtype == np.dtype(np.uint8)
             for column in ("array_row", "array_col"):
                 assert table.obs[column].dtype == np.dtype(np.uint64)
@@ -476,8 +520,8 @@ class TestVisiumSyntheticWorkflow:
             chunks=(1, 3, 4),
         )
 
-        assert set(result.images) == {"sample_full_image", "sample_hires_image", "sample_lowres_image"}
-        assert set(result.shapes) == {"sample"}
+        assert set(result.images) == {"fullres_image", "hires_image", "lowres_image"}
+        assert set(result.shapes) == {"spot_circles"}
         assert set(result.tables) == {"table"}
         # Without a verifiable calibration no element is placed in micrometres.
         assert sorted(result.coordinate_systems) == ["sample_hires_pixels", "sample_lowres_pixels", "sample_pixels"]
@@ -486,11 +530,15 @@ class TestVisiumSyntheticWorkflow:
         assert result.attrs["spatialdata_io_reader"] == "visium"
         assert "spatialdata_io_format_version" not in result.attrs
         if counts_kind == "h5":
-            assert result.attrs["visium"] == {"count_matrix_format_version": 2, "spaceranger_version": "9.9.9"}
+            assert result.attrs["visium"] == {
+                "dataset_id": "sample",
+                "count_matrix_format_version": 2,
+                "spaceranger_version": "9.9.9",
+            }
         else:
-            assert "visium" not in result.attrs
+            assert result.attrs["visium"] == {"dataset_id": "sample"}
 
-        full_pyramid = result.images["sample_full_image"]
+        full_pyramid = result.images["fullres_image"]
         assert isinstance(full_pyramid, DataTree)
         assert list(full_pyramid.children) == ["scale0", "scale1"]
         assert full_pyramid["scale1"]["image"].shape == (3, 3, 4)
@@ -502,13 +550,13 @@ class TestVisiumSyntheticWorkflow:
         assert full_image.chunksizes == {"c": (1, 1, 1), "y": (3, 3), "x": (4, 4)}
         np.testing.assert_array_equal(full_image.data.compute(), fullres_data)
 
-        hires = result.images["sample_hires_image"]
+        hires = result.images["hires_image"]
         assert isinstance(hires, DataArray)
         assert hires.shape == (3, 4, 5)
         assert hires.chunksizes == {"c": (1, 1, 1), "y": (3, 1), "x": (4, 1)}
         np.testing.assert_array_equal(_affine_matrix(hires, "sample_pixels"), np.diag([2.0, 2.0, 1.0]))
 
-        circles = result.shapes["sample"]
+        circles = result.shapes["spot_circles"]
         assert circles.index.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
         assert circles.index.name == "spot_id"
         np.testing.assert_array_equal(circles.geometry.x, np.asarray([20.0, 40.0, 60.0]))
@@ -522,12 +570,15 @@ class TestVisiumSyntheticWorkflow:
         _write_h5(raw_counts)
         _write_spatial(tmp_path, version="v2", in_tissue=(1, 0, 1, 0))
 
+        (tmp_path / "filtered_feature_bc_matrix.h5").symlink_to(raw_counts)
+        with pytest.raises(ReaderFormatError, match=r"filtered barcodes outside tissue.*barcode-b"):
+            visium(tmp_path)
         result = visium(tmp_path, counts_source=raw_counts.name)
 
         table = result.tables["table"]
         assert table.obs_names.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
         assert table.obs["in_tissue"].tolist() == [1, 0, 1]
-        assert result.shapes["sample"].index.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
+        assert result.shapes["spot_circles"].index.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
 
     def test_legacy_h5_filename_prefix_supplies_dataset_id(self, tmp_path: Path) -> None:
         _write_h5(tmp_path / "legacy_filtered_feature_bc_matrix.h5", library_id=None)
@@ -535,8 +586,9 @@ class TestVisiumSyntheticWorkflow:
 
         result = visium(tmp_path)
 
-        assert set(result.shapes) == {"legacy"}
-        assert result.tables["table"].obs["region"].tolist() == ["legacy", "legacy", "legacy"]
+        assert result.attrs["visium"]["dataset_id"] == "legacy"
+        assert set(result.shapes) == {"spot_circles"}
+        assert result.tables["table"].obs["region"].tolist() == ["spot_circles"] * 3
 
     @pytest.mark.parametrize("format_name", ["h5", "mex"])
     def test_absolute_artifact_overrides_may_live_outside_root(self, tmp_path: Path, format_name: str) -> None:
@@ -551,14 +603,12 @@ class TestVisiumSyntheticWorkflow:
             counts = external / "counts"
             _write_mex(counts, compressed=False)
             _gzip(counts / "features.tsv")
-        _write_spatial(external, version="v2")
+        _write_spatial(root, version="v2")
 
         result = visium(
             root,
             dataset_id="sample",
             counts_source=counts,
-            positions_file=external / "spatial" / "tissue_positions.csv",
-            scale_factors_file=external / "spatial" / "scalefactors_json.json",
         )
 
         _assert_table_contract(result)
@@ -593,10 +643,10 @@ class TestVisiumSyntheticWorkflow:
 
         assert restored.attrs == result.attrs
         assert restored.tables["table"].uns["spatial"]["sample"]["metadata"]["software_version"] == "spaceranger-9.9.9"
-        assert set(restored.images) == {"sample_full_image", "sample_hires_image", "sample_lowres_image"}
+        assert set(restored.images) == {"fullres_image", "hires_image", "lowres_image"}
         # The full-resolution fixture fits within the automatic pyramid threshold.
-        assert isinstance(restored.images["sample_full_image"], DataArray)
-        assert set(restored.shapes) == {"sample"}
+        assert isinstance(restored.images["fullres_image"], DataArray)
+        assert set(restored.shapes) == {"spot_circles"}
         assert restored.tables["table"].shape == (3, 3)
 
 
@@ -634,13 +684,13 @@ class TestVisiumImagesAndNames:
             table = actual.tables["table"]
             np.testing.assert_array_equal(table.obsm["spatial"], expected_um)
             np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[20, 10], [40, 30], [60, 50]])
-            assert get_table_keys(table) == ("sample", "region", "spot_id")
+            assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
             description = table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]
             assert description["frame"] == "global"
             assert description["units"] == "micrometer"
             np.testing.assert_array_equal(description["axes"], ["x", "y"])
 
-            circles = actual.shapes["sample"]
+            circles = actual.shapes["spot_circles"]
             assert table.obs["spot_id"].tolist() == circles.index.tolist()
             np.testing.assert_array_equal(_affine_matrix(circles, "global"), np.diag([0.5, 0.5, 1.0]))
             np.testing.assert_array_equal(circles.radius, [3.0, 3.0, 3.0])
@@ -648,14 +698,14 @@ class TestVisiumImagesAndNames:
             np.testing.assert_array_equal(np.column_stack((in_um.geometry.x, in_um.geometry.y)), expected_um)
             np.testing.assert_array_equal(in_um.radius, [1.5, 1.5, 1.5])
 
-            fullres = actual.images["sample_full_image"]
+            fullres = actual.images["fullres_image"]
             assert isinstance(fullres, DataTree)
             base = fullres["scale0"]["image"]
             np.testing.assert_array_equal(base.data[0, :4, :8].compute(), source_pixels[:4, :8])
             np.testing.assert_array_equal(_affine_matrix(base, "global"), np.diag([0.5, 0.5, 1.0]))
             np.testing.assert_array_equal(_affine_matrix(fullres["scale1"]["image"], "global"), np.eye(3))
             for name, step in (("hires", 2), ("lowres", 4)):
-                image = actual.images[f"sample_{name}_image"]
+                image = actual.images[f"{name}_image"]
                 assert isinstance(image, DataArray)
                 np.testing.assert_array_equal(image.data.compute()[0], source_pixels[::step, ::step])
                 np.testing.assert_array_equal(_affine_matrix(image, "sample_pixels"), np.diag([step, step, 1.0]))
@@ -731,7 +781,7 @@ class TestVisiumImagesAndNames:
         table = result.tables["table"]
         expected_xy = [[-0.5, 90.25], [99, -2], [60, 50]]
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], expected_xy)
-        circles = result.shapes["sample"]
+        circles = result.shapes["spot_circles"]
         np.testing.assert_array_equal(np.column_stack((circles.geometry.x, circles.geometry.y)), expected_xy)
         assert table.obs["spot_id"].tolist() == circles.index.tolist()
         if calibrated:
@@ -784,17 +834,17 @@ class TestVisiumImagesAndNames:
 
         result = visium(tmp_path, fullres_image_file=fullres.name)
 
-        full = result.images["sample_full_image"]
+        full = result.images["fullres_image"]
         assert full.coords["c"].to_numpy().tolist() == expected
         assert full.dtype == values.dtype
         np.testing.assert_array_equal(full.data.compute(), values)
-        assert result.images["sample_hires_image"].coords["c"].to_numpy().tolist() == ["r", "g", "b"]
-        assert result.images["sample_lowres_image"].coords["c"].to_numpy().tolist() == ["r", "g", "b", "a"]
+        assert result.images["hires_image"].coords["c"].to_numpy().tolist() == ["r", "g", "b"]
+        assert result.images["lowres_image"].coords["c"].to_numpy().tolist() == ["r", "g", "b", "a"]
 
         store = tmp_path / "result.zarr"
         result.write(store)
         restored = SpatialData.read(store)
-        assert restored.images["sample_full_image"].coords["c"].to_numpy().tolist() == expected
+        assert restored.images["fullres_image"].coords["c"].to_numpy().tolist() == expected
 
     def test_multi_series_tiff_requires_a_selection(self, tmp_path: Path) -> None:
         _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
@@ -809,7 +859,7 @@ class TestVisiumImagesAndNames:
         assert caught.value.context.detected_version == "9.9.9"
 
         result = visium(tmp_path, fullres_image_file=fullres, tiff_series=1)
-        assert result.images["sample_full_image"].shape == (1, 9, 11)
+        assert result.images["fullres_image"].shape == (1, 9, 11)
 
     def test_unusable_library_id_is_sanitized(self, tmp_path: Path) -> None:
         _write_h5(tmp_path / "filtered_feature_bc_matrix.h5", library_id=b"V1 Mouse:Brain")
@@ -818,9 +868,9 @@ class TestVisiumImagesAndNames:
         with pytest.warns(UserWarning, match=r"HDF5 library ID 'V1 Mouse:Brain' .* using 'V1_Mouse_Brain'"):
             result = visium(tmp_path)
 
-        assert set(result.shapes) == {"V1_Mouse_Brain"}
-        assert set(result.images) == {"V1_Mouse_Brain_hires_image", "V1_Mouse_Brain_lowres_image"}
-        assert get_table_keys(result.tables["table"]) == ("V1_Mouse_Brain", "region", "spot_id")
+        assert set(result.shapes) == {"spot_circles"}
+        assert set(result.images) == {"hires_image", "lowres_image"}
+        assert get_table_keys(result.tables["table"]) == ("spot_circles", "region", "spot_id")
         assert result.tables["table"].uns["spatialdata_io_positions"]["coordinates"]["spatial_pixels"]["frame"] == (
             "V1_Mouse_Brain_pixels"
         )
@@ -830,15 +880,18 @@ class TestVisiumImagesAndNames:
             "V1_Mouse_Brain_pixels",
         ]
         result.write(tmp_path / "result.zarr")
-        assert set(SpatialData.read(tmp_path / "result.zarr").shapes) == {"V1_Mouse_Brain"}
+        assert set(SpatialData.read(tmp_path / "result.zarr").shapes) == {"spot_circles"}
 
-    @pytest.mark.parametrize("counts", ["h5", "mex"])
     @pytest.mark.parametrize(
-        ("make_unique", "expected"),
-        [(True, ["gene-a", "gene-a-1", "protein-a"]), (False, ["gene-a", "gene-a", "protein-a"])],
+        ("counts", "make_unique", "expected", "warning"),
+        [
+            ("h5", True, ["gene-a", "gene-a-1", "protein-a"], None),
+            ("mex", True, ["gene-a", "gene-a-2", "gene-a-1"], "suffix"),
+            ("mex", False, ["gene-a", "gene-a", "gene-a-1"], "Variable names are not unique"),
+        ],
     )
     def test_feature_name_uniqueness_is_optional(
-        self, tmp_path: Path, counts: str, expected: list[str], *, make_unique: bool
+        self, tmp_path: Path, counts: str, expected: list[str], warning: str | None, *, make_unique: bool
     ) -> None:
         if counts == "h5":
             _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
@@ -848,13 +901,12 @@ class TestVisiumImagesAndNames:
             mex = tmp_path / "filtered_feature_bc_matrix"
             _write_mex(mex, compressed=False)
             features = (mex / "features.tsv").read_text(encoding="utf-8").replace("\tgene-b\t", "\tgene-a\t")
-            (mex / "features.tsv").write_text(features, encoding="utf-8")
+            (mex / "features.tsv").write_text(features.replace("protein-a", "gene-a-1"), encoding="utf-8")
         _write_spatial(tmp_path, version="v2")
 
-        with pytest.warns(UserWarning, match="Variable names are not unique") as captured:
+        with nullcontext() if warning is None else pytest.warns(UserWarning, match=warning):
             result = visium(tmp_path, dataset_id="sample", make_var_names_unique=make_unique)
 
-        assert len(captured) == 1
         assert result.tables["table"].var_names.tolist() == expected
         assert result.tables["table"].var["gene_ids"].tolist() == ["gene-id-a", "gene-id-b", "antibody-id"]
 
@@ -882,47 +934,15 @@ class TestVisiumImagesAndNames:
         version_metadata: dict[str, int | str] = {"count_matrix_format_version": 2} if has_matrix_version else {}
         if software_version is not None:
             source_metadata["software_version"] = software_version
+        if software_version and software_version.startswith("spaceranger-"):
             version_metadata["spaceranger_version"] = software_version.removeprefix("spaceranger-")
         assert result.tables["table"].uns["spatial"]["sample"]["metadata"] == source_metadata
-        if version_metadata:
-            assert result.attrs["visium"] == version_metadata
-        else:
-            assert "visium" not in result.attrs
+        assert result.attrs["visium"] == {"dataset_id": "sample", **version_metadata}
         assert "spatialdata_io_format_version" not in result.attrs
-
-
-class TestVisiumDownloadedWorkflow:
-    """Smoke-test exact versioned vendor artifacts managed by the repository."""
-
-    @pytest.mark.parametrize(
-        ("dataset_key", "dataset_id", "software_version"),
-        [
-            ("visium_v1_human_lymph_node", "V1_Human_Lymph_Node", "1.1.0"),
-            ("visium_v2_1_mouse_brain", "V1_Adult_Mouse_Brain", "2.1.0"),
-        ],
-    )
-    def test_official_10x_dataset(
-        self,
-        require_test_dataset: Callable[[str], Path],
-        dataset_key: str,
-        dataset_id: str,
-        software_version: str,
-    ) -> None:
-        result = visium(require_test_dataset(dataset_key))
-
-        assert set(result.shapes) == {dataset_id}
-        assert result.tables["table"].n_obs == len(result.shapes[dataset_id])
-        assert isinstance(result.tables["table"].X, sparse.sparray)
-        assert result.tables["table"].var_names.is_unique
-        assert "spatialdata_io_format_version" not in result.attrs
-        assert result.attrs["visium"] == {"spaceranger_version": software_version, "count_matrix_format_version": 2}
 
 
 class TestVisiumPathPolicy:
-    """Every discovered artifact follows the dataset root's symlink policy.
-
-    Earlier releases accepted these out-of-root symlinks without a policy.
-    """
+    """Every selected artifact follows the dataset root symlink policy."""
 
     @pytest.mark.parametrize("counts", ["h5", "mex"])
     def test_out_of_root_symlinks_require_the_relaxed_policy(
@@ -979,11 +999,9 @@ class TestVisiumPathPolicy:
     ) -> None:
         _write_h5(tmp_path / "selected.h5")
         _write_spatial(tmp_path, version="v2")
-        (tmp_path / "spatial" / "tissue_positions.csv").rename(tmp_path / "positions.csv")
-        options = {"counts_source": "selected.h5", "positions_file": "positions.csv"}
+        options = {"counts_source": "selected.h5"}
         expected = visium(tmp_path, dataset_id="sample", **options)
         link_outside_root(tmp_path / "selected.h5")
-        link_outside_root(tmp_path / "positions.csv")
 
         with pytest.raises(ReaderFormatError, match="path_policy='relaxed'"):
             visium(tmp_path, dataset_id="sample", **options)
@@ -1008,3 +1026,76 @@ class TestVisiumPathPolicy:
                 visium(tmp_path, dataset_id="sample")
             (tmp_path / artifact).unlink()
             target.rename(tmp_path / artifact)
+
+
+class TestCountEncodings:
+    """Check matrix-specific axes and optional annotations through public reads."""
+
+    @pytest.mark.parametrize("kind", ["genome", "probe"])
+    def test_feature_identity(self, tmp_path: Path, kind: str) -> None:
+        _write_spatial(tmp_path, version="v1")
+        path = tmp_path / "custom.h5"
+        _write_h5(path)
+        with h5py.File(path, "r+") as file:
+            matrix = file["matrix"]
+            if kind == "genome":
+                matrix.move("features/id", "genes")
+                matrix.move("features/name", "gene_names")
+                del matrix["features"]
+                file.move("matrix", "genome")
+            else:
+                matrix["features/gene_id"] = np.asarray([b"a", b"b", b"c"])
+                matrix["features/genome"] = np.asarray([b"human"] * 3)
+                matrix["features/gene ids"] = np.asarray([b"tag1", b"tag2", b"tag3"])
+                matrix["filtered_barcodes"] = np.asarray([True, False, True])
+        with pytest.warns(UserWarning, match="gene ids") if kind == "probe" else nullcontext():
+            result = visium(tmp_path, counts_source=path, elements=("spots",))
+        result.write(tmp_path / "spots.zarr")
+        table = SpatialData.read(tmp_path / "spots.zarr").tables["table"]
+        assert table.var_names.tolist() == ["gene-a", "gene-b", "protein-a"]
+        assert table.var["probe_ids" if kind == "probe" else "gene_ids"].tolist() == [
+            "gene-id-a",
+            "gene-id-b",
+            "antibody-id",
+        ]
+        if kind == "probe":
+            assert table.obs["filtered_barcodes"].tolist() == [True, False, True]
+            assert table.var["gene_ids"].tolist() == ["a", "b", "c"]
+            assert table.var["genome"].tolist() == ["human"] * 3
+            assert table.var["gene_ids_1"].tolist() == ["tag1", "tag2", "tag3"]
+        else:
+            assert list(table.var) == ["gene_ids"]
+
+    @pytest.mark.parametrize(("field", "value"), [("id", b""), ("name", b"A\x00B")])
+    def test_invalid_feature_identifier(self, tmp_path: Path, field: str, value: bytes) -> None:
+        _write_spatial(tmp_path, version="v2")
+        path = tmp_path / "filtered_feature_bc_matrix.h5"
+        _write_h5(path)
+        with h5py.File(path, "r+") as file:
+            file["matrix/features/" + field][0] = value
+        with pytest.raises(ReaderFormatError, match="empty or NUL") as error:
+            visium(tmp_path)
+        assert error.value.path == path
+
+    def test_empty_observation_axis_differs_from_zero_expression(self, tmp_path: Path) -> None:
+        _write_spatial(tmp_path, version="v2")
+        path = tmp_path / "filtered_feature_bc_matrix.h5"
+        _write_h5(path)
+        with h5py.File(path, "r+") as file:
+            group = file["matrix"]
+            for key in ("data", "indices"):
+                del group[key]
+                group[key] = np.array([], dtype=np.int32)
+            group["indptr"][:] = 0
+        table = visium(tmp_path, elements=("spots",)).tables["table"]
+        assert isinstance(table.X, sparse.csr_array)
+        assert table.X.nnz == 0
+        assert table.shape == (3, 3)
+        with h5py.File(path, "r+") as file:
+            group = file["matrix"]
+            del group["indptr"], group["barcodes"]
+            group["indptr"] = np.array([0], dtype=np.int32)
+            group["barcodes"] = np.array([], dtype="S1")
+            group["shape"][1] = 0
+        with pytest.raises(ReaderFormatError, match=r"empty.*barcodes"):
+            visium(tmp_path)

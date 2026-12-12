@@ -1,42 +1,20 @@
-"""Read the Visium tissue images lazily as CYX image elements.
+"""Register selected Space Ranger previews and an optional original on a common pixel grid.
 
-Space Ranger writes two downsampled copies of the tissue image it registered,
-both optional for this reader; the full-resolution image itself is an input to
-Space Ranger and is read only when the caller passes it::
+Each PNG may differ from its predicted extent by one pixel per axis due to
+rounding or padding. Compare it directly with the original where available.
+With two previews alone, allow also for hires rounding scaled into lowres
+pixels. The declared factors, never the rounded dimensions, set the transforms.
 
-    spatial/tissue_hires_image.png   full-resolution x tissue_hires_scalef
-    spatial/tissue_lowres_image.png  full-resolution x tissue_lowres_scalef
-    fullres_image_file               TIFF, OME-TIFF, BigTIFF/BTF, PNG or JPEG
+Only TIFF level zero has the original registration. Use its OME spacing
+when both spatial axes retain their meaning and the sizes agree. Select
+the decoder by the supplied filename. TIFF segments are lazy, while PNG
+and JPEG decode a whole frame on first computation. Only the original can
+receive a generated pyramid.
 
-Axes and channels::
-
-    source axes    TIFF: file-declared (``YX``, ``CYX``, ``YXS``, ...) or
-                   ``data_axes``; PNG and JPEG: ``YXS``
-    samples (S)    interleaved samples become channels
-    other axes     singleton dimensions are dropped; any other extra axis fails
-    channels       ``r, g, b(, a)`` for samples the file declares RGB(A);
-                   otherwise OME channel names when all are nonempty and
-                   unique, else OME channel IDs; positional integers without
-                   either declaration
-
-RGB(A) is declared by TIFF ``PhotometricInterpretation`` RGB (alpha through
-``ExtraSamples``) or JPEG-compressed YCbCr, PNG colour types 2, 3 and 6 (alpha
-through colour type 6 or ``tRNS``), and three-component JPEG. The channel
-count or dtype never makes an image RGB, so a four-channel fluorescence TIFF
-keeps its OME names or positions. OME names apply when the image's channel
-axis is the OME channel (or samples) axis, or when the file has a single
-channel; a ``data_axes`` reinterpretation of another axis as channels gets
-positions.
-
-Axes the file declares that cannot become ``c, y, x`` are malformed content and
-raise ``ReaderFormatError``; axes from ``data_axes`` that do not fit the file
-raise ``ValueError`` with a note naming the image.
-
-A TIFF has one series unless ``tiff_series`` selects one of several; the
-full-resolution level of that series is read. Only the full-resolution image
-gets generated pyramid levels; the PNGs are already downsampled.
-The original image can calibrate its full-resolution grid when OME pixel
-sizes describe both spatial axes and agree after conversion to micrometres.
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
 """
 
 from __future__ import annotations
@@ -60,12 +38,10 @@ from spatialdata_io.readers._utils.image.png import read_png
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import (
-    TiffLevelSelection,
-    TiffRaster,
     select_level,
     validate_tiff_index,
 )
-from spatialdata_io.readers.visium._geometry import isotropic_scale
+from spatialdata_io.readers.visium._geometry import isotropic_scale, pixel_frame
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -75,8 +51,8 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.visium._geometry import VisiumFrames
-    from spatialdata_io.readers.visium._layout import VisiumLayout
+    from spatialdata_io.readers.visium._geometry import Grid
+    from spatialdata_io.readers.visium._layout import Original, SpatialLayout
 
 type ImageKind = Literal["tiff", "png", "jpeg"]
 
@@ -159,8 +135,8 @@ def _parse(
     )
 
 
-def _read_fullres(
-    path: ArtifactFile,
+def read_fullres(
+    original: Original,
     *,
     options: ImageOptions,
     frame: str,
@@ -168,7 +144,8 @@ def _read_fullres(
 ) -> tuple[DataArray | DataTree, tuple[int, int], float | None]:
     """Read bounded metadata of the full-resolution image and build it without pixel tasks."""
     context = ReaderErrorContext("visium", "full-resolution image", version)
-    kind = image_kind(path)
+    path, kind = original.path, original.kind
+    selection = None
     if kind == "tiff":
         metadata = inspect_tiff(path, context=context)
         selection = select_level(metadata, options.tiff_series, 0, context=context, option="tiff_series")
@@ -186,10 +163,8 @@ def _read_fullres(
     # Reinterpreting the spatial axes invalidates their association with the OME sizes.
     declared = tuple(axis.lower() for axis in raster.axes)
     axes = declared if options.data_axes is None else tuple(options.data_axes)
-    if (
-        isinstance(raster, TiffRaster)
-        and isinstance(selection := raster.selection, TiffLevelSelection)
-        and all(axis in declared and axes.index(axis) == declared.index(axis) for axis in ("x", "y"))
+    if selection is not None and all(
+        axis in declared and axes.index(axis) == declared.index(axis) for axis in ("x", "y")
     ):
         x, y = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=context)
         if x is not None and y is not None and isclose(x, y, rel_tol=PIXEL_SIZE_RTOL):
@@ -218,81 +193,78 @@ def validate_preview_grid(  # noqa: PLR0913, RUF100 - Explicit Space Ranger dime
     scale: float,
     reference: tuple[int, int],
     *,
-    reference_hires_scale: float | None,
+    tolerance: float,
+    reference_name: str,
     context: ReaderErrorContext,
     path: ArtifactFile,
 ) -> None:
     """Compare XY dimensions of a Space Ranger PNG against its original or hires image."""
-    relative_scale = scale if reference_hires_scale is None else scale / reference_hires_scale
-    expected_width, expected_height = (size * relative_scale for size in reference)
-    # Each preview axis can be rounded or padded by one pixel. In the
-    # absence of the original, include hires rounding in lowres pixels.
-    tolerance = 1 if reference_hires_scale is None else 1 + relative_scale
+    expected_width, expected_height = (size * scale for size in reference)
     width, height = shape
     if not isfinite(tolerance) or abs(width - expected_width) > tolerance or abs(height - expected_height) > tolerance:
-        reference_name = "full-resolution image" if reference_hires_scale is None else "hires image"
         raise ReaderFormatError(
             context=context,
             path=path,
             found=f"{width} by {height} pixels",
             expected=(
-                f"the {reference_name} grid scaled by {relative_scale:g} "
+                f"the {reference_name} grid scaled by {scale:g} "
                 f"({expected_width:g} by {expected_height:g} before rounding or padding)"
             ),
         )
 
 
-def read_images(
-    layout: VisiumLayout,
+def read_previews(
+    source: SpatialLayout,
+    grid: Grid,
     *,
-    dataset_id: str,
-    frames: VisiumFrames,
-    options: ImageOptions,
-) -> tuple[dict[str, DataArray | DataTree], float | None]:
-    """Return the lazy image elements and the full-resolution pixel size, if calibrated."""
+    fullres_shape: tuple[int, int] | None,
+    raster: RasterOptions,
+) -> dict[str, DataArray | DataTree]:
+    """Register selected single-scale previews to the original and optional physical frame."""
     images: dict[str, DataArray | DataTree] = {}
-    version = layout.spaceranger_version
-    fullres_shape = None
-    microns_per_pixel = None
-    if layout.fullres_image is not None:
-        images[f"{dataset_id}_full_image"], fullres_shape, microns_per_pixel = _read_fullres(
-            layout.fullres_image,
-            options=options,
-            frame=frames.fullres,
-            version=version,
-        )
-
-    # Downsampled-image coordinates map back to full resolution by inverse scale.
+    version = source.spots.version if source.spots else None
     hires_shape = None
-    for name, path, frame, scale in (
-        ("hires", layout.hires_image, frames.hires, frames.hires_scale),
-        ("lowres", layout.lowres_image, frames.lowres, frames.lowres_scale),
+    for name, path, scale in (
+        ("hires", source.hires_image, grid.scales.hires),
+        ("lowres", source.lowres_image, grid.scales.lowres),
     ):
         if path is None:
             continue
         context = ReaderErrorContext("visium", f"{name} image", version)
-        source = read_png(path, context=context)
-        image, channels = normalize_cyx_image(source, None, context=context)
+        image, channels = normalize_cyx_image(read_png(path, context=context), None, context=context)
         height, width = (int(size) for size in image.shape[1:])
-        reference = fullres_shape if fullres_shape is not None else hires_shape
-        if reference is not None:
+        shape = (width, height)
+        if fullres_shape is not None:
             validate_preview_grid(
-                (width, height),
+                shape,
                 scale,
-                reference,
-                reference_hires_scale=frames.hires_scale if fullres_shape is None else None,
+                fullres_shape,
+                tolerance=1,
+                reference_name="full-resolution image",
                 context=context,
                 path=path,
+            )
+        elif hires_shape is not None:
+            ratio = scale / grid.scales.hires
+            validate_preview_grid(
+                shape, ratio, hires_shape, tolerance=1 + ratio, reference_name="hires image", context=context, path=path
+            )
+        if not isfinite(max(shape) / scale):
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found=f"{shape} at scale {scale}",
+                expected="finite preview extent in full-resolution pixels",
             )
         if name == "hires":
             hires_shape = (width, height)
 
         transformations: dict[str, BaseTransformation] = {
-            frame: Identity(),
-            frames.fullres: isotropic_scale(1 / scale),
+            pixel_frame(grid.dataset_id, name): Identity(),
+            pixel_frame(grid.dataset_id): isotropic_scale(1 / scale),
         }
-        if microns_per_pixel is not None:
-            spacing = microns_per_pixel / scale
+        if grid.microns_per_pixel is not None:
+            spacing = grid.microns_per_pixel / scale
             if not isfinite(spacing * max(height, width)) or spacing <= 0:
                 raise ReaderFormatError(
                     context=context,
@@ -301,8 +273,6 @@ def read_images(
                     expected="a positive finite scale and finite extent derived from the full-resolution image",
                 )
             transformations["global"] = isotropic_scale(spacing)
-        images[f"{dataset_id}_{name}_image"] = _parse(
-            image, channels=channels, transformations=transformations, raster=options.raster
-        )
+        images[f"{name}_image"] = _parse(image, channels=channels, transformations=transformations, raster=raster)
 
-    return images, microns_per_pixel
+    return images

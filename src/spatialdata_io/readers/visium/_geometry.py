@@ -17,12 +17,15 @@ one pure ``Scale`` per PNG relates the frames, with no translation::
     full-resolution -> hires:   Scale(tissue_hires_scalef)
     full-resolution -> lowres:  Scale(tissue_lowres_scalef)
 
-The three names differ in their suffix, so they are distinct for every
-``dataset_id`` (also ignoring case) and never equal an element name, which
-ends in ``_image`` or is ``dataset_id`` itself. Circles carry all three
-transformations; each PNG carries the identity into its own frame and the
-inverse scale into the full-resolution frame. A calibrated original adds a
-uniform scale from the full-resolution pixel frame to micrometres.
+The frame prefix identifies the library. Image-only selections without a
+dataset ID use local frame names. The shape key is always ``spot_circles``.
+An isotropically calibrated original adds a uniform scale to ``global`` in
+micrometres. The independent index comes from the gathered position rows.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
 """
 
 from __future__ import annotations
@@ -31,27 +34,34 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import geopandas as gpd
-import numpy as np
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import BaseTransformation, Identity, Scale
 
 from spatialdata_io.readers.visium._schemas import INSTANCE_KEY
 
 if TYPE_CHECKING:
+    import numpy as np
     import pandas as pd
+    from numpy.typing import NDArray
 
     from spatialdata_io.readers.visium._metadata import ScaleFactors
 
 
-@dataclass(frozen=True, slots=True)
-class VisiumFrames:
-    """Names of the three pixel frames and the scales from the full-resolution frame to the PNG frames."""
+CIRCLES = "spot_circles"
 
-    fullres: str
-    hires: str
-    lowres: str
-    hires_scale: float
-    lowres_scale: float
+
+def pixel_frame(dataset_id: str | None, resolution: str = "") -> str:
+    """Name full-resolution or preview pixels independently of element keys."""
+    return "_".join(part for part in (dataset_id, resolution, "pixels") if part)
+
+
+@dataclass(frozen=True, slots=True)
+class Grid:
+    """One registered image grid shared by preview, shape and table construction."""
+
+    dataset_id: str | None
+    scales: ScaleFactors
+    microns_per_pixel: float | None
 
 
 def isotropic_scale(factor: float) -> Scale:
@@ -59,38 +69,17 @@ def isotropic_scale(factor: float) -> Scale:
     return Scale([factor, factor], axes=("x", "y"))
 
 
-def make_frames(dataset_id: str, scale_factors: ScaleFactors) -> VisiumFrames:
-    """Name the pixel frames of one dataset and construct the full-resolution-to-PNG scales."""
-    return VisiumFrames(
-        fullres=f"{dataset_id}_pixels",
-        hires=f"{dataset_id}_hires_pixels",
-        lowres=f"{dataset_id}_lowres_pixels",
-        hires_scale=scale_factors.hires,
-        lowres_scale=scale_factors.lowres,
-    )
-
-
-def make_circles(
-    positions: pd.DataFrame,
-    *,
-    radius: float,
-    frames: VisiumFrames,
-    microns_per_pixel: float | None = None,
-) -> gpd.GeoDataFrame:
-    """Construct barcode-indexed circles in full-resolution pixel coordinates."""
+def make_circles(index: pd.Index, xy: NDArray[np.float64], grid: Grid) -> gpd.GeoDataFrame:
+    """Build spot circles from the same ordered XY used for the table snapshot."""
     circles = gpd.GeoDataFrame(
-        {
-            "geometry": gpd.points_from_xy(positions["pxl_col_in_fullres"], positions["pxl_row_in_fullres"]),
-            "radius": np.full(len(positions), radius, dtype=np.float64),
-        },
-        index=positions.index.rename(INSTANCE_KEY),
+        {"geometry": gpd.points_from_xy(xy[:, 0], xy[:, 1]), "radius": grid.scales.radius},
+        index=index.rename(INSTANCE_KEY),
     )
-
     transformations: dict[str, BaseTransformation] = {
-        frames.fullres: Identity(),
-        frames.hires: isotropic_scale(frames.hires_scale),
-        frames.lowres: isotropic_scale(frames.lowres_scale),
+        pixel_frame(grid.dataset_id): Identity(),
+        pixel_frame(grid.dataset_id, "hires"): isotropic_scale(grid.scales.hires),
+        pixel_frame(grid.dataset_id, "lowres"): isotropic_scale(grid.scales.lowres),
     }
-    if microns_per_pixel is not None:
-        transformations["global"] = isotropic_scale(microns_per_pixel)
+    if grid.microns_per_pixel is not None:
+        transformations["global"] = isotropic_scale(grid.microns_per_pixel)
     return ShapesModel.parse(circles, transformations=transformations)
