@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from importlib import import_module
 from importlib.metadata import version
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 __version__ = version("spatialdata-io")
 
 _LAZY_IMPORTS: dict[str, str] = {
-    # readers
     "atera": "spatialdata_io.readers.atera",
     "codex": "spatialdata_io.readers.codex",
     "cosmx": "spatialdata_io.readers.cosmx",
     "curio": "spatialdata_io.readers.curio",
     "dbit": "spatialdata_io.readers.dbit",
+    "generic": "spatialdata_io.readers.generic",
+    "generic_to_zarr": "spatialdata_io.converters.generic_to_zarr",
+    "geojson": "spatialdata_io.readers.generic",
+    "image": "spatialdata_io.readers.generic",
     "macsima": "spatialdata_io.readers.macsima",
     "mcmicro": "spatialdata_io.readers.mcmicro",
     "merscope": "spatialdata_io.readers.merscope",
@@ -27,12 +30,6 @@ _LAZY_IMPORTS: dict[str, str] = {
     "xenium": "spatialdata_io.readers.xenium",
     "xenium_aligned_image": "spatialdata_io.readers.xenium",
     "xenium_explorer_selection": "spatialdata_io.readers.xenium",
-    # readers file types
-    "generic": "spatialdata_io.readers.generic",
-    "geojson": "spatialdata_io.readers.generic",
-    "image": "spatialdata_io.readers.generic",
-    # converters
-    "generic_to_zarr": "spatialdata_io.converters.generic_to_zarr",
 }
 
 __all__ = [
@@ -60,38 +57,18 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> Any:  # noqa: ANN401  # Lazy exports are declared concretely under TYPE_CHECKING.
-    """Import and cache a public entry point without eagerly loading all readers."""
-    if name in _LAZY_IMPORTS:
-        module_path = _LAZY_IMPORTS[name]
-        mod = import_module(module_path)
-        val = getattr(mod, name)
-        globals()[name] = val
-        return val
-    try:
-        return globals()[name]
-    except KeyError as e:
-        msg = f"Module 'spatialdata_io' has no attribute '{name}'"
-        raise AttributeError(msg) from e
-
-
 def __dir__() -> list[str]:
     """Expose lazy public entry points and package version to introspection."""
     return [*__all__, "__version__"]
 
 
 if TYPE_CHECKING:
-    # converters
     from spatialdata_io.converters.generic_to_zarr import generic_to_zarr
-
-    # readers
     from spatialdata_io.readers.atera import atera
     from spatialdata_io.readers.codex import codex
     from spatialdata_io.readers.cosmx import cosmx
     from spatialdata_io.readers.curio import curio
     from spatialdata_io.readers.dbit import dbit
-
-    # readers file types
     from spatialdata_io.readers.generic import generic, geojson, image
     from spatialdata_io.readers.macsima import macsima
     from spatialdata_io.readers.mcmicro import mcmicro
@@ -107,3 +84,15 @@ if TYPE_CHECKING:
         xenium_aligned_image,
         xenium_explorer_selection,
     )
+else:
+    # Exposing the dynamic fallback to type checkers would also admit misspelled names.
+    def __getattr__(name: str) -> object:
+        """Load a public entry point on first access and cache successful imports."""
+        module = _LAZY_IMPORTS.get(name)
+        if module is None:
+            msg = f"Module {__name__!r} has no attribute {name!r}"
+            raise AttributeError(msg)
+
+        entry = getattr(import_module(module), name)
+        globals()[name] = entry
+        return entry

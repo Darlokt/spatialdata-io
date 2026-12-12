@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import inspect
+import re
 import subprocess
 import sys
 from importlib import import_module
+from pathlib import Path
 
 import pytest
 
 import spatialdata_io
+from spatialdata_io.converters import legacy_anndata
 from tests._readers import EXPERIMENTAL, READERS, STABLE
 
 _EXTRA_EXPORTS = {
@@ -22,22 +25,62 @@ def test_root_exports() -> None:
     expected = {*STABLE, "generic_to_zarr", *_EXTRA_EXPORTS["generic"], *_EXTRA_EXPORTS["xenium"]}
     assert spatialdata_io.__version__
     assert set(spatialdata_io.__all__) == set(spatialdata_io._LAZY_IMPORTS) == expected
-    assert expected <= set(dir(spatialdata_io))
+    assert dir(spatialdata_io) == sorted([*expected, "__version__"])
     assert spatialdata_io.generic_to_zarr is import_module("spatialdata_io.converters.generic_to_zarr").generic_to_zarr
 
 
-def test_lazy_root_import() -> None:
+def test_api_reference_lists_public_functions() -> None:
+    contents = (Path(__file__).parents[2] / "docs" / "api.md").read_text(encoding="utf-8")
+    summaries = re.findall(r"^\.\. autosummary::(.*?)^```", contents, flags=re.MULTILINE | re.DOTALL)
+    listed = [
+        line.strip()
+        for block in summaries
+        for line in block.splitlines()
+        if line.strip() and not line.lstrip().startswith(":")
+    ]
+    expected = [
+        *spatialdata_io.__all__,
+        *(f"experimental.{name}" for name in EXPERIMENTAL),
+        *(f"converters.legacy_anndata.{name}" for name in legacy_anndata.__all__),
+    ]
+    assert sorted(listed) == sorted(expected)
+
+
+def test_experimental_name_is_not_exported() -> None:
+    """Require Python and Pyrefly to reject the same invalid root lookup."""
+    with pytest.raises(AttributeError, match="iss"):
+        _ = spatialdata_io.iss  # pyrefly: ignore[missing-attribute] - This name must remain experimental.
+
+
+def test_lazy_root_import(tmp_path: Path) -> None:
     # Collection imports the readers, so this check needs a clean interpreter.
     code = """
 import sys
 import spatialdata_io as io
 
-prefixes = ("spatialdata_io.readers.", "spatialdata_io.converters.", "spatialdata_io.experimental")
-assert not any(name.startswith(prefixes) for name in sys.modules)
+assert not set(io.__all__).intersection(vars(io))
+assert not any(name.startswith("spatialdata_io.") for name in sys.modules)
+assert not {"numpy", "anndata", "spatialdata", "click"}.intersection(sys.modules)
+assert not hasattr(io, "visum")
+
+# A missing reader must not poison the cache or prevent a later import.
+sys.modules["spatialdata_io.readers.visium"] = None
+try:
+    io.visium
+except ModuleNotFoundError:
+    assert "visium" not in vars(io)
+else:
+    raise AssertionError("Reader import failure was hidden")
+finally:
+    del sys.modules["spatialdata_io.readers.visium"]
+
 for name in io.__all__:
-    assert callable(getattr(io, name)), name
+    entry = getattr(io, name)
+    assert callable(entry), name
+    assert vars(io)[name] is entry is getattr(io, name)
+assert "spatialdata_io.experimental" not in sys.modules
 """
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)  # noqa: S603 - Fixed import probe.
+    subprocess.run([sys.executable, "-c", code], cwd=tmp_path, check=True, timeout=60)  # noqa: S603 - Fixed import probe.
 
 
 @pytest.mark.parametrize("reader", [pytest.param(name, marks=getattr(pytest.mark, name)) for name in READERS])
