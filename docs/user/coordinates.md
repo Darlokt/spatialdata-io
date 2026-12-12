@@ -48,7 +48,7 @@ the reader and frame. [SpatialData unit support](https://github.com/scverse/spat
 | [MERSCOPE](../readers/merscope.md) | Transcripts and boundaries use micrometres. Registering the mosaic also requires its micron-to-mosaic transform. |
 | [seqFISH](../readers/seqfish.md) | Native or calibrated positions belong to individual ROIs. Independent acquisitions retain separate frames. |
 | [MACSima](../readers/macsima.md) | Registered images map pixel centres to micrometres in `global` or an independent `region_001`-style frame. Stage positions do not translate the local grid. |
-| [MCMICRO](../readers/mcmicro.md) and [Steinbock](../readers/steinbock.md) | OME spacing or supported acquisition metadata calibrates a local grid. Their zero-based regionprops centroids map as `(source_xy + 0.5) * spacing_xy_um`. |
+| [MCMICRO](../readers/mcmicro.md) and [Steinbock](../readers/steinbock.md) | MCMICRO uses registration spacing for native corrected images and local core grids. Steinbock uses supported acquisition metadata. Their zero-based regionprops centroids map as `(source_xy + 0.5) * spacing_xy_um`. |
 | [ISS](../readers/iss.md) | The caller supplies registered raw and label rasters. Calibrating their grid alone cannot assign units to an imported table embedding. |
 | [Generic images and GeoJSON](../readers/generic.md) | Complete OME spacing on the selected base series can calibrate an image. An uncalibrated image uses pixels and GeoJSON retains source units, even if the chosen frame is called `global`. |
 

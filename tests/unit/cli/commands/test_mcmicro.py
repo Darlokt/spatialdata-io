@@ -1,92 +1,81 @@
-"""Typed MCMICRO command options and exact reader forwarding."""
+"""Match Click defaults and repeatable selectors to the public MCMICRO reader."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-import pytest
+from inspect import Parameter, signature
+from pathlib import Path
+from typing import TYPE_CHECKING, get_args
 
 from spatialdata_io._cli.commands.mcmicro import mcmicro_command
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers.mcmicro import mcmicro
+from spatialdata_io.readers.mcmicro._layout import Element
 
 if TYPE_CHECKING:
-    from pathlib import Path
-    from unittest.mock import MagicMock
-
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
-class TestMcmicroCommand:
-    """Keep raster options aligned with the reader and reject removed mappings."""
+def test_defaults_match_the_reader(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+    reader = mocker.patch("spatialdata_io.readers.mcmicro.mcmicro")
+    dest = tmp_path / "out.zarr"
+    result = runner.invoke(mcmicro_command, ["-i", str(tmp_path), "-o", str(dest)])
+    assert result.exit_code == 0, result.output
+    assert reader.call_args.kwargs == {
+        key: value.default
+        for key, value in signature(mcmicro).parameters.items()
+        if value.kind == Parameter.KEYWORD_ONLY
+    }
+    option = next(param for param in mcmicro_command.params if param.name == "elements")
+    assert set(getattr(option.type, "choices", ())) == set(get_args(Element))
+    reader.return_value.write.assert_called_once_with(dest, raster_compressor=None)
 
-    def test_default_options(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.mcmicro.mcmicro", return_value=reader_result)
-        output = tmp_path / "output.zarr"
-        result = runner.invoke(mcmicro_command, ["--input", str(tmp_path), "--output", str(output)])
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(
-            tmp_path, scale_factors=DEFAULT_SCALE_FACTORS, chunks=DEFAULT_CHUNKS, path_policy="strict"
-        )
-        reader_result.write.assert_called_once_with(output, raster_compressor=None)
 
-    def test_explicit_options_keep_order(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.mcmicro.mcmicro", return_value=reader_result)
-        arguments = [
+def test_typed_repeats_reach_the_reader(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+    reader = mocker.patch("spatialdata_io.readers.mcmicro.mcmicro")
+    dest = tmp_path / "out.zarr"
+    result = runner.invoke(
+        mcmicro_command,
+        [
+            "-i",
+            str(tmp_path),
+            "-o",
+            str(dest),
+            "--elements",
+            "table",
+            "--elements",
+            "segmentations",
+            "--dataset-id",
+            "S1",
+            "--core-ids",
+            "10",
+            "--core-ids",
+            "2",
+            "--segmentation-methods",
+            "m",
+            "--segmentation-methods",
+            "m",
+            "--pipeline",
+            "nf_core",
+            "--markers-file",
+            "panel.csv",
             "--scale-factors",
             "2",
-            "--scale-factors",
-            "3",
             "--chunks",
-            "1",
-            "--chunks",
-            "16",
-            "--chunks",
-            "32",
-        ]
-        result = runner.invoke(
-            mcmicro_command, ["--input", str(tmp_path), "--output", str(tmp_path / "output.zarr"), *arguments]
-        )
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(tmp_path, scale_factors=(2, 3), chunks=(1, 16, 32), path_policy="strict")
-
-    def test_scalar_chunks(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.mcmicro.mcmicro", return_value=reader_result)
-        result = runner.invoke(
-            mcmicro_command, ["--input", str(tmp_path), "--output", str(tmp_path / "output.zarr"), "--chunks", "64"]
-        )
-        assert result.exit_code == 0, result.output
-        assert reader.call_args.kwargs["chunks"] == 64
-
-    @pytest.mark.parametrize(
-        "arguments",
-        [
-            ["--chunks", "1", "--chunks", "2"],
-            ["--chunks", "0"],
-            ["--scale-factors", "1"],
-            ["--imread-kwargs", "{}"],
-            ["--image-models-kwargs", "{}"],
-            ["--labels-models-kwargs", "{}"],
+            "64",
+            "--path-policy",
+            "relaxed",
         ],
     )
-    def test_invalid_or_removed_options_fail_before_reader(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, arguments: list[str]
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.mcmicro.mcmicro")
-        result = runner.invoke(
-            mcmicro_command, ["--input", str(tmp_path), "--output", str(tmp_path / "output.zarr"), *arguments]
-        )
-        assert result.exit_code == 2, result.output
-        reader.assert_not_called()
-
-    def test_help(self, runner: CliRunner) -> None:
-        result = runner.invoke(mcmicro_command, ["--help"])
-        assert result.exit_code == 0
-        for option in ("--scale-factors", "--chunks"):
-            assert option in result.output
+    assert result.exit_code == 0, result.output
+    reader.assert_called_once_with(
+        tmp_path,
+        elements=("table", "segmentations"),
+        dataset_id="S1",
+        core_ids=(10, 2),
+        segmentation_methods=("m", "m"),
+        pipeline="nf_core",
+        markers_file=Path("panel.csv"),
+        scale_factors=(2,),
+        chunks=64,
+        path_policy="relaxed",
+    )

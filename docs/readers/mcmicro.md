@@ -1,140 +1,263 @@
 # MCMICRO
 
-{func}`spatialdata_io.mcmicro` reads the outputs of one [MCMICRO](https://mcmicro.org/) whole-slide or tissue-microarray (TMA) run. It returns the registered image, Coreograph cores and tissue masks, segmentation labels and one linked MCQuant cell table. Pipeline inputs (`raw/`, `illumination/`), Coreograph QC files and segmentation puncta tables are not read.
+{func}`spatialdata_io.mcmicro` reads a single sample from a labsyspharm
+MCMICRO or nf-core/mcmicro run. Select a whole slide or numbered tissue
+microarray (TMA) cores. The reader keeps the original marker panel separate
+from the planes retained after background subtraction.
 
 ## Input
 
-Pass the run directory with `markers.csv`, `qc/params.yml` and the
-registered OME-TIFF. A TMA run also needs Coreograph images and tissue masks.
-The reader imports segmentation and MCQuant quantification when available.
-See [Run layouts](#run-layouts).
+Pass the run directory containing `qc/params.yml` or one
+`pipeline_info/params_*.json`. The default read needs a registration and
+marker panel. It also reads declared Backsub outputs, TMA cores and their
+tissue masks, and available segmentation and MCQuant results.
 
 ```python
 from spatialdata_io import mcmicro
 
-sdata = mcmicro("run")  # a run with MCQuant quantification
-table = sdata.tables["table"]
-cells_per_mask = table.obs["region"].value_counts()
+sdata = mcmicro("run")
 ```
+
+For several registrations, pass the exact `dataset_id` without the TIFF
+extension or terminal `.ome`. Read each sample separately. Flat numbered
+cores require a unique parent, even with an explicit sample ID. If both
+workflow reports exist, select `pipeline="labsyspharm"` or
+`pipeline="nf_core"`. Multiple nf-core parameter reports are ambiguous.
 
 ## Output
 
-| Element | Contract |
-| --- | --- |
-| `images["<image>_image"]` | Whole-slide registered image. |
-| `images["tma_map"]` | TMA registered image. |
-| `images["core_<n>_image"]` | Coreograph core. |
-| `labels["core_<n>_mask"]` | Coreograph tissue mask on its own grid. |
-| `labels["<image>_<method>_<mask>"]` | Returned when segmentation is available. Uses the grid and frame of its image (`core_<n>_<method>_<mask>` for cores). |
-| `tables["table"]` | Returned when quantification is available. Links each cell to its label image via `obs["region"]` and `obs["CellID"]`. |
-
-Images are lazy `(c, y, x)` arrays in source dtype. Their channels are the canonical MCQuant marker IDs in `markers.csv` row order: every occurrence of a repeated marker is suffixed, so `DAPI, CD3, DAPI` becomes `DAPI_1, CD3, DAPI_2`, and generated collisions such as `X, X, X_1` fail. The registered image and every core must have exactly one channel per marker. Labels are lazy integer `(y, x)` arrays that must match the spatial shape of their source image; masks keep their own, possibly downsampled, grid.
-
-Every raster keeps its native origin, the corner of pixel `(0, 0)`. Coreograph exports no authoritative crop origins and masks may be downsampled, so no registration between map, cores and tissue masks is inferred. A raster with complete base OME X/Y physical sizes in µm, nm or mm is scaled into a micrometre coordinate system; otherwise it stays in source pixels with an identity into a pixel coordinate system. A coordinate-system name therefore never means micrometres in one run and pixels in another:
-
-| Raster | Calibrated (µm) | Uncalibrated (pixels) |
+| Product | SpatialData keys | Meaning |
 | --- | --- | --- |
-| Whole-slide image | `global` | `image_pixels` |
-| TMA map | `global` | `tma_map_pixels` |
-| Core `<n>` | `core_<n>` | `core_<n>_pixels` |
-| Tissue mask of core `<n>` | `core_<n>_mask` | `core_<n>_mask_pixels` |
+| `registered_image` | `images["registered_image"]` | Original registered fluorescence, including the full TMA mosaic |
+| `background_subtracted_image` | `images["background_subtracted_image"]` | Corrected full-resolution planes with the reduced panel |
+| `core_images` | `images["core_<n>_image"]` | Numbered full-resolution crops |
+| `tissue_masks` | `labels["core_<n>_tissue_mask"]` | Independent, possibly downsampled Coreograph masks |
+| `segmentations` | `labels["<method>_<product>_labels"]` | Instance labels, prefixed with `core_<n>_` for TMA |
+| `table` | `tables["table"]` and measured labels | One row per measured mask instance |
 
-Missing or incomplete sizes keep the raster in pixels. Present invalid sizes or unsupported units fail. Anisotropic spacing is preserved. Segmentations share the transform and coordinate system of their image: their own sizes may be absent, but present sizes that conflict with the image's fail, and they cannot complete a partial image declaration. Independent tissue masks use only their own complete OME metadata.
-
-```{warning}
-ASHLAR may write fallback spacing when acquisition metadata is unavailable.
-The reader uses the declared OME sizes. Verify their origin before using them
-for physical measurements.
-```
+Images have axes `(c, y, x)` and retain their source dtype. Labels retain
+integer dtype and axes `(y, x)`. `sdata.attrs["mcmicro"]` records `pipeline`,
+`dataset_id`, a safe workflow revision when available and `regions` keyed by
+emitted instance label. The region record includes the original mask
+basename, method, normalized product, compartment and image source, plus
+the core ID and parent image role for crops. Output keys are independent of
+the sample and the other products requested.
 
 ### AnnData tables
 
-| AnnData field | Contents |
-| --- | --- |
-| `X`, `var_names` | Eager CSR float64 marker intensities and the canonical marker IDs, in panel order. |
-| `var["marker_name"]` | Original marker names from `markers.csv`. Additional panel columns remain text in `var`. |
-| `obs["region"]`, `obs["CellID"]` | Label image name and exact positive uint64 label value. Each pair identifies one cell. |
-| `obs` morphology columns | `Area`, `MajorAxisLength`, `MinorAxisLength`, `Eccentricity`, `Solidity`, `Extent`, `Orientation`, `column_centroid` and `row_centroid` are float64, with empty fields as missing values. Other source annotations, including suffixed intensity properties, stay exact text. |
+`X` is a float64 SciPy CSR array of finite mean intensities. `var` retains
+the measured panel in plane order. Each repeated labsyspharm marker receives
+a one-based suffix, including the first occurrence. For example, `A, B, A`
+becomes `A_1, B, A_2`. Generated collisions fail. nf-core requires unique
+marker names and cycle/channel pairs.
 
-The reader checks that `CellID` values fit the label dtype and leaves label
-pixels lazy. If you also use tables with int64 instance IDs, choose a common
-integer dtype before concatenation. NumPy otherwise promotes the IDs to
-float64, which SpatialData rejects.
+Rows follow numeric core order, then lexical method and product, then CSV
+row order. Observation names are zero-based row numbers as strings.
+`obs["region"]` points to the exact emitted label key. `obs["CellID"]`
+is a positive uint64 within the label dtype range. The pair is unique.
+Different segmenters can measure the same tissue, and ID numbers can repeat
+across masks. Counting all rows as distinct biological cells is unsafe.
 
-Rows follow label order and then source row order. Observation names are row positions `"0"`, `"1"`, ...; `region` names the label image and `CellID` is the instance key. `obsm["spatial_pixels"]` preserves the unchanged float64 centroid XY values. MCQuant obtains these directly from regionprops zero-based pixel-index centres. Their native frames are named `image_regionprops_indices` (whole slide) or `core_<n>_regionprops_indices`, independent of calibration and distinct from the raster's pixel-corner frames `image_pixels` and `core_<n>_pixels`: a native coordinate `x` is the pixel-frame coordinate `x + 0.5`.
+```python
+table = sdata.tables["table"]
+instances_per_mask = table.obs["region"].value_counts()
+regions = sdata.attrs["mcmicro"]["regions"]
+```
 
-When every source image represented by measured rows has complete XY calibration, `obsm["spatial"]` contains float64 XY micrometres in the micrometre coordinate system of the corresponding raster (`global` or `core_<n>`), calculated as `(source_xy + 0.5) * spacing_xy_um`. Nonfinite physical results and nonzero shifted pixel coordinates that become zero during scaling fail. A shifted coordinate of zero remains valid. For example, the source single-pixel centroid `(2, 1)` at spacing `(2, 3)` µm/pixel becomes `(5, 4.5)` µm. Several segmentations of one image share that frame. Independent cores remain independent, with categorical `obs["spatial_frame"]`; native positions use categorical `obs["spatial_pixel_frame"]` when multiple frames occur. A single represented frame is declared directly without a constant observation column. Missing, partial or mixed calibration omits physical `spatial` for the whole aggregate, retaining every row and native position. Unmeasured images and unrelated tissue masks do not decide table calibration; segmentation metadata cannot complete a partially calibrated source image.
+MCQuant files need `CellID`, the canonical marker columns and both
+`X_centroid` and `Y_centroid`. All selected files must have the same set
+of fields. Column order can differ. Duplicate or empty names fail. Known
+morphology fields are nullable float64. Only an empty optional numeric
+field means missing. Area is positive and bounded by the pixel count,
+axis lengths are nonnegative, shape ratios lie in [0, 1] and orientation
+is in radians between −π/2 and π/2. Additional fields retain literal text,
+including leading zeros, empty values and quoted newlines. Arrow accepts
+hexadecimal IDs and surrounding spaces or tabs. Floating values round
+directly to float64.
 
-`uns["spatialdata_io_positions"]` records version-1 position descriptions, units, frames and calibration evidence. Existing columns that collide with generated frame columns fail. Positions are snapshots: later element registration and ordinary AnnData concatenation do not update or register these arrays. Re-export positions explicitly after registration.
+## Supported layouts
 
-Area retains pixel², MajorAxisLength/MinorAxisLength and column_centroid/row_centroid retain pixels, and Eccentricity/Solidity/Extent are dimensionless. Orientation retains radians from the row axis to the major axis, counter-clockwise in the range −π/2 to π/2, following [MCQuant’s direct regionprops mapping](https://github.com/labsyspharm/quantification/blob/61a1f539665864d7a2896c6754d90de404c16759/mcquant/SingleCellDataExtraction.py#L47-L76) and [scikit-image’s convention](https://scikit-image.org/docs/stable/api/skimage.measure.html#skimage.measure.regionprops); concatenating cores does not register their independent physical frames. A run without quantification returns no table.
+### labsyspharm MCMICRO
 
-## Run layouts
-
-MCMICRO writes `qc/params.yml` as a complete dump of the parameters used. Its YAML boolean `workflow.tma` selects the layout; any other value, a missing or duplicated consumed `workflow`/`tma` key, or malformed YAML fails. Only `workflow.tma` is interpreted. A whole-slide run contains:
+The reader uses the modern double-hyphen MCQuant filenames. A whole-slide
+run with optional correction and measurements has the following structure.
 
 ```text
 run/
-├── markers.csv
 ├── qc/params.yml
-├── registration/<image>.ome.tif
-├── segmentation/<method>-<image>/<mask>.ome.tif
-└── quantification/<image>--<method>_<mask>.csv
+├── markers.csv
+├── registration/<sample>.ome.tif
+├── background/
+│   ├── <sample>_backsub.ome.tif
+│   └── markers_bs.csv
+├── segmentation/<method>-<id>/<product>.ome.tif
+└── quantification/<id>--<method>_<token>.csv
 ```
 
-A TMA run adds numbered Coreograph cores, each with one tissue mask:
+`workflow.tma` is a YAML boolean. `workflow.background` enables correction.
+The measured ID is the original sample or its `_backsub` ID. The first
+hyphen separates the method from the complete ID. MCQuant uses the mask
+basename before its first dot as the token. A sample-only segmentation
+directory is unsupported. For a TMA, use the same registration and panel
+layout with numbered downstream products.
 
 ```text
 run/
-├── markers.csv
-├── qc/params.yml
-├── registration/<tma>.ome.tif
-├── dearray/<core>.ome.tif
-├── dearray/masks/<core>_mask.tif
-├── segmentation/<method>-<core>/<mask>.ome.tif
-└── quantification/<core>--<method>_<mask>.csv
+├── dearray/
+│   ├── <n>.ome.tif
+│   └── masks/<n>_mask.tif
+├── segmentation/<method>-<n>/<product>.ome.tif
+└── quantification/<n>--<method>_<token>.csv
 ```
 
-Registration must contain exactly one TIFF-family image; its image ID drops the extension and an `.ome` suffix. Cores are positive integers and are ordered numerically. A mask stem is the label file name up to its first dot, as MCQuant names it, so `cell_mask_ring.ome.tif` has the stem `cell_mask_ring`. Every quantification table must name exactly one discovered label: `<image>--<method>_<mask>.csv` is compared with whole method and mask names, so underscores are never split. Labels without a quantification table are returned without table rows.
+### nf-core/mcmicro 2.0.0
 
-A historical `segmentation/<image>/` directory, without the method prefix, is accepted when exactly one quantification table identifies the method of each of its masks. Segmentation and quantification are optional. Dataset-derived artifact paths, including present optional output directories and selected files, must resolve inside the dataset root unless `path_policy="relaxed"` ([Dataset paths and symlinks](../user/paths.md)). In-root symlinks are accepted; escaping symlinks under the default policy, dangling symlinks and wrong-kind artifacts fail. Image IDs, methods and mask names come from file names. One that is not a valid SpatialData element name (letters, digits, `_`, `-` and `.`) is sanitized with a `UserWarning`, for example `my slide.ome.tif` gives `my_slide_image`. All element names must be unique ignoring letter case, as SpatialData compares them; a layout whose names would collide, also after sanitizing, fails before any image is opened.
+```text
+run/
+├── pipeline_info/params_<timestamp>.json
+├── prelude/markers_markersheet_mqc.tsv
+├── registration/ashlar/<sample>.ome.tif
+├── backsub/
+│   ├── <sample>_backsub.ome.tif
+│   └── <sample>_backsub.csv
+├── tma_dearray/
+│   ├── <n>.tif
+│   └── masks/<n>_mask.tif
+├── segmentation/<directory>/<mask>
+└── quantification/mcquant/<method>/<measurement>.csv
+```
 
-### Quantification input reference
+`backsub` and `tma_dearray` determine which optional branches apply.
+The `segmentation` declaration lists method IDs. For WSI the owner is
+`<sample>`. For TMA it is `<sample>_<n>`. MCCellpose publishes
+`mccellpose/<owner>_mask.ome.tif`. Mesmer publishes
+`deepcell_mesmer/<owner>_mask.tif` and uses method `mesmer`. Cellpose
+can publish `cellpose/<owner>_mask.tif` or the input-derived
+`*_cp_masks.tif`. Flow diagnostics are excluded. Both the normalized
+`<owner>.csv` and workflow-specific composite names such as
+`1_TEST1_1_mask.csv` for Mesmer are recognized. Conflicting core numbers, competing matches and
+filenames shared by two registered samples fail.
 
-`markers.csv` needs a `marker_name` column. Other columns are optional module
-metadata.
+The [published TEST1 run](https://github.com/mc2-center/spatialdata-io/releases/tag/test-data)
+verifies uncorrected MCCellpose WSI output. TMA, correction and alternative
+segmenter cases are based on pinned producer code and synthetic fixtures.
+Custom publication rules, arbitrary segmenter modules and resampled grids
+are outside this contract.
 
-Each table needs `CellID`, one column per canonical marker and `X_centroid`
-and `Y_centroid`. The latter two become `obsm["spatial_pixels"]`. All tables
-of a run must have the same columns. Canonical marker IDs cannot match the
-required fields after repeated-marker suffixing. An image-only panel may
-use those names. The reader reserves `region`. Cell IDs must be unique within
-each label image, and zero denotes background. The reader parses intensities,
-centroids and morphology directly as float64.
+## Selecting elements
 
-Column names of `obs` (from the quantification header) and `var` (from the `markers.csv` header) that a SpatialData table does not accept are sanitized with one `UserWarning` per table part, which lists every original and sanitized name: characters other than letters, digits, `_`, `-` and `.` become `_` (`CD45 RO_intensity_max` gives `CD45_RO_intensity_max`), a leading `__` becomes `_`, and `_index` becomes `index`. A name that then equals another name ignoring letter case, or a source name differing only in case from an earlier one (`area` beside `Area`), gets the first free `_1`, `_2`, ... suffix. Valid names, `region` and `CellID` keep their spelling.
-
-## Options and execution
-
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): images default to `(1, 1024, 1024)` chunks and labels to `(1024, 1024)` chunks. Generated label pyramids require labels of at most 32 bits; automatic sizing keeps 64-bit labels single-scale.
-
-Pixels remain lazy and computation reads the source TIFF tiles or strips needed by the output chunks. Keep source files available until computation or writing finishes.
-
-Quantification is read in 1 MiB source blocks and converted to sparse arrays in batches. Keep each record within one block for reliable parsing. Headers must be unique and each record must have their full width. Arrow may accept some malformed quoting. Linkage requires unique `(region, CellID)` pairs. The same ID may occur in different regions.
-
-Arrow's typed numeric CSV grammar is the contract: spaces and tabs around numbers are trimmed; uint64 integers accept hexadecimal such as `0x10`, reject `2.0`, `2e0`, `+1` and `1_0`, and are range-checked before label-dtype validation. Floats round directly to float64, so `1e-400` becomes zero and a large decimal may round to its nearest representable value. `nan` and `inf` parse but fail the finite-value checks. Only empty optional morphology fields become missing; `NA` and `NULL` are not numeric null spellings. IDs, marker intensities and both centroids must be nonempty. Every string field keeps its exact spelling, including empty strings and missing-value words. Negative finite marker intensities and signed morphology such as Orientation remain valid.
-
-## Python and command line
+An explicit nonempty `elements` sequence replaces the defaults. Every
+requested product must be available. Select the registered image and its
+measured regions in TEST1 with the following call.
 
 ```python
 from spatialdata_io import mcmicro
 
-sdata = mcmicro("run", scale_factors=(2, 2))
-sdata.write("run.zarr")
+sdata = mcmicro("run", elements=("registered_image", "table"), dataset_id="TEST1")
+sdata.write("sample.zarr")
 ```
 
-The CLI mirrors the reader with repeatable pyramid and chunk options:
+The result contains `registered_image`, `mccellpose_cell_labels` and `table`.
+For an image without any measurement dependencies request
+`elements=("registered_image",)`. Segmentation alone skips marker panels
+and measurement CSVs. Table alone reads measured image metadata and returns
+only targets with rows. Add `"segmentations"` to include unmeasured masks.
+
+`core_ids` accepts positive numbers and `segmentation_methods` accepts exact
+method IDs. Both filters together require each named pair for the requested
+family. For an explicit table request each group needs rows. An empty peer
+still participates in schema and grid checks but adds no table region.
+An entirely header-only selection fails. With defaults, absent measurements
+leave the table out.
+
+`markers_file` supplies the original wide CSV relative to the run root or by
+absolute path. The default nf-core report reconstructs marker names in numeric
+`row_id` order from `variable_name` and `value`. Diagnostic check symbols are
+ignored. Supply the original CSV if a name is lost in the report. The reader
+never follows paths embedded in workflow parameters. Use `path_policy="relaxed"`
+for intentionally staged external symlinks.
+
+## Coordinates and transformations
+
+Every raster begins at the corner of pixel (0, 0). Complete OME XY sizes in
+µm, nm or mm determine a scale into micrometres. Missing or partial sizes
+retain an identity in the pixel frame.
+
+| Grid | Micrometre frame | Pixel frame |
+| --- | --- | --- |
+| Whole slide | `global` | `image_pixels` |
+| TMA registration | `global` | `tma_map_pixels` |
+| Core | `core_<n>` | `core_<n>_pixels` |
+| Tissue mask | `core_<n>_mask` | `core_<n>_mask_pixels` |
+
+The original registered TIFF supplies spacing for the native corrected
+grid and full-resolution crops, even when omitted from the result.
+Backsub can copy the X spacing to Y, and version 0.4.1 can write a numeric
+X value in µm regardless of its original unit. A recognized rewrite warns
+and uses the parent spacing. Unexplained conflicts fail. ASHLAR itself can
+write fallback values. Verify the registration metadata before interpreting
+physical distances.
+
+Instance labels share their source image's shape and transform. Label
+metadata cannot complete a partial source declaration. Tissue masks
+use only their own sizes. The reader never infers crop translations from
+QC centroids.
+
+`obsm["spatial_pixels"]` stores native float64 XY centroids in zero-based
+pixel-index coordinates, bounded by width and height minus one. When all
+measured grids are calibrated, `obsm["spatial"]` stores
+`(xy + 0.5) * spacing_xy_um`. The positions declaration records frame and
+unit information. For multiple grids, `obs["spatial_pixel_frame"]` and,
+when calibrated, `obs["spatial_frame"]` distinguish the local coordinates.
+
+## Format-specific behavior
+
+- S3segmenter 1.5.6 can write the same nuclei to `cell` and `nuclei` when
+  `ignoreCytoplasm` is active. The corresponding products remain `cell`
+  and `nucleus` even when both compartments are nuclear. Check the region
+  record before interpreting intensities. Uncertain compartments are
+  `unknown`. Cytoplasm and ring products keep distinct keys.
+- Corrected images use their own marker CSV. Backsub 0.4.1 retains channel
+  number gaps while 0.5.1 renumbers retained channels. Declared corrected
+  TIFF names must match raw marker order before suffixing. Coreograph must
+  retain all parent planes.
+- MCQuant can overwrite a mean with a mask or intensity property before
+  writing the CSV. The reader rejects ambiguous names, including `Area`,
+  `perimeter`, `bbox-0` and `A_intensity_max` alongside `A`. The supported
+  extra property options are `perimeter`, `bbox` and `intensity_max`.
+  Unrecognized property options fail for selected tables.
+
+## Performance and memory
+
+TIFF pixels stay lazy. Keep the sources available until computation or writing
+finishes. Native metadata is checked eagerly. Use `scale_factors=()` for a
+single scale. The default `"auto"` uses spatial chunk sizes to determine
+pyramid depth. The default CYX chunks are `(1, 1024, 1024)`. Small reads
+decode intersecting tiles or strip bands, which can span the whole width.
+
+MCQuant data is eager. The reader converts float64 expression batches to CSR
+before stacking. Each record must fit a 1 MiB source block. IDs are checked
+against the mask dtype and within-region uniqueness. Verifying actual pixel
+membership requires computing the labels and is left to downstream analysis.
+
+## CLI examples
+
+The command below performs the same TEST1 selection as Python. Choose a fresh
+destination for each conversion.
 
 ```bash
-python -m spatialdata_io mcmicro --input run --output run.zarr --scale-factors 2 --scale-factors 2
+python -m spatialdata_io mcmicro -i run -o sample.zarr \
+    --elements registered_image --elements table --dataset-id TEST1
 ```
+
+Repeat `--core-ids` or `--segmentation-methods` once per desired value.
+Use `--markers-file` for staged panels. Missing requested products fail
+before the writer starts.
+
+## References
+
+- [MCMICRO input and output](https://mcmicro.org/io.html) and [workflow defaults](https://github.com/labsyspharm/mcmicro/blob/65d528e9407f6e32f8d7e7cc3252026a381edf1c/config/defaults.yml)
+- [nf-core/mcmicro 2.0.0 results](https://nf-co.re/mcmicro/2.0.0/docs/output) and [publication rules](https://github.com/nf-core/mcmicro/blob/2.0.0/conf/modules.config)
+- [S3segmenter mask products](https://github.com/HMS-IDAC/S3segmenter/blob/1.5.6/S3segmenter.py#L535-L549) and [MCQuant measurements](https://github.com/labsyspharm/quantification/blob/1.6.0/mcquant/SingleCellDataExtraction.py)
+- [Coreograph crop extraction](https://github.com/HMS-IDAC/UNetCoreograph/blob/2.2.9/UNetCoreograph.py#L743-L769)
+- [Backsub 0.4.1](https://github.com/SchapiroLabor/background_subtraction/blob/v0.4.1/background_sub.py) and [0.5.1 OME metadata](https://github.com/SchapiroLabor/background_subtraction/blob/v0.5.1/backsub/ome_writer.py)

@@ -1,31 +1,29 @@
 """Stream MCQuant tables into one finite sparse table linked to its label images.
 
-Each ``quantification/<image>--<method>_<mask>.csv`` (schema in ``_schemas``)
-measures one label image. Tables are read in label order with declared Arrow
-types and must share one set of columns:
+MCQuant emits one CSV per measured mask. The first header fixes the
+projection, including when its body is empty. Arrow decodes the remaining
+CSVs by name under the same schema. The stream owner converts each 1 MiB
+block to sparse float64 expression and eager typed annotations. Each record
+must fit one block.
 
-- marker columns are float64, parsed in 1 MiB source blocks and converted to
-  CSR immediately, so expression is never dense as a whole. Records should
-  fit in one parser block to be supported regardless of alignment. Arrow checks record widths but accepts some
-  malformed quoting (a quote inside an unquoted field is literal text);
-- ``CellID`` is uint64, the morphology columns nullable float64 and every
-  other column stays exact Arrow text; these annotations are eager. IDs,
-  centroids and expression cannot be empty; only optional morphology treats
-  empty numeric fields as missing.
+Only nonempty measurements contribute rows and regions. After their label
+targets exist, link the aggregate table once by ``region`` and ``CellID``.
+This catches duplicate mask IDs even across batch boundaries.
 
-The rows of all tables are concatenated once, linked by ``region`` (the label
-element name) and ``CellID``, and validated by one final linkage, which also
-rejects duplicate IDs within a region across parser blocks. A table without
-rows adds no region. ``obs`` and ``var`` (``markers.csv``) column names that a
-SpatialData table does not accept are sanitized with one warning each.
-
-Positions. MCQuant's ``X_centroid``/``Y_centroid`` are scikit-image regionprops
+MCQuant's ``X_centroid``/``Y_centroid`` are scikit-image regionprops
 centroids, zero-based pixel-index coordinates in which pixel ``(0, 0)`` has its
 centre at ``(0, 0)``. They are kept unchanged in ``obsm["spatial_pixels"]``,
 declared in frame ``<grid>_regionprops_indices``. The raster frames place the
 pixel corner at the origin, so a calibrated position is
 ``(native + 0.5) * spacing_um`` in the image's micrometre frame
 (``obsm["spatial"]``), computed only when every measured image is calibrated.
+
+References
+----------
+- `MCQuant 1.6.0 writer and region properties
+  <https://github.com/labsyspharm/quantification/blob/1.6.0/mcquant/SingleCellDataExtraction.py>`_
+- `MCQuant 1.5.4 used by nf-core/mcmicro 2.0.0
+  <https://github.com/labsyspharm/quantification/blob/1.5.4/SingleCellDataExtraction.py>`_
 """
 
 from __future__ import annotations
@@ -64,9 +62,7 @@ from spatialdata_io.readers.mcmicro._schemas import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from spatialdata_io.readers.mcmicro._layout import Quantification
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.mcmicro._rasters import ImageGrid
     from spatialdata_io.readers.mcmicro._schemas import MarkerPanel
 
@@ -85,28 +81,49 @@ _READER_OBS_COLUMNS = (REGION_KEY, CELL_ID, "spatial_frame", "spatial_pixel_fram
 
 
 @dataclass(frozen=True, slots=True)
-class _Measurements:
-    """Own one table's sparse expression blocks and typed Arrow annotations."""
+class Quantification:
+    """One CSV with the key, capacity and grid of its inspected instance mask."""
+
+    path: ArtifactFile
+    key: str
+    grid: ImageGrid
+    dtype: np.dtype[np.integer]
+
+
+@dataclass(frozen=True, slots=True)
+class Measurements:
+    """One parsed CSV in the shared projection of the first header."""
 
     source: Quantification
-    grid: ImageGrid
+    columns: QuantificationColumns
     blocks: list[sparse.csr_array]
     annotations: pa.Table
 
 
 def _read_measurements(
-    source: Quantification, grid: ImageGrid, columns: QuantificationColumns, label_dtype: np.dtype[np.integer]
-) -> _Measurements:
-    """Parse typed native batches, retaining only CSR expression and eager annotations."""
+    source: Quantification, features: tuple[str, ...], columns: QuantificationColumns | None, options: str
+) -> Measurements:
+    """Read the header and typed batches under one stream owner."""
     path = source.path
-    annotation_names = [CELL_ID, *columns.morphology, *columns.text]
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
-
     with (
         open_csv_stream(path, context=QUANTIFICATION_CONTEXT, compressed=False) as handle,
         csv_errors(context=QUANTIFICATION_CONTEXT, path=path),
-        pacsv.open_csv(
+    ):
+        header = csv_header(path, context=QUANTIFICATION_CONTEXT, source=handle)
+        if columns is None:
+            columns = quantification_columns(header, features, path, options)
+        elif set(header) != set(columns.types.names):
+            raise ReaderFormatError(
+                context=QUANTIFICATION_CONTEXT,
+                path=path,
+                found=f"columns {header!r}",
+                expected=f"the shared MCQuant schema {columns.types.names!r}",
+            )
+        annotation_names = [CELL_ID, *columns.morphology, *columns.text]
+        handle.seek(0)
+        with pacsv.open_csv(
             handle,
             read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
             parse_options=pacsv.ParseOptions(newlines_in_values=True),
@@ -116,37 +133,35 @@ def _read_measurements(
                 null_values=[""],
                 strings_can_be_null=False,
             ),
-        ) as reader,
-    ):
-        for batch in reader:
-            validate_measurements(batch, columns, label_dtype, path)
-            dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
-            # The projected tensor is two-dimensional float64. Only its values can violate the CSR contract.
-            try:
-                blocks.append(as_csr_array(dense))
-            except ValueError as error:
-                raise ReaderFormatError(
-                    context=QUANTIFICATION_CONTEXT,
-                    path=path,
-                    found="nonfinite marker intensities",
-                    expected="finite float64 marker intensities",
-                ) from error
-            annotations.append(batch.select(annotation_names))
+        ) as reader:
+            for batch in reader:
+                validate_measurements(batch, columns, source.dtype, path, source.grid.shape)
+                dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
+                # The projected tensor is two-dimensional float64. Only its values can violate the CSR contract.
+                try:
+                    blocks.append(as_csr_array(dense))
+                except ValueError as error:
+                    raise ReaderFormatError(
+                        context=QUANTIFICATION_CONTEXT,
+                        path=path,
+                        found="nonfinite marker intensities",
+                        expected="finite float64 marker intensities",
+                    ) from error
+                annotations.append(batch.select(annotation_names))
 
     schema = pa.schema([columns.types.field(name) for name in annotation_names])
-    return _Measurements(source, grid, blocks, pa.Table.from_batches(annotations, schema=schema))
+    return Measurements(source, columns, blocks, pa.Table.from_batches(annotations, schema=schema))
 
 
 def _observations(
-    measurements: list[_Measurements], regions: list[str], columns: QuantificationColumns
+    measurements: list[Measurements], regions: list[str]
 ) -> tuple[pd.DataFrame, np.ndarray[tuple[int, int], np.dtype[np.float64]]]:
     """Concatenate normalized typed annotations once and extract required NumPy XY."""
     sizes = [measurement.annotations.num_rows for measurement in measurements]
-    names = [CELL_ID, *columns.morphology, *columns.text]
-    obs = pa.concat_tables([measurement.annotations.select(names) for measurement in measurements]).to_pandas(
+    obs = pa.concat_tables([measurement.annotations for measurement in measurements]).to_pandas(
         types_mapper=pd.ArrowDtype
     )
-    obs.index = pd.Index([str(position) for position in range(len(obs))])
+    obs.index = pd.RangeIndex(len(obs)).astype(pd.ArrowDtype(pa.string()))
     spatial = np.column_stack([obs.pop(name).to_numpy(dtype=np.float64, copy=False) for name in CENTROIDS])
     obs.insert(
         0,
@@ -156,49 +171,34 @@ def _observations(
     return obs, spatial
 
 
-def read_table(
-    quantifications: tuple[Quantification, ...],
-    panel: MarkerPanel,
-    label_dtypes: Mapping[str, np.dtype[np.integer]],
-    grids: Mapping[str, ImageGrid],
-) -> ad.AnnData:
-    """Concatenate a nonempty sequence of MCQuant tables once and link them to their labels."""
-    columns: QuantificationColumns | None = None
-    measurements: list[_Measurements] = []
-    for quantification in quantifications:
-        path = quantification.path
-        current = quantification_columns(csv_header(path, context=QUANTIFICATION_CONTEXT), panel.features, path)
-        if columns is None:
-            columns = current
-        elif set(current.types.names) != set(columns.types.names):
-            raise ReaderFormatError(
-                context=QUANTIFICATION_CONTEXT,
-                path=path,
-                found=f"columns {current.types.names!r}",
-                expected=f"the shared MCQuant schema {columns.types.names!r}",
-            )
-        measurement = _read_measurements(
-            quantification, grids[quantification.target.image_id], current, label_dtypes[quantification.target.key]
-        )
-
-        # A label without measured cells is not a table region; empty linked tables fail below.
-        if measurement.annotations.num_rows:
-            measurements.append(measurement)
-
-    if columns is None or not measurements:
+def read_measurements(sources: list[Quantification], panel: MarkerPanel, options: str = "") -> list[Measurements]:
+    """Validate all selected CSVs and retain only regions with measured instances."""
+    columns = None
+    measurements = []
+    for source in sources:
+        region = _read_measurements(source, panel.features, columns, options)
+        columns = region.columns
+        if region.annotations.num_rows:
+            measurements.append(region)
+    if not measurements:
         raise ReaderFormatError(
             context=QUANTIFICATION_CONTEXT,
-            path=quantifications[0].path,
+            path=sources[0].path,
             found="no quantified cells",
             expected="at least one MCQuant row",
         )
+    return measurements
 
+
+def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnData:
+    """Finalize coordinates, annotations and linkage after target construction."""
+    columns = measurements[0].columns
     validate_position_columns(
-        columns, multiple=len({m.grid.name for m in measurements}) > 1, path=measurements[0].source.path
+        columns, multiple=len({m.source.grid.name for m in measurements}) > 1, path=measurements[0].source.path
     )
-    regions = [m.source.target.key for m in measurements]
+    regions = [m.source.key for m in measurements]
 
-    obs, spatial = _observations(measurements, regions, columns)
+    obs, spatial = _observations(measurements, regions)
     obs.columns = sanitize_column_names(
         list(obs.columns), source="mcmicro: the quantification CSV header", reserved=_READER_OBS_COLUMNS
     )
@@ -223,11 +223,11 @@ def read_table(
 def _positions(
     obs: pd.DataFrame,
     native: np.ndarray[tuple[int, int], np.dtype[np.float64]],
-    measurements: list[_Measurements],
+    measurements: list[Measurements],
 ) -> tuple[dict[str, np.ndarray], PositionsMetadata]:
     """Build ordered embeddings and add per-row frames to the owned observation metadata."""
     embeddings = {"spatial_pixels": native}
-    grids = [m.grid for m in measurements]
+    grids = [m.source.grid for m in measurements]
     names = pd.Index(list(dict.fromkeys(grid.name for grid in grids)))
     descriptions: dict[str, FixedFrame | RowFrames] = {}
 
@@ -253,7 +253,7 @@ def _positions(
             "position": _NATIVE_POSITION,
         }
 
-    calibrated = [(m, spacing) for m in measurements if (spacing := m.grid.spacing_um) is not None]
+    calibrated = [(m, spacing) for m in measurements if (spacing := m.source.grid.spacing_um) is not None]
     if len(calibrated) == len(measurements):
         physical = native.copy()
         offset = 0
@@ -262,7 +262,7 @@ def _positions(
             scale_regionprops_centroids(
                 physical[offset:stop],
                 spacing,
-                frame=measurement.grid.frame,
+                frame=measurement.source.grid.frame,
                 context=QUANTIFICATION_CONTEXT,
                 path=measurement.source.path,
             )

@@ -182,9 +182,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `region` column. Positive transcript assignments must match metadata.
   Native raster rows are preserved. The transform carries the reflection and
   optional `pixel_size_um` calibration. [CosMx guide](docs/readers/cosmx.md)
-- **MCMICRO.** MCMICRO returns one linked table and keeps independent core
-  and tissue-mask frames. It reads pipeline results and omits raw acquisition
-  and illumination-correction images. [MCMICRO](docs/readers/mcmicro.md)
+- **MCMICRO.** Read one labsyspharm or nf-core sample with `dataset_id`.
+  Use `elements` or repeated `--elements` for independent outputs, including
+  Backsub results. The registered image is now `registered_image`. Instance
+  labels use method and product keys, and `table` includes measured targets.
+  Sample-only segmentation directories are no longer supported.
+  [MCMICRO guide](docs/readers/mcmicro.md)
 - **MACSima.** Select products with `elements`, regions with `layout` and
   `regions`, and acquisition cycles with `cycles`. The defaults are
   `fullres_image` and `channel_table`. Request `nuclei_image` and

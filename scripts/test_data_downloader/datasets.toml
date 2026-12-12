@@ -677,3 +677,13 @@ url = "https://cf.10xgenomics.com/samples/atera/1.0.0/tiny_atera_dataset/tiny_at
 known_hash = "sha256:ff31b7eeb0596180015b26781b4a2e88013f765f9aed17967bfa23d2495c0ba0"
 extracted_dir = "atera_tiny"
 source = "10x Genomics Atera native 1.2 example dataset, CC BY 4.0"
+
+# https://github.com/mc2-center/spatialdata-io/releases/tag/test-data
+# https://www.synapse.org/Synapse:syn51471704
+[[datasets]]
+key = "mcmicro_nfcore_wsi"
+group = "mcmicro"
+extracted_dir = "mcmicro_nfcore_wsi"
+source = "nf-core/mcmicro 2.0.0 TEST1 by Adam Taylor, nf-core/test-datasets lunaphore_example (MIT), derived from Wuennemann et al. 2024, syn51471704 (CC BY 4.0)"
+url = "https://github.com/mc2-center/spatialdata-io/releases/download/test-data/mcmicro-nfcore-wsi-test.zip"
+known_hash = "sha256:71b9277ca0973f045956d5a452fc73694f2facdb50a8ecfb5ca492ef31afca26"

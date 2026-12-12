@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
 import pytest
 import tifffile
 from dask.callbacks import Callback
@@ -14,7 +15,15 @@ from xarray import DataArray, DataTree
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.mcmicro._rasters import ImageGrid, read_image, read_labels, read_mask
+from spatialdata_io.readers.mcmicro._rasters import (
+    ImageGrid,
+    inspect_image,
+    inspect_labels,
+    read_image,
+    read_labels,
+    read_mask,
+)
+from spatialdata_io.readers.mcmicro._schemas import MarkerPanel
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -54,7 +63,8 @@ def _write_ome(path: Path, array: np.ndarray, axes: str, **sizes: float) -> Arti
 def _image(
     path: ArtifactFile, channels: tuple[str, ...], options: RasterOptions = _DEFAULT
 ) -> tuple[DataArray | DataTree, ImageGrid]:
-    return read_image(path, name="core_2", calibrated_frame="core_2", channels=channels, options=options)
+    source = inspect_image(path, name="core_2", frame="core_2", panel=MarkerPanel(channels, pd.DataFrame()))
+    return read_image(source, channels, options), source.grid
 
 
 def _grid(shape: tuple[int, int] = (4, 5), sizes: tuple[float | None, float | None] = (None, None)) -> ImageGrid:
@@ -134,9 +144,9 @@ class TestReadLabels:
         values = np.arange(20, dtype=np.uint32).reshape(1, 4, 5)
         path = _write(tmp_path / "cell.ome.tif", values, "CYX")
         decoder = mocker.spy(tifffile.TiffPage, "asarray")
-        element, dtype = read_labels(path, grid=_grid(), options=make_raster_options((), chunks=(1, 2, 3)))
+        element = read_labels(inspect_labels(path, _grid()), make_raster_options((), chunks=(1, 2, 3)))
         decoder.assert_not_called()
-        assert dtype == np.dtype(np.uint32)
+        assert element.dtype == np.dtype(np.uint32)
         assert element.dims == ("y", "x")
         assert element.data.chunks == ((2, 2), (3, 2))
         assert set(_frames(element)) == {"image_pixels"}
@@ -144,7 +154,7 @@ class TestReadLabels:
 
     def test_inherits_image_calibration(self, tmp_path: Path) -> None:
         path = _write(tmp_path / "cell.ome.tif", np.ones((4, 5), dtype=np.uint16), "YX")
-        element, _ = read_labels(path, grid=_grid(sizes=(2.0, 3.0)), options=_DEFAULT)
+        element = read_labels(inspect_labels(path, _grid(sizes=(2.0, 3.0))), _DEFAULT)
         transform = get_transformation(element, to_coordinate_system="global")
         assert set(_frames(element)) == {"global"}
         assert isinstance(transform, Scale)
@@ -170,7 +180,7 @@ class TestReadLabels:
     ) -> None:
         path = _write(tmp_path / "labels.tif", np.ones((4, 5), dtype), "YX")
         with pytest.raises(ValueError, match=match):
-            read_labels(path, grid=_grid(shape), options=options)
+            read_labels(inspect_labels(path, _grid(shape)), options)
 
     @pytest.mark.parametrize(
         ("image", "labels"),
@@ -181,7 +191,7 @@ class TestReadLabels:
     ) -> None:
         path = _write_ome(tmp_path / "labels.ome.tif", np.ones((4, 5), dtype=np.uint8), "YX", **labels)
         with pytest.raises(ReaderFormatError, match="calibration") as caught:
-            read_labels(path, grid=_grid(sizes=image), options=_DEFAULT)
+            read_labels(inspect_labels(path, _grid(sizes=image)), _DEFAULT)
         assert caught.value.context.artifact == "OME calibration"
         assert caught.value.path == path
 
@@ -189,7 +199,7 @@ class TestReadLabels:
         path = _write_ome(
             tmp_path / "labels.ome.tif", np.ones((4, 5), dtype=np.uint8), "YX", PhysicalSizeX=0.3, PhysicalSizeY=0.7
         )
-        element, _ = read_labels(path, grid=_grid(sizes=(0.3, None)), options=_DEFAULT)
+        element = read_labels(inspect_labels(path, _grid(sizes=(0.3, None))), _DEFAULT)
         assert _frames(element) == {"image_pixels": Identity()}
 
 
@@ -240,12 +250,13 @@ class TestImageGrid:
     def test_calibration_evidence(self) -> None:
         grid = ImageGrid("image", (4, 5), (0.3, 0.7), "global")
         assert grid.calibration == (
-            "Source image OME PhysicalSizeX/PhysicalSizeY with declared source units; XY=(0.3, 0.7) micrometer/pixel"
+            "Registered image OME PhysicalSizeX/PhysicalSizeY in source units. XY=(0.3, 0.7) micrometer/pixel"
         )
 
     def test_partial_sizes_are_retained(self, tmp_path: Path) -> None:
         path = _write_ome(tmp_path / "image.ome.tif", np.ones((4, 5), dtype=np.uint8), "YX", PhysicalSizeX=0.3)
-        element, grid = read_image(path, name="image", calibrated_frame="global", channels=("DAPI",), options=_DEFAULT)
+        source = inspect_image(path, name="image", frame="global", panel=None)
+        element, grid = read_image(source, ("DAPI",), _DEFAULT), source.grid
         assert grid == ImageGrid("image", (4, 5), (0.3, None), "global")
         assert _frames(element) == {"image_pixels": Identity()}
 
@@ -253,6 +264,7 @@ class TestImageGrid:
         path = _write_ome(
             tmp_path / "image.ome.tif", np.ones((4, 5), dtype=np.uint8), "YX", PhysicalSizeX=0.3, PhysicalSizeY=0.7
         )
-        element, grid = read_image(path, name="image", calibrated_frame="global", channels=("DAPI",), options=_DEFAULT)
+        source = inspect_image(path, name="image", frame="global", panel=None)
+        element, grid = read_image(source, ("DAPI",), _DEFAULT), source.grid
         assert grid.frame == "global"
         assert _frames(element) == {"global": Scale([0.3, 0.7], axes=("x", "y"))}

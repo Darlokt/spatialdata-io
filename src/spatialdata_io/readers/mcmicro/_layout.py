@@ -1,396 +1,437 @@
-"""Discover one MCMICRO whole-slide or tissue-microarray run and pair its outputs.
+"""Discover one MCMICRO sample and bind each measured mask to its source.
 
-The YAML boolean ``workflow.tma`` in ``qc/params.yml`` selects the layout
-(https://mcmicro.org/). Only pipeline results are read; ``raw/``,
-``illumination/``, Coreograph QC files and segmentation puncta tables are
-ignored. A whole-slide run::
+Identify the producer from ``qc/params.yml`` or the unique nf-core
+``pipeline_info/params_*.json``. Require a choice when both are present.
+Keep the other registered IDs to detect ambiguous publication names.
 
-    run/
-    ├── markers.csv
-    ├── qc/params.yml
-    ├── registration/<image>.ome.tif                 # exactly one TIFF-family image
-    ├── segmentation/<method>-<image>/<mask>.ome.tif # optional
-    └── quantification/<image>--<method>_<mask>.csv  # optional, one per label
+A labsyspharm registration ID retains embedded punctuation. The first
+hyphen separates the segmentation method from that ID or a numeric core.
+MCQuant takes the mask token before the first dot. Match the entire expected
+CSV name so underscores in either identifier remain significant.
 
-A tissue-microarray run adds numbered Coreograph cores; segmentation and
-quantification then refer to the core numbers::
+Coreograph tissue masks have their own grids. Only resolve artifacts used
+by the selection, including calibration parents of corrected images and
+crops. Discovery keeps logical names separate from resolved symlinks.
 
-    run/
-    ├── markers.csv
-    ├── qc/params.yml
-    ├── registration/<tma>.ome.tif
-    ├── dearray/<n>.ome.tif                       # n: positive integer, no leading zero
-    ├── dearray/masks/<n>_mask.tif                # exactly one per core
-    ├── segmentation/<method>-<n>/<mask>.ome.tif
-    └── quantification/<n>--<method>_<mask>.csv
-
-Names follow MCMICRO's own conventions:
-
-- the image ID drops the extension and an ``.ome`` suffix (``getImageID``);
-- the mask name is the label file name up to its first dot, as MCQuant names
-  it (``cell_mask_ring.ome.tif`` is ``cell_mask_ring``);
-- ``<image>--<method>_<mask>.csv`` is matched against whole image, method and
-  mask names, so underscores in them are never split;
-- a historical ``segmentation/<image>/`` directory without the method prefix
-  takes the method of each mask from the one quantification table naming it.
-
-Element names are ``<image>_image`` and ``<image>_<method>_<mask>`` for a
-whole slide, and ``tma_map``, ``core_<n>_image``, ``core_<n>_mask`` and
-``core_<n>_<method>_<mask>`` for a TMA. Image IDs, methods and masks come from
-file names; one that is not a valid SpatialData element name is sanitized with
-a warning. Names that collide, ignoring letter case as SpatialData does, fail
-before any raster is opened. Images keep discovery order (cores numerically);
-labels are ordered by image, then method and mask lexically, and every
-quantification table follows its label.
+References
+----------
+- `MCMICRO output directories <https://mcmicro.org/io.html>`_
+- `Labsyspharm workflow
+  <https://github.com/labsyspharm/mcmicro/blob/65d528e9407f6e32f8d7e7cc3252026a381edf1c/main.nf>`_
+- `S3segmenter 1.5.6 mask writers
+  <https://github.com/HMS-IDAC/S3segmenter/blob/1.5.6/S3segmenter.py#L535-L549>`_
+- `nf-core/mcmicro output <https://nf-co.re/mcmicro/2.0.0/docs/output>`_
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
-from spatialdata_io.readers._utils.paths.artifacts import (
-    ArtifactDirectory,
-    ArtifactFile,
-    DatasetRoot,
-)
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
-from spatialdata_io.readers.mcmicro._metadata import read_workflow
+from spatialdata_io.readers.mcmicro._metadata import Workflow, read_nfcore, read_workflow
+from spatialdata_io.readers.mcmicro._nfcore import nfcore_pairs
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Iterator, Sequence
 
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
+    from spatialdata_io.readers.mcmicro._schemas import PanelFormat
 
-_TIFF_SUFFIXES = (".tif", ".tiff", ".btf")
-_CORE = re.compile(r"(?P<core>[1-9][0-9]*)\.ome\.tif")
-_CORE_MASK = re.compile(r"(?P<core>[1-9][0-9]*)_mask\.tif")
-TABLE_KEY = "table"
-TMA_MAP_KEY = "tma_map"
+Element = Literal[
+    "registered_image", "background_subtracted_image", "core_images", "tissue_masks", "segmentations", "table"
+]
+_TIFF = (".tif", ".tiff", ".btf")
+_CONTEXT = ReaderErrorContext("mcmicro", "layout")
+_PANEL = ReaderErrorContext("mcmicro", "markers")
+_PRODUCTS = {
+    "cell": "cell",
+    "nuclei": "nucleus",
+    "nucleus": "nucleus",
+    "cyto": "cytoplasm",
+    "cellRing": "cell_ring",
+    "nucleiRing": "nucleus_ring",
+    "cytoRing": "cytoplasm_ring",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """Named products and owners, with omitted products retaining the run defaults."""
+
+    elements: frozenset[Element] | None = None
+    dataset_id: str | None = None
+    cores: tuple[int, ...] = ()
+    methods: tuple[str, ...] = ()
+
+    def require(self, groups: set[tuple[int | None, str]], path: Path, product: str) -> None:
+        """Require only the dimensions named by the caller, including every explicit pair."""
+        observed = {(core if self.cores else None, method if self.methods else None) for core, method in groups}
+        missing = [(c, m) for c in self.cores or (None,) for m in self.methods or (None,) if (c, m) not in observed]
+        if missing:
+            raise _error(
+                path,
+                f"missing or empty {product} for core/method {missing}",
+                f"nonempty {product} for every requested group",
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class Registration:
+    """One logical registration path and the other possible owners in the run."""
+
+    sample: str
+    path: Path
+    other_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class Segmentation:
-    """One label image: its image's element prefix, method, full mask stem and element name.
+    """One exact producer mask and its optional selected measurement."""
 
-    ``method`` and ``compartment`` are the source names; ``key`` is the
-    (sanitized) element and table-region name.
-    """
-
-    image_id: str
     method: str
+    name: str
+    product: str
     compartment: str
-    path: ArtifactFile
     key: str
-
-
-@dataclass(frozen=True, slots=True)
-class Quantification:
-    """Pair one MCQuant table with the exact label image it measured."""
-
     path: ArtifactFile
-    target: Segmentation
+    csv: ArtifactFile | None
 
 
 @dataclass(frozen=True, slots=True)
 class Core:
-    """Keep a Coreograph core and its independently gridded tissue mask together."""
+    """One selected full-resolution crop and its instance masks."""
 
     number: int
     image: ArtifactFile
-    mask: ArtifactFile
-
-    @property
-    def image_id(self) -> str:
-        """Return the element prefix and grid name."""
-        return f"core_{self.number}"
-
-    @property
-    def image_key(self) -> str:
-        """Return the core image's element name."""
-        return f"{self.image_id}_image"
-
-    @property
-    def mask_key(self) -> str:
-        """Return the tissue mask's element name and grid name."""
-        return f"{self.image_id}_mask"
+    masks: tuple[Segmentation, ...]
 
 
 @dataclass(frozen=True, slots=True)
-class WsiLayout:
-    """Describe a whole-slide run with one registered image; ``image_id`` is its element prefix."""
+class WholeSlide:
+    """Instance masks on the effective full-resolution slide."""
 
-    markers: ArtifactFile
-    image_id: str
-    image: ArtifactFile
-    segmentations: tuple[Segmentation, ...]
-    quantifications: tuple[Quantification, ...]
-
-    @property
-    def image_key(self) -> str:
-        """Return the registered image's element name."""
-        return f"{self.image_id}_image"
+    masks: tuple[Segmentation, ...]
 
 
 @dataclass(frozen=True, slots=True)
-class TmaLayout:
-    """Describe a tissue-microarray run with its registered map and numbered cores."""
+class Microarray:
+    """Independently selected cores and tissue masks in numeric order."""
 
-    markers: ArtifactFile
-    tma_map: ArtifactFile
     cores: tuple[Core, ...]
-    segmentations: tuple[Segmentation, ...]
-    quantifications: tuple[Quantification, ...]
+    tissue: tuple[tuple[int, ArtifactFile], ...]
 
 
-type McmicroLayout = WsiLayout | TmaLayout
+@dataclass(frozen=True, slots=True)
+class ImageSource:
+    """A full-resolution image and its selected channel declaration, if needed."""
+
+    image: ArtifactFile
+    panel: ArtifactFile | None
+    panel_format: PanelFormat
 
 
-def _error(path: Path, *, artifact: str, found: str, expected: str) -> ReaderFormatError:
-    """Describe an inventory conflict with its reader-owned artifact role."""
-    return ReaderFormatError(context=ReaderErrorContext("mcmicro", artifact), path=path, found=found, expected=expected)
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """Validated source dependencies for one selected sample."""
+
+    root: DatasetRoot
+    workflow: Workflow
+    sample: str
+    elements: frozenset[Element]
+    registration: ImageSource | None
+    corrected: ImageSource | None
+    sources: WholeSlide | Microarray
 
 
-def _listing(directory: ArtifactDirectory, artifact: str) -> tuple[Path, ...]:
-    """List one known directory once, in lexical order, ignoring hidden entries."""
-    context = ReaderErrorContext("mcmicro", artifact)
-    entries = list_directory(directory, context=context)
-    return tuple(entry for entry in entries if not entry.name.startswith("."))
+def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
+    return ReaderFormatError(context=_CONTEXT, path=path, found=found, expected=expected)
 
 
-def _file(root: DatasetRoot, relative: str, artifact: str) -> ArtifactFile:
-    """Resolve a discovered artifact under the root's path policy."""
-    return root.file(relative, context=ReaderErrorContext("mcmicro", artifact))
-
-
-def _optional_output_directory(root: DatasetRoot, name: str) -> ArtifactDirectory | None:
-    """Distinguish absent output from malformed or out-of-root output directories."""
-    return root.optional_directory(name, context=ReaderErrorContext("mcmicro", name))
-
-
-def _image_id(name: str) -> str:
-    """Strip the extension and an ``.ome`` suffix, as MCMICRO's ``getImageID`` does."""
-    stem = name.rsplit(".", 1)[0]
-    return stem.removesuffix(".ome")
-
-
-def _registered_image(root: DatasetRoot) -> tuple[str, ArtifactFile]:
-    """Require exactly one registered TIFF-family image."""
-    directory = root.directory("registration", context=ReaderErrorContext("mcmicro", "registration"))
-    images = [entry for entry in _listing(directory, "registration") if entry.name.lower().endswith(_TIFF_SUFFIXES)]
-    if len(images) != 1:
-        raise _error(
-            directory,
-            artifact="registration",
-            found=f"{len(images)} TIFF images {[image.name for image in images]!r}",
-            expected="exactly one registered image",
-        )
-    return _image_id(images[0].name), _file(root, f"registration/{images[0].name}", "registered image")
-
-
-def _cores(root: DatasetRoot) -> tuple[Core, ...]:
-    """Pair numbered Coreograph cores with their tissue masks in numeric order."""
-    context = ReaderErrorContext("mcmicro", "dearray")
-    directory = root.directory("dearray", context=context)
-    masks = root.directory("dearray/masks", context=ReaderErrorContext("mcmicro", "core masks"))
-
-    images: dict[int, str] = {}
-    for entry in _listing(directory, "dearray"):
-        if entry.name == "masks":
-            continue
-        match = _CORE.fullmatch(entry.name)
-        if match is None:
-            raise _error(
-                entry, artifact="dearray", found=f"artifact {entry.name!r}", expected="<positive integer>.ome.tif cores"
-            )
-        images[int(match["core"])] = entry.name
-
-    mask_names: dict[int, str] = {}
-    for entry in _listing(masks, "core masks"):
-        match = _CORE_MASK.fullmatch(entry.name)
-        if match is None:
-            raise _error(
-                entry, artifact="core masks", found=f"artifact {entry.name!r}", expected="<core>_mask.tif masks"
-            )
-        mask_names[int(match["core"])] = entry.name
-
-    if not images or set(images) != set(mask_names):
-        raise _error(
-            directory,
-            artifact="dearray",
-            found=f"cores {sorted(images)} and masks {sorted(mask_names)}",
-            expected="a nonempty set of cores, each with exactly one mask",
-        )
-    return tuple(
-        Core(
-            number,
-            _file(root, f"dearray/{images[number]}", "core image"),
-            _file(root, f"dearray/masks/{mask_names[number]}", "core mask"),
-        )
-        for number in sorted(images)
+def _entries(root: DatasetRoot, name: str, *, required: bool = False) -> list[str]:
+    directory = root.directory(name, context=_CONTEXT) if required else root.optional_directory(name, context=_CONTEXT)
+    return (
+        []
+        if directory is None
+        else [p.name for p in list_directory(directory, context=_CONTEXT) if not p.name.startswith(".")]
     )
 
 
-def _source_id(name: str, source_ids: tuple[str, ...], directory: Path) -> tuple[str, str | None]:
-    """Match an official ``<method>-<image>`` or historical ``<image>`` directory."""
-    candidates = [(source, name[: -len(source) - 1]) for source in source_ids if name.endswith(f"-{source}")]
-    candidates = [(source, method) for source, method in candidates if method]
-    historical = name in source_ids
-    if len(candidates) + historical != 1:
-        raise _error(
-            directory,
-            artifact="segmentation",
-            found=f"directory {name!r} matching {len(candidates) + historical} images",
-            expected=f"<method>-<image> or <image> for exactly one of {list(source_ids)!r}",
+def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -> Workflow:
+    labs = (
+        root.optional_file("qc/params.yml", context=_CONTEXT)
+        if pipeline != "nf_core" and root.optional_directory("qc", context=_CONTEXT)
+        else None
+    )
+    reports = (
+        [p for p in _entries(root, "pipeline_info") if p.startswith("params_") and p.endswith(".json")]
+        if pipeline != "labsyspharm"
+        else []
+    )
+    masks = bool(selected & {"segmentations", "table"})
+    if labs and not reports:
+        return read_workflow(
+            labs,
+            masks=masks,
+            table="table" in selected,
+            cores=masks or "core_images" in selected,
+            metadata=root.optional_file("qc/metadata.yml", context=_CONTEXT),
         )
-    return (name, None) if historical else candidates[0]
+    if not labs and len(reports) == 1:
+        return read_nfcore(root.file(Path("pipeline_info") / reports[0], context=_CONTEXT), masks=masks)
+    raise _error(
+        root.path,
+        f"qc/params.yml present={bool(labs)}, nf-core reports {reports}",
+        "one qc/params.yml or pipeline_info/params_*.json for the selected pipeline",
+    )
 
 
-def _quantification_sources(
-    directory: ArtifactDirectory | None, source_ids: tuple[str, ...]
-) -> dict[str, list[tuple[str, Path]]]:
-    """Group ``<image>--<method>_<mask>.csv`` stems by their unique source image."""
-    grouped: dict[str, list[tuple[str, Path]]] = {source: [] for source in source_ids}
-    if directory is None:
-        return grouped
-    for entry in _listing(directory, "quantification"):
-        if entry.suffix != ".csv":
+def _sample(root: DatasetRoot, workflow: Workflow, dataset_id: str | None, *, cores: bool) -> Registration:
+    directory = "registration/ashlar" if workflow.pipeline == "nf_core" else "registration"
+    images = [
+        (name.rsplit(".", 1)[0].removesuffix(".ome"), name)
+        for name in _entries(root, directory, required=True)
+        if name.lower().endswith(_TIFF)
+    ]
+    matches = [(sample, name) for sample, name in images if sample and (dataset_id is None or sample == dataset_id)]
+    if len(matches) != 1 or (workflow.tma and cores and len(images) > 1):
+        raise _error(
+            root.path / directory,
+            f"registered IDs {[sample for sample, _ in images]} for dataset_id={dataset_id!r}",
+            "one exact dataset_id and unambiguous ownership of numbered cores",
+        )
+    sample, name = matches[0]
+    return Registration(sample, Path(directory) / name, tuple(other for other, _ in images if other != sample))
+
+
+def _numbered(root: DatasetRoot, directory: str, pattern: str, requested: Sequence[int] | None) -> tuple[int, ...]:
+    ids = set()
+    for name in _entries(root, directory, required=True):
+        if name in {"masks", "TMA_MAP.tif", "centroidsY-X.txt"}:
             continue
-        stem = entry.name.removesuffix(".csv")
-        sources = [source for source in source_ids if stem.startswith(f"{source}--")]
-        if len(sources) != 1:
-            raise _error(
-                entry,
-                artifact="quantification",
-                found=f"{len(sources)} matching images",
-                expected=f"<image>--<method>_<mask>.csv for exactly one of {list(source_ids)!r}",
+        match = re.fullmatch(pattern, name)
+        if not match:
+            raise _error(root.path / directory, name, f"numbered Coreograph files matching {pattern}")
+        ids.add(int(match[1]))
+    if not ids or (requested and set(requested) - ids):
+        raise _error(root.path / directory, f"cores {sorted(ids)}", f"nonempty cores including {requested}")
+    return tuple(sorted(requested or ids))
+
+
+def _labs_pairs(
+    root: DatasetRoot,
+    sample: str,
+    cores: tuple[int | None, ...],
+    selection: Selection,
+    *,
+    table: bool,
+) -> Iterator[tuple[int | None, str, Path, Path | None]]:
+    methods = selection.methods
+    filtered = bool(selection.dataset_id or selection.cores)
+    owners = {str(core) if core else sample: core for core in cores}
+    csvs = {name for name in _entries(root, "quantification") if name.endswith(".csv")} if table else set()
+    paired: set[str] = set()
+    for directory in _entries(root, "segmentation"):
+        method, sep, owner = directory.partition("-")
+        if not sep or not method:
+            raise _error(root.path / "segmentation" / directory, directory, "<method>-<image>")
+        if owner not in owners and not filtered:
+            raise _error(root.path / "segmentation" / directory, owner, "a registered image or numbered core")
+        if owner not in owners or (methods and method not in methods):
+            continue
+        for name in _entries(root, f"segmentation/{directory}", required=True):
+            if not name.lower().endswith(_TIFF) or name == "spots.ome.tif" or "Outlines." in name:
+                continue
+            token = name.split(".", 1)[0]
+            filename = f"{owner}--{method}_{token}.csv"
+            csv = Path("quantification") / filename if filename in csvs else None
+            if csv and filename in paired:
+                raise _error(root.path / csv, "multiple matching masks", "an unambiguous MCQuant mask token")
+            paired.add(filename)
+            yield owners[owner], method, Path("segmentation") / directory / name, csv
+    for name in sorted(csvs - paired):
+        owner, _, rest = name.rpartition("--")
+        if (owner in owners or not filtered) and (not methods or any(rest.startswith(f"{m}_") for m in methods)):
+            raise _error(root.path / "quantification" / name, "orphan MCQuant CSV", "one matching segmentation mask")
+
+
+def _product(workflow: Workflow, method: str, path: Path) -> tuple[str, str]:
+    if workflow.pipeline == "nf_core":
+        product = {"mesmer": "nucleus", "mccellpose": "cell", "cellpose": "instance"}[method]
+        return product, "unknown" if product == "instance" else product
+    if method == "cellpose" and path.name.endswith("_cp_masks.tif"):
+        return "instance", "unknown"
+    name = path.stem.removesuffix(".ome")
+    if name not in _PRODUCTS or (name == "nucleus" and method != "mccellpose"):
+        raise _error(path, path.name, "a recognized instance mask product")
+    product = _PRODUCTS[name]
+    if product == "cell" and method not in {"mccellpose", "mesmer"}:
+        return product, {"ignoreCytoplasm": "nucleus", "segmentCytoplasm": "cell"}.get(
+            workflow.cytoplasm or "", "unknown"
+        )
+    return product, product
+
+
+def _masks(
+    root: DatasetRoot,
+    workflow: Workflow,
+    registration: Registration,
+    cores: tuple[int | None, ...],
+    selection: Selection,
+) -> dict[int | None, list[Segmentation]]:
+    grouped: dict[int | None, list[Segmentation]] = {number: [] for number in cores}
+    selected = selection.elements or {"table", "segmentations"}
+    table = "table" in selected
+    if not table and "segmentations" not in selected:
+        return grouped
+    if workflow.pipeline == "nf_core":
+        methods = tuple(m for m in workflow.methods if not selection.methods or m in selection.methods)
+        pairs = nfcore_pairs(
+            root,
+            registration.sample,
+            cores,
+            methods,
+            other_ids=registration.other_ids,
+            corrected=bool(workflow.correction),
+            table=table,
+        )
+    else:
+        sample = registration.sample
+        owner = sample + "_backsub" if workflow.correction and not workflow.tma else sample
+        pairs = _labs_pairs(root, owner, cores, selection, table=table)
+    keys = []
+    for core, method, path, csv in pairs:
+        if not csv and "segmentations" not in selected:
+            continue
+        product, compartment = _product(workflow, method, root.path / path)
+        prefix = f"core_{core}_" if core else ""
+        key = sanitize_element_name(
+            f"{prefix}{method}_{product}_labels", source="mcmicro: the label name", parameter=None
+        )
+        keys.append(key)
+        grouped[core].append(
+            Segmentation(
+                method,
+                path.name,
+                product,
+                compartment,
+                key,
+                root.file(path, context=_CONTEXT),
+                root.file(csv, context=_CONTEXT) if csv else None,
             )
-        grouped[sources[0]].append((stem.removeprefix(f"{sources[0]}--"), entry))
+        )
+    if duplicates := colliding_element_names(keys):
+        raise _error(root.path, f"colliding keys {duplicates}", "distinct mask products ignoring case")
+    for group in grouped.values():
+        group.sort(key=lambda mask: (mask.method, mask.product))
     return grouped
 
 
-def _segmentations(  # noqa: C901, RUF100 - one ordered pass resolves both segmentation directory grammars.
-    root: DatasetRoot, image_ids: dict[str, str]
-) -> tuple[tuple[Segmentation, ...], tuple[Quantification, ...]]:
-    """Resolve labels and the exact label measured by every quantification table.
-
-    ``image_ids`` maps MCMICRO source image IDs, in discovery order, to element prefixes.
-    """
-    source_ids = tuple(image_ids)
-    context = ReaderErrorContext("mcmicro", "segmentation")
-    segmentation_dir = _optional_output_directory(root, "segmentation")
-    quantification_dir = _optional_output_directory(root, "quantification")
-    quantified = _quantification_sources(quantification_dir, source_ids)
-
-    labels: list[Segmentation] = []
-    for directory in () if segmentation_dir is None else _listing(segmentation_dir, "segmentation"):
-        source, method = _source_id(directory.name, source_ids, directory)
-        label_dir = root.directory(f"segmentation/{directory.name}", context=context)
-        masks: dict[str, Path] = {}
-        for entry in _listing(label_dir, "labels"):
-            # Segmentation directories may also hold puncta tables, which are not labels.
-            if not entry.name.lower().endswith(_TIFF_SUFFIXES):
-                continue
-            compartment = entry.name.split(".", 1)[0]
-            if compartment in masks:
-                raise _error(
-                    entry, artifact="labels", found=f"duplicate mask stem {compartment!r}", expected="one file per mask"
-                )
-            masks[compartment] = entry
-
-        for compartment, entry in masks.items():
-            if method is None:
-                # Historical sample-only directories record the method only in MCQuant names.
-                methods = {
-                    rest.removesuffix(f"_{compartment}")
-                    for rest, _ in quantified[source]
-                    if rest.endswith(f"_{compartment}") and rest != f"_{compartment}"
-                }
-                if len(methods) != 1:
-                    raise _error(
-                        entry,
-                        artifact="labels",
-                        found=f"{len(methods)} quantified methods",
-                        expected="exactly one MCQuant table identifying this historical mask's method",
-                    )
-                resolved = methods.pop()
-            else:
-                resolved = method
-            relative = f"segmentation/{directory.name}/{entry.name}"
-            key = sanitize_element_name(
-                f"{image_ids[source]}_{resolved}_{compartment}",
-                source="mcmicro: the label name",
-                parameter=None,
-            )
-            labels.append(Segmentation(image_ids[source], resolved, compartment, _file(root, relative, "labels"), key))
-
-    # Images keep discovery order; methods and masks are lexical within each image.
-    order = {image_id: index for index, image_id in enumerate(image_ids.values())}
-    labels.sort(key=lambda label: (order[label.image_id], label.method, label.compartment))
-    by_name = {(label.image_id, f"{label.method}_{label.compartment}"): label for label in labels}
-
-    quantifications: list[Quantification] = []
-    for source, tables in quantified.items():
-        for rest, entry in tables:
-            target = by_name.get((image_ids[source], rest))
-            if target is None:
-                raise _error(
-                    entry,
-                    artifact="quantification",
-                    found=f"no label for {rest!r}",
-                    expected="<image>--<method>_<mask>.csv naming one discovered label",
-                )
-            quantifications.append(
-                Quantification(_file(root, f"quantification/{entry.name}", "quantification"), target)
-            )
-    position = {label: index for index, label in enumerate(labels)}
-    quantifications.sort(key=lambda table: position[table.target])
-    return tuple(labels), tuple(quantifications)
-
-
-def _require_unique_keys(layout: McmicroLayout, root: DatasetRoot) -> None:
-    """Reject element names that collide ignoring letter case, as SpatialData compares them."""
-    if isinstance(layout, WsiLayout):
-        keys = [layout.image_key]
-    else:
-        keys = [TMA_MAP_KEY, *(core.image_key for core in layout.cores), *(core.mask_key for core in layout.cores)]
-    keys += [label.key for label in layout.segmentations]
-    if layout.quantifications:
-        keys.append(TABLE_KEY)
-    duplicates = colliding_element_names(keys)
-    if duplicates:
-        raise _error(
-            root.path,
-            artifact="element names",
-            found=f"colliding keys {duplicates!r}",
-            expected="element names that are unique ignoring letter case",
+def _sources(
+    root: DatasetRoot,
+    workflow: Workflow,
+    registration: Registration,
+    selected: set[Element],
+    selection: Selection,
+) -> WholeSlide | Microarray:
+    sample = registration.sample
+    core_ids = selection.cores
+    defaults = selection.elements is None
+    wants_masks = bool(selected & {"segmentations", "table"})
+    need_cores = workflow.tma and (wants_masks or "core_images" in selected)
+    nf = workflow.pipeline == "nf_core"
+    directory = "tma_dearray" if nf else "dearray"
+    suffix = ".tif" if nf else ".ome.tif"
+    cores = _numbered(root, directory, r"([1-9][0-9]*)" + re.escape(suffix), core_ids) if need_cores else ()
+    tissue = (
+        _numbered(root, f"{directory}/masks", r"([1-9][0-9]*)_mask\.tif", core_ids)
+        if "tissue_masks" in selected
+        else ()
+    )
+    if cores and tissue and cores != tissue and (defaults or "core_images" in selected):
+        raise _error(root.path / directory, f"cores {cores}, masks {tissue}", "matching core and tissue mask IDs")
+    grouped = _masks(root, workflow, registration, cores or (None,), selection)
+    if wants_masks and ((defaults and selection.methods) or (not defaults and "segmentations" in selected)):
+        selection.require(
+            {(c, m.method) for c, group in grouped.items() for m in group},
+            root.path / sample,
+            "segmentations",
         )
+    if not defaults and "table" in selected:
+        selection.require(
+            {(c, m.method) for c, group in grouped.items() for m in group if m.csv},
+            root.path / sample,
+            "table",
+        )
+    if not workflow.tma:
+        return WholeSlide(tuple(grouped[None]))
+    return Microarray(
+        tuple(
+            Core(c, root.file(f"{directory}/{c}{suffix}", context=_CONTEXT), tuple(grouped[c]))
+            for c in cores
+            if grouped[c] or "core_images" in selected
+        ),
+        tuple((c, root.file(f"{directory}/masks/{c}_mask.tif", context=_CONTEXT)) for c in tissue),
+    )
 
 
-def discover_layout(path: str | Path, *, path_policy: PathPolicy = "strict") -> McmicroLayout:
-    """Resolve the workflow mode and every supported output artifact once.
-
-    Raises ``ReaderFormatError`` for an ambiguous, unpaired or colliding
-    inventory and the shared path errors for missing or wrong-kind artifacts.
-    """
-    root = DatasetRoot.open(path, context=ReaderErrorContext("mcmicro", "dataset root"), path_policy=path_policy)
-    mode = read_workflow(_file(root, "qc/params.yml", "workflow parameters"))
-    markers = _file(root, "markers.csv", "markers")
-    registered_id, registered = _registered_image(root)
-
-    layout: McmicroLayout
-    if mode == "wsi":
-        image_id = sanitize_element_name(registered_id, source="mcmicro: the registered image ID", parameter=None)
-        segmentations, quantifications = _segmentations(root, {registered_id: image_id})
-        layout = WsiLayout(markers, image_id, registered, segmentations, quantifications)
-    else:
-        cores = _cores(root)
-        sources = {str(core.number): core.image_id for core in cores}
-        segmentations, quantifications = _segmentations(root, sources)
-        layout = TmaLayout(markers, registered, cores, segmentations, quantifications)
-
-    _require_unique_keys(layout, root)
-    return layout
+def discover_layout(
+    path: str | Path,
+    *,
+    selection: Selection = Selection(),
+    pipeline: Literal["labsyspharm", "nf_core"] | None = None,
+    markers_file: str | Path | None = None,
+    path_policy: PathPolicy = "strict",
+) -> Layout:
+    """Resolve the requested producer, sample, dependent grids and ordered panels once."""
+    root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
+    selected: set[Element] = set(selection.elements or ("registered_image", "segmentations", "table"))
+    workflow = _workflow(root, pipeline, selected)
+    if selection.elements is None:
+        if workflow.tma:
+            selected.update(("core_images", "tissue_masks"))
+        if workflow.correction:
+            selected.add("background_subtracted_image")
+    if not workflow.tma and (selection.cores or selected & {"core_images", "tissue_masks"}):
+        raise _error(root.path, "whole-slide workflow", "TMA for core selection")
+    downstream = bool(selected & {"core_images", "table", "segmentations", "background_subtracted_image"})
+    if (
+        "background_subtracted_image" in selected or (downstream and workflow.correction)
+    ) and workflow.correction != "backsub":
+        raise _error(root.path, f"correction {workflow.correction!r}", "Backsub enabled for corrected products")
+    registration = _sample(
+        root,
+        workflow,
+        selection.dataset_id,
+        cores=bool(selected & {"core_images", "tissue_masks", "segmentations", "table"}),
+    )
+    sample = registration.sample
+    sources = _sources(root, workflow, registration, selected, selection)
+    nf = workflow.pipeline == "nf_core"
+    corrected = None
+    original = None
+    panel_format: PanelFormat = "nf_core" if nf else "markers"
+    panels = bool(selected & {"core_images", "table", "background_subtracted_image"})
+    if downstream and workflow.correction:
+        prefix = "backsub" if nf else "background"
+        image = root.file(f"{prefix}/{sample}_backsub.ome.tif", context=_CONTEXT)
+        reduced = None
+        if panels:
+            reduced = root.file(f"backsub/{sample}_backsub.csv" if nf else "background/markers_bs.csv", context=_PANEL)
+        corrected = ImageSource(image, reduced, "nf_core_backsub" if nf else "markers")
+    if markers_file is not None:
+        original = root.caller_file(markers_file, context=_PANEL)
+    elif "registered_image" in selected or (panels and not corrected):
+        panel_format = "prelude" if nf else "markers"
+        original = root.file("prelude/markers_markersheet_mqc.tsv" if nf else "markers.csv", context=_PANEL)
+    parent = (
+        ImageSource(root.file(registration.path, context=_CONTEXT), original, panel_format)
+        if downstream or "registered_image" in selected
+        else None
+    )
+    return Layout(root, workflow, sample, frozenset(selected), parent, corrected, sources)

@@ -1,44 +1,28 @@
-"""Construct lazy MCMICRO images and labels in their exact local frames.
+"""Inspect native MCMICRO grids before constructing any lazy rasters.
 
-Every raster is one TIFF series read at full resolution (level zero):
+The registration supplies XY spacing for unresampled descendants. Backsub
+can copy X to both axes and change its unit. Coreograph crops retain native
+spacing but have local origins. Each tissue mask has its own grid. Native
+TIFF metadata is inspected once even for a table-only read. Only returned
+rasters acquire Dask graphs and generated pyramid levels.
 
-- registered images (``registration/<image>.ome.tif``) and Coreograph cores
-  (``dearray/<core>.ome.tif``) become ``c, y, x`` images in the source dtype.
-  A missing ``C`` axis is added; any other non-spatial axis must be singleton.
-  The channel count must equal the marker panel's length, and channels are
-  named by the canonical marker IDs, never by OME channel names.
-- segmentation masks (``segmentation/<method>-<image>/<mask>.ome.tif``) become
-  integer ``y, x`` labels that must have the spatial shape of their source
-  image. Label pixels are never read.
-- Coreograph tissue masks (``dearray/masks/<core>_mask.tif``) are independent
-  integer ``y, x`` labels on their own, possibly downsampled, grid.
-
-Coordinate frames. Each raster keeps its native origin, the corner of pixel
-``(0, 0)``. Coreograph records no authoritative crop origins, so no transform
-between the registered map, its cores and the tissue masks is invented. A grid
-has a calibration-independent name and is placed in exactly one frame: with
-complete OME XY sizes a ``Scale`` into its micrometre frame, otherwise the
-identity into ``<name>_pixels``:
-
-- whole-slide image ``image``: ``global`` or ``image_pixels``;
-- TMA map ``tma_map``: ``global`` or ``tma_map_pixels``;
-- core ``core_<n>``: ``core_<n>`` or ``core_<n>_pixels``;
-- tissue mask ``core_<n>_mask``: ``core_<n>_mask`` or ``core_<n>_mask_pixels``.
-
-So ``global``, ``core_<n>`` and ``core_<n>_mask`` always mean micrometres and
-``*_pixels`` always means source pixels. Calibration comes from the base OME
-``PhysicalSizeX``/``PhysicalSizeY`` in µm, nm or mm; a partial declaration
-leaves the grid in pixels. Segmentations share their image's frame and
-transform: their own sizes may be absent, but a present size that disagrees
-with the image's fails. A tissue mask uses only its own declaration. ASHLAR may
-itself write a default spacing when acquisition metadata was missing, so a
-declared size is source metadata, not a verified measurement.
+References
+----------
+- `Backsub 0.4.1 metadata handling
+  <https://github.com/SchapiroLabor/background_subtraction/blob/v0.4.1/background_sub.py>`_
+- `Backsub 0.5.1 OME writer
+  <https://github.com/SchapiroLabor/background_subtraction/blob/v0.5.1/backsub/ome_writer.py>`_
+- `Coreograph 2.2.9 crop and ImageJ writer
+  <https://github.com/HMS-IDAC/UNetCoreograph/blob/2.2.9/UNetCoreograph.py#L743-L769>`_
+- `Coreograph 2.4.6 channel selection and OME writer
+  <https://github.com/HMS-IDAC/UNetCoreograph/blob/2.4.6/UNetCoreograph.py#L1114-L1219>`_
 """
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal
 
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
@@ -51,14 +35,13 @@ from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
-    import numpy as np
-    from dask.array import Array
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.mcmicro._schemas import MarkerPanel
 
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
@@ -72,14 +55,16 @@ _CALIBRATION_CONTEXT = ReaderErrorContext("mcmicro", "OME calibration")
 class ImageGrid:
     """The inspected base extent, declared XY sizes and frame of one raster grid.
 
-    ``declared_sizes_um`` keeps a partial declaration, so that same-grid
-    segmentations can be checked against it; only a complete one calibrates.
+    Keep each declared parent axis for agreement checks. Only a complete
+    pair calibrates. ``rewritten`` tracks a known Backsub declaration that
+    later stages may copy verbatim.
     """
 
     name: str
     shape: tuple[int, int]
     declared_sizes_um: tuple[float | None, float | None]
     calibrated_frame: str
+    rewritten: tuple[float | None, float | None] | None = None
 
     @property
     def spacing_um(self) -> tuple[float, float] | None:
@@ -96,8 +81,7 @@ class ImageGrid:
     def calibration(self) -> str:
         """Describe the calibration evidence recorded with physical positions."""
         return (
-            "Source image OME PhysicalSizeX/PhysicalSizeY with declared source units; "
-            f"XY={self.spacing_um!r} micrometer/pixel"
+            f"Registered image OME PhysicalSizeX/PhysicalSizeY in source units. XY={self.spacing_um!r} micrometer/pixel"
         )
 
     def transformations(self) -> dict[str, BaseTransformation]:
@@ -106,116 +90,172 @@ class ImageGrid:
         return {self.frame: Identity() if spacing is None else Scale(list(spacing), axes=("x", "y"))}
 
 
-def _read(path: ArtifactFile, context: ReaderErrorContext, target_axes: tuple[str, ...]) -> tuple[Array, TiffMetadata]:
-    """Inspect once and normalize the full-resolution series to named 2D axes."""
+@dataclass(frozen=True, slots=True)
+class Raster:
+    """A closed native TIFF selection with its resolved scientific grid."""
+
+    level: TiffLevelSelection
+    grid: ImageGrid
+
+    @property
+    def channels(self) -> int:
+        """Return the number of named planes before model construction."""
+        storage = self.level.storage
+        return storage.shape[storage.axes.index("C")] if "C" in storage.axes else 1
+
+
+def _inspect(path: ArtifactFile, name: str, frame: str, *, labels: bool) -> Raster:
+    context = _LABELS_CONTEXT if labels else _IMAGE_CONTEXT
     metadata = inspect_tiff(path, context=context)
-    raster = read_tiff(select_level(metadata, None, 0, context=context), context=context)
-    try:
-        array = normalize_raster_axes(
-            raster.data,
-            raster.axes,
-            target_axes=target_axes,
-            add_missing=("c",) if target_axes == _IMAGE_AXES else (),
-        )
-    except ValueError as error:
+    level = select_level(metadata, None, 0, context=context)
+    storage = level.storage
+    sizes = dict(zip(storage.axes, storage.shape, strict=True))
+    allowed = "YX" if labels else "CYX"
+    if (
+        len(sizes) != len(storage.axes)
+        or not {"Y", "X"} <= sizes.keys()
+        or any(size != 1 and axis not in allowed for axis, size in sizes.items())
+    ):
         raise ReaderFormatError(
             context=context,
             path=path,
-            found=str(error),
-            expected=f"spatial axes {target_axes} with only singleton additional axes",
-        ) from error
-
-    return array, metadata
-
-
-def _grid(name: str, calibrated_frame: str, array: Array, metadata: TiffMetadata) -> ImageGrid:
-    """Pair the raster's YX extent with the pixel sizes declared for its X and Y axes."""
-    x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT)
-    # TIFF inspection provides finite integer dimensions; Dask's general Array
-    # annotation also permits unknown NaN dimensions.
-    return ImageGrid(name, cast("tuple[int, int]", array.shape[-2:]), (x, y), calibrated_frame)
-
-
-def _read_labels(
-    path: ArtifactFile, options: RasterOptions
-) -> tuple[Array, TiffMetadata, list[int | dict[str, int]] | None]:
-    """Build a lazy YX mask and check its integer dtype and requested pyramid."""
-    labels, metadata = _read(path, _LABELS_CONTEXT, _LABEL_AXES)
-    if labels.dtype.kind not in {"i", "u"}:
-        raise ReaderFormatError(
-            context=_LABELS_CONTEXT, path=path, found=str(labels.dtype), expected="integer labels with background zero"
+            found=f"axes {storage.axes} shape {storage.shape}",
+            expected=f"{allowed} with only singleton additional axes",
         )
-    return labels, metadata, options.label_scale_factors(labels, element="an MCMICRO mask")
+    if labels and storage.dtype.kind not in {"u", "i"}:
+        raise ReaderFormatError(
+            context=context, path=path, found=str(storage.dtype), expected="integer labels with background zero"
+        )
+    x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT)
+    return Raster(level, ImageGrid(name, (sizes["Y"], sizes["X"]), (x, y), frame))
 
 
-def _labels_element(
-    labels: Array, grid: ImageGrid, options: RasterOptions, scale_factors: list[int | dict[str, int]] | None
-) -> DataArray | DataTree:
-    """Place a mask in its grid's frame using the requested chunks and scales."""
-    return Labels2DModel.parse(
-        labels,
-        dims=_LABEL_AXES,
-        scale_factors=scale_factors,
-        chunks=options.label_chunks(),
-        transformations=grid.transformations(),
+def _agree(source: Raster, grid: ImageGrid, owner: str) -> None:
+    sizes = source.grid.declared_sizes_um
+    if grid.rewritten is not None and sizes == grid.rewritten:
+        return
+    require_matching_pixel_sizes(
+        sizes,
+        grid.declared_sizes_um,
+        axes="xy",
+        context=_CALIBRATION_CONTEXT,
+        path=source.level.path,
+        expected=f"calibration agreeing with {owner}, XY {grid.declared_sizes_um} µm",
     )
 
 
-def read_image(
-    path: ArtifactFile, *, name: str, calibrated_frame: str, channels: tuple[str, ...], options: RasterOptions
-) -> tuple[DataArray | DataTree, ImageGrid]:
-    """Return a lazy CYX image whose channels are the canonical marker panel, and its grid."""
-    image, metadata = _read(path, _IMAGE_CONTEXT, _IMAGE_AXES)
-    if image.shape[0] != len(channels):
+def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", "nf_core"] | None) -> ImageGrid:
+    grid = source.grid
+    reference = parent.grid
+    if backsub and grid.shape != reference.shape:
         raise ReaderFormatError(
-            context=ReaderErrorContext("mcmicro", "image channels"),
-            path=path,
-            found=f"{image.shape[0]} channels for {len(channels)} markers",
-            expected="one registered channel per markers.csv row",
+            context=_IMAGE_CONTEXT,
+            path=source.level.path,
+            found=f"corrected YX {grid.shape}",
+            expected=f"original grid {reference.shape}",
         )
-    scale_factors = options.image_scale_factors(image, element="an MCMICRO raster")
+    rewritten = reference.rewritten
+    if backsub and grid.declared_sizes_um != reference.declared_sizes_um:
+        x = reference.declared_sizes_um[0]
+        if backsub == "nf_core":
+            ome = parent.level.metadata.ome
+            x = (ome.images[0].pixels.physical_size_x if ome else None) or 1.0
+        if x is not None and grid.declared_sizes_um == (x, x):
+            rewritten = (x, x)
+            warnings.warn(
+                f"mcmicro: Backsub spacing {rewritten} µm at {source.level.path} copies X. "
+                f"Using registration XY {reference.declared_sizes_um} µm from {parent.level.path}.",
+                UserWarning,
+                stacklevel=3,
+            )
+    if grid.declared_sizes_um != rewritten:
+        _agree(source, reference, str(parent.level.path))
+    return ImageGrid(grid.name, grid.shape, reference.declared_sizes_um, grid.calibrated_frame, rewritten)
 
-    grid = _grid(name, calibrated_frame, image, metadata)
-    element = Image2DModel.parse(
+
+def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel identity are independent.
+    path: ArtifactFile,
+    *,
+    name: str,
+    frame: str,
+    panel: MarkerPanel | None,
+    parent: Raster | None = None,
+    backsub: Literal["labsyspharm", "nf_core"] | None = None,
+) -> Raster:
+    """Validate native extent, calibration and channel identity even for an omitted image."""
+    source = _inspect(path, name, frame, labels=False)
+    if parent:
+        source = Raster(source.level, _derived(source, parent, backsub=backsub))
+        if not backsub and source.channels != parent.channels:
+            raise ReaderFormatError(
+                context=_IMAGE_CONTEXT,
+                path=path,
+                found=f"{source.channels} core channels",
+                expected=f"all {parent.channels} parent channels",
+            )
+    if panel:
+        if source.channels != len(panel.features):
+            raise ReaderFormatError(
+                context=_IMAGE_CONTEXT,
+                path=path,
+                found=f"{source.channels} channels for {len(panel.features)} markers",
+                expected="one registered channel per markers.csv row",
+            )
+        ome = source.level.metadata.ome
+        if backsub and ome:
+            names = [channel.name for channel in ome.images[0].pixels.channels]
+            if any(names) and names != panel.var["marker_name"].tolist():
+                raise ReaderFormatError(
+                    context=_IMAGE_CONTEXT,
+                    path=path,
+                    found=f"OME channel names {names}",
+                    expected="raw reduced markers in plane order",
+                )
+    return source
+
+
+def inspect_labels(path: ArtifactFile, grid: ImageGrid) -> Raster:
+    """Check a mask against its measured source without scheduling pixel reads."""
+    source = _inspect(path, grid.name, grid.frame, labels=True)
+    if source.grid.shape != grid.shape:
+        raise ReaderFormatError(
+            context=_LABELS_CONTEXT,
+            path=path,
+            found=f"YX shape {source.grid.shape}",
+            expected=f"image grid {grid.shape}",
+        )
+    _agree(source, grid, grid.name)
+    return Raster(source.level, grid)
+
+
+def read_image(source: Raster, channels: tuple[str, ...], options: RasterOptions) -> DataArray | DataTree:
+    """Build the selected CYX image with panel-defined channels."""
+    raster = read_tiff(source.level, context=_IMAGE_CONTEXT)
+    image = normalize_raster_axes(raster.data, raster.axes, target_axes=_IMAGE_AXES, add_missing=("c",))
+    return Image2DModel.parse(
         image,
         dims=_IMAGE_AXES,
         c_coords=list(channels),
         rgb=False,
-        scale_factors=scale_factors,
+        scale_factors=options.image_scale_factors(image, element="an MCMICRO raster"),
         chunks=options.image_chunks(),
-        transformations=grid.transformations(),
-    )
-    return element, grid
-
-
-def read_labels(
-    path: ArtifactFile, *, grid: ImageGrid, options: RasterOptions
-) -> tuple[DataArray | DataTree, np.dtype[np.integer]]:
-    """Return lazy integer YX segmentation labels in the frame of their source image grid."""
-    labels, metadata, factors = _read_labels(path, options)
-    if labels.shape != grid.shape:
-        raise ReaderFormatError(
-            context=_LABELS_CONTEXT,
-            path=path,
-            found=f"YX shape {labels.shape} for image grid {grid.shape}",
-            expected="labels on the full-resolution grid of their source image",
-        )
-
-    # Present sizes must agree with the image's; absent ones are inherited.
-    require_matching_pixel_sizes(
-        ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT),
-        grid.declared_sizes_um,
-        axes="xy",
-        context=_CALIBRATION_CONTEXT,
-        path=path,
-        expected="segmentation calibration agreeing with its source image grid",
+        transformations=source.grid.transformations(),
     )
 
-    # _read_labels admitted only signed and unsigned integer dtypes.
-    return _labels_element(labels, grid, options, factors), cast("np.dtype[np.integer]", labels.dtype)
+
+def read_labels(source: Raster, options: RasterOptions) -> DataArray | DataTree:
+    """Construct only emitted YX labels, preserving the inspected integer dtype."""
+    raster = read_tiff(source.level, context=_LABELS_CONTEXT)
+    labels = normalize_raster_axes(raster.data, raster.axes, target_axes=_LABEL_AXES)
+    return Labels2DModel.parse(
+        labels,
+        dims=_LABEL_AXES,
+        scale_factors=options.label_scale_factors(labels, element="an MCMICRO mask"),
+        chunks=options.label_chunks(),
+        transformations=source.grid.transformations(),
+    )
 
 
 def read_mask(path: ArtifactFile, *, name: str, options: RasterOptions) -> DataArray | DataTree:
-    """Return a lazy Coreograph tissue mask in its own frame, calibrated only by itself."""
-    labels, metadata, factors = _read_labels(path, options)
-    return _labels_element(labels, _grid(name, name, labels, metadata), options, factors)
+    """Build an independent tissue mask with only its own calibration."""
+    return read_labels(_inspect(path, name, name, labels=True), options)

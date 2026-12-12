@@ -112,8 +112,8 @@ class TestCliAlignment:
             ),
             pytest.param(
                 "mcmicro",
-                "test_default_options",
-                "test_reader.py::TestMcmicro::test_cli_converts_a_run",
+                "test_defaults_match_the_reader",
+                "test_reader.py::test_cli_staged_selection",
                 marks=pytest.mark.mcmicro,
             ),
             pytest.param(

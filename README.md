@@ -31,7 +31,7 @@ images, labels, transcripts, shapes and expression tables together in a
 - [Akoya PhenoCycler®-Fusion and quantitative pathology TIFF images](docs/readers/phenocycler.md)
 - [Curio Seeker®](docs/readers/curio.md)
 - [DBiT-seq](docs/readers/dbit.md)
-- [MCMICRO output](docs/readers/mcmicro.md)
+- [MCMICRO and nf-core/mcmicro outputs](docs/readers/mcmicro.md)
 - [NanoString CosMx®](docs/readers/cosmx.md)
 - [Spatial Genomics GenePS® (seqFISH)](docs/readers/seqfish.md)
 - [Steinbock output](docs/readers/steinbock.md)

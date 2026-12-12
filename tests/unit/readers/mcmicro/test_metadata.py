@@ -9,7 +9,7 @@ import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.mcmicro._metadata import read_markers, read_workflow
+from spatialdata_io.readers.mcmicro._metadata import read_markers, read_nfcore, read_workflow
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -37,17 +37,17 @@ class TestReadWorkflow:
         ],
     )
     def test_boolean_modes(self, tmp_path: Path, text: str, mode: str) -> None:
-        assert read_workflow(_write(tmp_path, text)) == mode
+        assert read_workflow(_write(tmp_path, text)).tma == (mode == "tma")
 
     @pytest.mark.parametrize(
         "unrelated", ["other: 1\nother: 2\n", "modules: {key: 1, key: 2}\n", "workflow_note: {tma: 1, tma: 2}\n"]
     )
     def test_unrelated_duplicate_keys_are_not_interpreted(self, tmp_path: Path, unrelated: str) -> None:
-        assert read_workflow(_write(tmp_path, "workflow: {tma: false}\n" + unrelated)) == "wsi"
+        assert not read_workflow(_write(tmp_path, "workflow: {tma: false}\n" + unrelated)).tma
 
     def test_unrelated_aliases_are_not_expanded(self, tmp_path: Path) -> None:
         text = "workflow:\n  tma: false\nbomb: &a [*a, *a]\n"
-        assert read_workflow(_write(tmp_path, text)) == "wsi"
+        assert not read_workflow(_write(tmp_path, text)).tma
 
     @pytest.mark.parametrize(
         ("text", "match"),
@@ -130,3 +130,52 @@ class TestReadMarkers:
             read_markers(path)
         assert caught.value.context == ReaderErrorContext("mcmicro", "markers")
         assert caught.value.path == path
+
+
+def test_yaml_open_failure_has_context(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch("pathlib.Path.open", side_effect=PermissionError("denied"))
+    with pytest.raises(PermissionError) as caught:
+        read_workflow(ArtifactFile(tmp_path / "params.yml"))
+    assert any("workflow parameters" in note for note in caught.value.__notes__)
+
+
+@pytest.mark.parametrize("options", ["coreograph: '--outputChan 1 2'", "mcquant: [unresolved]"])
+def test_unsupported_options_only_affect_consumers(tmp_path: Path, options: str) -> None:
+    path = _write(tmp_path, "workflow: {tma: true}\noptions:\n  " + options)
+    with pytest.raises(ReaderFormatError):
+        read_workflow(path)
+    assert read_workflow(path, masks=False, table=False, cores=False).tma
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"tma_dearray":false,"backsub":"false"}',
+        '{"tma_dearray":false,"backsub":false,"segmentation":[]}',
+        '{"tma_dearray":false,"backsub":false,"segmentation":"mesmer,mesmer"}',
+    ],
+)
+def test_invalid_nfcore_reports(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ReaderFormatError):
+        read_nfcore(_write(tmp_path, text, "params.json"), masks=True)
+
+
+@pytest.mark.parametrize("extra", ["1\tmarker_name\tsecond\n", "2\tcycle_number\t1\n", "3\tmarker_name\tCD3\n"])
+def test_report_requires_identifiable_rows(tmp_path: Path, extra: str) -> None:
+    text = "row_id\tvariable_name\tvalue\n1\tmarker_name\tA\n1\tchannel_number\t1\n1\tcycle_number\t1\n"
+    with pytest.raises(ReaderFormatError):
+        read_markers(_write(tmp_path, text + extra), panel_format="prelude")
+
+
+def test_ambiguous_marker_report(tmp_path: Path) -> None:
+    text = "row_id\tvariable_name\tvalue\n1\tmarker_name\tnan\n1\tchannel_number\t1\n1\tcycle_number\t1\n"
+    with pytest.raises(ReaderFormatError, match="markers_file"):
+        read_markers(_write(tmp_path, text), panel_format="prelude")
+
+
+def test_unresolved_compartment_and_private_revision(tmp_path: Path) -> None:
+    path = _write(tmp_path, "workflow: {tma: false}\noptions: {s3seg: '--segmentCytoplasm $MODE'}")
+    metadata = _write(tmp_path, "githubTag: /private/workflow\n", "metadata.yml")
+    workflow = read_workflow(path, metadata=metadata)
+    assert workflow.cytoplasm is None
+    assert workflow.revision is None

@@ -1,29 +1,39 @@
-"""Public MCMICRO workflows: provenance, laziness, bounded reads, and round trips."""
+"""Preserve valid MCMICRO values while testing explicit scientific corrections."""
 
 from __future__ import annotations
 
+import csv
 import pickle
+import shutil
 from typing import TYPE_CHECKING, Literal
 
+import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
 import tifffile
+from anndata.tests.helpers import assert_equal
 from click.testing import CliRunner
 from dask.callbacks import Callback
 from scipy import sparse
-from spatialdata import read_zarr
+from spatialdata import get_centroids, read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
 from spatialdata.transformations import Identity, Scale, get_transformation
 from xarray import DataTree
 
-from spatialdata_io import __version__
 from spatialdata_io._cli.commands.mcmicro import mcmicro_command
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.image.tiff import read as tiff_reader
 from spatialdata_io.readers.mcmicro import mcmicro
-from tests.integration.readers.mcmicro._fixtures import write_mcmicro_dataset
+from tests.integration.readers.mcmicro._fixtures import (
+    _analytic_dataset,
+    _calibrate,
+    _write_large_ids,
+    write_mcmicro_dataset,
+    write_pipeline,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -31,32 +41,7 @@ if TYPE_CHECKING:
 
     from anndata import AnnData
     from pytest_mock import MockerFixture
-
-
-def _write_historical_layout(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """Write the smallest historical sample-directory run with independent values."""
-    (path / "qc").mkdir()
-    (path / "qc" / "params.yml").write_text("workflow:\n  tma: false\n", encoding="utf-8")
-    pd.DataFrame({"marker_name": ["CD3", "DAPI"], "channel_number": [1, 2]}).to_csv(path / "markers.csv", index=False)
-
-    for directory in ("registration", "segmentation/sample", "quantification"):
-        (path / directory).mkdir(parents=True)
-    image = np.arange(2 * 4 * 5, dtype=np.uint16).reshape(2, 4, 5)
-    labels = np.asarray([[0, 1, 1, 0, 0], [0, 1, 1, 0, 0], [0, 0, 0, 2, 2], [0, 0, 0, 2, 2]], dtype=np.uint16)
-    tifffile.imwrite(path / "registration" / "sample.ome.tif", image, metadata={"axes": "CYX"})
-    tifffile.imwrite(path / "segmentation" / "sample" / "cells.ome.tif", labels, metadata={"axes": "YX"})
-
-    pd.DataFrame(
-        {
-            "CellID": [1, 2],
-            "CD3": [10.0, 0.0],
-            "DAPI": [30.0, 40.0],
-            "X_centroid": [1.5, 3.5],
-            "Y_centroid": [0.5, 2.5],
-            "Area": [4.0, 4.0],
-        }
-    ).to_csv(path / "quantification" / "sample--seg_cells.csv", index=False)
-    return image, labels
+    from spatialdata import SpatialData
 
 
 def _expression(table: AnnData) -> sparse.csr_array:
@@ -65,293 +50,234 @@ def _expression(table: AnnData) -> sparse.csr_array:
     return table.X
 
 
-def _calibrate(path: Path, spacing: tuple[float, float]) -> None:
-    """Attach independently declared XY spacing without changing fixture pixels."""
-    with tifffile.TiffFile(path) as source:
-        values = source.asarray()
-        axes = source.series[0].axes
-    tifffile.imwrite(
-        path,
-        values,
-        ome=True,
-        photometric="minisblack",
-        metadata={"axes": axes, "PhysicalSizeX": spacing[0], "PhysicalSizeY": spacing[1]},
-    )
+def _frames(result: SpatialData, name: str) -> dict[str, object]:
+    """Return every coordinate system of one image or labels element."""
+    element = result.images[name] if name in result.images else result.labels[name]
+    frames = get_transformation(element, get_all=True)
+    assert isinstance(frames, dict)
+    return dict(frames)
 
 
 class TestMcmicro:
-    """Assemble supported layouts through the public reader."""
+    """Check native values, identities, feature order and persisted measurements."""
 
-    @pytest.mark.parametrize("mode", ["wsi", "tma"])
-    def test_declared_base_scale_and_independent_masks(self, tmp_path: Path, mode: Literal["wsi", "tma"]) -> None:
-        fixture = write_mcmicro_dataset(tmp_path, mode=mode)
-        _calibrate(tmp_path / "registration" / "sample_part_7.ome.tif", (0.3, 0.7))
-        if mode == "tma":
-            _calibrate(tmp_path / "dearray" / "1.ome.tif", (0.4, 0.8))
-        tasks: list[object] = []
-        with Callback(posttask=lambda *args: tasks.append(args)):
-            result = mcmicro(fixture.root)
-        assert not tasks
-        if mode == "wsi":
-            selected = [
-                (result.images["sample_part_7_image"], "global", [0.3, 0.7]),
-                (result.labels["sample_part_7_method_a_cells"], "global", [0.3, 0.7]),
-            ]
-        else:
-            selected = [
-                (result.images["tma_map"], "global", [0.3, 0.7]),
-                (result.images["core_1_image"], "core_1", [0.4, 0.8]),
-                (result.labels["core_1_method_a_cells"], "core_1", [0.4, 0.8]),
-            ]
-            # Uncalibrated grids keep their pixel frames; the micrometre names are never reused for pixels.
-            assert get_transformation(result.images["core_2_image"], get_all=True) == {"core_2_pixels": Identity()}
-            assert get_transformation(result.labels["core_1_mask"], get_all=True) == {"core_1_mask_pixels": Identity()}
-            assert sorted(result.coordinate_systems) == [
-                "core_1",
-                "core_1_mask_pixels",
-                "core_2_mask_pixels",
-                "core_2_pixels",
-                "global",
-            ]
-        for element, frame, expected in selected:
-            transform = get_transformation(element, to_coordinate_system=frame)
-            assert isinstance(transform, Scale)
-            np.testing.assert_array_equal(transform.scale, expected)
+    def test_wsi_values(self, tmp_path: Path) -> None:
+        fixture = write_mcmicro_dataset(tmp_path)
+        result = mcmicro(fixture.root)
+
+        assert list(result.images) == ["registered_image"]
+        assert list(result.labels) == ["mccellpose_cell_labels"]
+        assert list(result.tables) == ["table"]
+
+        image = result.images["registered_image"]
+        assert image.dims == ("c", "y", "x")
+        assert image.shape == (2, 64, 80)
+        assert image.dtype == np.dtype(np.uint16)
+        assert image.coords["c"].to_numpy().tolist() == ["CD3", "DAPI"]
+        np.testing.assert_array_equal(image.data[:, :1, :2].compute(), [[[0, 1]], [[5120, 5121]]])
+        # Without OME sizes the image is in pixels, so it is not placed in the micrometre frame "global".
+        assert _frames(result, "registered_image") == {"image_pixels": Identity()}
+        assert _frames(result, "mccellpose_cell_labels") == {"image_pixels": Identity()}
+
+        labels = result.labels["mccellpose_cell_labels"]
+        assert labels.dims == ("y", "x")
+        assert labels.dtype == np.dtype(np.uint32)
+        np.testing.assert_array_equal(labels.data[2:4, 2:4].compute(), np.ones((2, 2), dtype=np.uint32))
+
+        table = result.tables["table"]
+        np.testing.assert_array_equal(_expression(table).toarray(), [[10.125, 30.125], [20.5, 40.5]])
+        assert table.var_names.tolist() == ["CD3", "DAPI"]
+        assert table.var["marker_name"].tolist() == ["CD3", "DAPI"]
+        assert table.var["cycle"].tolist() == ["1", "1"]
+        assert table.obs["CellID"].tolist() == [1, 2]
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[3.5, 3], [75.5, 60]])
+        # MCQuant defines no "custom_note", "area" or suffixed intensity fields: they stay exact text.
+        assert table.obs["custom_note"].tolist() == ["first", "second"]
+        assert table.obs["area"].tolist() == ["12.0", "12.0"]
+        assert table.obs["CD3_intensity_max"].tolist() == ["100.0", "200.0"]
+        assert get_table_keys(table) == ("mccellpose_cell_labels", "region", "CellID")
+
+    def test_tma_values(self, tmp_path: Path) -> None:
+        fixture = write_mcmicro_dataset(tmp_path, mode="tma")
+        result = mcmicro(fixture.root)
+
+        assert list(result.images) == ["registered_image", "core_1_image", "core_2_image"]
+        assert set(result.labels) == {
+            "core_1_tissue_mask",
+            "core_2_tissue_mask",
+            "core_1_mccellpose_cell_labels",
+            "core_2_mccellpose_cell_labels",
+        }
+        assert result.images["registered_image"].shape == (2, 64, 80)
+        assert result.images["core_1_image"].shape == (2, 30, 40)
+        assert result.images["core_2_image"].shape == (2, 21, 31)
+        assert result.labels["core_1_tissue_mask"].shape == (3, 4)
+        assert result.labels["core_2_tissue_mask"].shape == (2, 3)
         np.testing.assert_array_equal(
-            result.tables["table"].obsm["spatial_pixels"][:2],
-            [[3.5, 3], [35.5, 26]] if mode == "tma" else [[3.5, 3], [75.5, 60]],
+            result.images["core_2_image"].data[:, :1, :2].compute(), [[[2000, 2001]], [[2651, 2652]]]
         )
 
-    @pytest.mark.parametrize(
-        ("mode", "calibrated", "systems", "spatial_frames"),
-        [
-            ("wsi", False, ["image_pixels"], None),
-            ("wsi", True, ["global"], ["global"]),
-            (
-                "tma",
-                False,
-                ["core_1_mask_pixels", "core_1_pixels", "core_2_mask_pixels", "core_2_pixels", "tma_map_pixels"],
-                None,
-            ),
-            (
-                "tma",
-                True,
-                ["core_1", "core_1_mask_pixels", "core_2", "core_2_mask_pixels", "global"],
-                ["core_1", "core_2"],
-            ),
-        ],
-    )
-    def test_frames_follow_calibration_and_table_names_the_same_frames(
-        self,
-        tmp_path: Path,
-        mode: Literal["wsi", "tma"],
-        *,
-        calibrated: bool,
-        systems: list[str],
-        spatial_frames: list[str] | None,
-    ) -> None:
-        write_mcmicro_dataset(tmp_path, mode=mode)
-        if calibrated:
-            images = ["registration/sample_part_7.ome.tif"]
-            if mode == "tma":
-                images += ["dearray/1.ome.tif", "dearray/2.ome.tif"]
-            for image in images:
-                _calibrate(tmp_path / image, (0.5, 0.25))
-        result = mcmicro(tmp_path)
-        assert sorted(result.coordinate_systems) == systems
-
         table = result.tables["table"]
-        coordinates = table.uns[POSITIONS_KEY]["coordinates"]
-        if mode == "wsi":
-            assert coordinates["spatial_pixels"]["frame"] == "image_regionprops_indices"
-        else:
-            assert table.obs["spatial_pixel_frame"].cat.categories.tolist() == [
-                "core_1_regionprops_indices",
-                "core_2_regionprops_indices",
-            ]
-        if spatial_frames is None:
-            assert "spatial" not in coordinates
-            return
-        # Physical positions name the micrometre frames the rasters use.
-        frames = [coordinates["spatial"]["frame"]] if mode == "wsi" else table.obs["spatial_frame"].cat.categories
-        assert list(frames) == spatial_frames
-        assert set(coordinates["spatial"]["calibration"]) == set(spatial_frames)
-        for region in table.obs["region"].cat.categories:
-            transform = get_transformation(result.labels[str(region)], get_all=True)
-            assert isinstance(transform, dict)
-            assert set(transform) <= set(spatial_frames)
-
-    def test_file_derived_names_are_sanitized(self, tmp_path: Path) -> None:
-        write_mcmicro_dataset(tmp_path / "input")
-        root = tmp_path / "input"
-        (root / "registration" / "sample_part_7.ome.tif").rename(root / "registration" / "my slide.ome.tif")
-        (root / "segmentation" / "method_a-sample_part_7").rename(root / "segmentation" / "method_a-my slide")
-        (root / "quantification" / "sample_part_7--method_a_cells.csv").rename(
-            root / "quantification" / "my slide--method_a_cells.csv"
+        assert table.obs_names.tolist() == ["0", "1", "2", "3"]
+        assert (
+            table.obs["region"].tolist()
+            == ["core_1_mccellpose_cell_labels"] * 2 + ["core_2_mccellpose_cell_labels"] * 2
         )
-        with pytest.warns(UserWarning, match=r"registered image ID 'my slide' .* using 'my_slide'"):
-            result = mcmicro(root)
-        assert list(result.images) == ["my_slide_image"]
-        assert list(result.labels) == ["my_slide_method_a_cells"]
-        assert get_table_keys(result.tables["table"]) == ("my_slide_method_a_cells", "region", "CellID")
-        result.write(tmp_path / "output.zarr")
-        assert list(read_zarr(tmp_path / "output.zarr").labels) == ["my_slide_method_a_cells"]
-
-    def test_header_column_names_are_sanitized(self, tmp_path: Path) -> None:
-        fixture = write_mcmicro_dataset(tmp_path / "input")
-        table_path = fixture.root / "quantification" / "sample_part_7--method_a_cells.csv"
-        source = pd.read_csv(table_path, dtype=str)
-        source["CD45 RO_intensity_max"] = ["5", "6"]
-        source["Area"] = ["12", "13"]
-        source.to_csv(table_path, index=False)
-        markers = pd.read_csv(fixture.root / "markers.csv", dtype=str)
-        markers["cy cle note"] = ["a", "b"]
-        markers.to_csv(fixture.root / "markers.csv", index=False)
-
-        with pytest.warns(UserWarning, match="column names") as caught:
-            result = mcmicro(fixture.root)
-
-        assert [str(warning.message) for warning in caught] == [
-            (
-                "mcmicro: the quantification CSV header has column names that a SpatialData table does not accept; "
-                "using 'area' -> 'area_1', 'CD45 RO_intensity_max' -> 'CD45_RO_intensity_max'. Rename the source "
-                "columns to choose the names explicitly."
-            ),
-            (
-                "mcmicro: the markers.csv header has column names that a SpatialData table does not accept; using "
-                "'cy cle note' -> 'cy_cle_note'. Rename the source columns to choose the names explicitly."
-            ),
-        ]
-        table = result.tables["table"]
-        assert table.obs.columns.tolist() == [
+        assert table.obs["CellID"].tolist() == [1, 2, 1, 2]
+        np.testing.assert_array_equal(_expression(table).toarray(), [[10.125, 30.125], [20.5, 40.5]] * 2)
+        assert get_table_keys(table) == (
+            ["core_1_mccellpose_cell_labels", "core_2_mccellpose_cell_labels"],
             "region",
             "CellID",
-            "Area",
-            "area_1",
-            "custom_note",
-            "CD3_intensity_max",
-            "CD45_RO_intensity_max",
-        ]
-        assert table.obs["Area"].tolist() == [12.0, 13.0]
-        assert table.obs["area_1"].tolist() == ["12.0", "12.0"]
-        assert table.obs["CD45_RO_intensity_max"].tolist() == ["5", "6"]
-        assert table.var.columns.tolist() == ["marker_name", "cycle", "channel_number", "cy_cle_note"]
-        assert table.var["cy_cle_note"].tolist() == ["a", "b"]
-        result.write(tmp_path / "output.zarr")
-        restored = read_zarr(tmp_path / "output.zarr").tables["table"]
-        assert restored.obs.columns.tolist() == table.obs.columns.tolist()
-        assert restored.var.columns.tolist() == table.var.columns.tolist()
+        )
 
-    def test_case_colliding_labels_fail_before_rasters(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        write_mcmicro_dataset(tmp_path)
-        directory = tmp_path / "segmentation" / "method_a-sample_part_7"
-        (directory / "Cells.ome.tif").write_bytes((directory / "cells.ome.tif").read_bytes())
-        inspect = mocker.spy(tifffile.TiffFile, "__init__")
-        with pytest.raises(ReaderFormatError, match="colliding keys") as caught:
-            mcmicro(tmp_path)
-        assert "sample_part_7_method_a_Cells" in caught.value.found
-        inspect.assert_not_called()
+    @pytest.mark.parametrize("mode", ["wsi", "tma"])
+    def test_csv_roles_and_panel_order(self, tmp_path: Path, mode: Literal["wsi", "tma"]) -> None:
+        """Reordered source columns keep panel order, nullable morphology and literal annotations."""
+        fixture = write_mcmicro_dataset(tmp_path, mode=mode, duplicate_markers=True)
+        panel = fixture.root / "markers.csv"
+        panel.write_text("marker_name,note\nDAPI,007\nCD3,NA\nDAPI,\n", encoding="utf-8")
+        for sample in fixture.samples:
+            source = fixture.root / "quantification" / f"{sample}--mccellpose_cell.csv"
+            with source.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["note", "DAPI_2", "Y_centroid", "CellID", "Area", "CD3", "X_centroid", "DAPI_1"])
+                writer.writerow(["007,NA\nNULL", "0.10000000000000002", "2.5", "1", "", "-0.25", "1.5", "0"])
+                writer.writerow(["", "0", "4", "2", "12.5", "0", "3.5", "2"])
 
-    def test_conflicting_same_grid_labels_fail(self, tmp_path: Path) -> None:
-        write_mcmicro_dataset(tmp_path)
-        _calibrate(tmp_path / "registration" / "sample_part_7.ome.tif", (0.3, 0.7))
-        _calibrate(tmp_path / "segmentation" / "method_a-sample_part_7" / "cells.ome.tif", (0.4, 0.7))
-        with pytest.raises(ReaderFormatError, match="calibration"):
-            mcmicro(tmp_path)
-
-    def test_historical_layout_public_contract(self, tmp_path: Path) -> None:
-        image, labels = _write_historical_layout(tmp_path)
-        result = mcmicro(tmp_path)
-
-        assert list(result.images) == ["sample_image"]
-        assert list(result.labels) == ["sample_seg_cells"]
-        assert list(result.tables) == ["table"]
-        assert not result.points
-        assert not result.shapes
-        assert result.attrs == {"spatialdata_io_reader": "mcmicro", "spatialdata_io_software_version": __version__}
-        np.testing.assert_array_equal(result.images["sample_image"].data.compute(), image)
-        np.testing.assert_array_equal(result.labels["sample_seg_cells"].data.compute(), labels)
-
-        table = result.tables["table"]
-        assert _expression(table).nnz == 3
-        np.testing.assert_array_equal(_expression(table).toarray(), [[10.0, 30.0], [0.0, 40.0]])
-        assert table.var["channel_number"].tolist() == ["1", "2"]
-        assert table.obs["Area"].tolist() == [4.0, 4.0]
-        assert get_table_keys(table) == ("sample_seg_cells", "region", "CellID")
-
-    def test_run_without_quantification_returns_no_table(self, tmp_path: Path) -> None:
-        _write_historical_layout(tmp_path)
-        (tmp_path / "quantification" / "sample--seg_cells.csv").unlink()
-        (tmp_path / "segmentation" / "sample" / "cells.ome.tif").unlink()
-        result = mcmicro(tmp_path)
-        assert list(result.images) == ["sample_image"]
-        assert not result.labels
-        assert not result.tables
-
-    def test_cell_id_cannot_be_used_as_expression(self, tmp_path: Path) -> None:
-        _write_historical_layout(tmp_path)
-        (tmp_path / "markers.csv").write_text("marker_name\nCellID\nDAPI\n", encoding="utf-8")
-        source = tmp_path / "quantification" / "sample--seg_cells.csv"
-        source.write_text("CellID,DAPI,X_centroid,Y_centroid\n1,3,1.5,0.5\n", encoding="utf-8")
-        with pytest.raises(ReaderFormatError) as caught:
-            mcmicro(tmp_path)
-        assert caught.value.context.reader == "mcmicro"
-        assert caught.value.path == source
-        assert "CellID" in str(caught.value)
-
-    def test_image_only_panel_can_name_cell_id(self, tmp_path: Path) -> None:
-        _write_historical_layout(tmp_path)
-        (tmp_path / "markers.csv").write_text("marker_name\nCellID\nDAPI\n", encoding="utf-8")
-        (tmp_path / "quantification" / "sample--seg_cells.csv").unlink()
-        (tmp_path / "segmentation" / "sample" / "cells.ome.tif").unlink()
-        result = mcmicro(tmp_path)
-        assert result.images["sample_image"].coords["c"].to_numpy().tolist() == ["CellID", "DAPI"]
-        assert not result.tables
-
-    def test_duplicate_ids_fail_with_final_table_context(self, tmp_path: Path) -> None:
-        _write_historical_layout(tmp_path)
-        source = tmp_path / "quantification" / "sample--seg_cells.csv"
-        source.write_text("CellID,CD3,DAPI,X_centroid,Y_centroid\n1,3,4,1.5,0.5\n1,5,6,2,3\n", encoding="utf-8")
-        with pytest.raises(ReaderFormatError, match=r"duplicate \(region, instance\) pairs") as caught:
-            mcmicro(tmp_path)
-        assert caught.value.context.reader == "mcmicro"
-        assert caught.value.context.artifact == "cell table"
-        assert "sample_seg_cells" in caught.value.found
-        assert "1" in caught.value.found
-
-    @pytest.mark.parametrize(
-        ("options", "error", "match"),
-        [
-            ({"scale_factors": "2", "chunks": 0, "path_policy": 1}, TypeError, "scale_factors"),
-            ({"scale_factors": (1,), "chunks": 0, "path_policy": 1}, ValueError, "scale_factors"),
-            ({"chunks": "a", "path_policy": 1}, TypeError, "chunks"),
-            ({"chunks": (1, 2), "path_policy": 1}, ValueError, "chunks"),
-            ({"path_policy": 1}, TypeError, "path_policy"),
-            ({"path_policy": "lenient"}, ValueError, "path_policy"),
-        ],
-    )
-    def test_options_fail_in_signature_order_before_io(
-        self, tmp_path: Path, options: dict[str, object], error: type[Exception], match: str
-    ) -> None:
-        with pytest.raises(error, match=match):
-            mcmicro(tmp_path / "missing", **options)  # pyrefly: ignore[bad-argument-type] - Invalid runtime input.
-
-    def test_construction_reads_no_pixels_and_partial_reads_open_one_source(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        fixture = write_mcmicro_dataset(tmp_path, mode="tma")
-        decoder = mocker.spy(tifffile.TiffPage, "asarray")
         tasks: list[object] = []
-        with Callback(posttask=lambda *args: tasks.append(args)):
+        with Callback(posttask=lambda key, *_: tasks.append(key)):
             result = mcmicro(fixture.root)
-        assert not tasks
-        decoder.assert_not_called()
 
-        # Core 2 is deflate-compressed with native five-row strip chunks; one pixel opens one source once.
-        reads = mocker.spy(tifffile.TiffFile, "__init__")
-        value = result.images["core_2_image"].data[1, 0, 0].compute(scheduler="single-threaded")
-        assert value == 2651
-        assert reads.call_count == 1
+        assert tasks == []
+        table = result.tables["table"]
+        assert isinstance(table.obs, pd.DataFrame)
+        assert table.var_names.tolist() == ["DAPI_1", "CD3", "DAPI_2"]
+        assert table.var["note"].tolist() == ["007", "NA", ""]
+        assert table.obs["note"].tolist() == ["007,NA\nNULL", ""] * len(fixture.samples)
+        assert table.obs["CellID"].tolist() == [1, 2] * len(fixture.samples)
+        assert table.obs["Area"].isna().tolist() == [True, False] * len(fixture.samples)
+        assert table.obs["Area"].dropna().tolist() == [12.5] * len(fixture.samples)
+        np.testing.assert_array_equal(
+            _expression(table).toarray(), [[0, -0.25, float("0.10000000000000002")], [2, 0, 0]] * len(fixture.samples)
+        )
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[1.5, 2.5], [3.5, 4]] * len(fixture.samples))
+        for image in result.images.values():
+            assert image.coords["c"].to_numpy().tolist() == table.var_names.tolist()
+
+    @pytest.mark.parametrize(("mode", "largest"), [("wsi", 2**63 - 1), ("tma", 2**64 - 1)])
+    def test_large_label_ids_remain_exact_without_pixel_tasks(
+        self, tmp_path: Path, mode: Literal["wsi", "tma"], largest: int
+    ) -> None:
+        """IDs above float precision retain source values through public linkage to uint64 labels."""
+        fixture = write_mcmicro_dataset(tmp_path, mode=mode)
+        identifiers = (2**53 + 1, largest)
+        _write_large_ids(fixture, identifiers)
+
+        tasks: list[object] = []
+        with Callback(posttask=lambda key, *_: tasks.append(key)):
+            result = mcmicro(fixture.root)
+
+        assert tasks == []
+        assert result.tables["table"].obs["CellID"].tolist() == list(identifiers) * len(fixture.samples)
+        for name, labels in result.labels.items():
+            if name.endswith("_labels"):
+                assert labels.dtype == np.dtype(np.uint64)
+
+    @pytest.mark.parametrize(("mode", "storage"), [("wsi", "h5ad"), ("tma", "zarr")])
+    def test_full_uint64_linkage_persists(self, tmp_path: Path, mode: Literal["wsi", "tma"], storage: str) -> None:
+        fixture = write_mcmicro_dataset(tmp_path / "run", mode=mode)
+        identifiers = (2**63, 2**64 - 1)
+        _write_large_ids(fixture, identifiers)
+        result = mcmicro(fixture.root)
+        table = result.tables["table"]
+        destination = tmp_path / f"roundtrip.{storage}"
+        if storage == "h5ad":
+            table.write_h5ad(destination)
+            restored = ad.read_h5ad(destination)
+        else:
+            result.write(destination)
+            stored = read_zarr(destination)
+            restored = stored.tables["table"]
+            for name, labels in stored.labels.items():
+                if name.endswith("_labels"):
+                    assert labels.dtype == np.dtype(np.uint64)
+
+        assert restored.obs["CellID"].dtype == np.dtype(np.uint64)
+        assert restored.obs["CellID"].tolist() == list(identifiers) * len(fixture.samples)
+        actual_linkage, expected_linkage = get_table_keys(restored), get_table_keys(table)
+        np.testing.assert_array_equal(actual_linkage[0], expected_linkage[0])
+        assert actual_linkage[1:] == expected_linkage[1:]
+        assert restored.var_names.tolist() == table.var_names.tolist()
+        np.testing.assert_array_equal(restored.obsm["spatial_pixels"], table.obsm["spatial_pixels"])
+        actual = restored.X
+        assert isinstance(actual, sparse.csr_array | sparse.csr_matrix)
+        expected = _expression(table)
+        np.testing.assert_array_equal(actual.data, expected.data)
+        np.testing.assert_array_equal(actual.indices, expected.indices)
+        np.testing.assert_array_equal(actual.indptr, expected.indptr)
+
+
+class TestMcmicroPositions:
+    def test_independent_mcquant_regionprops_origin(self, tmp_path: Path) -> None:
+        native = _analytic_dataset(tmp_path)
+        result = mcmicro(tmp_path)
+        table = result.tables["table"]
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], native)
+        np.testing.assert_array_equal(table.obsm["spatial"], (native + 0.5) * [2, 3])
+        np.testing.assert_array_equal(table.obs["Area"], [3, 1, 6])
+        np.testing.assert_array_equal(table.obs["Orientation"], [0.125, -0.25, np.nan])
+        np.testing.assert_array_equal(table.obs["MajorAxisLength"], [2, 0, 4])
+        np.testing.assert_array_equal(table.obs["Eccentricity"], [0, 0.5, 1])
+        element = result.labels["mccellpose_cell_labels"]
+        np.testing.assert_array_equal(element.coords["x"], np.arange(80) + 0.5)
+        np.testing.assert_array_equal(element.coords["y"], np.arange(64) + 0.5)
+        independent = get_centroids(element, coordinate_system="global").compute()
+        matched = independent.loc[[11, 2, 7], ["x", "y"]].to_numpy()
+        np.testing.assert_allclose(matched, [[53 / 3, 37 / 2], [5, 4.5], [11, 12]], rtol=0, atol=4e-15)
+        np.testing.assert_allclose((native + 0.5) * [2, 3], matched, rtol=0, atol=4e-15)
+
+    @pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "spatialdata_zarr"])
+    def test_physical_and_native_positions_persist(self, tmp_path: Path, storage: str) -> None:
+        root = tmp_path / "input"
+        write_mcmicro_dataset(root, mode="tma", multiple_methods=True)
+        _calibrate(root / "registration/sample_part_7.ome.tif", (2.0, 3.0))
+        result = mcmicro(root)
+        table = result.tables["table"]
+        path = tmp_path / storage
+        if storage == "h5ad":
+            table.write_h5ad(path)
+            restored = ad.read_h5ad(path)
+        elif storage == "anndata_zarr":
+            table.write_zarr(path)
+            restored = ad.read_zarr(path)
+        else:
+            result.write(path)
+            restored = read_zarr(path).tables["table"]
+        assert isinstance(restored.obs, pd.DataFrame)
+        assert isinstance(table.obs, pd.DataFrame)
+        for key in ("spatial", "spatial_pixels"):
+            np.testing.assert_array_equal(restored.obsm[key], table.obsm[key], strict=True)
+        assert_equal(restored.uns[POSITIONS_KEY], table.uns[POSITIONS_KEY], exact=True)
+        for name in ("spatial_frame", "spatial_pixel_frame", "region"):
+            pd.testing.assert_series_equal(restored.obs[name], table.obs[name], check_exact=True)
+        for number, selection in enumerate(([6, 0, 3], np.asarray([True, False] * 4), np.empty(0, dtype=np.int64))):
+            selected = restored[selection].copy()
+            for key in ("spatial", "spatial_pixels"):
+                np.testing.assert_array_equal(selected.obsm[key], table.obsm[key][selection], strict=True)
+            assert_equal(selected.uns[POSITIONS_KEY], table.uns[POSITIONS_KEY], exact=True)
+            selected.write_h5ad(tmp_path / f"slice-{number}.h5ad")
+            sliced = ad.read_h5ad(tmp_path / f"slice-{number}.h5ad")
+            assert_equal(sliced.obsm, selected.obsm, exact=True)
+            assert_equal(sliced.uns[POSITIONS_KEY], selected.uns[POSITIONS_KEY], exact=True)
+
+    def test_label_metadata_does_not_complete_partial_source_image(self, tmp_path: Path) -> None:
+        write_mcmicro_dataset(tmp_path)
+        _calibrate(tmp_path / "registration" / "sample_part_7.ome.tif", (2.0, None))
+        _calibrate(tmp_path / "segmentation" / "mccellpose-sample_part_7" / "cell.ome.tif", (2.0, 3.0))
+        table = mcmicro(tmp_path).tables["table"]
+        assert "spatial" not in table.obsm
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[3.5, 3], [75.5, 60]])
 
     def test_graphs_serialize_and_pyramids_stay_lazy(self, tmp_path: Path) -> None:
         fixture = write_mcmicro_dataset(tmp_path, mode="tma")
@@ -362,35 +288,6 @@ class TestMcmicro:
         assert data.chunks[1:] == ((8, 8, 8, 6), (8, 8, 8, 8, 8))
         restored = pickle.loads(pickle.dumps(data))  # noqa: S301, RUF100 - Only deserialize this test's own graph.
         np.testing.assert_array_equal(restored.compute(), data.compute())
-
-    def test_zarr_round_trip_preserves_values_and_linkage(self, tmp_path: Path) -> None:
-        fixture = write_mcmicro_dataset(tmp_path / "input", mode="tma")
-        result = mcmicro(fixture.root)
-        result.write(tmp_path / "output.zarr")
-        restored = read_zarr(tmp_path / "output.zarr")
-        table = restored.tables["table"]
-        # Storage round trips return AnnData's own sparse type; compare exact values only.
-        stored = table.X
-        assert isinstance(stored, sparse.csr_array | sparse.csr_matrix)
-        np.testing.assert_array_equal(stored.toarray(), _expression(result.tables["table"]).toarray())
-        assert table.obs["CellID"].tolist() == [1, 2, 1, 2]
-        assert get_table_keys(table) == (["core_1_method_a_cells", "core_2_method_a_cells"], "region", "CellID")
-        np.testing.assert_array_equal(
-            restored.labels["core_2_method_a_cells"].data.compute(),
-            result.labels["core_2_method_a_cells"].data.compute(),
-        )
-
-    @pytest.mark.cli
-    def test_cli_converts_a_run(self, tmp_path: Path) -> None:
-        fixture = write_mcmicro_dataset(tmp_path / "input")
-        output = tmp_path / "output.zarr"
-        result = CliRunner().invoke(
-            mcmicro_command, ["--input", str(fixture.root), "--output", str(output), "--chunks", "16"]
-        )
-        assert result.exit_code == 0, result.output
-        restored = read_zarr(output)
-        assert set(restored.labels) == {"sample_part_7_method_a_cells"}
-        assert restored.tables["table"].shape == (2, 2)
 
 
 class TestMcmicroPathPolicy:
@@ -408,3 +305,250 @@ class TestMcmicroPathPolicy:
             mcmicro(fixture.root)
 
         assert_spatial_data_objects_are_identical(mcmicro(fixture.root, path_policy="relaxed"), expected)
+
+
+@pytest.mark.parametrize(("nf", "tma"), [(True, False), (True, True), (False, True), (False, False)])
+def test_corrected_grid_and_retained_markers(tmp_path: Path, *, nf: bool, tma: bool) -> None:
+    root = tmp_path / "run"
+    write_pipeline(root, nf=nf, tma=tma, corrected=True)
+    with pytest.warns(UserWarning, match="Backsub"):
+        full = mcmicro(root)
+    with pytest.warns(UserWarning, match="Backsub"):
+        selected = mcmicro(root, elements=("table",))
+    assert not selected.images
+    assert full.images["registered_image"].c.to_numpy().tolist() == ["A", "B", "C"]
+    assert full.images["background_subtracted_image"].c.to_numpy().tolist() == ["A", "C"]
+    key = ("core_1_" if tma else "") + ("mesmer_nucleus_labels" if nf else "unmicst_cell_labels")
+    assert set(selected.labels) == {key}
+    if tma:
+        assert full.images["core_1_image"].shape == (2, 8, 10)
+        assert _frames(full, "core_1_tissue_mask") == {"core_1_mask_pixels": Identity()}
+    selected.write(tmp_path / "store.zarr")
+    shutil.rmtree(root)
+    reopened = read_zarr(tmp_path / "store.zarr")
+    for result in (full, reopened):
+        table = result.tables["table"]
+        assert table.var_names.tolist() == ["A", "C"]
+        assert table.var["channel_number"].tolist() == ["1", "3" if nf else "2"]
+        values = table.X
+        assert isinstance(values, sparse.csr_array | sparse.csr_matrix)
+        np.testing.assert_array_equal(values.data, np.array([33.5, 513.5]) + (41 if tma else 0))
+        assert get_table_keys(table) == (key, "region", "CellID")
+        np.testing.assert_allclose(np.asarray(table.obsm["spatial"]), [[1.6, 1.6]])
+        frame = "core_1" if tma else "global"
+        transform = get_transformation(result.labels[key], to_coordinate_system=frame)
+        assert isinstance(transform, Scale)
+        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.4, 0.8, 1.0]))
+        assert result.attrs["mcmicro"]["regions"][key]["compartment"] == "nucleus"
+
+
+@pytest.mark.parametrize("spacing", [(650.0, "nm"), None])
+def test_backsub_rewrites_units_or_fills_missing_size(tmp_path: Path, spacing: tuple[float, str] | None) -> None:
+    write_pipeline(tmp_path, corrected=True, spacing=spacing)
+    with pytest.warns(UserWarning, match="Backsub"):
+        result = mcmicro(tmp_path, elements=("background_subtracted_image", "table"))
+    if spacing:
+        np.testing.assert_allclose(np.asarray(result.tables["table"].obsm["spatial"]), [[2.6, 1.6]])
+    else:
+        assert "spatial" not in result.tables["table"].obsm
+        assert set(result.coordinate_systems) == {"image_pixels"}
+
+
+def test_corrected_only_detects_swapped_sheet_and_grid(tmp_path: Path) -> None:
+    write_pipeline(tmp_path, corrected=True)
+    sheet = tmp_path / "backsub/patient-2_backsub.csv"
+    sheet.write_text("marker_name,channel_number,cycle_number\nC,3,1\nA,1,1\n")
+    with pytest.warns(UserWarning, match="Backsub"), pytest.raises(ReaderFormatError, match="channel names"):
+        mcmicro(tmp_path, elements=("background_subtracted_image",))
+    _calibrate(tmp_path / "backsub/patient-2_backsub.ome.tif", (0.4, 0.9))
+    with pytest.raises(ReaderFormatError, match="calibration"):
+        mcmicro(tmp_path, elements=("segmentations",))
+
+
+def test_unmeasured_and_empty_peers(tmp_path: Path) -> None:
+    write_mcmicro_dataset(tmp_path, mode="tma")
+    empty = tmp_path / "quantification/2--mccellpose_cell.csv"
+    header = empty.read_text().splitlines()[0]
+    empty.write_text(header + "\n")
+    result = mcmicro(tmp_path, elements=("table",), scale_factors=(24,))
+    assert set(result.labels) == {"core_1_mccellpose_cell_labels"}
+    with pytest.raises(ValueError, match="exceed"):
+        mcmicro(tmp_path, elements=("table", "segmentations"), scale_factors=(24,))
+    both = mcmicro(tmp_path, elements=("table", "segmentations"))
+    assert set(both.labels) == {"core_1_mccellpose_cell_labels", "core_2_mccellpose_cell_labels"}
+    assert get_table_keys(both.tables["table"])[0] == "core_1_mccellpose_cell_labels"
+    with pytest.raises(ReaderFormatError, match="empty measurements"):
+        mcmicro(tmp_path, elements=("table",), core_ids=(1, 2))
+    empty.write_text(header + ",extra\n")
+    with pytest.raises(ReaderFormatError, match="schema"):
+        mcmicro(tmp_path, elements=("table",))
+    empty.unlink()
+    assert not mcmicro(tmp_path, core_ids=(2,)).tables
+    with pytest.raises(ReaderFormatError, match="empty table"):
+        mcmicro(tmp_path, elements=("table",), core_ids=(1, 2))
+
+
+def test_s3_products_keep_independent_regions(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    write_pipeline(root, nf=False)
+    directory = root / "segmentation/unmicst-patient-2"
+    csv = root / "quantification/patient-2--unmicst_cell.csv"
+    for product in ("nuclei", "cellRing", "cyto", "cytoRing", "nucleiRing"):
+        shutil.copy(directory / "cell.ome.tif", directory / f"{product}.ome.tif")
+        shutil.copy(csv, csv.with_name(f"patient-2--unmicst_{product}.csv"))
+        if product == "nuclei":
+            paired = mcmicro(root)
+            assert paired.tables["table"].obs["region"].tolist() == ["unmicst_cell_labels", "unmicst_nucleus_labels"]
+            assert {r["compartment"] for r in paired.attrs["mcmicro"]["regions"].values()} == {"nucleus"}
+    (root / "qc/params.yml").write_text(
+        "workflow: {tma: false}\noptions: {s3seg: '--segmentCytoplasm segmentCytoplasm'}"
+    )
+    result = mcmicro(root, elements=("segmentations",))
+    assert not result.tables
+    result.write(tmp_path / "s3.zarr")
+    restored = read_zarr(tmp_path / "s3.zarr")
+    records = restored.attrs["mcmicro"]["regions"]
+    products = ["cell", "nucleus", "cell_ring", "cytoplasm", "cytoplasm_ring", "nucleus_ring"]
+    assert set(records) == set(restored.labels) == {f"unmicst_{name}_labels" for name in products}
+    assert records["unmicst_cell_labels"]["compartment"] == "cell"
+    assert records["unmicst_nucleus_ring_labels"]["mask"] == "nucleiRing.ome.tif"
+
+
+@pytest.mark.cli
+def test_cli_staged_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link_outside_root: Callable[[Path], Path]
+) -> None:
+    root = tmp_path / "run"
+    write_mcmicro_dataset(root)
+    monkeypatch.chdir(tmp_path)
+    (root / "markers.csv").rename(root / "panel.csv")
+    (tmp_path / "panel.csv").write_text("marker_name\nDAPI\nCD3\n")
+    link_outside_root(root / "registration/sample_part_7.ome.tif")
+    output = tmp_path / "sample.zarr"
+    args = [
+        "-i",
+        str(root),
+        "-o",
+        str(output),
+        "--elements",
+        "registered_image",
+        "--elements",
+        "table",
+        "--markers-file",
+        "panel.csv",
+    ]
+    runner = CliRunner()
+    assert runner.invoke(mcmicro_command, args).exit_code != 0
+    assert not output.exists()
+    result = runner.invoke(mcmicro_command, [*args, "--path-policy", "relaxed"])
+    assert result.exit_code == 0, result.exception
+    python = mcmicro(root, elements=("registered_image", "table"), markers_file="panel.csv", path_policy="relaxed")
+    stored = read_zarr(output)
+    assert stored.attrs["mcmicro"] == python.attrs["mcmicro"]
+    assert stored.images["registered_image"].c.to_numpy().tolist() == ["CD3", "DAPI"]
+    assert get_table_keys(stored.tables["table"]) == ("mccellpose_cell_labels", "region", "CellID")
+    np.testing.assert_array_equal(
+        stored.tables["table"].obsm["spatial_pixels"], python.tables["table"].obsm["spatial_pixels"]
+    )
+    expression = stored.tables["table"].X
+    assert isinstance(expression, sparse.csr_array | sparse.csr_matrix)
+    np.testing.assert_array_equal(expression.data, _expression(python.tables["table"]).data)
+
+
+@pytest.mark.cli
+def test_cli_missing_and_empty_requests(tmp_path: Path) -> None:
+    write_mcmicro_dataset(tmp_path, mode="tma")
+    source = tmp_path / "quantification/2--mccellpose_cell.csv"
+    source.write_text(source.read_text().splitlines()[0] + "\n")
+    output = tmp_path / "out.zarr"
+    for _ in range(2):
+        result = CliRunner().invoke(
+            mcmicro_command,
+            ["-i", str(tmp_path), "-o", str(output), "--elements", "table", "--core-ids", "1", "--core-ids", "2"],
+        )
+        assert result.exit_code != 0
+        assert isinstance(result.exception, ReaderFormatError)
+        assert not output.exists()
+        source.unlink(missing_ok=True)
+
+
+def test_selection_skips_unrelated_artifacts_and_secrets(tmp_path: Path) -> None:
+    write_mcmicro_dataset(tmp_path, mode="tma")
+    (tmp_path / "qc/metadata.yml").write_text("githubTag: v2.1\nprivate_data: /secret")
+    (tmp_path / "markers.csv").write_text("malformed")
+    (tmp_path / "registration/sample_part_7.ome.tif").write_bytes(b"bad")
+    result = mcmicro(tmp_path, elements=("tissue_masks",), core_ids=(2,), pipeline="labsyspharm")
+    assert result.attrs["mcmicro"] == {
+        "dataset_id": "sample_part_7",
+        "pipeline": "labsyspharm",
+        "revision": "v2.1",
+        "regions": {},
+    }
+    assert set(result.labels) == {"core_2_tissue_mask"}
+
+
+def test_image_only_names_never_become_table_properties(tmp_path: Path) -> None:
+    write_mcmicro_dataset(tmp_path)
+    (tmp_path / "markers.csv").write_text("marker_name\nArea\nperimeter\n")
+    (tmp_path / "qc/params.yml").write_text("workflow: {tma: false}\noptions: {mcquant: '--mask_props perimeter'}")
+    (tmp_path / "quantification/sample_part_7--mccellpose_cell.csv").write_text(
+        "CellID,Area,perimeter,X_centroid,Y_centroid\n1,12,10,1,1\n"
+    )
+    with pytest.raises(ReaderFormatError, match="overlap"):
+        mcmicro(tmp_path)
+    result = mcmicro(tmp_path, elements=("registered_image",))
+    assert result.images["registered_image"].c.to_numpy().tolist() == ["Area", "perimeter"]
+
+
+def test_lazy_tiled_selection(tmp_path: Path, mocker: MockerFixture) -> None:
+    write_mcmicro_dataset(tmp_path)
+    image = np.arange(2 * 256 * 320, dtype=np.uint16).reshape(2, 256, 320)
+    tifffile.imwrite(
+        tmp_path / "registration/sample_part_7.ome.tif",
+        image,
+        metadata={"axes": "CYX"},
+        tile=(32, 32),
+        compression="deflate",
+        photometric="minisblack",
+    )
+    tiles = mocker.spy(tiff_reader, "read_single_tile")
+    tasks: list[object] = []
+    with Callback(pretask=lambda key, *_: tasks.append(key)):
+        slide = mcmicro(tmp_path, elements=("registered_image",), chunks=(1, 32, 32), scale_factors=())
+    assert not tasks
+    tiles.assert_not_called()
+    actual = slide.images["registered_image"].data[1, 65:70, 100:110].compute(scheduler="single-threaded")
+    np.testing.assert_array_equal(actual, image[1, 65:70, 100:110])
+    assert tiles.call_count == 1
+    assert tiles.spy_return is not None
+    assert tiles.spy_return.size <= 32 * 32
+
+
+def test_derived_grids_require_matching_extents_and_all_planes(tmp_path: Path) -> None:
+    write_pipeline(tmp_path, tma=True, corrected=True)
+    mask = tmp_path / "segmentation/deepcell_mesmer/patient-2_1_mask.tif"
+    _calibrate(mask, (0.4, 0.4))
+    with pytest.warns(UserWarning, match="Backsub"):
+        result = mcmicro(tmp_path, elements=("table",))
+    np.testing.assert_array_equal(result.tables["table"].obsm["spatial"], [[1.6, 1.6]])
+    tifffile.imwrite(tmp_path / "tma_dearray/1.tif", np.ones((8, 10), dtype=np.uint16), imagej=True)
+    with pytest.warns(UserWarning, match="Backsub"), pytest.raises(ReaderFormatError, match="parent channels"):
+        mcmicro(tmp_path, elements=("table",))
+    tifffile.imwrite(
+        tmp_path / "backsub/patient-2_backsub.ome.tif",
+        np.ones((2, 12, 19), dtype=np.uint16),
+        photometric="minisblack",
+        metadata={"axes": "CYX"},
+    )
+    with pytest.raises(ReaderFormatError, match="original grid"):
+        mcmicro(tmp_path, elements=("segmentations",))
+
+
+def test_table_only_checks_measured_panel_and_skips_unmeasured_masks(tmp_path: Path) -> None:
+    write_mcmicro_dataset(tmp_path)
+    (tmp_path / "segmentation/mccellpose-sample_part_7/nucleus.ome.tif").write_bytes(b"corrupt")
+    result = mcmicro(tmp_path, elements=("table",), segmentation_methods=("mccellpose",))
+    assert set(result.labels) == {"mccellpose_cell_labels"}
+    (tmp_path / "markers.csv").write_text("marker_name\nCD3\n")
+    with pytest.raises(ReaderFormatError, match="2 channels for 1 markers"):
+        mcmicro(tmp_path, elements=("table",))

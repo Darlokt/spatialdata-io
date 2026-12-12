@@ -22,6 +22,7 @@ from spatialdata_io.readers.mcmicro._schemas import (
     validate_columns,
     validate_measurements,
     validate_position_columns,
+    validate_reduction,
 )
 
 if TYPE_CHECKING:
@@ -120,7 +121,7 @@ class TestQuantificationColumns:
             ]
         )
 
-    @pytest.mark.parametrize("feature", ["CellID", "X_centroid", "Y_centroid"])
+    @pytest.mark.parametrize("feature", ["CellID", "X_centroid", "Y_centroid", "Area", "perimeter", "bbox-0"])
     def test_required_roles_cannot_also_be_expression(self, tmp_path: Path, feature: str) -> None:
         path = _path(tmp_path)
         with pytest.raises(ReaderFormatError) as caught:
@@ -161,12 +162,12 @@ class TestValidateMeasurements:
         batch = pa.RecordBatch.from_arrays(
             [
                 pa.array([identifier, identifier], pa.uint64()),
-                *[pa.array([1.0, -0.25])] * 3,
+                *[pa.array([1.0, 0.25])] * 3,
                 pa.array([None, None], pa.float64()),
             ],
             schema=columns.types,
         )
-        validate_measurements(batch, columns, np.dtype(np.uint64), path)
+        validate_measurements(batch, columns, np.dtype(np.uint64), path, (5, 6))
         assert batch.column("CellID").to_pylist() == [identifier, identifier]
 
     @pytest.mark.parametrize("name", ["CellID", "A", "X_centroid", "Y_centroid"])
@@ -178,7 +179,7 @@ class TestValidateMeasurements:
             schema=columns.types,
         )
         with pytest.raises(ReaderFormatError, match=f"missing '{name}'") as caught:
-            validate_measurements(batch, columns, np.dtype(np.uint64), path)
+            validate_measurements(batch, columns, np.dtype(np.uint64), path, (5, 6))
         assert caught.value.context == QUANTIFICATION_CONTEXT
         assert caught.value.path == path
 
@@ -195,7 +196,7 @@ class TestValidateMeasurements:
             [pa.array([identifier], pa.uint64()), *[pa.array([1.0])] * 3], schema=columns.types
         )
         with pytest.raises(ReaderFormatError, match=message):
-            validate_measurements(batch, columns, np.dtype(dtype), path)
+            validate_measurements(batch, columns, np.dtype(dtype), path, (5, 6))
 
     @pytest.mark.parametrize("name", ["X_centroid", "Y_centroid", "Area"])
     @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
@@ -207,7 +208,7 @@ class TestValidateMeasurements:
             schema=columns.types,
         )
         with pytest.raises(ReaderFormatError, match=f"nonfinite '{name}'"):
-            validate_measurements(batch, columns, np.dtype(np.uint64), path)
+            validate_measurements(batch, columns, np.dtype(np.uint64), path, (5, 6))
 
 
 class TestValidatePositionColumns:
@@ -217,3 +218,107 @@ class TestValidatePositionColumns:
         with pytest.raises(ReaderFormatError, match="existing spatial_frame"):
             validate_position_columns(columns, multiple=True, path=_path(tmp_path))
         validate_position_columns(columns, multiple=False, path=_path(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("X_centroid", -0.1),
+        ("X_centroid", 6),
+        ("Y_centroid", 5),
+        ("Area", 0),
+        ("Area", 31),
+        ("MajorAxisLength", -1),
+        ("Eccentricity", 1.01),
+        ("Solidity", -0.01),
+        ("Extent", 2),
+        ("Orientation", -2),
+    ],
+)
+def test_regionprops_domains(tmp_path: Path, name: str, value: float) -> None:
+    path = _path(tmp_path)
+    names = list(dict.fromkeys(["CellID", "A", "X_centroid", "Y_centroid", name]))
+    columns = quantification_columns(names, ("A",), path)
+    batch = pa.RecordBatch.from_arrays(
+        [pa.array([value if field.name == name else 1], field.type) for field in columns.types], schema=columns.types
+    )
+    with pytest.raises(ReaderFormatError, match=name):
+        validate_measurements(batch, columns, np.dtype(np.uint16), path, (5, 6))
+
+
+def test_custom_property_fields(tmp_path: Path) -> None:
+    path = _path(tmp_path)
+    fields = [
+        "CellID",
+        "A",
+        "X_centroid",
+        "Y_centroid",
+        "perimeter",
+        "A_intensity_max",
+        *[f"bbox-{i}" for i in range(4)],
+    ]
+    options = "--mask_props perimeter bbox --intensity_props intensity_max"
+    columns = quantification_columns(fields, ("A",), path, options)
+    assert columns.text == tuple(fields[4:])
+    for name in ("perimeter", "A_intensity_max", "bbox-0"):
+        with pytest.raises(ReaderFormatError, match=name):
+            quantification_columns(fields, ("A", name), path, options)
+    with pytest.raises(ReaderFormatError, match="unsupported"):
+        quantification_columns(fields, ("A",), path, "--mask_props $custom")
+
+
+def test_seven_survivors_preserve_nfcore_plane_numbers(tmp_path: Path) -> None:
+    path = _path(tmp_path)
+    numbers = [str(i) for i in range(1, 9)]
+    original = normalize_markers(
+        _markers(
+            marker_name=list("ABCDEFGH"),
+            channel_number=numbers,
+            cycle_number=["1"] * 8,
+            remove=["false", "true"] + ["false"] * 6,
+        ),
+        path,
+        panel_format="nf_core",
+    )
+    kept = _markers(marker_name=list("ACDEFGH"), channel_number=["1", *numbers[2:]], cycle_number=["1"] * 7)
+    panel = normalize_markers(kept, path, panel_format="nf_core_backsub")
+    validate_reduction(original, panel, path, nf_core=True)
+    assert panel.features == tuple("ACDEFGH")
+    with pytest.raises(ReaderFormatError, match="renumbered Backsub"):
+        validate_reduction(original, panel, path, nf_core=False)
+    renumbered = normalize_markers(
+        _markers(marker_name=list("ACDEFGH"), channel_number=numbers[:7], cycle_number=["1"] * 7),
+        path,
+        panel_format="nf_core_backsub",
+    )
+    with pytest.raises(ReaderFormatError, match="renumbered nf-core"):
+        validate_reduction(original, renumbered, path, nf_core=True)
+    validate_reduction(original, renumbered, path, nf_core=False)
+
+
+@pytest.mark.parametrize(
+    ("channels", "match"), [(["1", "0"], "invalid"), (["1", "1"], "duplicate"), (["1", "3"], "out-of-order")]
+)
+def test_original_channel_identifiers(tmp_path: Path, channels: list[str], match: str) -> None:
+    frame = _markers(marker_name=["A", "B"], channel_number=channels, cycle_number=["1", "1"])
+    with pytest.raises(ReaderFormatError, match=match):
+        normalize_markers(frame, _path(tmp_path), panel_format="nf_core")
+
+
+def test_removal_flags_and_order(tmp_path: Path) -> None:
+    path = _path(tmp_path)
+    original = normalize_markers(_markers(marker_name=["A", "B"]), path)
+    reduced = normalize_markers(_markers(marker_name=["B", "A"], channel_number=["1", "2"]), path)
+    with pytest.raises(ReaderFormatError, match="inconsistent reduced"):
+        validate_reduction(original, reduced, path, nf_core=False)
+    original = normalize_markers(_markers(marker_name=["A", "B"], remove=["unresolved", "false"]), path)
+    with pytest.raises(ReaderFormatError, match="remove"):
+        validate_reduction(original, reduced, path, nf_core=False)
+
+
+def test_repeated_markers_need_explicit_removal_flags(tmp_path: Path) -> None:
+    path = _path(tmp_path)
+    original = normalize_markers(_markers(marker_name=["A", "A"]), path)
+    reduced = normalize_markers(_markers(marker_name=["A"], channel_number=["1"]), path)
+    with pytest.raises(ReaderFormatError, match="inconsistent reduced"):
+        validate_reduction(original, reduced, path, nf_core=False)

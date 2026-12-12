@@ -1,48 +1,41 @@
-"""MCMICRO ``markers.csv`` and MCQuant quantification column contracts.
+"""Assign channel, measurement and annotation roles before numeric conversion.
 
-``markers.csv`` (one row per registered image channel, in channel order)::
+The original labsyspharm ``markers.csv`` requires ``marker_name``. nf-core
+requires unique names and cycle/channel pairs. Its prelude report stores
+one field per row, keyed by ``row_id`` and ``variable_name``. Backsub
+0.4.1 keeps source channels while 0.5.1 renumbers the reduced panel.
 
-    marker_name, cycle, channel_number, ...  # header; only marker_name is required
-    DAPI, 1, 1, ...
-    CD3, 1, 2, ...
+For MCQuant, suffix all occurrences of repeated marker names in input
+order. A morphology or generated property can overwrite a channel mean
+before CSV export. Reject ambiguous roles even if only one field survived.
 
-Every column, including ``marker_name``, is kept as exact text. The canonical
-feature ID of a marker is its name, or ``<name>_<k>`` (one-based occurrence)
-for every occurrence of a name that repeats, exactly as MCQuant names its
-columns; a generated ID that collides with another name fails.
+Read ``CellID`` as positive uint64 within the target dtype range. Check
+zero-based XY centroids against the label extent, with X bounded by width.
+Only optional morphology permits empty numeric fields. Preserve additional
+annotations as literal strings.
 
-MCQuant writes one ``<image>--<method>_<mask>.csv`` per label image
-(https://github.com/labsyspharm/quantification/blob/61a1f539665864d7a2896c6754d90de404c16759/mcquant/SingleCellDataExtraction.py#L47-L76)::
-
-    CellID,<marker IDs...>,X_centroid,Y_centroid,column_centroid,row_centroid,
-    Area,MajorAxisLength,MinorAxisLength,Eccentricity,Solidity,Extent,Orientation,...
-
-- ``CellID``: the label value of the cell, positive uint64 fitting its target
-  label dtype; zero is background.
-- one float64 column per canonical marker ID: finite mean intensity.
-- the regionprops morphology columns in ``MORPHOLOGY``, decoded as float64.
-  ``X_centroid``/``Y_centroid`` (required) are ``centroid-1``/``centroid-0``,
-  zero-based pixel-index coordinates of the label image.
-- any other column (for example ``<marker>_intensity_max`` from extra
-  intensity properties) is kept as exact text.
-
-Columns are matched by name in any order. Names must be unique, nonempty and
-free of NUL before a parser could repair them. The reader-owned ``region``
-column may not occur, and no canonical marker ID may name ``CellID`` or a
-centroid, so every column has one role.
-
-Arrow's typed CSV grammar applies: integers accept hexadecimal, trim spaces
-and tabs, and reject decimal or exponent spellings. Floating text rounds
-directly to float64, including underflow to zero. All required fields must be
-present; only optional morphology may contain empty numeric fields. Text is
-never implicitly null, including empty fields and missing-value words.
+References
+----------
+- `nf-core/mcmicro 2.0.0 marker validation
+  <https://github.com/nf-core/mcmicro/blob/2.0.0/subworkflows/local/utils_nfcore_mcmicro_pipeline/main.nf#L191-L218>`_
+- `Backsub 0.4.1 retained markers
+  <https://github.com/SchapiroLabor/background_subtraction/blob/v0.4.1/background_sub.py#L412-L421>`_
+- `Backsub 0.5.1 channel numbering
+  <https://github.com/SchapiroLabor/background_subtraction/blob/v0.5.1/backsub/background_sub.py#L377-L387>`_
+- `MCQuant 1.6.0 mask and intensity columns
+  <https://github.com/labsyspharm/quantification/blob/1.6.0/mcquant/SingleCellDataExtraction.py>`_
+- `scikit-image region properties
+  <https://scikit-image.org/docs/stable/api/skimage.measure.html#skimage.measure.regionprops>`_
 """
 
 from __future__ import annotations
 
+import math
+import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from itertools import pairwise
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
@@ -55,6 +48,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+
+PanelFormat = Literal["markers", "nf_core", "prelude", "nf_core_backsub"]
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 
@@ -119,7 +114,66 @@ def canonical_markers(names: Sequence[str]) -> tuple[str, ...]:
     return tuple(features)
 
 
-def normalize_markers(frame: pd.DataFrame, path: ArtifactFile) -> MarkerPanel:
+def _panel_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
+    return ReaderFormatError(context=MARKERS_CONTEXT, path=path, found=found, expected=expected)
+
+
+def report_panel(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
+    """Reconstruct only channel identity and removal fields in input row order."""
+    keys = ["marker_name", "cycle_number", "channel_number", "remove"]
+    rows = frame.loc[frame["variable_name"].isin(keys)]
+    if rows.duplicated(["row_id", "variable_name"]).any():
+        raise _panel_error(path, "duplicate row and variable", "one value per marker field")
+    wide = rows.pivot(  # noqa: PD010, RUF100 - No aggregation of literal fields.
+        index="row_id", columns="variable_name", values="value"
+    ).sort_index()
+    if (
+        wide.index.tolist() != list(range(1, len(wide) + 1))
+        or not set(keys[:3]).issubset(wide.columns)
+        or wide[keys[:3]].isna().any().any()
+    ):
+        raise _panel_error(
+            path, "incomplete marker report", "contiguous row_id from 1 with marker, cycle and channel or markers_file"
+        )
+    if wide[MARKER_NAME].isin(["nan", "NaT", "None", "<NA>"]).any():
+        raise _panel_error(path, "ambiguous report marker", "explicit original names via markers_file")
+    wide.columns.name = None
+    return wide.loc[:, [k for k in keys if k in wide]]
+
+
+def _numbers(frame: pd.DataFrame, key: str, path: ArtifactFile) -> list[int]:
+    if key not in frame or not frame[key].str.fullmatch("[1-9][0-9]{0,18}").all():
+        raise _panel_error(path, f"missing or invalid {key}", "positive decimal channel and cycle identifiers")
+    return [int(value) for value in frame[key]]
+
+
+def validate_reduction(
+    original: MarkerPanel | None, reduced: MarkerPanel, path: ArtifactFile, *, nf_core: bool
+) -> None:
+    """Check Backsub's retained order and version-specific channel numbering."""
+    numbers = _numbers(reduced.var, "channel_number", path)
+    if not nf_core and numbers != list(range(1, len(numbers) + 1)):
+        raise _panel_error(path, f"channel numbers {numbers}", "renumbered Backsub channels 1 through N")
+    if original is None:
+        return
+    frame = original.var
+    if "remove" in frame:
+        flags = frame["remove"].fillna("").str.lower()
+        if not flags.isin(["true", "false", "1", "0", "nan", ""]).all():
+            raise _panel_error(path, "invalid remove value", "boolean remove flags")
+        frame = frame.loc[~flags.isin(["true", "1"])]
+    elif frame[MARKER_NAME].is_unique:
+        frame = frame.loc[frame[MARKER_NAME].isin(reduced.var[MARKER_NAME])]
+    if frame[MARKER_NAME].tolist() != reduced.var[MARKER_NAME].tolist():
+        raise _panel_error(path, "inconsistent reduced markers", "the original surviving markers in plane order")
+    if nf_core and (
+        _numbers(frame, "channel_number", path) != numbers
+        or frame["cycle_number"].tolist() != reduced.var["cycle_number"].tolist()
+    ):
+        raise _panel_error(path, "renumbered nf-core channels", "original surviving cycle and channel numbers")
+
+
+def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: PanelFormat = "markers") -> MarkerPanel:
     """Index the owned Arrow-string panel with collision-free MCQuant feature IDs."""
     if frame.empty:
         raise ReaderFormatError(
@@ -134,6 +188,17 @@ def normalize_markers(frame: pd.DataFrame, path: ArtifactFile) -> MarkerPanel:
             found="empty or NUL-containing marker names",
             expected="nonempty marker names",
         )
+    if panel_format != "markers":
+        channels = _numbers(frame, "channel_number", path)
+        cycles = _numbers(frame, "cycle_number", path)
+        if panel_format != "nf_core_backsub" and (
+            channels[0] != 1 or any(b - a not in {0, 1} for values in (channels, cycles) for a, b in pairwise(values))
+        ):
+            raise _panel_error(
+                path, "out-of-order nf-core markers", "channels starting at one and consecutive channels and cycles"
+            )
+        if not names.is_unique or len(set(zip(cycles, channels, strict=True))) != len(frame):
+            raise _panel_error(path, "duplicate nf-core marker or cycle/channel", "unique markers and plane identities")
     features = canonical_markers(names.tolist())
     if len(set(features)) != len(features):
         raise ReaderFormatError(
@@ -143,8 +208,8 @@ def normalize_markers(frame: pd.DataFrame, path: ArtifactFile) -> MarkerPanel:
             expected="unique IDs after suffixing repeated marker names",
         )
 
-    # Every optional column is free-form module metadata; keep its exact text.
-    frame.index = pd.Index(features)
+    # Preserve the source text of channel numbers and annotations through linkage.
+    frame.index = pd.Index(features, dtype=STRING_DTYPE)
     return MarkerPanel(features, frame)
 
 
@@ -158,19 +223,40 @@ class QuantificationColumns:
     text: tuple[str, ...]
 
 
+def _property_names(options: str, features: tuple[str, ...], path: ArtifactFile) -> set[str]:
+    """Expand supported MCQuant property names before its dictionary overwrite can hide a mean."""
+    names = set(MORPHOLOGY) | {CELL_ID}
+    for match in re.finditer(r"--(mask|intensity)_props(.*?)(?=\s+-|$)", options):
+        kind, raw = match.groups()
+        values = raw.removeprefix("=").split()
+        allowed = {"perimeter", "bbox"} if kind == "mask" else {"intensity_max"}
+        if not values or set(values) - allowed:
+            raise ReaderFormatError(
+                context=QUANTIFICATION_CONTEXT,
+                path=path,
+                found=f"unsupported {kind} properties",
+                expected=f"literal properties from {sorted(allowed)}",
+            )
+    # A report may omit custom flags. Reserve ambiguous generated names even
+    # when the surviving CSV has no duplicate header.
+    names.update(("perimeter", *(f"bbox-{i}" for i in range(4))))
+    names.update(f"{name}_intensity_max" for name in features)
+    return names
+
+
 def quantification_columns(
-    columns: Sequence[str], features: tuple[str, ...], path: ArtifactFile
+    columns: Sequence[str], features: tuple[str, ...], path: ArtifactFile, options: str = ""
 ) -> QuantificationColumns:
     """Select expression by the marker panel, never by numeric appearance."""
     validate_columns(columns, path, context=QUANTIFICATION_CONTEXT)
     feature_set = set(features)
-    conflicts = sorted(feature_set.intersection((CELL_ID, *CENTROIDS)))
+    conflicts = sorted(feature_set.intersection(_property_names(options, features, path)))
     if conflicts:
         raise ReaderFormatError(
             context=QUANTIFICATION_CONTEXT,
             path=path,
             found=f"canonical marker IDs {conflicts!r} overlap required quantification fields",
-            expected="marker IDs distinct from CellID and centroid fields",
+            expected="marker IDs distinct from identity, morphology and generated property fields",
         )
 
     missing = [name for name in (CELL_ID, *features, *CENTROIDS) if name not in columns]
@@ -203,7 +289,11 @@ def quantification_columns(
 
 
 def validate_measurements(
-    batch: pa.RecordBatch, columns: QuantificationColumns, label_dtype: np.dtype[np.integer], path: ArtifactFile
+    batch: pa.RecordBatch,
+    columns: QuantificationColumns,
+    label_dtype: np.dtype[np.integer],
+    path: ArtifactFile,
+    shape: tuple[int, int],
 ) -> None:
     """Validate required values, positive label IDs and finite nullable morphology."""
     for name in (CELL_ID, *columns.features, *CENTROIDS):
@@ -233,6 +323,26 @@ def validate_measurements(
             expected=f"positive integer {CELL_ID!r} values representable as {label_dtype}",
         )
 
+    _validate_morphology(batch, columns, path, shape)
+
+
+def _validate_morphology(
+    batch: pa.RecordBatch, columns: QuantificationColumns, path: ArtifactFile, shape: tuple[int, int]
+) -> None:
+    height, width = shape
+    bounds = {
+        "X_centroid": (0, width - 1),
+        "Y_centroid": (0, height - 1),
+        "column_centroid": (0, width - 1),
+        "row_centroid": (0, height - 1),
+        "MajorAxisLength": (0, math.inf),
+        "MinorAxisLength": (0, math.inf),
+        "Eccentricity": (0, 1),
+        "Extent": (0, 1),
+        "Solidity": (0, 1),
+        "Orientation": (-math.pi / 2, math.pi / 2),
+        "Area": (1, height * width),
+    }
     for name in columns.morphology:
         # Arrow reductions skip nulls; optional empty morphology fields remain missing.
         if pc.call_function("all", [pc.call_function("is_finite", [batch.column(name)])]).as_py() is False:
@@ -241,6 +351,15 @@ def validate_measurements(
                 path=path,
                 found=f"nonfinite {name!r} values",
                 expected="finite morphology and centroids; only optional morphology may be empty",
+            )
+        low, high = bounds[name]
+        limits = pc.call_function("min_max", [batch.column(name)]).as_py()
+        if limits["min"] is not None and (limits["min"] < low or limits["max"] > high):
+            raise ReaderFormatError(
+                context=QUANTIFICATION_CONTEXT,
+                path=path,
+                found=f"{name} range {limits}",
+                expected=f"{name} in [{low}, {high}] on YX {shape}",
             )
 
 
