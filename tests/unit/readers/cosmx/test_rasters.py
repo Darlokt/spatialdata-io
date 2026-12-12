@@ -16,6 +16,7 @@ from xarray import DataArray, DataTree
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+from spatialdata_io.readers.cosmx._layout import FovFile
 from spatialdata_io.readers.cosmx._rasters import read_image, read_labels
 from spatialdata_io.readers.cosmx._transforms import Placement
 
@@ -50,11 +51,29 @@ class TestReadImage:
         pixels = np.arange(4 * 5 * channels, dtype=np.uint8).reshape(4, 5, channels)
         path = tmp_path / "C_F002.tif"
         tifffile.imwrite(path, pixels, photometric="rgb")
-        element, grid = read_image(ArtifactFile(path), fov=2, placement=_PLACEMENT, options=_DEFAULT)
+        element, grid = read_image(
+            FovFile(2, ArtifactFile(path), "tiff", "fov_2_composite_image"), placement=_PLACEMENT, options=_DEFAULT
+        )
         assert grid == (4, 5)
         assert element.dims == ("c", "y", "x")
         assert element.coords["c"].to_numpy().tolist() == list("rgba"[:channels])
         np.testing.assert_array_equal(element.data.compute(), np.moveaxis(pixels, -1, 0))
+
+    def test_ome_names_preserve_physical_channel_order(self, tmp_path: Path) -> None:
+        path = tmp_path / "named_F2.ome.tif"
+        pixels = np.arange(40, dtype=np.uint16).reshape(2, 4, 5)
+        tifffile.imwrite(
+            path,
+            pixels,
+            photometric="minisblack",
+            ome=True,
+            metadata={"axes": "CYX", "Channel": {"Name": ["DAPI", "CD3"]}},
+        )
+        element, _ = read_image(
+            FovFile(2, ArtifactFile(path), "tiff", "fov_2_composite_image"), placement=_PLACEMENT, options=_DEFAULT
+        )
+        assert element.coords["c"].to_numpy().tolist() == ["DAPI", "CD3"]
+        np.testing.assert_array_equal(element.data.compute(), pixels)
 
     def test_png_color_composite(self, tmp_path: Path) -> None:
         pixels = np.arange(4 * 5 * 3, dtype=np.uint8).reshape(4, 5, 3)
@@ -62,7 +81,9 @@ class TestReadImage:
         tasks: list[object] = []
         with Callback(posttask=lambda *args: tasks.append(args)):
             element, grid = read_image(
-                ArtifactFile(tmp_path / "C_F002.png"), fov=2, encoding="png", placement=_PLACEMENT, options=_DEFAULT
+                FovFile(2, ArtifactFile(tmp_path / "C_F002.png"), "png", "fov_2_composite_image"),
+                placement=_PLACEMENT,
+                options=_DEFAULT,
             )
         assert not tasks
         assert grid == (4, 5)
@@ -78,7 +99,10 @@ class TestReadImage:
     def test_calibration_replaces_the_pixel_frame_with_global_micrometres(self, tmp_path: Path) -> None:
         tifffile.imwrite(tmp_path / "C_F002.tif", np.ones((4, 5), np.uint16))
         element, _ = read_image(
-            ArtifactFile(tmp_path / "C_F002.tif"), fov=2, placement=_PLACEMENT, options=_DEFAULT, pixel_size_um=0.5
+            FovFile(2, ArtifactFile(tmp_path / "C_F002.tif"), "tiff", "fov_2_composite_image"),
+            placement=_PLACEMENT,
+            options=_DEFAULT,
+            pixel_size_um=0.5,
         )
         frames = _frames(element)
         assert set(frames) == {"fov_2_pixels", "global"}
@@ -130,9 +154,7 @@ class TestReadImage:
         else:
             writer(path, pixels)
         element, _ = read_image(
-            ArtifactFile(path),
-            fov=1,
-            encoding="png" if writer is None else "tiff",
+            FovFile(1, ArtifactFile(path), "png" if writer is None else "tiff", "fov_1_composite_image"),
             placement=_PLACEMENT,
             options=_DEFAULT,
         )
@@ -142,23 +164,33 @@ class TestReadImage:
     def test_jpeg_and_grayscale_tiff(self, tmp_path: Path) -> None:
         (tmp_path / "C_F001.jpg").write_bytes(imagecodecs.jpeg8_encode(np.zeros((4, 5, 3), np.uint8)))
         jpeg, _ = read_image(
-            ArtifactFile(tmp_path / "C_F001.jpg"), fov=1, encoding="jpeg", placement=_PLACEMENT, options=_DEFAULT
+            FovFile(1, ArtifactFile(tmp_path / "C_F001.jpg"), "jpeg", "fov_1_composite_image"),
+            placement=_PLACEMENT,
+            options=_DEFAULT,
         )
         assert jpeg.shape == (3, 4, 5)
         tifffile.imwrite(tmp_path / "C_F001.tif", np.ones((4, 5), np.uint16))
-        tiff, _ = read_image(ArtifactFile(tmp_path / "C_F001.tif"), fov=1, placement=_PLACEMENT, options=_DEFAULT)
+        tiff, _ = read_image(
+            FovFile(1, ArtifactFile(tmp_path / "C_F001.tif"), "tiff", "fov_1_composite_image"),
+            placement=_PLACEMENT,
+            options=_DEFAULT,
+        )
         assert tiff.shape == (1, 4, 5)
         assert tiff.coords["c"].to_numpy().tolist() == [0]
 
     def test_pyramid(self, tmp_path: Path) -> None:
         tifffile.imwrite(tmp_path / "C_F001.tif", np.ones((8, 8), np.uint8))
         element, _ = read_image(
-            ArtifactFile(tmp_path / "C_F001.tif"), fov=1, placement=_PLACEMENT, options=make_raster_options((2,), 4)
+            FovFile(1, ArtifactFile(tmp_path / "C_F001.tif"), "tiff", "fov_1_composite_image"),
+            placement=_PLACEMENT,
+            options=make_raster_options((2,), 4),
         )
         assert isinstance(element, DataTree)
         with pytest.raises(ValueError, match="exceed"):
             read_image(
-                ArtifactFile(tmp_path / "C_F001.tif"), fov=1, placement=_PLACEMENT, options=make_raster_options((16,))
+                FovFile(1, ArtifactFile(tmp_path / "C_F001.tif"), "tiff", "fov_1_composite_image"),
+                placement=_PLACEMENT,
+                options=make_raster_options((16,)),
             )
 
     def test_multiple_series_and_corrupt_files(self, tmp_path: Path) -> None:
@@ -166,19 +198,29 @@ class TestReadImage:
             writer.write(np.ones((4, 5), np.uint8), metadata={"axes": "YX"})
             writer.write(np.ones((3, 3), np.uint8), metadata={"axes": "YX"})
         with pytest.raises(ReaderFormatError, match="2 TIFF series") as caught:
-            read_image(ArtifactFile(tmp_path / "C_F001.tif"), fov=1, placement=_PLACEMENT, options=_DEFAULT)
+            read_image(
+                FovFile(1, ArtifactFile(tmp_path / "C_F001.tif"), "tiff", "fov_1_composite_image"),
+                placement=_PLACEMENT,
+                options=_DEFAULT,
+            )
         assert caught.value.context == ReaderErrorContext("cosmx", "composite images")
         (tmp_path / "C_F002.jpg").write_bytes(b"not a jpeg")
         with pytest.raises(ValueError, match=r"JPEG|SOI") as error:
             read_image(
-                ArtifactFile(tmp_path / "C_F002.jpg"), fov=2, encoding="jpeg", placement=_PLACEMENT, options=_DEFAULT
+                FovFile(2, ArtifactFile(tmp_path / "C_F002.jpg"), "jpeg", "fov_2_composite_image"),
+                placement=_PLACEMENT,
+                options=_DEFAULT,
             )
         assert any("artifact 'composite images'" in note for note in getattr(error.value, "__notes__", []))
 
     def test_unnamed_extra_axis_fails(self, tmp_path: Path) -> None:
         tifffile.imwrite(tmp_path / "C_F001.tif", np.ones((2, 2, 4, 5), np.uint8), metadata={"axes": "ZCYX"})
         with pytest.raises(ReaderFormatError, match="singleton"):
-            read_image(ArtifactFile(tmp_path / "C_F001.tif"), fov=1, placement=_PLACEMENT, options=_DEFAULT)
+            read_image(
+                FovFile(1, ArtifactFile(tmp_path / "C_F001.tif"), "tiff", "fov_1_composite_image"),
+                placement=_PLACEMENT,
+                options=_DEFAULT,
+            )
 
 
 class TestReadLabels:
@@ -188,8 +230,7 @@ class TestReadLabels:
         values = np.arange(20, dtype=np.uint16).reshape(4, 5)
         tifffile.imwrite(tmp_path / "L_F002.tif", values)
         element, dtype = read_labels(
-            ArtifactFile(tmp_path / "L_F002.tif"),
-            fov=2,
+            FovFile(2, ArtifactFile(tmp_path / "L_F002.tif"), "tiff", "fov_2_cell_labels"),
             grid=(4, 5),
             placement=_PLACEMENT,
             options=make_raster_options((), chunks=(1, 2, 3)),
@@ -205,7 +246,10 @@ class TestReadLabels:
         values = np.array([[0, 2**40], [7, 0]], dtype=np.uint64)
         tifffile.imwrite(tmp_path / "L_F001.tif", values)
         element, dtype = read_labels(
-            ArtifactFile(tmp_path / "L_F001.tif"), fov=1, grid=(2, 2), placement=_PLACEMENT, options=_DEFAULT
+            FovFile(1, ArtifactFile(tmp_path / "L_F001.tif"), "tiff", "fov_1_cell_labels"),
+            grid=(2, 2),
+            placement=_PLACEMENT,
+            options=_DEFAULT,
         )
         assert isinstance(element, DataArray)
         assert dtype == np.dtype(np.uint64)
@@ -225,6 +269,19 @@ class TestReadLabels:
     ) -> None:
         tifffile.imwrite(tmp_path / "L_F001.tif", np.ones((4, 5), dtype))
         with pytest.raises(ValueError, match=match) as caught:
-            read_labels(ArtifactFile(tmp_path / "L_F001.tif"), fov=1, grid=grid, placement=_PLACEMENT, options=options)
+            read_labels(
+                FovFile(1, ArtifactFile(tmp_path / "L_F001.tif"), "tiff", "fov_1_cell_labels"),
+                grid=grid,
+                placement=_PLACEMENT,
+                options=options,
+            )
         if isinstance(caught.value, ReaderFormatError):
             assert caught.value.context == ReaderErrorContext("cosmx", "cell labels")
+
+    def test_multiplane_labels_are_ambiguous(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "stack.tif")
+        tifffile.imwrite(path, np.ones((2, 4, 5), np.uint16), photometric="minisblack", metadata={"axes": "ZYX"})
+        with pytest.raises(ReaderFormatError, match="singleton"):
+            read_labels(
+                FovFile(1, path, "tiff", "fov_1_cell_labels"), grid=None, placement=_PLACEMENT, options=_DEFAULT
+            )

@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import gzip
 from typing import TYPE_CHECKING
 
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers.cosmx._layout import discover_layout, validate_file_prefix
+from spatialdata_io.readers.cosmx._layout import (
+    Element,
+    PointsSource,
+    TableSource,
+    discover_layout,
+    validate_file_prefix,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -17,10 +24,20 @@ def _touch(root: Path, *relative: str) -> Path:
     for name in relative:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"")
+        data = b""
+        if "_metadata_" in name:
+            data = b"fov,cell_ID,CenterX_local_px,CenterY_local_px,CenterX_global_px,CenterY_global_px\n"
+        elif "_fov_positions_" in name:
+            data = b"fov,x_px,y_px\n"
+        elif "_exprMat_" in name:
+            data = b"fov,cell_ID,A\n"
+        elif "_tx_" in name:
+            data = b"fov,cell_ID,x_global_px,y_global_px,x_local_px,y_local_px,target\n"
+        path.write_bytes(gzip.compress(data, mtime=0) if name.endswith(".gz") else data)
     return root
 
 
+_TABLE: frozenset[Element] = frozenset(("table",))
 _CORE = ("Run_1_exprMat_file.csv", "Run_1_metadata_file.csv")
 
 
@@ -41,15 +58,16 @@ class TestDiscoverLayout:
             "CellLabels/CellLabels_F010.TIFF",
             "CellOverlay/CellOverlay_F002.jpg",
         )
-        layout = discover_layout(root, file_prefix=None, include_transcripts=True)
+        layout = discover_layout(root, file_prefix=None, elements=None)
         assert layout.file_prefix == "Run_1"
-        assert layout.counts.path.name == "Run_1_exprMat_file.csv"
-        assert not layout.counts.compressed
+        assert isinstance(layout.source, TableSource)
+        assert layout.source.counts.path.name == "Run_1_exprMat_file.csv"
+        assert not layout.source.counts.compressed
         assert layout.fov_positions is not None
         assert layout.fov_positions.path.name == "Run_1_fov_positions_file.csv.gz"
         assert layout.fov_positions.compressed
-        assert layout.transcripts is not None
-        assert layout.transcripts.path.name == "Run_1_tx_file.csv"
+        assert layout.source.transcripts is not None
+        assert layout.source.transcripts.path.name == "Run_1_tx_file.csv"
         assert [(item.fov, item.path.name) for item in layout.images] == [
             (2, "CellComposite_F002.PNG"),
             (10, "CellComposite_F010.jpg"),
@@ -60,28 +78,30 @@ class TestDiscoverLayout:
         assert [item.fov for item in layout.labels.files] == [2, 10]
 
     def test_minimal_export_without_transcripts(self, tmp_path: Path) -> None:
-        layout = discover_layout(_touch(tmp_path, *_CORE), file_prefix=None, include_transcripts=False)
+        layout = discover_layout(_touch(tmp_path, *_CORE), file_prefix=None, elements=_TABLE)
         assert layout.fov_positions is None
-        assert layout.transcripts is None
+        assert isinstance(layout.source, TableSource)
+        assert layout.source.transcripts is None
         assert layout.images == ()
         assert layout.labels is None
 
     def test_explicit_prefix_selects_one_of_several_exports(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE, "Run_2_exprMat_file.csv.gz", "Run_2_metadata_file.csv.gz")
-        layout = discover_layout(root, file_prefix="Run_2", include_transcripts=False)
+        layout = discover_layout(root, file_prefix="Run_2", elements=_TABLE)
         assert layout.file_prefix == "Run_2"
-        assert layout.counts.path.name == "Run_2_exprMat_file.csv.gz"
+        assert isinstance(layout.source, TableSource)
+        assert layout.source.counts.path.name == "Run_2_exprMat_file.csv.gz"
 
     def test_partial_second_acquisition_also_makes_raster_ownership_ambiguous(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE, "Run_2_metadata_file.csv.gz", "CellLabels/CellLabels_F002.tif")
         with pytest.raises(ReaderFormatError, match=r"ambiguous raster ownership.*Run_1.*Run_2"):
-            discover_layout(root, file_prefix=None, include_transcripts=False)
+            discover_layout(root, file_prefix="Run_1", elements=None)
 
     @pytest.mark.parametrize("prefix", ["Lung 5", "Lung\n5", "  ", "a:b", "_"])
     def test_any_file_name_prefix_is_discovered_and_selected(self, tmp_path: Path, prefix: str) -> None:
         root = _touch(tmp_path, f"{prefix}_exprMat_file.csv", f"{prefix}_metadata_file.csv")
         for file_prefix in (None, prefix):
-            layout = discover_layout(root, file_prefix=file_prefix, include_transcripts=False)
+            layout = discover_layout(root, file_prefix=file_prefix, elements=_TABLE)
             assert layout.file_prefix == prefix
             assert layout.metadata.path.name == f"{prefix}_metadata_file.csv"
 
@@ -92,28 +112,27 @@ class TestDiscoverLayout:
         directory.mkdir()
         if dotfile:
             (directory / ".DS_Store").touch()
-        with pytest.raises(ReaderFormatError, match="no label rasters") as error:
-            discover_layout(root, file_prefix=None, include_transcripts=False)
+        with pytest.raises(ReaderFormatError, match="no cell labels rasters") as error:
+            discover_layout(root, file_prefix=None, elements=None)
         assert error.value.path == directory
         assert error.value.context == ReaderErrorContext("cosmx", "cell labels")
 
     def test_empty_composites_remain_optional(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE)
         (root / "CellComposite").mkdir()
-        layout = discover_layout(root, file_prefix=None, include_transcripts=False)
+        _touch(root, "Run_1_tx_file.csv")
+        layout = discover_layout(root, file_prefix=None, elements=None)
         assert layout.images == ()
 
     def test_excluded_raster_paths_are_not_opened(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE, "CellComposite", "CellLabels")
-        layout = discover_layout(
-            root, file_prefix=None, include_images=False, include_labels=False, include_transcripts=False
-        )
+        layout = discover_layout(root, file_prefix=None, elements=_TABLE)
         assert layout.images == ()
         assert layout.labels is None
 
     def test_partial_labels_are_discovered_without_metadata_parsing(self, tmp_path: Path) -> None:
-        root = _touch(tmp_path, *_CORE, "CellLabels/CellLabels_F002.tif")
-        layout = discover_layout(root, file_prefix=None, include_transcripts=False)
+        root = _touch(tmp_path, *_CORE, "Run_1_tx_file.csv", "CellLabels/CellLabels_F002.tif")
+        layout = discover_layout(root, file_prefix=None, elements=None)
         assert layout.labels is not None
         assert [item.fov for item in layout.labels.files] == [2]
 
@@ -123,8 +142,8 @@ class TestDiscoverLayout:
     )
     def test_raster_fov_uint64_domain(self, tmp_path: Path, directory: str, suffix: str, artifact: str) -> None:
         maximum = f"{directory}/raster_F{2**64 - 1}.{suffix}"
-        root = _touch(tmp_path, *_CORE, maximum)
-        layout = discover_layout(root, file_prefix=None, include_transcripts=False)
+        root = _touch(tmp_path, *_CORE, "Run_1_tx_file.csv", maximum)
+        layout = discover_layout(root, file_prefix=None, elements=None)
         files = (
             layout.images if directory == "CellComposite" else (() if layout.labels is None else layout.labels.files)
         )
@@ -132,7 +151,7 @@ class TestDiscoverLayout:
         overflow = f"{directory}/raster_F{2**64}.{suffix}"
         _touch(root, overflow)
         with pytest.raises(ReaderFormatError, match="within uint64") as error:
-            discover_layout(root, file_prefix=None, include_transcripts=False)
+            discover_layout(root, file_prefix=None, elements=None)
         assert error.value.path == root / overflow
         assert error.value.context == ReaderErrorContext("cosmx", artifact)
 
@@ -140,14 +159,14 @@ class TestDiscoverLayout:
     def test_raster_directory_wrong_kind(self, tmp_path: Path, artifact: str) -> None:
         root = _touch(tmp_path, *_CORE, artifact)
         with pytest.raises(NotADirectoryError) as error:
-            discover_layout(root, file_prefix=None, include_transcripts=False)
+            discover_layout(root, file_prefix=None, elements=None)
         assert error.value.filename == str(root / artifact)
 
     @pytest.mark.parametrize(
         ("files", "artifact", "match"),
         [
-            ((), "count matrix", "pass file_prefix otherwise; found 0 count matrices"),
-            ((*_CORE, "Run_2_exprMat_file.csv"), "count matrix", "2 count matrices"),
+            ((), "cell metadata", "metadata prefixes"),
+            ((*_CORE, "Run_2_metadata_file.csv"), "cell metadata", "metadata prefixes"),
             ((*_CORE, "Run_1_metadata_file.csv.gz"), "cell metadata", "one plain or compressed"),
             ((*_CORE, "CellLabels/CellLabels_F002.jpg"), "cell labels", "CellLabels_F002.jpg"),
             ((*_CORE, "CellComposite/composite.jpg"), "composite images", "composite.jpg"),
@@ -157,18 +176,32 @@ class TestDiscoverLayout:
     )
     def test_rejects(self, tmp_path: Path, files: tuple[str, ...], artifact: str, match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match) as error:
-            discover_layout(_touch(tmp_path, *files), file_prefix=None, include_transcripts=False)
+            discover_layout(_touch(tmp_path, *files), file_prefix=None, elements=None)
         assert error.value.context == ReaderErrorContext("cosmx", artifact)
 
     def test_explicit_prefix_without_files(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match=r"Run_2_exprMat_file\.csv"):
-            discover_layout(_touch(tmp_path, *_CORE), file_prefix="Run_2", include_transcripts=False)
+        with pytest.raises(FileNotFoundError, match=r"Run_2_metadata_file\.csv"):
+            discover_layout(_touch(tmp_path, *_CORE), file_prefix="Run_2", elements=_TABLE)
 
-    @pytest.mark.parametrize("missing", ["Run_1_metadata_file.csv", "Run_1_tx_file.csv"])
+    @pytest.mark.parametrize("missing", [*_CORE, "Run_1_tx_file.csv"])
     def test_required_files(self, tmp_path: Path, missing: str) -> None:
         root = _touch(tmp_path, *(name for name in _CORE if name != missing))
         with pytest.raises(FileNotFoundError, match=missing):
-            discover_layout(root, file_prefix=None, include_transcripts=True)
+            discover_layout(root, file_prefix="Run_1", elements=None)
+
+    def test_points_use_matrix_keys_and_skip_rasters(self, tmp_path: Path) -> None:
+        root = _touch(tmp_path, *_CORE, "Run_1_tx_file.csv", "CellLabels")
+        layout = discover_layout(root, file_prefix=None, elements=frozenset(("transcripts",)))
+        assert isinstance(layout.source, PointsSource)
+        assert layout.source.features == ("A",)
+        assert layout.source.transcripts.path.name == "Run_1_tx_file.csv"
+        assert layout.labels is None
+
+    def test_explicit_composites_require_files(self, tmp_path: Path) -> None:
+        root = _touch(tmp_path, _CORE[1])
+        (root / "CellComposite").mkdir()
+        with pytest.raises(ReaderFormatError, match="nonempty CellComposite"):
+            discover_layout(root, file_prefix=None, elements=frozenset(("composite_images",)))
 
 
 class TestValidateFilePrefix:

@@ -34,17 +34,27 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
+import pandas as pd
+import pyarrow.csv as pacsv
 from spatialdata.transformations import Affine
 
+from spatialdata_io.readers._utils.csv.header import csv_errors
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers.cosmx._schemas import (
+    POSITIONS,
+    placement_values,
+    require_positive,
+    schema_error,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     import numpy.typing as npt
-    import pandas as pd
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.cosmx._layout import CosmxLayout, ProjectedCsv
 
 type Sign = Literal[1, -1]
 
@@ -116,14 +126,12 @@ def raster_to_local(height: int) -> Affine:
     return Affine(np.asarray(matrix, dtype=np.float64), input_axes=_AXES, output_axes=_AXES)
 
 
-def group_fov_rows(fovs: pd.Index) -> dict[int, npt.NDArray[np.intp]]:
+def group_fov_rows(fovs: pd.Index) -> tuple[npt.NDArray[np.intp], dict[int, npt.NDArray[np.intp]]]:
     """Group rows by exact uint64 FOV in numeric FOV order and source row order."""
-    if not len(fovs):
-        return {}
     codes, ordered_fovs = fovs.factorize(sort=True)
     rows = np.argsort(codes, kind="stable")
     boundaries = np.flatnonzero(np.diff(codes[rows])) + 1
-    return {int(fov): group for fov, group in zip(ordered_fovs, np.split(rows, boundaries), strict=True)}
+    return codes, {int(fov): group for fov, group in zip(ordered_fovs, np.split(rows, boundaries), strict=True)}
 
 
 def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp], path: ArtifactFile) -> dict[Sign, tuple[float, float]]:
@@ -197,13 +205,14 @@ def _position_offset(
     return value if low <= value <= high else _midpoint(low, high)
 
 
-def solve_placements(
+def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placement evidence.
     fov_rows: Mapping[int, npt.NDArray[np.intp]],
     samples: tuple[AxisSamples, AxisSamples],
     *,
     required: frozenset[int],
     positions: Mapping[int, FovPosition],
     path: ArtifactFile,
+    position_path: ArtifactFile | None = None,
 ) -> dict[int, Placement]:
     """Derive every required FOV's placement from all of its cells, cross-checked by positions."""
     candidates: tuple[dict[int, dict[Sign, tuple[float, float]]], dict[int, dict[Sign, tuple[float, float]]]] = ({}, {})
@@ -229,7 +238,15 @@ def solve_placements(
             interval = candidates[axis].get(fov, {}).get(sign)
             if position is not None and sign == 1:
                 value, half = (position.x, position.x_half) if axis == 0 else (position.y, position.y_half)
-                offsets.append(_position_offset(value, half, interval, f"FOV {fov} {_AXES[axis]}", path))
+                offsets.append(
+                    _position_offset(
+                        value,
+                        half,
+                        interval,
+                        f"FOV {fov} {_AXES[axis]}" + (f" in {position_path}" if position_path else ""),
+                        path,
+                    )
+                )
             elif interval is not None:
                 offsets.append(_midpoint(*interval))
             else:
@@ -239,4 +256,63 @@ def solve_placements(
                     expected="a placement for every FOV with rasters",
                 )
         placements[fov] = Placement(signs[0], signs[1], offsets[0], offsets[1])
+    return placements
+
+
+def read_fov_positions(source: ProjectedCsv) -> dict[int, FovPosition]:
+    """Read projected pixel positions; stage-only exports provide no pixel cross-check."""
+    path = source.path
+    context = ReaderErrorContext("cosmx", POSITIONS)
+    types = source.types
+    fov_name, x_name, y_name = types.names
+    with (
+        open_csv_stream(path, context=context, compressed=source.compressed) as stream,
+        csv_errors(context=context, path=path),
+    ):
+        records = pacsv.read_csv(
+            stream,
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+            convert_options=pacsv.ConvertOptions(
+                column_types=types, include_columns=types.names, null_values=[], strings_can_be_null=False
+            ),
+        )
+
+    require_positive(records[fov_name], path, POSITIONS, fov_name)
+    fovs = pd.Index(pd.arrays.ArrowExtensionArray(records[fov_name]))
+    if not fovs.is_unique:
+        raise schema_error(path, POSITIONS, found="repeated FOV positions", expected="one position per FOV")
+
+    x, x_half = placement_values(records[x_name], path, POSITIONS, x_name)
+    y, y_half = placement_values(records[y_name], path, POSITIONS, y_name)
+    return {
+        int(fov): FovPosition(float(x[i]), float(y[i]), float(x_half[i]), float(y_half[i]))
+        for i, fov in enumerate(fovs)
+    }
+
+
+def place_fovs(
+    layout: CosmxLayout, fov_rows: Mapping[int, npt.NDArray[np.intp]], samples: tuple[AxisSamples, AxisSamples]
+) -> dict[int, Placement]:
+    """Place every FOV with cells or rasters, rejecting rasters without evidenced orientation."""
+    source = layout.fov_positions
+    positions = {} if source is None else read_fov_positions(source)
+    label_files = () if layout.labels is None else layout.labels.files
+    raster_fovs = frozenset(item.fov for item in (*layout.images, *label_files))
+    if not raster_fovs and (layout.source is None or layout.source.transcripts is None):
+        return {}
+    placements = solve_placements(
+        fov_rows,
+        samples,
+        required=raster_fovs,
+        positions=positions,
+        path=layout.metadata.path,
+        position_path=None if source is None else source.path,
+    )
+    if raster_fovs and any((p.sign_x, p.sign_y) != (1, 1) for p in placements.values()):
+        raise ReaderFormatError(
+            context=ReaderErrorContext("cosmx", "FOV rasters"),
+            path=layout.metadata.path,
+            found="rasters in an export whose global axes are reversed relative to local axes",
+            expected="rasters only in exports with the evidenced local and global orientation",
+        )
     return placements

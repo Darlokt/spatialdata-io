@@ -38,33 +38,36 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 
 import dask.dataframe as dd
+import numpy as np
 import pandas as pd
 from dask import delayed
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
-from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.points import suppress_points_index_warning
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
 from spatialdata_io.readers.cosmx._schemas import (
+    CELL,
+    CELL_ID,
+    COUNTS,
+    FOV,
     TRANSCRIPTS,
-    normalize_transcript_partition,
     schema_error,
-    transcript_types,
+    validate_events,
 )
 from spatialdata_io.readers.cosmx._transforms import fov_frame, global_frame
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    import pyarrow as pa
     from dask.delayed import Delayed
     from spatialdata.transformations import BaseTransformation
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.cosmx._layout import CsvFile
+    from spatialdata_io.readers.cosmx._layout import ProjectedCsv
+    from spatialdata_io.readers.cosmx._tables import CellMetadata
     from spatialdata_io.readers.cosmx._transforms import Placement
 
 _GZIP_RANGE_BYTES = 8 * 1024 * 1024
@@ -73,13 +76,57 @@ _CONTEXT = ReaderErrorContext("cosmx", TRANSCRIPTS)
 
 
 @dataclass(frozen=True, slots=True)
-class _Projection:
-    """Immutable task state: the source header, projected fields, and target vocabulary."""
+class Assignments:
+    """Immutable, ordered cell and target indexes shared across event partitions."""
 
-    names: tuple[str, ...]
-    types: pa.Schema
+    keys: pd.MultiIndex
+    vendor_ids: pd.Index | None
     features: pd.Index
-    source: CsvFile
+
+
+def assignment_index(metadata: CellMetadata, features: tuple[str, ...]) -> Assignments:
+    """Detach immutable graph inputs from future changes to the caller's table."""
+    vendor = pd.Index(metadata.obs[CELL].array.copy()) if CELL in metadata.obs else None
+    return Assignments(metadata.keys, vendor, pd.Index(features))
+
+
+def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> pd.DataFrame:
+    """Check assignments without coercing either unsigned key to float."""
+    validate_events(frame, path)
+    assigned = frame[CELL_ID].ne(0)
+    pairs = pd.MultiIndex.from_arrays([frame.loc[assigned, FOV].array, frame.loc[assigned, CELL_ID].array])
+    indexer = owners.keys.get_indexer(pairs)
+    if (indexer < 0).any():
+        pair = pairs[int(np.argmax(indexer < 0))]
+        raise schema_error(
+            path,
+            TRANSCRIPTS,
+            found=f"unknown owner {pair}",
+            expected="a metadata (fov, cell_ID) pair or cell_ID zero",
+        )
+    if owners.vendor_ids is not None and CELL in frame:
+        actual = pd.Index(frame.loc[assigned, CELL].array)
+        mismatch = actual != owners.vendor_ids.take(indexer)
+        if mismatch.any():
+            pair = pairs[int(np.argmax(mismatch))]
+            raise schema_error(
+                path,
+                TRANSCRIPTS,
+                found=f"conflicting cell for {pair}",
+                expected="the literal vendor cell from metadata",
+            )
+    categories = categorize_features(frame["target"], owners.features)
+    if categories is None:
+        raise schema_error(
+            path, TRANSCRIPTS, found="missing or unknown targets", expected="targets from the count vocabulary"
+        )
+    frame["target"] = categories
+    # PointsModel needs native NumPy XY. Keep local positions as Arrow annotations.
+    for name in ("x_global_px", "y_global_px"):
+        frame[name] = frame[name].to_numpy(dtype=np.float64)
+    return frame.rename(
+        columns={"x_global_px": "x", "y_global_px": "y", "x_local_px": "x_local", "y_local_px": "y_local", "z": "z_raw"}
+    )
 
 
 def _decode_member(
@@ -116,7 +163,9 @@ def _decode_member(
     return handle.tell() - len(decoder.unused_data), decoder.unused_data
 
 
-def _gzip_range(projection: _Projection, cursor: tuple[int, int], *, stop: int) -> tuple[tuple[int, int], pd.DataFrame]:
+def _gzip_range(
+    projection: ProjectedCsv, cursor: tuple[int, int], *, stop: int
+) -> tuple[tuple[int, int], pd.DataFrame]:
     """Read contiguously from the predecessor's verified boundary, never resynchronizing.
 
     The cursor carries the next compressed offset and the next transcript row.
@@ -126,32 +175,33 @@ def _gzip_range(projection: _Projection, cursor: tuple[int, int], *, stop: int) 
     offset, first_row = cursor
     payload = bytearray()
     pending = b""
-    path = projection.source.path
-    with path.open("rb") as handle:
-        while offset < stop:
-            offset, pending = _decode_member(handle, offset, path, payload, pending)
+    path = projection.path
+    try:
+        with path.open("rb") as handle:
+            while offset < stop:
+                offset, pending = _decode_member(handle, offset, path, payload, pending)
+    except OSError as error:
+        add_reader_context(error, context=_CONTEXT, path=path)
+        raise
 
     if cursor[0] == 0:
         del payload[: payload.find(b"\n") + 1]
     block = parse_csv_records(payload, header=projection.names, schema=projection.types, context=_CONTEXT, path=path)
     next_row = first_row + len(block)
     block.index = pd.RangeIndex(first_row, next_row)
-    return (offset, next_row), normalize_transcript_partition(block, features=projection.features, path=path)
+    return (offset, next_row), block
 
 
-def _frame(projection: _Projection, meta: pd.DataFrame) -> dd.DataFrame:
+def _frame(projection: ProjectedCsv, meta: pd.DataFrame) -> dd.DataFrame:
     """Return one partition per plain-CSV block or compressed member range."""
-    path = projection.source.path
-    if not projection.source.compressed:
-        blocks = read_csv_blocks(
-            path,
-            header=projection.names,
-            schema=projection.types,
-            context=_CONTEXT,
-        )
-        return blocks.map_partitions(normalize_transcript_partition, features=projection.features, path=path, meta=meta)
-
-    size = path.stat().st_size
+    path = projection.path
+    if not projection.compressed:
+        return read_csv_blocks(path, header=projection.names, schema=projection.types, context=_CONTEXT)
+    try:
+        size = path.stat().st_size
+    except OSError as error:
+        add_reader_context(error, context=_CONTEXT, path=path)
+        raise
     cursor: tuple[int, int] | Delayed = (0, 0)
     partitions: list[Delayed] = []
     for start in range(0, size, _GZIP_RANGE_BYTES):
@@ -162,9 +212,10 @@ def _frame(projection: _Projection, meta: pd.DataFrame) -> dd.DataFrame:
 
 
 def read_transcripts(
-    source: CsvFile,
+    source: ProjectedCsv,
     *,
-    features: tuple[str, ...],
+    owners: Assignments,
+    count_path: ArtifactFile,
     placements: Mapping[int, Placement],
     pixel_size_um: float | None = None,
 ) -> dd.DataFrame:
@@ -174,12 +225,16 @@ def read_transcripts(
     partition is computed.
     """
     path = source.path
-    names = csv_header(path, context=_CONTEXT, compressed=source.compressed)
-    types = transcript_types(names, path)
-    vocabulary = pd.Index(features)
-    empty = types.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
-    meta = normalize_transcript_partition(empty, features=vocabulary, path=path)
-    frame = _frame(_Projection(names, types, vocabulary, source), meta)
+    raw = source.types.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
+    meta = _events(raw.copy(), owners=owners, path=path)
+    frame = _frame(source, raw).map_partitions(_events, owners=owners, path=path, meta=meta)
+    if not frame["target"].cat.known:
+        raise schema_error(
+            count_path,
+            COUNTS,
+            found="a target name reserved by Dask for unknown categories",
+            expected="a known categorical vocabulary for lazy transcripts",
+        )
 
     transformations: dict[str, BaseTransformation] = {
         global_frame(pixel_size_um): (

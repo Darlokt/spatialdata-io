@@ -99,6 +99,12 @@ class TestCliAlignment:
                 marks=pytest.mark.atera,
             ),
             pytest.param(
+                "cosmx",
+                "test_default_options",
+                "test_reader.py::TestCosmx::test_staged_selection_matches_python",
+                marks=pytest.mark.cosmx,
+            ),
+            pytest.param(
                 "mcmicro",
                 "test_default_options",
                 "test_reader.py::TestMcmicro::test_cli_converts_a_run",

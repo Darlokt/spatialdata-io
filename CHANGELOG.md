@@ -171,15 +171,19 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   and channels with `stains`. Use `slide_id` and `region_id` for metadata.
   Keys are now `table`, `cell_boundaries`, `cell_boundaries_z<N>`, `transcripts`
   and `mosaic_z<N>` across samples. [MERSCOPE guide](docs/readers/merscope.md)
-- **MCMICRO, CosMx and MACSima.** MCMICRO returns one linked table and keeps
+- **CosMx.** Replace `include_*` options with `elements` or repeated `--elements`.
+  Remove `dataset_id`. The metadata prefix selects the acquisition and is stored
+  in `attrs["cosmx"]`. Keys are `table`, `transcripts`, `fov_<n>_composite_image`
+  and `fov_<n>_cell_labels`. A standalone table skips registration and has no
+  `region` column. Positive transcript assignments must match metadata.
+  Native raster rows are preserved. The transform carries the reflection and
+  optional `pixel_size_um` calibration. [CosMx guide](docs/readers/cosmx.md)
+- **MCMICRO and MACSima.** MCMICRO returns one linked table and keeps
   independent core and tissue-mask frames. It reads pipeline results and omits raw
-  acquisition and illumination-correction images. CosMx preserves the native raster
-  rows and expresses the vertical reflection in its transform. It uses `file_prefix` for file
-  selection and returns one lazy transcript element. Its rasters and transcript
-  points use `global_pixels` unless `pixel_size_um` supplies calibration. MACSima
+  acquisition and illumination-correction images. MACSima
   applies calibrated transforms automatically. Use `exclude_folder_names` and
   `exclude_cycles` to skip inputs.
-  [MCMICRO](docs/readers/mcmicro.md), [CosMx](docs/readers/cosmx.md),
+  [MCMICRO](docs/readers/mcmicro.md),
   [MACSima](docs/readers/macsima.md)
 - **Stereo-seq.** A plain read requires original cells and returns `cell_table`
   linked to `cell_centroids`. Choose products with `elements` or repeated
@@ -240,7 +244,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   registration in overlays and molecule-to-mask queries.
   [seqFISH](docs/readers/seqfish.md), [Stereo-seq](docs/readers/stereoseq.md)
 - CosMx rejects ambiguous FOV raster ownership when acquisitions share a
-  directory. Use `file_prefix` with `include_images=False, include_labels=False`
+  directory. Use `file_prefix` with `elements=("table", "transcripts")`
   to read one acquisition's flat files. CODEX retains queryable centroids when a
   supplied mask lacks registration to the cell table.
   [CosMx](docs/readers/cosmx.md), [CODEX](docs/readers/codex.md)

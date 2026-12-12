@@ -20,7 +20,6 @@ from spatialdata_io.readers.cosmx._schemas import (
     half_units,
     metadata_types,
     normalize_cell_metadata,
-    normalize_transcript_partition,
     placement_values,
     require_finite,
     require_positive,
@@ -78,6 +77,26 @@ class TestCountFeatures:
         with pytest.raises(ReaderFormatError, match=match) as error:
             count_features(columns, _path(tmp_path))
         assert error.value.context == ReaderErrorContext("cosmx", "count matrix")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "cell",
+            "cell_id",
+            "slide_ID",
+            "cellSegmentationSetId",
+            "cellSegmentationSetName",
+            "Run_Tissue_name",
+            "Panel",
+            "CenterX_global_px",
+            "Width",
+            "Max.DAPI",
+            "Mean.a",
+        ],
+    )
+    def test_annotations_cannot_be_targets(self, tmp_path: Path, name: str) -> None:
+        with pytest.raises(ReaderFormatError, match="annotation"):
+            count_features(("A", "fov", "cell_ID", name), _path(tmp_path))
 
 
 class TestMetadataTypes:
@@ -148,6 +167,12 @@ class TestNormalizeCellMetadata:
             ("cell", ["", "001"], "vendor cell IDs"),
             ("cell", ["001", "001"], "vendor cell IDs"),
             ("Area", [float("inf"), None], "nonfinite 'Area'"),
+            ("Area.um2", [-0.1, None], "nonnegative"),
+            ("Width", [None, -1.0], "nonnegative"),
+            ("cell", ["00\x007", "009"], "NUL in 'cell'"),
+            ("note", ["a\x00b", ""], "NUL in 'note'"),
+            ("slide_ID", ["NA", "01"], "conflicting slide_ID"),
+            ("cellSegmentationSetId", ["01", "1"], "conflicting cellSegmentationSetId"),
         ],
     )
     def test_normalized_source_validation(
@@ -158,6 +183,16 @@ class TestNormalizeCellMetadata:
             normalize_cell_metadata(self._records(path, **{name: values}), path)
         assert caught.value.path == path
         assert caught.value.context == ReaderErrorContext("cosmx", "cell metadata")
+
+    def test_segmentation_scope_and_literal_ids(self, tmp_path: Path) -> None:
+        path = _path(tmp_path)
+        records = self._records(
+            path, fov=[1, 2], cellSegmentationSetId=["NA", "02"], slide_ID=["", "NA"], **{"Mean.DAPI": [-0.1, None]}
+        )
+        obs, _ = normalize_cell_metadata(records, path)
+        assert obs["slide_ID"].tolist() == ["", "NA"]
+        assert obs["cellSegmentationSetId"].tolist() == ["NA", "02"]
+        assert obs["Mean.DAPI"].iloc[0] == -0.1
 
 
 class TestFovPositionTypes:
@@ -231,48 +266,9 @@ class TestTranscriptTypes:
         assert error.value.context == ReaderErrorContext("cosmx", "transcripts")
 
 
-class TestNormalizeTranscriptPartition:
-    def test_output_columns_types_and_vocabulary(self, tmp_path: Path) -> None:
-        values = {
-            "x_global_px": [100.0],
-            "y_global_px": [200.0],
-            "target": ["A"],
-            "fov": [2**64 - 1],
-            "cell_ID": [0],
-            "x_local_px": [1.25],
-            "y_local_px": [3.5],
-            "z": [-1],
-            "CellComp": ["NA"],
-            "cell": [""],
-        }
-        path = _path(tmp_path)
-        frame = pa.Table.from_pydict(values, schema=transcript_types(tuple(values), path)).to_pandas(
-            types_mapper=pd.ArrowDtype
-        )
-        result = normalize_transcript_partition(frame, features=pd.Index(["B", "A"]), path=path)
-        assert result.columns.tolist() == [
-            "x",
-            "y",
-            "target",
-            "fov",
-            "cell_ID",
-            "x_local",
-            "y_local",
-            "z_raw",
-            "CellComp",
-            "cell",
-        ]
-        assert result["x"].dtype == result["y"].dtype == np.dtype(np.float64)
-        assert result["x_local"].dtype == result["y_local"].dtype == pd.ArrowDtype(pa.float64())
-        assert result["target"].cat.categories.tolist() == ["B", "A"]
-        assert result["fov"].iloc[0] == 2**64 - 1
-        assert result["cell_ID"].iloc[0] == 0
-        assert result["z_raw"].iloc[0] == -1
-
-
 class TestCountTypes:
-    def test_ordered_uint64_schema(self, tmp_path: Path) -> None:
-        types = count_types(["B", "cell_ID", "A", "fov"], _path(tmp_path))
+    def test_ordered_uint64_schema(self) -> None:
+        types = count_types(["B", "A"])
         assert types == pa.schema([(name, pa.uint64()) for name in ("fov", "cell_ID", "B", "A")])
 
 

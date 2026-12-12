@@ -10,6 +10,7 @@ import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+from spatialdata_io.readers.cosmx._layout import CsvFile, ProjectedCsv, inspect_positions
 from spatialdata_io.readers.cosmx._transforms import (
     AxisSamples,
     FovPosition,
@@ -20,6 +21,7 @@ from spatialdata_io.readers.cosmx._transforms import (
     global_frame,
     group_fov_rows,
     raster_to_local,
+    read_fov_positions,
     solve_placements,
 )
 
@@ -53,7 +55,7 @@ def _solve(
     positions: dict[int, FovPosition] | None = None,
 ) -> dict[int, Placement]:
     return solve_placements(
-        group_fov_rows(pd.Index(fovs, dtype="uint64[pyarrow]")),
+        group_fov_rows(pd.Index(fovs, dtype="uint64[pyarrow]"))[1],
         samples,
         required=required,
         positions=positions or {},
@@ -64,11 +66,9 @@ def _solve(
 class TestGroupFovRows:
     def test_preserves_exact_uint64_fovs_and_source_row_order(self) -> None:
         last = 2**64 - 1
-        groups = group_fov_rows(pd.Index([last, 2, last, 3, 2], dtype="uint64[pyarrow]"))
+        codes, groups = group_fov_rows(pd.Index([last, 2, last, 3, 2], dtype="uint64[pyarrow]"))
         assert [(fov, rows.tolist()) for fov, rows in groups.items()] == [(2, [1, 4]), (3, [3]), (last, [0, 2])]
-
-    def test_empty_population_has_no_groups(self) -> None:
-        assert group_fov_rows(pd.Index([], dtype="uint64[pyarrow]")) == {}
+        np.testing.assert_array_equal(codes, [2, 0, 2, 1, 0])
 
 
 class TestRasterToLocal:
@@ -286,3 +286,23 @@ class TestGlobalFrame:
     def test_names(self) -> None:
         assert global_frame(None) == "global_pixels"
         assert global_frame(0.18) == "global"
+
+
+class TestReadFovPositions:
+    """Pixel positions keep their rounding bounds; millimetre-only files yield none."""
+
+    def test_pixels(self, tmp_path: Path) -> None:
+        positions = read_fov_positions(_positions_file(tmp_path, '"fov","x_px","y_px"\n1,100,10.25\n'))
+        assert positions == {1: FovPosition(100.0, 10.25, 0.5, 0.005)}
+
+    def test_repeated(self, tmp_path: Path) -> None:
+        with pytest.raises(ReaderFormatError, match="repeated"):
+            read_fov_positions(_positions_file(tmp_path, "fov,x_px,y_px\n1,0,0\n1,1,1\n"))
+
+
+def _positions_file(tmp_path: Path, text: str) -> ProjectedCsv:
+    path = tmp_path / "p.csv"
+    path.write_text(text, encoding="utf-8")
+    source = inspect_positions(CsvFile(ArtifactFile(path), compressed=False))
+    assert source is not None
+    return source

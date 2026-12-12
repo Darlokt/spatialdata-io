@@ -185,3 +185,46 @@ def write_extreme_cosmx_dataset(path: Path) -> Path:
         "fov,cell_ID,x_local_px,y_local_px,x_global_px,y_global_px,target\n1,1,1,1,1,1,A\n", encoding="utf-8"
     )
     return path
+
+
+def write_assignment_dataset(root: Path) -> CosmxFixture:
+    """Write disjoint owners around an unassigned FOV with no placement evidence."""
+    root.mkdir(exist_ok=True)
+    (root / "Gap_metadata_file.csv").write_text(
+        "fov,cell_ID,CenterX_local_px,CenterY_local_px,CenterX_global_px,CenterY_global_px\n"
+        "2,1,1,2,11,12\n2,2,3,4,13,14\n4,18446744073709551615,1,2,21,22\n"
+    )
+    (root / "Gap_exprMat_file.csv").write_text(
+        "A,cell_ID,fov,Area2,FalseCode1\n1,1,2,0,0\n1,2,2,0,0\n1,18446744073709551615,4,0,0\n"
+    )
+    (root / "Gap_tx_file.csv").write_text(
+        "fov,cell_ID,x_local_px,y_local_px,x_global_px,y_global_px,target,cell\n"
+        "2,1,1,2,11,12,A,opaque\n2,1,1,2,11,12,A,opaque\n3,0,1,2,16,17,A,NA\n"
+    )
+    return CosmxFixture(root, "Gap", "flat_2021", ("A", "Area2", "FalseCode1"))
+
+
+def write_uint64_dataset(tmp_path: Path, *, compressed: bool) -> CosmxFixture:
+    """Assign adjacent uint64 identities to both axes and all matching masks."""
+    fixture = write_cosmx_dataset(tmp_path, compressed=compressed)
+    identities = {"1": str(2**64 - 2), "2": str(2**64 - 1)}
+    fovs = {"2": str(2**64 - 1), "10": str(2**64 - 2)}
+    suffix = ".csv.gz" if compressed else ".csv"
+    for artifact in ("exprMat", "metadata", "tx", "fov_positions"):
+        path = fixture.root / f"Run_1_{artifact}_file{suffix}"
+        frame = pd.read_csv(path, dtype="str", keep_default_na=False)
+        frame["fov"] = frame["fov"].replace(fovs)
+        if "cell_ID" in frame:
+            frame["cell_ID"] = frame["cell_ID"].replace(identities)
+        frame.to_csv(path, index=False)
+    for directory in ("CellLabels", "CellComposite"):
+        for path in (fixture.root / directory).iterdir():
+            old = "2" if "_F002" in path.name else "10"
+            if directory == "CellLabels":
+                labels = np.zeros((6, 8), dtype=np.uint64)
+                for cell, (row, column) in LANDMARKS.items():
+                    labels[row, column] = int(identities[str(cell)])
+                tifffile.imwrite(path, labels, photometric="minisblack")
+            path.rename(path.with_name(path.name.replace(f"_F{int(old):03d}", f"_F{fovs[old]}")))
+
+    return fixture

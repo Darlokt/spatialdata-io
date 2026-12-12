@@ -1,206 +1,259 @@
 # CosMx
 
-{func}`spatialdata_io.cosmx` reads a CosMx Spatial Molecular Imager flat-file export. It returns one count table, the FOV composite images and cell labels, and one lazy transcript points element. The 2021 flat-file release and AtoMx flat-file exports are recognized by their columns; no version label is inferred.
-
 ## Input
 
-Pass the directory containing a matching `*_exprMat_file.csv` and
-`*_metadata_file.csv`. The default transcript read also needs
-`*_tx_file.csv`. Files may be gzip-compressed. Composite images and masks
-come from `CellComposite/` and `CellLabels/` when available.
-See [Export layout](#export-layout).
+{func}`spatialdata_io.cosmx` reads one CosMx Spatial Molecular Imager acquisition.
+The default RNA workflow needs matching cell metadata, a count matrix and
+transcripts. It also reads available composite images and cell masks.
 
 ```python
 from spatialdata_io import cosmx
 
 sdata = cosmx("export")
-table = sdata.tables["table"]
-cells_in_fov_1 = table[table.obs["fov"] == 1]
 ```
+
+Every selection requires cell metadata. Use `elements=("table",)` for an
+export without transcripts. For rasters, stage composites from the same
+acquisition and masks from the segmentation that produced the cell IDs.
+A matching grid and label dtype cannot establish the segmentation revision.
 
 ## Output
 
-| Element | When returned |
-| --- | --- |
-| `tables["table"]` | Always. One sparse cell-by-feature expression table for the acquisition. |
-| `images["<fov>_image"]` | With available composites and `include_images=True` (default). |
-| `labels["<fov>_labels"]` | With available cell masks and `include_labels=True` (default). |
-| `points["<dataset_id>_transcripts"]` | With `include_transcripts=True` (default). Lazy molecule records. |
+| Product | SpatialData key | Contents |
+| --- | --- | --- |
+| `table` | `tables["table"]` | Eager cell-by-target AnnData with pixel centres and optional micrometre positions |
+| `transcripts` | `points["transcripts"]` | Lazy XY events in global pixels with a categorical `target` |
+| `composite_images` | `images["fov_<n>_composite_image"]` | Lazy CYX image per available field of view (FOV), native pixels and dtype |
+| `cell_labels` | `labels["fov_<n>_cell_labels"]` | Lazy YX integer mask per available FOV, background zero |
+
+FOV numbers are positive uint64 values. The reader emits the families in
+numeric order, so `F002` precedes `F010`. Their keys use `2` and `10`.
+Look up stored elements by key because storage can change iteration order.
+`sdata.attrs["cosmx"]` contains `file_prefix` and the numeric `pixel_size_um`
+when supplied. The reader and package version are recorded separately.
 
 ### AnnData tables
 
-`X` holds eager CSR counts, with cells in metadata order. `var_names` gives
-the original count-file feature names in source order, including negative
-probes and system controls. Rows with `cell_ID=0` represent background and
-are omitted.
+`X` is a canonical SciPy CSR array. Rows follow metadata order and `var_names`
+follow matrix target order, including negative probes and system controls.
+Retained counts use float32 through 2²⁴ and float64 through 2⁵³. Larger
+values fail. The reader parses background counts before removing rows with
+`cell_ID` zero. The remaining `(fov, cell_ID)` pairs must be unique and
+match the complete metadata population.
 
-| AnnData field | Contents |
-| --- | --- |
-| `obs_names` | Vendor `cell` IDs when supplied (AtoMx), otherwise row positions `"0"`, `"1"`, … |
-| `obs["fov"]`, `obs["cell_ID"]` | Exact uint64 FOV and cell IDs. Use both to identify a cell within the acquisition. |
-| `obs["region"]` | Target label image `<fov>_labels` when masks are included. `cell_ID` gives the label value. With no masks the table is unlinked. |
-| `obs` columns `Area`, `Area.um2`, `AspectRatio`, `Width`, `Height`, `Mean.*`, `Max.*` | Vendor morphology and intensity columns, when present. Float64 with empty fields and `NA` as missing values. |
+- `obs` retains uint64 `fov` and `cell_ID`, metadata annotations and the
+  categorical local frame `spatial_pixel_frame`. Observation names use the
+  unique literal `cell` when present, otherwise positional strings from `"0"`.
+  A `cell_id` annotation identical to `cell` is redundant and omitted.
+- `obsm["spatial_pixels"]` and `obsm["spatial_global_pixels"]` contain
+  float64 XY centres in local and global pixels. Calibration adds
+  `obsm["spatial"]` in micrometres. `uns["spatialdata_io_positions"]`
+  describes these coordinates.
+- Only a table returned with masks has `obs["region"]` and a SpatialData
+  link. Each region names the actual mask, with `cell_ID` as the instance
+  key. Every cell-bearing FOV then requires a mask. Additional placed masks
+  without cells have no table region. A masks-only read can cover a subset of
+  FOVs. The reader checks the maximum ID against each selected mask's dtype
+  without reading pixels to establish membership.
 
-Other metadata stays exact text. An AtoMx `cell_id` column that copies `cell`
-is dropped. Independent values remain annotations. With uint64 cell IDs,
-concatenating with a table that uses int64 instance IDs would promote the IDs
-to float64, which SpatialData rejects.
+## Supported layouts
 
-Cell positions use these keys.
-
-| Key | Content | Unit | Frame |
-| --- | --- | --- | --- |
-| `obsm["spatial_pixels"]` | local cell centres | pixel | the cell's FOV frame `fov_<fov>_pixels`, per row in categorical `obs["spatial_pixel_frame"]` (categories in FOV order) |
-| `obsm["spatial_global_pixels"]` | global cell centres | pixel | `global_pixels` |
-| `obsm["spatial"]` (only with `pixel_size_um`) | global cell centres | micrometre | `global` |
-
-`uns["spatialdata_io_positions"]` declares these units, positions and frames.
-
-When masks are returned, every FOV containing cells must have labels. The
-reader checks that cell IDs fit their own FOV's label dtype and leaves mask
-pixels lazy.
-
-## Export layout
+The synthetic fixtures cover two column profiles of the same flat-file layout.
+There is no reliable producer version field. The reader selects columns by
+name and makes no general compatibility claim for other exports.
 
 ```text
 export/
-├── <prefix>_exprMat_file.csv
 ├── <prefix>_metadata_file.csv
-├── <prefix>_fov_positions_file.csv      # optional
-├── <prefix>_tx_file.csv                 # required with include_transcripts=True
-├── CellComposite/<any>_F<fov>.jpg       # optional; .jpeg, .png, .tif or .tiff
-└── CellLabels/<any>_F<fov>.tif          # optional; .tiff
+├── <prefix>_exprMat_file.csv
+├── <prefix>_tx_file.csv
+├── <prefix>_fov_positions_file.csv
+├── CellComposite/<name>_F002.png
+└── CellLabels/<name>_F002.tif
 ```
 
-Every flat file may instead be gzip-compressed (`.csv.gz`); one artifact cannot exist in both spellings. The discovered name determines CSV compression and the composite image format, including when an in-root symlink resolves to a differently named file. FOV numbers come from the `_F<number>` raster suffix, range from 1 through `2**64 - 1`, and are ordered numerically; leading zeros are permitted. Polygon, overlay, compartment and morphology files are not read.
-
-A selected empty `CellLabels` directory, including one containing only
-dotfiles, fails during discovery. An empty optional `CellComposite` directory
-is allowed.
-
-## File prefix and element names
-
-`file_prefix` selects the flat files. It defaults to the prefix of the only `*_exprMat_file` file. A prefix may contain any character except path separators and NUL, including spaces, as some vendor exports do.
-
-`include_images` and `include_labels` independently select the available FOV composites and cell masks. Both default to `True`. The raster directories belong to a single acquisition. FOV numbers and cell IDs can repeat in another acquisition, and the raster filenames do not reliably identify the matching CSV prefix. To include rasters, pass a directory containing one acquisition. To read flat files from a mixed directory, select their prefix and omit the rasters.
-
-`dataset_id` only names the transcripts element `<dataset_id>_transcripts`; image, label and table names do not use it. An explicit value must be a valid SpatialData element name and is checked before any file is read. By default it is the file prefix, with every character SpatialData does not accept replaced by `_` and one warning:
-
-```python
-from spatialdata_io import cosmx
-
-# Files "Lung 5_exprMat_file.csv", ...: warns and names the points "Lung_5_transcripts".
-sdata = cosmx("export")
-
-# Read counts and transcripts from one acquisition in a shared directory.
-sdata = cosmx("exports", file_prefix="Lung 5", dataset_id="lung5", include_images=False, include_labels=False)
-```
-
-## Coordinates
-
-`global` always means micrometres. Without `pixel_size_um` no element is placed in `global`; the export's global pixel frame is `global_pixels` instead.
-
-| Element | Without `pixel_size_um` | With `pixel_size_um` |
+| Profile | Position evidence in the fixture | Products exercised |
 | --- | --- | --- |
-| `images["<fov>_image"]` | `fov_<fov>_pixels`, `global_pixels` | `fov_<fov>_pixels`, `global` |
-| `labels["<fov>_labels"]` | `fov_<fov>_pixels`, `global_pixels` | `fov_<fov>_pixels`, `global` |
-| `points["<dataset_id>_transcripts"]` | `global_pixels` (identity), local frames of placed FOVs | `global` (scale), local frames of placed FOVs |
+| 2021 flat files | Positive axes and `fov,x_px,y_px` | Counts, events, composites and masks |
+| AtoMx flat files | Reversed Y, vendor `cell`, stage-only `FOV,X_mm,Y_mm` | Counts and events |
 
-The `fov_<fov>_pixels` systems (for example `fov_2_pixels`) are each FOV's local pixel frame. CosMx local coordinates are pixel indices with a reversed vertical axis: the raster pixel at row `r` and column `c` of an `H`-row FOV has local coordinates `(c, H - r)`. Raster pixels are returned exactly as stored; the reflection is part of each raster's transformation.
+Each CSV may independently use `.csv.gz`. Both spellings for a selected
+file are ambiguous. Composite suffixes are `.jpg`, `.jpeg`, `.png`, `.tif`
+and `.tiff`. Masks require `.tif` or `.tiff`. Raster directories ignore
+dotfiles and reject unexpected entries or repeated FOVs such as `F2` and
+`F002`. The reader skips other directories, overlays and polygons.
 
-For each FOV, the local-to-global map is a translation on each axis, with
-a possible axis reversal. The reader derives placement from cell positions
-and any pixel FOV positions, within the precision of the export. For accepted
-fields and edge cases, see [FOV placement reference](#fov-placement-reference).
+## Selecting elements
 
-```{important}
-The raster convention has only been established for exports whose global axes run in the same direction as the local axes. Reading rasters from an export with a reversed global axis raises an error. Use `include_images=False, include_labels=False` to read its table and transcripts.
-```
+An explicit nonempty sequence replaces the defaults. Every requested product
+is required. Each selected raster family must contain at least one file.
+The output includes every available FOV in that family. Repeating a selector,
+passing a bare string or using an unknown product raises an error.
 
-When both axes are positive, an FOV listed only in the pixel-position file also gets a local transcript frame, even if it contains no cells or rasters.
+| Selection | Default | Required inputs beyond common metadata |
+| --- | --- | --- |
+| `table` | Required | All metadata annotations and full counts |
+| `transcripts` | Required | Transcript CSV, matrix header and both matrix key columns, optional metadata `cell` |
+| `composite_images` | When present | `CellComposite/` |
+| `cell_labels` | When present | `CellLabels/` |
 
-`pixel_size_um` supplies a positive finite micrometre-per-global-pixel scale from the caller's associated acquisition/export evidence. It places the table positions, images, labels and lazy point transformations consistently in `global` micrometres. The local FOV frames remain pixels. Scaling follows the complete signed placement and raster-centre mapping. It establishes a local metric, not stage registration. No expression or transcript coordinates are resampled, and morphology summaries retain their source values.
+Points and rasters use the FOV positions file when present. A present empty
+`CellLabels/` is invalid in the default workflow. An empty `CellComposite/`
+is allowed by default. A table alone skips registration and the positions
+file. Raster-only reads skip the count matrix. Nondefault `scale_factors`
+or `chunks` require a raster.
 
-Calibrated cell positions must remain finite.
+By default the sole metadata filename determines the prefix. Use `file_prefix`
+to select a literal prefix, including spaces, without path separators or NUL.
+If another recognized prefix shares the root, even a partial export makes
+the unscoped raster directories ambiguous. Select only flat-file products
+or stage one acquisition per root.
 
-No scale is inferred automatically from headers, stage-only positions, paired pixel/mm fields, image dimensions or instrument guesses. Releases documenting 0.18, 0.12 and 0.12028 µm/pixel remain distinct. The current AtoMx 3.10.5 pancreas cell coordinates violate the supported signed unit-translation contract; supplying a scale does not make that profile supported.
-
-## Transcripts
-
-Transcript points are placed at their global `x_global_px`/`y_global_px` positions; the local coordinates are kept as `x_local` and `y_local`. Targets are categorical with the count features as categories. Annotations are `fov`, `cell_ID` (0 marks unassigned transcripts) and, when present, `z_raw`, `CellComp` and `cell`. `z_raw` is the vendor's slice number in arbitrary units and can be negative; it is not a physical coordinate.
-
-## Options and execution
-
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): images default to `(1, 1024, 1024)` chunks and labels to `(1024, 1024)` chunks. Generated label pyramids require labels of at most 32 bits; automatic sizing keeps 64-bit labels single-scale. Interleaved samples (TIFF `S`, PNG and JPEG components) become image channels. Channels are named `r, g, b` (or `r, g, b, a`) only when the file declares RGB(A) samples: TIFF `PhotometricInterpretation` RGB or JPEG-compressed YCbCr, PNG colour types 2, 3 and 6, and three-component JPEG. Other images, including three-sample grayscale TIFFs, get positional channels `0, 1, ...`. JPEG and PNG composites decode their whole frame for any selection. TIFF computations decode the tiles or strips needed by the output chunks. A small selection can require neighbouring source tiles or strips. Keep raster and transcript sources available until computation or writing finishes.
-
-## Input reference
-
-### Count and metadata schema
-
-The count matrix needs `fov` and `cell_ID`. Each other column is an expression
-feature. Counts parse as uint64, including background rows before filtering.
-The surviving `(fov, cell_ID)` population must match the metadata exactly.
-Completed counts use float32 through 2²⁴ and float64 through 2⁵³. Larger
-counts raise a precision error.
-
-Invalid metadata column names are repaired with a warning listing every change.
-Invalid characters become `_` (`Mean.CD45 RO` becomes `Mean.CD45_RO`). A name
-that matches another ignoring case, including the reader's `fov`, `cell_ID`,
-`cell`, `region` and `spatial_pixel_frame`, gets a `_1`, `_2`, … suffix (`Region`
-becomes `Region_1`). Exact input `region` and `spatial_pixel_frame` columns are
-rejected.
-
-### CSV grammar and compression
-
-Compressed count, cell metadata and FOV-position CSVs support concatenated gzip members and zero padding. The reader checks member headers and trailers as it reads and identifies the affected artifact on failure.
-
-Arrow's typed CSV grammar applies: spaces and tabs around numbers are trimmed; integers accept hexadecimal (`0x10`) and reject `2.0`, `2e0`, `+1` and `1_0`. The unsigned `fov`, `cell_ID` and count fields reject negative values and values above `2**64 - 1`. The signed transcript `z` rejects decimal values outside int64, but Arrow reads hexadecimal spellings from `0x8000000000000000` to `0xffffffffffffffff` as two's complement, so `0xffffffffffffffff` becomes -1; because `z` may be negative, the reader cannot detect this. Float fields round directly to float64, so underflow such as `1e-400` becomes zero. `nan` and `inf` parse but fail coordinate and numeric-annotation finiteness checks. Cell-centre and pixel FOV position spellings remain plain decimal text for their printed rounding intervals; those half-widths must remain finite and positive. Other numeric fields retain no source lexemes.
-
-Counts are read in 1 MiB source blocks and converted to sparse arrays in batches. Keep each record within one block for reliable parsing. The source block size does not bound total memory.
-
-Transcript rows keep file order and have unique integer labels within the points element. Plain CSV labels depend on partitioning, while gzip labels are zero-based row numbers.
-
-Every CSV record must have the header's full width, including ignored fields. Eager tables permit quoted multiline fields. In both plain and gzip transcript files, a line with an odd number of `"` (an embedded newline in a quoted field, or a stray quote) raises a `ReaderFormatError` when its partition is computed. Line endings must be LF or CRLF. Arrow may accept some malformed quoting within a single line. Required numeric keys and transcript coordinates cannot be empty. Only optional numeric metadata accepts empty fields and `NA` as missing; string fields preserve these spellings literally.
-
-Errors name the artifact by its role (`count matrix`, `cell metadata`, `FOV positions`, `transcripts`, `composite images`, `cell labels`) and give its path.
-
-### Transcript CSVs
-
-A UTF-8 byte-order mark at the start of the CSV header is removed. A literal
-U+FEFF at the start of a data field is preserved in plain and gzip transcripts,
-including at partition boundaries.
-
-Transcript rows are lazy. Plain CSV partitions target about 8 MiB, with boundaries extended to keep physical records together.
-
-Compressed `.csv.gz` sources support concatenated, independently compressed members as emitted by AtoMx. Each member must be nonempty and end with a complete newline-terminated record; the first may contain both the header and rows. A single-stream gzip file is also accepted. Gzip decoding is sequential. Computing a later partition also reads the preceding members. Corrupt members and trailing garbage raise when the affected partition is computed.
-
-Each compressed partition covers whole members and targets about 8 MiB of compressed data, so decoded partitions can be larger. A single-stream gzip file reads all its rows in one partition. Use plain CSV for independently readable partitions. Oversized records can exceed the partition target in either format.
-
-### FOV placement reference
-
-An optional FOV-position CSV requires one `fov` or `FOV` field and at least one
-complete coordinate pair. The pixel pairs are `x_px`/`y_px` and
-`x_global_px`/`y_global_px`. The stage pairs are `X_mm`/`Y_mm` and
-`x_global_mm`/`y_global_mm`. A header may contain one pair of each kind, but
-partial pairs and two conventions of the same kind fail during schema
-validation. Only the pixel pair supplies placement values. A stage-only header
-is validated and its rows are unused.
-
-Each FOV's local-to-global map is a translation per axis, possibly with a reversed axis: `global = ±local + offset`. Exports differ in the sign of the y axis. The sign and offset are derived from every metadata cell and accepted only when one offset lies within the printed rounding interval of all of them; no affine is fitted. A pixel FOV-position file (`fov,x_px,y_px` or `FOV,x_global_px,y_global_px,...`) must agree with the cells and places FOVs without cells; millimetre-only position files are accepted but not used. For a positive axis, the printed position's rounding interval is intersected with the cell-derived offset interval. The printed center is preserved when feasible; otherwise the midpoint of their intersection is used. This selects a feasible placement within source precision and cannot recover an unprinted exact origin. Reflected axes use cell evidence for their offsets. Stage positions alone do not establish stage-to-pixel calibration; no universal micrometre-per-pixel constant or scale fitted from a single FOV is applied. A FOV with rasters but no cells and no pixel position fails. A wholly cell-empty export is unsupported because it cannot establish the dataset's axis signs, even when pixel FOV positions are present.
-
-Printed rounding half-widths are rounded once to the nearest float64 value and must remain finite and positive, including for coordinates written as zero. Extreme decimal exponents that overflow or collapse that width to zero fail with the source artifact identified. Cell-derived intervals include a float64 round-off allowance; they cannot resolve discrepancies below floating-point precision. Placement requires finite offset intervals and finite selected offsets; a nonfinite sign candidate cannot establish a placement. The final raster affine, including pixel-center placement and any caller calibration, must also remain finite.
-
-## Python and command line
+For example, to write just the table and linked masks for `Lung 5`, run
 
 ```python
 from spatialdata_io import cosmx
 
-# Supply pixel_size_um only from associated export/acquisition evidence.
-sdata = cosmx("Lung5_Rep2", chunks=(3, 1024, 1024), pixel_size_um=0.18)
-sdata.write("Lung5_Rep2.zarr")
+sdata = cosmx("export", elements=("table", "cell_labels"), file_prefix="Lung 5")
+sdata.write("python-cells.zarr")
 ```
+
+## Coordinates and transformations
+
+The local frame is `fov_<n>_pixels`. On the observed raster convention, the
+native pixel centre `(c + 0.5, r + 0.5)` maps to local XY `(c, H - r)` for
+an image of height `H`. The transform carries the reflection. The reader
+keeps the original raster rows.
+
+For registered products, every metadata centre constrains a signed translation
+`global = ±local + offset` per axis. The reader intersects printed rounding
+intervals with a float64 round-off allowance. One dataset-wide sign must
+work for each axis. A single cell can use signs established by other FOVs.
+Ambiguity, inconsistent evidence and nonfinite transforms fail. Reversed axes
+are supported for points. The raster convention requires two positive signs.
+The observed AtoMx 3.10.5 pancreas grid fails the translation test. A table
+alone can retain native finite centres without establishing an overlay.
+
+A positions header needs exactly one `fov` or `FOV` field and at least one
+complete XY pair. It may have one pixel pair (`x_px,y_px` or
+`x_global_px,y_global_px`) and one stage pair (`X_mm,Y_mm` or
+`x_global_mm,y_global_mm`). Stage-only rows are unused. Positive, unique
+pixel-position FOVs supply origins on positive axes. The printed origin is
+kept if feasible, otherwise the midpoint of the intersection is used.
+With both signs positive, these origins can place FOVs without cells.
+Each raster needs a placement.
+
+Without calibration the common frame is `global_pixels`. Supply a positive
+finite `pixel_size_um` from acquisition evidence to map global pixels to
+`global` in micrometres. Stage columns and image metadata do not establish
+a scale. Points retain source global XY values, with an identity or scale
+transform and inverse maps to each placed FOV. Local event XY remains
+annotation data. The reader neither fits placements from events nor tests
+a per-event residual threshold.
+
+## Format-specific behavior
+
+### Cells and features
+
+Required metadata fields are `fov`, `cell_ID`, `CenterX_local_px`,
+`CenterY_local_px`, `CenterX_global_px` and `CenterY_global_px`.
+At least one cell with positive keys is required. Populated `slide_ID`
+must agree across the acquisition and `cellSegmentationSetId` within
+each FOV. Only an empty string counts as undeclared. `NA`, leading zeros
+and whitespace remain literal. Missing declarations cannot prove ownership.
+
+For tables, `Area`, `Area.um2`, `AspectRatio`, `Width` and `Height` must
+be nonnegative. They and `Mean.<suffix>` and `Max.<suffix>` with a nonempty
+suffix are nullable finite float64. Empty fields and `NA` denote missing
+numeric annotations. Other text stays literal. NUL in published cell text
+is invalid. The reader rejects input `region` and `spatial_pixel_frame`
+and warns when repairing other incompatible names, including case collisions.
+
+The supported wide matrix has `fov` and `cell_ID` anywhere in the header.
+All remaining columns must be targets. Known annotations are rejected,
+including the centre and numeric fields above, `cell`, `cell_id`, `slide_ID`,
+`cellSegmentationSetId`, `cellSegmentationSetName`, `Run_Tissue_name` and
+`Panel`. These checks are case-sensitive. Remove extra annotations before
+reading. Without an independent panel an unfamiliar annotation may be
+indistinguishable from a target.
+
+### Events
+
+Each record needs `fov`, `cell_ID`, `target`, `x_global_px`, `y_global_px`,
+`x_local_px` and `y_local_px`. Output XY and local coordinates are float64.
+Optional `z` becomes signed int64 `z_raw`. `CellComp` and `cell` retain
+literal text. Other event fields are skipped. Rows retain file order,
+including coincident events. Integer row labels can depend on partitioning.
+
+Positive assignments require an exact `(fov, cell_ID)` match. If both files
+supply `cell`, the literal values must also match. Transcript-only `cell`
+values are opaque. An unassigned event (`cell_ID` zero) may occur in an
+unplaced FOV and receives no invented local frame. FOVs must still be positive.
+Event values are checked during computation or writing.
+
+The categorical `target` uses the full matrix vocabulary, including unused
+features. A name reserved by Dask for unknown categories prevents a lazy
+points read. A wholly empty points element retains categories in memory.
+After a Parquet round trip its unused vocabulary may be lost.
+
+### CSV grammar
+
+Headers require unique, nonempty names without NUL. Records must match the
+full header width, even with projected columns. Tables allow quoted newlines.
+Events need one physical line per record, paired quotes and LF or CRLF
+line endings. A UTF-8 BOM is removed only at the start of the header.
+
+Arrow parses IDs and counts as uint64. Integers allow hexadecimal and
+surrounding spaces or tabs. Decimal points, exponents, leading plus signs
+and separators are invalid integer spellings. Signed hexadecimal `z` wraps
+in two's complement, so `0xffffffffffffffff` means -1. Float fields round
+directly to float64 and must be finite. Centres and pixel origins retain
+decimal spelling to compute a finite, positive rounding half-width, even
+for a printed zero.
+
+## Performance and memory
+
+Metadata is eager. The matrix reader streams 1 MiB source blocks. Each record
+must fit one block. The uint64 data for a batch can occupy up to eight times
+the source target, plus parser buffers, conversion workspace and final sparse
+storage. Points alone still require a linear matrix scan to reconcile keys.
+They skip count conversion and CSR construction.
+
+Plain transcript partitions target 8 MiB and extend to record boundaries.
+Gzip tasks sequentially verify whole members starting in each 8 MiB compressed
+range, including CRC and trailer. Members must be nonempty and end at a
+newline. Computing a later range requires decoding earlier members. A single
+gzip stream puts all events into one nonempty partition. Oversized records
+or members can exceed the target. Construction reads the header without
+executing pixel or event tasks. Keep inputs accessible until computation
+or writing finishes.
+
+TIFF reads select the full-resolution level of a single series. RGB(A)
+samples use `r,g,b` and optional `a`. Other channels use OME names or IDs
+when available, otherwise positions. Extra axes must be singleton. Images
+and masks for the same FOV must share their YX grid. TIFF crops read the
+necessary tiles or strips. PNG and JPEG decode a whole frame per selection.
+The default `chunks=(1, 1024, 1024)` applies spatial sizes to masks.
+`scale_factors="auto"` sizes generated pyramids from the chunks.
+Use `scale_factors=()` for a single scale.
+
+## CLI examples
+
+The matching linked-cell conversion uses one `--elements` option per product.
 
 ```bash
-python -m spatialdata_io cosmx --input Lung5_Rep2 --output Lung5_Rep2.zarr --no-include-transcripts
-python -m spatialdata_io cosmx --input export --output lung5.zarr --file-prefix "Lung 5" --dataset-id lung5
+python -m spatialdata_io cosmx -i export -o cli-cells.zarr \
+    --elements table --elements cell_labels --file-prefix "Lung 5"
 ```
+
+The default `path_policy="strict"` keeps resolved inputs inside the export.
+Use `--path-policy relaxed` for externally staged symlinks. The logical name
+determines compression and image encoding. A failed write exits nonzero and
+can leave a partial store.
+
+## References
+
+- [Bruker spatial informatics hub](https://brukerspatialbiology.com/resources/spatial-informatics-hub/)
+- [CosMx flat-file comparison](https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-file-exports/flat-files-compare.html)
+- [AtoMx flat-file exporter](https://github.com/Nanostring-Biostats/CosMxDACustomModules/blob/b261ae49c0aa990acd388545981f4e6e13fcb7c1/flatFileExport/AtoMx_v1.3.2/flatFileExport.R#L317-L395)
+- [Human brain release and coordinate conventions](https://www.brukerspatialbiology.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html)

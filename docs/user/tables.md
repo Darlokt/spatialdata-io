@@ -62,6 +62,10 @@ value. The **pair** identifies the object. Two samples can use the same numeric
 label in different images. Keep source string identifiers as strings so that
 values such as `"007"` remain distinct from `"7"`.
 
+In [CosMx](../readers/cosmx.md), `cell_ID` can repeat across fields of view.
+Select `table` and `cell_labels` together to link each row to its FOV mask.
+A table without masks keeps `fov` and `cell_ID` and omits `region`.
+
 In a [Stellaromics Pyxa region](../readers/pyxa.md), the unique index of the 3D
 `cell_centroids` points is the expression table's target. The `cell_id` on
 slice polygons and transcript points can occur many times. Use it to look up

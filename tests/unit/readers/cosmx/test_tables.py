@@ -1,4 +1,4 @@
-"""Bounded CosMx counts, typed metadata, FOV positions, and exact table alignment."""
+"""Projected CosMx metadata, exact alignment, calibration and linkage."""
 
 from __future__ import annotations
 
@@ -14,171 +14,35 @@ from spatialdata.models import get_table_keys
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.cosmx import _tables
-from spatialdata_io.readers.cosmx._layout import CsvFile
+from spatialdata_io.readers.cosmx._counts import Counts, read_counts
+from spatialdata_io.readers.cosmx._layout import CsvFile, ProjectedCsv, inspect_metadata
 from spatialdata_io.readers.cosmx._tables import (
+    align_counts,
     build_table,
-    read_counts,
-    read_fov_positions,
     read_metadata,
 )
-from spatialdata_io.readers.cosmx._transforms import FovPosition
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pytest_mock import MockerFixture
 
 _COUNTS = '"fov","cell_ID","B","HLA-A","NegPrb1"\n2,1,0,3,0\n1,0,9,9,9\n1,2,4,0,1\n1,1,0,0,2\n'
-_DEFAULT_BATCH_BYTES = _tables._BATCH_BYTES  # noqa: SLF001, RUF100
 _METADATA = (
     "fov,cell_ID,CenterX_local_px,CenterY_local_px,CenterX_global_px,CenterY_global_px,Area,Mean.DAPI,note\n"
     "1,1,2,5,102,15,4,1.5,01\n1,2,6,2,106,12,3,NA,\n2,1,2,5,202,25,5,,x\n"
 )
 
 
-def _write(tmp_path: Path, name: str, text: str, *, compressed: bool = False) -> CsvFile:
-    path = tmp_path / (f"{name}.gz" if compressed else name)
+def _cells(tmp_path: Path, text: str, *, compressed: bool = False) -> ProjectedCsv:
+    path = tmp_path / ("m.csv.gz" if compressed else "m.csv")
     path.write_bytes(gzip.compress(text.encode(), mtime=0) if compressed else text.encode())
-    return CsvFile(ArtifactFile(path), compressed=compressed)
+    return inspect_metadata(CsvFile(ArtifactFile(path), compressed=compressed), table=True, points=False)
 
 
-class TestReadCounts:
-    """Counts stream to exact float32/f64 CSR without background rows."""
-
-    @pytest.mark.parametrize("compressed", [False, True])
-    def test_background_removed_and_order_kept(
-        self, tmp_path: Path, mocker: MockerFixture, *, compressed: bool
-    ) -> None:
-        mocker.patch("spatialdata_io.readers.cosmx._tables._BATCH_BYTES", 128)
-        counts = read_counts(_write(tmp_path, "c.csv", _COUNTS, compressed=compressed))
-        assert counts.features == ("B", "HLA-A", "NegPrb1")
-        assert isinstance(counts.expression, sparse.csr_array)
-        assert counts.expression.dtype == np.float32
-        np.testing.assert_array_equal(counts.expression.toarray(), [[0, 3, 0], [4, 0, 1], [0, 0, 2]])
-        assert counts.keys.get_level_values(0).tolist() == [2, 1, 1]
-        assert counts.keys.get_level_values(1).tolist() == [1, 2, 1]
-
-    @pytest.mark.parametrize(
-        ("value", "dtype"),
-        [(7, "float32"), (2**24, "float32"), (2**24 + 1, "float64"), (2**24 + 2, "float64"), (2**53, "float64")],
-    )
-    def test_adaptive_exact_counts(self, tmp_path: Path, value: int, dtype: str) -> None:
-        text = f"fov,cell_ID,A,B\n1,1,1,0\n1,2,{value},2\n"
-        counts = read_counts(_write(tmp_path, "c.csv", text))
-        assert counts.expression.dtype == np.dtype(dtype)
-        np.testing.assert_array_equal(counts.expression.data, [1, value, 2])
-
-    @pytest.mark.parametrize("value", [2**53 + 1, 2**53 + 2, 2**63, 2**63 + 2048, 2**64 - 1])
-    def test_rejects_counts_above_float64_integer_range(self, tmp_path: Path, value: int) -> None:
-        with pytest.raises(ReaderFormatError, match=r"counts above 2\*\*53") as caught:
-            read_counts(_write(tmp_path, "c.csv", f"fov,cell_ID,A\n1,1,{value}\n"))
-        assert caught.value.path == tmp_path / "c.csv"
-        assert caught.value.context == ReaderErrorContext("cosmx", "count matrix")
-
-    def test_native_batches_preserve_exact_counts(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        # Only the last row needs float64, so every earlier 1,000-row block is float32 on its own.
-        rows = "".join(
-            f"{1 + row % 3},{row // 3 + 1},{row % 5},{(row * 7) % 4},{2**24 + 1 if row == 20_000 else row % 2}\n"
-            for row in range(20_001)
-        )
-        path = _write(tmp_path, "c.csv", "fov,cell_ID,A,B,C\n" + rows)
-        blocks = mocker.spy(_tables, "count_batch_to_csr")
-        whole = read_counts(path)
-        # The complete source fits the default parser block; smaller native batches keep exact CSR values.
-        assert blocks.call_count == 1
-        mocker.patch.object(_tables, "_BATCH_BYTES", 1024)
-        batched = read_counts(path)
-        assert blocks.call_count > 2
-        assert whole.expression.dtype == batched.expression.dtype == np.float64
-        assert whole.expression.nnz == batched.expression.nnz
-        for name in ("data", "indices", "indptr"):
-            np.testing.assert_array_equal(getattr(whole.expression, name), getattr(batched.expression, name))
-        np.testing.assert_array_equal(whole.keys.get_level_values(0), batched.keys.get_level_values(0))
-        np.testing.assert_array_equal(whole.keys.get_level_values(1), batched.keys.get_level_values(1))
-
-    def test_truncated_gzip_stream_fails(self, tmp_path: Path) -> None:
-        path = _write(tmp_path, "c.csv", _COUNTS, compressed=True)
-        path.path.write_bytes(path.path.read_bytes()[:-12])
-        with pytest.raises(ReaderFormatError, match="invalid gzip data"):
-            read_counts(path)
-
-    def test_header_only(self, tmp_path: Path) -> None:
-        counts = read_counts(_write(tmp_path, "c.csv", "fov,cell_ID,A\n"))
-        assert counts.expression.shape == (0, 1)
-
-    @pytest.mark.parametrize("compressed", [False, True])
-    def test_background_counts_obey_the_typed_domain(self, tmp_path: Path, *, compressed: bool) -> None:
-        path = _write(tmp_path, "c.csv", "fov,cell_ID,A\n1,0,-1\n", compressed=compressed)
-        with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
-            read_counts(path)
-        assert caught.value.context == ReaderErrorContext("cosmx", "count matrix")
-        assert caught.value.path == path.path
-
-    @pytest.mark.parametrize("count", [2**24 + 2, 2**53])
-    def test_maximum_unsigned_identifiers_remain_exact(self, tmp_path: Path, count: int) -> None:
-        source = f"fov,cell_ID,A\n{2**64 - 1},{2**64 - 1},{count}\n"
-        counts = read_counts(_write(tmp_path, "c.csv", source))
-        assert (
-            str(counts.keys.get_level_values(0).dtype)
-            == str(counts.keys.get_level_values(1).dtype)
-            == "uint64[pyarrow]"
-        )
-        assert counts.keys.get_level_values(0).tolist() == counts.keys.get_level_values(1).tolist() == [2**64 - 1]
-        assert counts.keys.get_level_values(0).name is counts.keys.get_level_values(1).name is None
-        assert counts.expression.dtype == np.dtype(np.float64)
-        assert int(counts.expression.data[0]) == count
-
-    @pytest.mark.parametrize("compressed", [False, True])
-    def test_source_closes_when_a_record_is_malformed(
-        self, tmp_path: Path, mocker: MockerFixture, *, compressed: bool
-    ) -> None:
-        path = _write(tmp_path, "c.csv", "fov,cell_ID,A\n1,1,1\n1,2\n", compressed=compressed)
-        sources = mocker.spy(type(path.path), "open")
-        with pytest.raises(ReaderFormatError, match=r"malformed CSV \(") as caught:
-            read_counts(path)
-        assert caught.value.context == ReaderErrorContext("cosmx", "count matrix")
-        assert sources.spy_return_list
-        assert all(source.closed for source in sources.spy_return_list)
-
-    @pytest.mark.parametrize("batch_bytes", [128, _DEFAULT_BATCH_BYTES])
-    @pytest.mark.parametrize("cells", [(1, 2, 3), (0, 0, 0), (0, 2, 3)])
-    def test_background_modes(
-        self, tmp_path: Path, mocker: MockerFixture, batch_bytes: int, cells: tuple[int, ...]
-    ) -> None:
-        mocker.patch("spatialdata_io.readers.cosmx._tables._BATCH_BYTES", batch_bytes)
-        text = "fov,cell_ID,A,B\n" + "".join(f"1,{cell},{i},0\n" for i, cell in enumerate(cells))
-        counts = read_counts(_write(tmp_path, "c.csv", text))
-        assert isinstance(counts.expression, sparse.csr_array)
-        assert not isinstance(counts.expression, sparse.spmatrix)
-        assert counts.expression.has_canonical_format
-        assert counts.expression.dtype == np.float32
-        expected = np.array([[i, 0] for i, cell in enumerate(cells) if cell], dtype=np.int64).reshape(-1, 2)
-        np.testing.assert_array_equal(counts.expression.toarray(), expected)
-        assert counts.keys.get_level_values(1).tolist() == [cell for cell in cells if cell]
-
-    def test_large_sparse_expression_is_never_densified(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        features = [f"Gene{i}" for i in range(512)]
-        rows = [f"1,{row + 1}," + ",".join("1" if i == row % 512 else "0" for i in range(512)) for row in range(2048)]
-        path = _write(tmp_path, "c.csv", "fov,cell_ID," + ",".join(features) + "\n" + "\n".join(rows) + "\n")
-        mocker.patch.object(sparse.csr_array, "toarray", side_effect=AssertionError("expression densified"))
-        counts = read_counts(path)
-        assert counts.expression.shape == (2048, 512)
-        assert counts.expression.nnz == 2048
-        np.testing.assert_array_equal(counts.expression.data, np.ones(2048, dtype=np.int64))
-
-    @pytest.mark.parametrize(
-        ("text", "match"),
-        [
-            ("fov,cell_ID,A\n1,1,0\n1,1,2\n", "duplicate"),
-            ("fov,cell_ID,A\n1,1,1.5\n", "malformed CSV"),
-            ("fov,cell_ID,A\n0,1,1\n", "missing or zero 'fov'"),
-            ("fov,cell_ID,A\n1,1\n", r"malformed CSV \("),
-        ],
-    )
-    def test_rejects(self, tmp_path: Path, text: str, match: str) -> None:
-        with pytest.raises(ReaderFormatError, match=match):
-            read_counts(_write(tmp_path, "c.csv", text))
+def _matrix(tmp_path: Path, text: str) -> Counts:
+    path = ArtifactFile(tmp_path / "c.csv")
+    path.write_text(text)
+    return read_counts(CsvFile(path, compressed=False), ("B", "HLA-A", "NegPrb1"), expression=True)
 
 
 class TestReadMetadata:
@@ -193,7 +57,7 @@ class TestReadMetadata:
             "1,1,2.00,5.000,102.0000,15.00000\n"
             "1,2,6.0,2.0,106.00,12.00\n"
         )
-        metadata = read_metadata(_write(tmp_path, "m.csv", text, compressed=compressed))
+        metadata = read_metadata(_cells(tmp_path, text, compressed=compressed))
         np.testing.assert_array_equal(metadata.local, [[2, 5], [6, 2]])
         np.testing.assert_array_equal(metadata.global_, [[102, 15], [106, 12]])
         np.testing.assert_array_equal(metadata.samples[0].local_half, [0.005, 0.05])
@@ -206,7 +70,7 @@ class TestReadMetadata:
         self, tmp_path: Path, *, compressed: bool
     ) -> None:
         text = _METADATA.replace("4,1.5,01", "0.10000000000000002,1e-400,NA")
-        metadata = read_metadata(_write(tmp_path, "m.csv", text, compressed=compressed))
+        metadata = read_metadata(_cells(tmp_path, text, compressed=compressed))
         assert str(metadata.obs["Area"].dtype) == "double[pyarrow]"
         assert metadata.obs["Area"].iloc[0] == float("0.10000000000000002")
         assert metadata.obs["Mean.DAPI"].iloc[0] == 0.0
@@ -216,10 +80,10 @@ class TestReadMetadata:
     @pytest.mark.parametrize("token", ["NULL", "nan"])
     def test_numeric_annotations_allow_only_declared_null_spellings(self, tmp_path: Path, token: str) -> None:
         with pytest.raises(ReaderFormatError, match=r"malformed CSV|nonfinite"):
-            read_metadata(_write(tmp_path, "m.csv", _METADATA.replace("4,1.5,01", f"4,{token},01")))
+            read_metadata(_cells(tmp_path, _METADATA.replace("4,1.5,01", f"4,{token},01")))
 
     def test_types_and_samples(self, tmp_path: Path) -> None:
-        metadata = read_metadata(_write(tmp_path, "m.csv", _METADATA))
+        metadata = read_metadata(_cells(tmp_path, _METADATA))
         assert metadata.keys.get_level_values(0).tolist() == [1, 1, 2]
         assert metadata.keys.get_level_values(1).tolist() == [1, 2, 1]
         np.testing.assert_array_equal(metadata.local, [[2, 5], [6, 2], [2, 5]])
@@ -245,7 +109,7 @@ class TestReadMetadata:
     )
     def test_rejects(self, tmp_path: Path, replace: tuple[str, str], match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
-            read_metadata(_write(tmp_path, "m.csv", _METADATA.replace(*replace, 1)))
+            read_metadata(_cells(tmp_path, _METADATA.replace(*replace, 1)))
 
     def test_unusable_column_names_are_sanitized(self, tmp_path: Path) -> None:
         header = "Region,Cell_ID,cell_id,my note,NOTE,cell,Cell,"
@@ -258,7 +122,7 @@ class TestReadMetadata:
             "'Cell' -> 'Cell_1', 'note' -> 'note_1'. Rename the source columns to choose the names explicitly."
         )
         with pytest.warns(UserWarning, match=re.escape(message)) as caught:
-            obs = read_metadata(_write(tmp_path, "m.csv", text)).obs
+            obs = read_metadata(_cells(tmp_path, text)).obs
         assert [str(warning.message) for warning in caught] == [message]
         assert obs.columns.tolist() == [
             "fov", "cell_ID", "Area", "Mean.DAPI", "Region_1", "Cell_ID_1", "cell_id_2", "my_note", "NOTE", "cell",
@@ -268,40 +132,28 @@ class TestReadMetadata:
         assert obs["cell"].tolist() == ["c_1_1", "c_1_2", "c_2_1"]
 
     def test_truncated_gzip_stream_fails(self, tmp_path: Path) -> None:
-        path = _write(tmp_path, "m.csv", _METADATA, compressed=True)
+        path = _cells(tmp_path, _METADATA, compressed=True)
         path.path.write_bytes(path.path.read_bytes()[:-12])
         with pytest.raises(ReaderFormatError, match="invalid gzip data") as caught:
             read_metadata(path)
         assert caught.value.context == ReaderErrorContext("cosmx", "cell metadata")
 
 
-class TestReadFovPositions:
-    """Pixel positions keep their rounding bounds; millimetre-only files yield none."""
-
-    def test_pixels(self, tmp_path: Path) -> None:
-        positions = read_fov_positions(_write(tmp_path, "p.csv", '"fov","x_px","y_px"\n1,100,10.25\n'))
-        assert positions == {1: FovPosition(100.0, 10.25, 0.5, 0.005)}
-
-    def test_millimetres_only(self, tmp_path: Path) -> None:
-        assert read_fov_positions(_write(tmp_path, "p.csv", "Slide,X_mm,Y_mm,FOV\n1,1.5,2.5,1\n")) == {}
-
-    def test_repeated(self, tmp_path: Path) -> None:
-        with pytest.raises(ReaderFormatError, match="repeated"):
-            read_fov_positions(_write(tmp_path, "p.csv", "fov,x_px,y_px\n1,0,0\n1,1,1\n"))
-
-
 class TestBuildTable:
     """Counts follow metadata order by exact keys; the populations must be identical."""
 
     def test_aligned_linked_table(self, tmp_path: Path) -> None:
-        metadata_path = _write(tmp_path, "m.csv", _METADATA)
-        counts = read_counts(_write(tmp_path, "c.csv", _COUNTS))
-        table = build_table(counts, read_metadata(metadata_path), path=metadata_path.path, linked=True)
+        metadata_path = _cells(tmp_path, _METADATA)
+        counts = _matrix(tmp_path, _COUNTS)
+        metadata = read_metadata(metadata_path)
+        expression = align_counts(counts, metadata)
+        assert expression is not None
+        table = build_table(expression, metadata, counts.features, regions=("first", "second"))
         assert isinstance(table.X, sparse.csr_array)
         np.testing.assert_array_equal(table.X.toarray(), [[0, 0, 2], [4, 0, 1], [0, 3, 0]])
         assert table.obs_names.tolist() == ["0", "1", "2"]
         assert table.var_names.tolist() == ["B", "HLA-A", "NegPrb1"]
-        assert table.obs["region"].tolist() == ["1_labels", "1_labels", "2_labels"]
+        assert table.obs["region"].tolist() == ["first", "first", "second"]
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[2, 5], [6, 2], [2, 5]])
         np.testing.assert_array_equal(table.obsm["spatial_global_pixels"], [[102, 15], [106, 12], [202, 25]])
         assert "spatial" not in table.obsm
@@ -318,16 +170,21 @@ class TestBuildTable:
                 },
             },
         }  # fmt: skip
-        assert get_table_keys(table) == (["1_labels", "2_labels"], "region", "cell_ID")
+        assert get_table_keys(table) == (["first", "second"], "region", "cell_ID")
 
     def test_calibration_preserves_sparse_and_native_buffers(self, tmp_path: Path) -> None:
-        metadata_path = _write(tmp_path, "m.csv", _METADATA)
+        metadata_path = _cells(tmp_path, _METADATA)
         source = "fov,cell_ID,B,HLA-A,NegPrb1\n1,1,0,0,2\n1,2,4,0,1\n2,1,0,3,0\n"
-        counts = read_counts(_write(tmp_path, "c.csv", source))
+        counts = _matrix(tmp_path, source)
         metadata = read_metadata(metadata_path)
-        table = build_table(counts, metadata, path=metadata_path.path, linked=False, pixel_size_um=0.5)
+        expression = align_counts(counts, metadata)
+        assert expression is not None
+        table = build_table(expression, metadata, counts.features, regions=(), pixel_size_um=0.5)
         assert isinstance(table.X, sparse.csr_array)
+        assert counts.expression is not None
         assert np.shares_memory(table.X.data, counts.expression.data)
+        assert "region" not in table.obs
+        assert "spatialdata_attrs" not in table.uns
         assert table.obsm["spatial_pixels"] is metadata.local
         assert table.obsm["spatial_global_pixels"] is metadata.global_
         assert not np.shares_memory(table.obsm["spatial"], metadata.global_)
@@ -342,24 +199,20 @@ class TestBuildTable:
             },
         }
 
-    def test_unlinked_table(self, tmp_path: Path) -> None:
-        metadata_path = _write(tmp_path, "m.csv", _METADATA)
-        counts = read_counts(_write(tmp_path, "c.csv", _COUNTS))
-        table = build_table(counts, read_metadata(metadata_path), path=metadata_path.path, linked=False)
-        assert "spatialdata_attrs" not in table.uns
-
     def test_population_mismatch_fails_instead_of_intersecting(self, tmp_path: Path) -> None:
-        metadata_path = _write(tmp_path, "m.csv", _METADATA)
-        counts = read_counts(_write(tmp_path, "c.csv", _COUNTS.replace("2,1,0,3,0\n", "2,7,0,3,0\n")))
+        metadata_path = _cells(tmp_path, _METADATA)
+        counts = _matrix(tmp_path, _COUNTS.replace("2,1,0,3,0\n", "2,7,0,3,0\n"))
         with pytest.raises(ReaderFormatError, match="identical positive count and metadata populations"):
-            build_table(counts, read_metadata(metadata_path), path=metadata_path.path, linked=True)
+            align_counts(counts, read_metadata(metadata_path))
 
     def test_zero_and_signed_nonzero_subnormal_products_are_preserved(self, tmp_path: Path) -> None:
-        metadata_path = _write(tmp_path, "m.csv", _METADATA)
+        metadata_path = _cells(tmp_path, _METADATA)
         metadata = read_metadata(metadata_path)
         metadata.global_[:] = [[0, -0.0], [1, -1], [2, -2]]
-        counts = read_counts(_write(tmp_path, "c.csv", _COUNTS))
-        table = build_table(counts, metadata, path=metadata_path.path, linked=False, pixel_size_um=5e-324)
+        counts = _matrix(tmp_path, _COUNTS)
+        expression = align_counts(counts, metadata)
+        assert expression is not None
+        table = build_table(expression, metadata, counts.features, regions=(), pixel_size_um=5e-324)
         physical = table.obsm["spatial"]
         assert isinstance(physical, np.ndarray)
         np.testing.assert_array_equal(physical, [[0, -0.0], [5e-324, -5e-324], [1e-323, -1e-323]])

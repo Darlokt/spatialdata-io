@@ -12,7 +12,7 @@ channels, and a single-channel image gets a length-one ``c`` axis; any other
 extra axis must be a singleton. Channels are ``r, g, b(, a)`` only when the
 file declares RGB(A) samples (TIFF ``PhotometricInterpretation`` RGB or
 JPEG-compressed YCbCr, PNG colour types 2, 3 and 6, three-component JPEG);
-otherwise they are positional.
+otherwise use declared OME channel names or IDs, then positional indices.
 
 Pixels are never flipped: the reflection between raster rows and CosMx local
 coordinates is part of each element's transformations (see ``_transforms``).
@@ -24,23 +24,26 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
+import pandas as pd
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Scale
 from spatialdata.transformations import Sequence as TransformSequence
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
-from spatialdata_io.readers._utils.image.channels import raster_channel_names
+from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.png import read_png
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
-from spatialdata_io.readers.cosmx._schemas import IMAGES, LABELS
+from spatialdata_io.readers.cosmx._layout import IMAGES
+from spatialdata_io.readers.cosmx._schemas import CELL_ID, LABELS, validate_label_ids
 from spatialdata_io.readers.cosmx._transforms import fov_frame, global_frame, raster_to_local
 
 if TYPE_CHECKING:
-    from dask.array import Array
+    from collections.abc import Mapping
+
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
@@ -48,7 +51,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.raster import LazyRaster
     from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.cosmx._layout import RasterEncoding
+    from spatialdata_io.readers.cosmx._layout import CellLabels, CosmxLayout, FovFile, RasterEncoding
+    from spatialdata_io.readers.cosmx._tables import CellMetadata
     from spatialdata_io.readers.cosmx._transforms import Placement
 
 _IMAGE_AXES = ("c", "y", "x")
@@ -66,21 +70,6 @@ def _source(path: ArtifactFile, encoding: RasterEncoding, context: ReaderErrorCo
         return read_png(path, context=context)
     metadata = inspect_tiff(path, context=context)
     return read_tiff(select_level(metadata, None, 0, context=context), context=context)
-
-
-def _normalize(
-    data: Array, axes: tuple[str, ...], path: ArtifactFile, context: ReaderErrorContext, target: tuple[str, ...]
-) -> Array:
-    """Name source axes explicitly, dropping only singleton extra axes."""
-    try:
-        return normalize_raster_axes(data, axes, target_axes=target, add_missing=("c",) if "c" in target else ())
-    except ValueError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=str(error),
-            expected=f"spatial axes {target} with only singleton additional axes",
-        ) from error
 
 
 def _frames(
@@ -104,48 +93,51 @@ def _frames(
     return {fov_frame(fov): local, global_frame(pixel_size_um): global_}
 
 
-def read_image(  # noqa: PLR0913, RUF100 - Independent raster, encoding, placement and options.
-    path: ArtifactFile,
+def read_image(
+    item: FovFile,
     *,
-    fov: int,
-    encoding: RasterEncoding = "tiff",
     placement: Placement,
     options: RasterOptions,
     pixel_size_um: float | None = None,
 ) -> tuple[DataArray | DataTree, tuple[int, int]]:
     """Return a lazy CYX FOV image and its trusted YX grid."""
-    raster = _source(path, encoding, _IMAGE_CONTEXT)
-    declared = tuple(axis.lower() for axis in raster.axes)
-    # Interleaved samples are the image channels.
-    axes = tuple("c" if axis == "s" else axis for axis in declared)
-    image = _normalize(raster.data, axes, path, _IMAGE_CONTEXT, _IMAGE_AXES)
+    raster = _source(item.path, item.encoding, _IMAGE_CONTEXT)
+    image, channels = normalize_cyx_image(raster, None, context=_IMAGE_CONTEXT)
     scale_factors = options.image_scale_factors(image, element="a CosMx FOV raster")
     # Raster inspection provides finite integer dimensions; Dask also permits NaN dimensions.
     grid = cast("tuple[int, int]", image.shape[-2:])
     element = Image2DModel.parse(
         image,
         dims=_IMAGE_AXES,
-        c_coords=raster_channel_names(raster.color, samples="s" in declared, ome=None),
+        c_coords=channels,
         rgb=False,
         scale_factors=scale_factors,
         chunks=options.image_chunks(),
-        transformations=_frames(fov, grid[0], placement, pixel_size_um, path),
+        transformations=_frames(item.fov, grid[0], placement, pixel_size_um, item.path),
     )
     return element, grid
 
 
-def read_labels(  # noqa: PLR0913, RUF100 - Independent raster/grid/placement state.
-    path: ArtifactFile,
+def read_labels(
+    item: FovFile,
     *,
-    fov: int,
     grid: tuple[int, int] | None,
     placement: Placement,
     options: RasterOptions,
     pixel_size_um: float | None = None,
 ) -> tuple[DataArray | DataTree, np.dtype[np.generic]]:
     """Return lazy integer YX labels on the same grid as their FOV image, and their dtype."""
-    raster = _source(path, "tiff", _LABEL_CONTEXT)
-    labels = _normalize(raster.data, raster.axes, path, _LABEL_CONTEXT, _LABEL_AXES)
+    path = item.path
+    raster = _source(path, item.encoding, _LABEL_CONTEXT)
+    try:
+        labels = normalize_raster_axes(raster.data, raster.axes, target_axes=_LABEL_AXES)
+    except ValueError as error:
+        raise ReaderFormatError(
+            context=_LABEL_CONTEXT,
+            path=path,
+            found=str(error),
+            expected="spatial axes ('y', 'x') with only singleton additional axes",
+        ) from error
     if grid is not None and labels.shape != grid:
         raise ReaderFormatError(
             context=_LABEL_CONTEXT, path=path, found=f"YX shape {labels.shape}", expected=f"the FOV image grid {grid}"
@@ -161,6 +153,54 @@ def read_labels(  # noqa: PLR0913, RUF100 - Independent raster/grid/placement st
         dims=_LABEL_AXES,
         scale_factors=scale_factors,
         chunks=options.label_chunks(),
-        transformations=_frames(fov, int(labels.shape[0]), placement, pixel_size_um, path),
+        transformations=_frames(item.fov, int(labels.shape[0]), placement, pixel_size_um, path),
     )
     return element, labels.dtype
+
+
+def build_rasters(
+    layout: CosmxLayout,
+    metadata: CellMetadata,
+    placements: Mapping[int, Placement],
+    *,
+    options: RasterOptions,
+    pixel_size_um: float | None,
+) -> tuple[dict[str, DataArray | DataTree], dict[str, DataArray | DataTree]]:
+    """Build the lazy FOV images and labels; linked cell IDs must fit each label dtype."""
+    images: dict[str, DataArray | DataTree] = {}
+    grids: dict[int, tuple[int, int]] = {}
+    for item in layout.images:
+        images[item.key], grids[item.fov] = read_image(
+            item,
+            placement=placements[item.fov],
+            options=options,
+            pixel_size_um=pixel_size_um,
+        )
+
+    labels: dict[str, DataArray | DataTree] = {}
+    for item in () if layout.labels is None else layout.labels.files:
+        labels[item.key], dtype = read_labels(
+            item,
+            grid=grids.get(item.fov),
+            placement=placements[item.fov],
+            options=options,
+            pixel_size_um=pixel_size_um,
+        )
+        # The inspected dtype bounds the IDs without reading label pixels.
+        if (rows := metadata.fov_rows.get(item.fov)) is not None:
+            validate_label_ids(pd.Index(metadata.obs[CELL_ID].array[rows]), dtype, item.path)
+    return images, labels
+
+
+def label_regions(metadata: CellMetadata, labels: CellLabels) -> tuple[str, ...]:
+    """Require a label raster for every FOV with cells, before counts or rasters are read."""
+    targets = {item.fov: item.key for item in labels.files}
+    missing = sorted(metadata.fov_rows.keys() - targets.keys())
+    if missing:
+        raise ReaderFormatError(
+            context=ReaderErrorContext("cosmx", LABELS),
+            path=labels.directory,
+            found=f"no labels for FOVs {missing}",
+            expected="labels for every FOV with cells",
+        )
+    return tuple(targets[fov] for fov in metadata.fov_rows)

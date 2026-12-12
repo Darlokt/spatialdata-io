@@ -19,13 +19,14 @@ from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx import _transcripts
-from spatialdata_io.readers.cosmx._layout import CsvFile
-from spatialdata_io.readers.cosmx._transcripts import read_transcripts
+from spatialdata_io.readers.cosmx._layout import CsvFile, inspect_transcripts
+from spatialdata_io.readers.cosmx._transcripts import Assignments, read_transcripts
 from spatialdata_io.readers.cosmx._transforms import Placement
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from dask.dataframe import DataFrame
     from pytest_mock import MockerFixture
 
 _HEADER = "fov,cell_ID,x_global_px,y_global_px,x_local_px,y_local_px,z,target,CellComp,extra\n"
@@ -35,6 +36,21 @@ _ROWS = [
 ]
 _FEATURES = ("A", "B", "C")
 _PLACEMENTS = {1: Placement(1, 1, 1000.0, 5000.0)}
+
+
+def _points(
+    source: CsvFile, *, features: tuple[str, ...], placements: dict[int, Placement], pixel_size_um: float | None = None
+) -> DataFrame:
+    keys = pd.MultiIndex.from_arrays(
+        [pd.Index(values, dtype="uint64[pyarrow]") for values in ([1, 1, 2**64 - 1], [1, 2, 2**64 - 1])]
+    )
+    return read_transcripts(
+        inspect_transcripts(source),
+        owners=Assignments(keys, None, pd.Index(features)),
+        count_path=ArtifactFile(source.path.with_name("counts.csv")),
+        placements=placements,
+        pixel_size_um=pixel_size_um,
+    )
 
 
 def _plain(tmp_path: Path, rows: list[str] = _ROWS) -> CsvFile:
@@ -84,9 +100,7 @@ class TestReadTranscripts:
             _small_blocks(mocker)
         path = ArtifactFile(tmp_path / ("tx.csv.gz" if compressed else "tx.csv"))
         path.write_bytes(b"".join(parts))
-        points = read_transcripts(
-            CsvFile(path, compressed=compressed), features=("A", "\ufeffA"), placements=_PLACEMENTS
-        )
+        points = _points(CsvFile(path, compressed=compressed), features=("A", "\ufeffA"), placements=_PLACEMENTS)
 
         assert points.npartitions > 1
         computed = points.compute()
@@ -107,7 +121,7 @@ class TestReadTranscripts:
             _small_blocks(mocker)
         path = ArtifactFile(tmp_path / ("tx.csv.gz" if compressed else "tx.csv"))
         path.write_bytes(b"".join(parts))
-        points = read_transcripts(CsvFile(path, compressed=compressed), features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(CsvFile(path, compressed=compressed), features=_FEATURES, placements=_PLACEMENTS)
 
         computed = points.compute()
         assert computed.empty
@@ -124,7 +138,7 @@ class TestReadTranscripts:
             mocker.patch.object(_transcripts, "_GZIP_RANGE_BYTES", sum(map(len, members[:2])))
         path = ArtifactFile(tmp_path / "tx.csv.gz")
         path.write_bytes(b"".join(members))
-        points = read_transcripts(CsvFile(path, compressed=True), features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(CsvFile(path, compressed=True), features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="odd number of double quotes"):
             points.compute()
 
@@ -136,7 +150,7 @@ class TestReadTranscripts:
         path = _plain(tmp_path) if source == "plain" else _members(tmp_path)
         tasks: list[object] = []
         with Callback(posttask=lambda *args: tasks.append(args)):
-            points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+            points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         assert not tasks
         assert points.npartitions > 1
         result = points.compute()
@@ -168,9 +182,7 @@ class TestReadTranscripts:
     def test_global_frame_is_micrometres_only_when_calibrated(
         self, tmp_path: Path, pixel_size_um: float | None
     ) -> None:
-        points = read_transcripts(
-            _plain(tmp_path), features=_FEATURES, placements=_PLACEMENTS, pixel_size_um=pixel_size_um
-        )
+        points = _points(_plain(tmp_path), features=_FEATURES, placements=_PLACEMENTS, pixel_size_um=pixel_size_um)
         frames = get_transformation(points, get_all=True)
         assert isinstance(frames, dict)
         if pixel_size_um is None:
@@ -185,7 +197,7 @@ class TestReadTranscripts:
             )
 
     def test_frames_and_serialization(self, tmp_path: Path) -> None:
-        points = read_transcripts(_plain(tmp_path), features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(_plain(tmp_path), features=_FEATURES, placements=_PLACEMENTS)
         assert isinstance(get_transformation(points, "global_pixels"), Identity)
         transform = get_transformation(points, "fov_1_pixels")
         assert isinstance(transform, BaseTransformation)
@@ -197,7 +209,7 @@ class TestReadTranscripts:
     def test_unknown_target_fails_when_its_partition_is_computed(self, tmp_path: Path, mocker: MockerFixture) -> None:
         _small_blocks(mocker)
         rows = [*_ROWS[:-1], _ROWS[-1].replace(",B,", ",Z,")]
-        points = read_transcripts(_plain(tmp_path, rows), features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(_plain(tmp_path, rows), features=_FEATURES, placements=_PLACEMENTS)
         assert len(points.partitions[: points.npartitions - 1].compute()) > 0
         with pytest.raises(ReaderFormatError, match="unknown targets") as caught:
             points.compute()
@@ -214,14 +226,14 @@ class TestReadTranscripts:
     @pytest.mark.parametrize("source", ["plain", "gzip"])
     def test_invalid_rows_fail_lazily(self, tmp_path: Path, row: str, match: str, source: str) -> None:
         path = _plain(tmp_path, [row]) if source == "plain" else _members(tmp_path, [row])
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match=match) as caught:
             points.compute()
         assert caught.value.context == ReaderErrorContext("cosmx", "transcripts")
         assert caught.value.path == path.path
 
     def test_native_point_annotations(self, tmp_path: Path) -> None:
-        result = read_transcripts(_plain(tmp_path), features=_FEATURES, placements=_PLACEMENTS).compute()
+        result = _points(_plain(tmp_path), features=_FEATURES, placements=_PLACEMENTS).compute()
         assert str(result["fov"].dtype) == str(result["cell_ID"].dtype) == "uint64[pyarrow]"
         assert str(result["z_raw"].dtype) == "int64[pyarrow]"
         assert str(result["x_local"].dtype) == str(result["y_local"].dtype) == "double[pyarrow]"
@@ -234,7 +246,7 @@ class TestReadTranscripts:
             f"1,0,-0,3,4,5,{2**63 - 1},B,,x\n",
         ]
         path = _plain(tmp_path, rows) if source == "plain" else _members(tmp_path, rows, size=1)
-        result = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS).compute()
+        result = _points(path, features=_FEATURES, placements=_PLACEMENTS).compute()
         assert result["fov"].tolist() == [2**64 - 1, 1]
         assert result["cell_ID"].tolist() == [2**64 - 1, 0]
         assert result["z_raw"].tolist() == [-(2**63), 2**63 - 1]
@@ -247,7 +259,7 @@ class TestReadTranscripts:
     def test_bad_unsigned_values_fail_when_computed(self, tmp_path: Path, source: str) -> None:
         rows = ["1,-1,1,2,3,4,-1,A,N,x\n"]
         path = _plain(tmp_path, rows) if source == "plain" else _members(tmp_path, rows)
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
             points.compute()
         assert caught.value.path == path.path
@@ -255,16 +267,14 @@ class TestReadTranscripts:
     def test_signed_z_hexadecimal_spellings_wrap(self, tmp_path: Path) -> None:
         """Arrow reads signed hexadecimal as two's complement; ``z`` may be negative, so this is undetectable."""
         rows = ["1,1,1,2,3,4,0xffffffffffffffff,A,N,x\n"]
-        result = read_transcripts(_plain(tmp_path, rows), features=_FEATURES, placements=_PLACEMENTS).compute()
+        result = _points(_plain(tmp_path, rows), features=_FEATURES, placements=_PLACEMENTS).compute()
         assert result["z_raw"].tolist() == [-1]
 
     def test_missing_columns_fail_at_construction(self, tmp_path: Path) -> None:
         path = tmp_path / "tx.csv"
         path.write_text("fov,target\n1,A\n", encoding="utf-8")
         with pytest.raises(ReaderFormatError, match="missing"):
-            _ = read_transcripts(
-                CsvFile(ArtifactFile(path), compressed=False), features=_FEATURES, placements=_PLACEMENTS
-            )
+            _ = _points(CsvFile(ArtifactFile(path), compressed=False), features=_FEATURES, placements=_PLACEMENTS)
 
 
 class TestGzipLayout:
@@ -278,7 +288,7 @@ class TestGzipLayout:
         data[len(header) + len(gzip.compress(_ROWS[0].encode(), mtime=0)) - 8] ^= 0xFF
         path.path.write_bytes(data)
         mocker.patch("spatialdata_io.readers.cosmx._transcripts._GZIP_RANGE_BYTES", len(header))
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="corrupt gzip member"):
             points.compute()
 
@@ -291,9 +301,7 @@ class TestGzipLayout:
         decoder = mocker.spy(_transcripts, "_decode_member")
         # Measure decompressed bytes produced during the eager header read.
         header_reader = mocker.spy(streams._GzipStream, "readinto")
-        points = read_transcripts(
-            CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS
-        )
+        points = _points(CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS)
         decoder.assert_not_called()
         assert 0 < sum(header_reader.spy_return_list) <= io.DEFAULT_BUFFER_SIZE
         # Every first-member row is returned once, including when it crosses compressed task ranges.
@@ -304,7 +312,7 @@ class TestGzipLayout:
         path.write_text(
             "fov,cell_ID,x_global_px,y_global_px,x_local_px,y_local_px,target\n1,0,1,2,3,4,A\n", encoding="utf-8"
         )
-        result = read_transcripts(
+        result = _points(
             CsvFile(ArtifactFile(path), compressed=False), features=_FEATURES, placements=_PLACEMENTS
         ).compute()
         assert result.columns.tolist() == ["x", "y", "target", "fov", "cell_ID", "x_local", "y_local"]
@@ -312,7 +320,7 @@ class TestGzipLayout:
     def test_truncated_final_member_fails(self, tmp_path: Path) -> None:
         path = _members(tmp_path)
         path.path.write_bytes(path.path.read_bytes()[:-5])
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="corrupt gzip member"):
             points.compute()
 
@@ -323,12 +331,12 @@ class TestGzipLayout:
         data[header_member - 8] ^= 0xFF
         path.path.write_bytes(bytes(data))
         with pytest.raises(ReaderFormatError, match=r"corrupt gzip member|invalid gzip data"):
-            read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS).compute()
+            _points(path, features=_FEATURES, placements=_PLACEMENTS).compute()
 
     def test_single_stream_gzip_is_supported(self, tmp_path: Path) -> None:
         path = tmp_path / "tx.csv.gz"
         path.write_bytes(gzip.compress((_HEADER + "".join(_ROWS)).encode(), mtime=0))
-        result = read_transcripts(
+        result = _points(
             CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS
         ).compute()
         assert len(result) == len(_ROWS)
@@ -337,9 +345,7 @@ class TestGzipLayout:
         path = tmp_path / "tx.csv.gz"
         path.write_bytes(b"fov,target\n")
         with pytest.raises(ReaderFormatError, match="invalid gzip data"):
-            _ = read_transcripts(
-                CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS
-            )
+            _ = _points(CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS)
 
     def test_member_ending_inside_a_record_fails(self, tmp_path: Path) -> None:
         path = tmp_path / "tx.csv.gz"
@@ -348,9 +354,7 @@ class TestGzipLayout:
             handle.write(gzip.compress(_HEADER.encode(), mtime=0))
             handle.write(gzip.compress(data[:30].encode(), mtime=0))
             handle.write(gzip.compress(data[30:].encode(), mtime=0))
-        points = read_transcripts(
-            CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS
-        )
+        points = _points(CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="record-aligned"):
             points.compute()
 
@@ -359,14 +363,14 @@ class TestGzipLayout:
         data = bytearray(path.path.read_bytes())
         data[-12] ^= 0xFF
         path.path.write_bytes(bytes(data))
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="corrupt gzip member"):
             points.compute()
 
     def test_crossed_ranges_serialize_and_return_every_row_once(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = _members(tmp_path, size=10)
         mocker.patch("spatialdata_io.readers.cosmx._transcripts._GZIP_RANGE_BYTES", 8)
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         restored = pickle.loads(pickle.dumps(points))  # noqa: S301, RUF100 - Deserialize this test's own graph.
         assert restored.npartitions > 10
         assert len(restored.compute(scheduler="processes")) == len(_ROWS)
@@ -375,7 +379,7 @@ class TestGzipLayout:
     def test_trailing_corruption_is_not_skipped(self, tmp_path: Path, trailer: bytes) -> None:
         path = _members(tmp_path)
         path.path.write_bytes(path.path.read_bytes() + trailer)
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="corrupt gzip member"):
             points.compute()
 
@@ -386,7 +390,7 @@ class TestGzipLayout:
         path = _members(tmp_path)
         if corrupt:
             path.path.write_bytes(path.path.read_bytes()[:-4])
-        points = read_transcripts(path, features=_FEATURES, placements=_PLACEMENTS)
+        points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         sources = mocker.spy(type(path.path), "open")
         if corrupt:
             with pytest.raises(ReaderFormatError, match="corrupt gzip member"):
@@ -395,3 +399,42 @@ class TestGzipLayout:
             assert len(points.compute(scheduler="single-threaded")) == len(_ROWS)
         assert sources.spy_return_list
         assert all(handle.closed for handle in sources.spy_return_list)
+
+    @pytest.mark.parametrize("defect", ["target", "crc", "width"])
+    def test_later_range_requires_prior_integrity_but_defers_semantics(
+        self, tmp_path: Path, mocker: MockerFixture, defect: str
+    ) -> None:
+        first = gzip.compress(_HEADER.encode(), mtime=0)
+        row = {"target": _ROWS[0].replace(",A,", ",bad,"), "width": "1,2\n", "crc": _ROWS[0]}[defect]
+        member = bytearray(gzip.compress(row.encode(), mtime=0))
+        if defect == "crc":
+            member[-8] ^= 1
+        path = tmp_path / "tx.csv.gz"
+        path.write_bytes(first + member + gzip.compress(_ROWS[1].encode(), mtime=0))
+        mocker.patch.object(_transcripts, "_GZIP_RANGE_BYTES", len(first) + len(member))
+        points = _points(CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS)
+        if defect == "target":
+            assert points.partitions[1].compute()["target"].tolist() == ["B"]
+            with pytest.raises(ReaderFormatError, match="unknown targets"):
+                points.compute()
+        else:
+            with pytest.raises(ReaderFormatError, match=r"corrupt gzip member|malformed CSV"):
+                points.partitions[1].compute()
+
+    @pytest.mark.parametrize("when", ["before_graph", "before_compute"])
+    def test_deleted_gzip_has_original_io_error_and_context(self, tmp_path: Path, when: str) -> None:
+        source = _members(tmp_path)
+        projection = inspect_transcripts(source)
+        keys = pd.MultiIndex.from_tuples([(1, 1)])
+        owners = Assignments(keys, None, pd.Index(_FEATURES))
+        if when == "before_graph":
+            source.path.unlink()
+            with pytest.raises(FileNotFoundError) as exc:
+                _ = read_transcripts(projection, owners=owners, count_path=source.path, placements=_PLACEMENTS)
+        else:
+            points = read_transcripts(projection, owners=owners, count_path=source.path, placements=_PLACEMENTS)
+            source.path.unlink()
+            with pytest.raises(FileNotFoundError) as exc:
+                points.compute()
+        assert exc.value.filename == str(source.path)
+        assert any("cosmx" in note and "transcripts" in note for note in exc.value.__notes__)

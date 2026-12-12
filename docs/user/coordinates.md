@@ -44,7 +44,7 @@ the reader and frame. [SpatialData unit support](https://github.com/scverse/spat
 | [Stereo-seq](../readers/stereoseq.md) | Chip pitch maps native grid references to micrometres. Image-only reads without a matching pitch use pixels. |
 | [PhenoCycler](../readers/phenocycler.md) | Calibrated QPTIFF pixels map to micrometres. A shared slide frame also requires matching slide identity and stage positions. |
 | [CODEX](../readers/codex.md) | The table's pixel scale and the image-to-table mapping are separate inputs. |
-| [CosMx](../readers/cosmx.md) | FOV placement establishes global pixels. An explicit pixel size gives the assembled sample physical units. |
+| [CosMx](../readers/cosmx.md) | A standalone table keeps local and global pixel centres. Points and rasters require FOV placement. Supply `pixel_size_um` for micrometres. |
 | [MERSCOPE](../readers/merscope.md) | Transcripts and boundaries use micrometres. Registering the mosaic also requires its micron-to-mosaic transform. |
 | [seqFISH](../readers/seqfish.md) and [MACSima](../readers/macsima.md) | Native or calibrated positions belong to individual ROIs or stacks. Independent acquisitions retain separate frames. |
 | [MCMICRO](../readers/mcmicro.md) and [Steinbock](../readers/steinbock.md) | OME spacing or supported acquisition metadata calibrates a local grid. Their zero-based regionprops centroids map as `(source_xy + 0.5) * spacing_xy_um`. |

@@ -13,9 +13,9 @@ version label is read)::
 
 Every flat file may be gzip-compressed instead (``.csv.gz``), but not exist in
 both spellings. The file prefix is the caller's ``file_prefix`` or, by default,
-the prefix of the only ``*_exprMat_file.csv[.gz]`` in the directory; it may
+the prefix of the only ``*_metadata_file.csv[.gz]`` in the directory; it may
 contain any character except path separators and NUL, including spaces. The
-element names derived from it are chosen by the reader, not here.
+reader uses fixed product names independent of this prefix.
 FOV rasters belong to a single acquisition. Selecting a CSV prefix cannot
 identify the owner of the raster directories when several exports share a root.
 
@@ -23,9 +23,8 @@ FOV numbers come from the ``_F<number>`` raster suffix (positive uint64, with
 leading zeros permitted, so ``F002`` and ``F2`` are the same FOV) and are
 returned in numeric order. Dot files are ignored; any other unexpected file in
 a raster directory fails. An empty ``CellComposite`` directory is accepted; a
-``CellLabels`` directory must contain at least one raster, because its presence
-links the table to labels. Polygon, overlay, compartment and morphology files
-are not read.
+``CellLabels`` directory must contain at least one raster, even if only labels are selected.
+Polygon, overlay, compartment and morphology files are ignored.
 
 The vendor `human-brain release README
 <https://www.brukerspatialbiology.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html>`_
@@ -38,6 +37,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactDirectory,
@@ -45,21 +45,34 @@ from spatialdata_io.readers._utils.paths.artifacts import (
     DatasetRoot,
 )
 from spatialdata_io.readers._utils.paths.discovery import list_directory
-from spatialdata_io.readers.cosmx._schemas import COUNTS, IMAGES, LABELS, METADATA, POSITIONS, TRANSCRIPTS
+from spatialdata_io.readers.cosmx._schemas import (
+    COUNTS,
+    LABELS,
+    METADATA,
+    POSITIONS,
+    TRANSCRIPTS,
+    count_features,
+    fov_position_types,
+    metadata_types,
+    transcript_types,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
-    from spatialdata_io.readers.cosmx._schemas import Artifact
+    import pyarrow as pa
 
-_SUFFIXES: dict[Artifact, str] = {
+    from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
+
+Element = Literal["table", "transcripts", "composite_images", "cell_labels"]
+IMAGES = "composite images"
+type CsvRole = Literal["count matrix", "cell metadata", "FOV positions", "transcripts"]
+_SUFFIXES: dict[CsvRole, str] = {
     COUNTS: "exprMat_file",
     METADATA: "metadata_file",
     POSITIONS: "fov_positions_file",
     TRANSCRIPTS: "tx_file",
 }
-_EXTENSIONS = (".csv", ".csv.gz")
 _FLAT_NAME = re.compile(rf"(?P<prefix>.+)_(?P<product>{'|'.join(_SUFFIXES.values())})\.csv(?:\.gz)?", re.DOTALL)
 _FOV_FILE = re.compile(r".*_F(?P<fov>[0-9]+)\.(?P<suffix>[A-Za-z]+)")
 type RasterEncoding = Literal["jpeg", "png", "tiff"]
@@ -83,6 +96,10 @@ class CsvFile:
     path: ArtifactFile
     compressed: bool
 
+    def header(self, role: CsvRole) -> tuple[str, ...]:
+        """Read a header using the logical encoding even for resolved symlinks."""
+        return csv_header(self.path, context=ReaderErrorContext("cosmx", role), compressed=self.compressed)
+
 
 @dataclass(frozen=True, slots=True)
 class FovFile:
@@ -91,6 +108,7 @@ class FovFile:
     fov: int
     path: ArtifactFile
     encoding: RasterEncoding
+    key: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,19 +120,45 @@ class CellLabels:
 
 
 @dataclass(frozen=True, slots=True)
-class CosmxLayout:
-    """Describe the artifacts of one export; geometry and schemas are read later."""
+class ProjectedCsv(CsvFile):
+    """Bind source field order to the validated projection before reading rows."""
 
-    file_prefix: str
+    names: tuple[str, ...]
+    types: pa.Schema
+
+
+@dataclass(frozen=True, slots=True)
+class TableSource:
+    """Read the entire matrix, optionally sharing its axes with points."""
+
     counts: CsvFile
-    metadata: CsvFile
-    fov_positions: CsvFile | None
-    transcripts: CsvFile | None
+    features: tuple[str, ...]
+    transcripts: ProjectedCsv | None
+
+
+@dataclass(frozen=True, slots=True)
+class PointsSource:
+    """Project only the matrix keys and use its header as the vocabulary."""
+
+    counts: CsvFile
+    features: tuple[str, ...]
+    transcripts: ProjectedCsv
+
+
+@dataclass(frozen=True, slots=True)
+class CosmxLayout:
+    """Validated sources of one acquisition, with no open payloads."""
+
+    root: DatasetRoot
+    file_prefix: str
+    metadata: ProjectedCsv
+    fov_positions: ProjectedCsv | None
+    source: TableSource | PointsSource | None
     images: tuple[FovFile, ...]
     labels: CellLabels | None
 
 
-def _error(path: Path, artifact: Artifact, *, found: str, expected: str) -> ReaderFormatError:
+def _error(path: Path, artifact: str, *, found: str, expected: str) -> ReaderFormatError:
     """Describe a layout conflict with its reader-owned artifact role."""
     return ReaderFormatError(context=ReaderErrorContext("cosmx", artifact), path=path, found=found, expected=expected)
 
@@ -131,37 +175,34 @@ def validate_file_prefix(file_prefix: object) -> None:
         raise ValueError(message)
 
 
-def _present(root: DatasetRoot, names: tuple[str, ...], prefix: str, artifact: Artifact) -> str | None:
-    """Return the one present plain or gzip-compressed spelling, rejecting both."""
-    present = [name for extension in _EXTENSIONS if (name := f"{prefix}_{_SUFFIXES[artifact]}{extension}") in names]
-    if len(present) > 1:
-        raise _error(root.path, artifact, found=f"files {present!r}", expected="one plain or compressed file")
-    return present[0] if present else None
+def inspect_transcripts(source: CsvFile) -> ProjectedCsv:
+    """Validate the event header without constructing a task graph."""
+    names = source.header(TRANSCRIPTS)
+    return ProjectedCsv(source.path, source.compressed, names, transcript_types(names, source.path))
 
 
-def _require_csv(root: DatasetRoot, name: str, artifact: Artifact) -> CsvFile:
-    """Retain the discovered CSV encoding independently of symlink resolution."""
-    return CsvFile(root.file(name, context=ReaderErrorContext("cosmx", artifact)), name.endswith(".gz"))
+def inspect_metadata(source: CsvFile, *, table: bool, points: bool) -> ProjectedCsv:
+    """Select only the cell fields needed by this combination of products."""
+    names = source.header(METADATA)
+    types = metadata_types(names, source.path, table=table, points=points)
+    return ProjectedCsv(source.path, source.compressed, names, types)
 
 
-def _required(root: DatasetRoot, names: tuple[str, ...], prefix: str, artifact: Artifact) -> CsvFile:
-    """Resolve a required flat file; a missing one fails naming the plain spelling."""
-    name = _present(root, names, prefix, artifact) or f"{prefix}_{_SUFFIXES[artifact]}.csv"
-    return _require_csv(root, name, artifact)
-
-
-def _optional(root: DatasetRoot, names: tuple[str, ...], prefix: str, artifact: Artifact) -> CsvFile | None:
-    """Resolve an optional flat file when present."""
-    name = _present(root, names, prefix, artifact)
-    return None if name is None else _require_csv(root, name, artifact)
+def inspect_positions(source: CsvFile) -> ProjectedCsv | None:
+    """Stage-only files provide no pixel evidence and need no row scan."""
+    names = source.header(POSITIONS)
+    types = fov_position_types(names, source.path)
+    if types is None:
+        return None
+    return ProjectedCsv(source.path, source.compressed, names, types)
 
 
 def _fov_files(
-    root: DatasetRoot, name: str, artifact: Artifact, suffixes: frozenset[str]
+    root: DatasetRoot, name: str, artifact: str, suffixes: frozenset[str], *, required: bool
 ) -> tuple[ArtifactDirectory, tuple[FovFile, ...]] | None:
     """Return a present raster directory with one raster per FOV in numeric order."""
     context = ReaderErrorContext("cosmx", artifact)
-    directory = root.optional_directory(name, context=context)
+    directory = root.directory(name, context=context) if required else root.optional_directory(name, context=context)
     if directory is None:
         return None
 
@@ -189,70 +230,84 @@ def _fov_files(
         if fov in files:
             raise _error(entry, artifact, found=f"two files for FOV {fov}", expected="one raster per FOV")
         path = root.file(f"{name}/{entry.name}", context=context)
-        files[fov] = FovFile(fov, path, _IMAGE_ENCODINGS[match["suffix"].lower()])
+        product = "cell_labels" if artifact == LABELS else "composite_image"
+        files[fov] = FovFile(fov, path, _IMAGE_ENCODINGS[match["suffix"].lower()], f"fov_{fov}_{product}")
 
+    if not files and (required or artifact == LABELS):
+        raise _error(directory, artifact, found=f"no {artifact} rasters", expected=f"a nonempty {name} directory")
     return directory, tuple(files[fov] for fov in sorted(files))
 
 
-def _labels(root: DatasetRoot) -> CellLabels | None:
-    """Return the label rasters, rejecting a present directory without any."""
-    found = _fov_files(root, "CellLabels", LABELS, _LABEL_SUFFIXES)
-    if found is None:
-        return None
-    directory, files = found
-    if not files:
-        raise _error(directory, LABELS, found="no label rasters", expected="a nonempty CellLabels directory")
-    return CellLabels(directory, files)
-
-
-def discover_layout(  # noqa: PLR0913 - Independent product selections.
+def discover_layout(
     path: str | Path,
     *,
     file_prefix: str | None,
-    include_images: bool = True,
-    include_labels: bool = True,
-    include_transcripts: bool,
+    elements: frozenset[Element] | None,
     path_policy: PathPolicy = "strict",
 ) -> CosmxLayout:
-    """Resolve every requested artifact once, without reading rows or pixels.
-
-    ``file_prefix`` must already have passed :func:`validate_file_prefix`.
-    """
+    """Inventory once, resolving only dependencies of the selected products."""
     root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
-    names = tuple(entry.name for entry in list_directory(root.path, context=_ROOT_CONTEXT))
-    products = [match for name in names if (match := _FLAT_NAME.fullmatch(name))]
+    names = [entry.name for entry in list_directory(root.path, context=_ROOT_CONTEXT)]
+    files: dict[tuple[str, str], list[str]] = {}
+    for name in names:
+        if match := _FLAT_NAME.fullmatch(name):
+            files.setdefault((match["prefix"], match["product"]), []).append(name)
     if file_prefix is None:
-        counts_prefixes = {match["prefix"] for match in products if match["product"] == _SUFFIXES[COUNTS]}
-        if len(counts_prefixes) != 1:
+        candidates = [prefix for prefix, suffix in files if suffix == _SUFFIXES[METADATA]]
+        if len(candidates) != 1:
             raise _error(
                 root.path,
-                COUNTS,
-                found=f"{len(counts_prefixes)} count matrices",
-                expected="exactly one <prefix>_exprMat_file.csv[.gz]; pass file_prefix otherwise",
+                METADATA,
+                found=f"metadata prefixes {candidates!r}",
+                expected="one <prefix>_metadata_file.csv[.gz] or an explicit file_prefix",
             )
-        file_prefix = next(iter(counts_prefixes))
+        file_prefix = candidates[0]
+    prefix = file_prefix
 
-    counts = _required(root, names, file_prefix, COUNTS)
-    metadata = _required(root, names, file_prefix, METADATA)
-    positions = _optional(root, names, file_prefix, POSITIONS)
-    transcripts = _required(root, names, file_prefix, TRANSCRIPTS) if include_transcripts else None
-    prefixes = {match["prefix"] for match in products}
-    if len(prefixes) > 1 and (
-        (include_images and "CellComposite" in names) or (include_labels and "CellLabels" in names)
-    ):
+    def csv(artifact: CsvRole) -> CsvFile:
+        suffix = _SUFFIXES[artifact]
+        matches = files.get((prefix, suffix), [])
+        if len(matches) > 1:
+            raise _error(root.path, artifact, found=f"files {matches!r}", expected="one plain or compressed file")
+        name = matches[0] if matches else f"{prefix}_{suffix}.csv"
+        return CsvFile(root.file(name, context=ReaderErrorContext("cosmx", artifact)), name.endswith(".gz"))
+
+    cells = csv(METADATA)
+    images, labels = _rasters(root, {key[0] for key in files}, names, elements)
+    points = elements is None or "transcripts" in elements
+    table = elements is None or "table" in elements
+    metadata = inspect_metadata(cells, table=table, points=points)
+    positions = None
+    if (points or images or labels) and (prefix, _SUFFIXES[POSITIONS]) in files:
+        positions = inspect_positions(csv(POSITIONS))
+
+    source: TableSource | PointsSource | None = None
+    if points or table:
+        counts = csv(COUNTS)
+        features = count_features(counts.header(COUNTS), counts.path)
+        tx = inspect_transcripts(csv(TRANSCRIPTS)) if points else None
+        if tx is not None and not table:
+            source = PointsSource(counts, features, tx)
+        else:
+            source = TableSource(counts, features, tx)
+    return CosmxLayout(root, prefix, metadata, positions, source, images, labels)
+
+
+def _rasters(
+    root: DatasetRoot, prefixes: set[str], names: list[str], elements: frozenset[Element] | None
+) -> tuple[tuple[FovFile, ...], CellLabels | None]:
+    """Resolve unscoped raster directories only for unambiguous acquisitions."""
+    images = elements is None or "composite_images" in elements
+    labels = elements is None or "cell_labels" in elements
+    if len(prefixes) > 1 and ((images and "CellComposite" in names) or (labels and "CellLabels" in names)):
         raise ReaderFormatError(
             context=_ROOT_CONTEXT,
             path=root.path,
             found=f"ambiguous raster ownership among exports {sorted(prefixes)!r}",
-            expected="a single acquisition for FOV rasters, or include_images=False and include_labels=False",
+            expected="one acquisition for FOV rasters or a selection without rasters",
         )
-    images = _fov_files(root, "CellComposite", IMAGES, _IMAGE_SUFFIXES) if include_images else None
-    return CosmxLayout(
-        file_prefix,
-        counts,
-        metadata,
-        positions,
-        transcripts,
-        () if images is None else images[1],
-        _labels(root) if include_labels else None,
+    composites = (
+        _fov_files(root, "CellComposite", IMAGES, _IMAGE_SUFFIXES, required=elements is not None) if images else None
     )
+    masks = _fov_files(root, "CellLabels", LABELS, _LABEL_SUFFIXES, required=elements is not None) if labels else None
+    return (() if composites is None else composites[1]), (None if masks is None else CellLabels(*masks))
