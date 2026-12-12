@@ -1,158 +1,69 @@
-"""seqFISH paired inclusion flags, finite choices and repeated cardinality."""
+"""Check seqFISH option translation independently of the real conversion."""
 
 from __future__ import annotations
 
-import inspect
-from typing import TYPE_CHECKING
-
-import pytest
+from inspect import Parameter, signature
+from typing import TYPE_CHECKING, get_args
 
 from spatialdata_io._cli.commands.seqfish import seqfish_command
-from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers.seqfish import seqfish
+from spatialdata_io.readers.seqfish._layout import Element
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from unittest.mock import MagicMock
 
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
 class TestSeqfishCommand:
-    """Mirror reader defaults and normalize CLI values exactly once."""
-
-    def test_defaults_forward_and_write(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.seqfish.seqfish", return_value=reader_result)
-        output = tmp_path / "output.zarr"
-        result = runner.invoke(seqfish_command, ["--input", str(tmp_path), "--output", str(output)])
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(
-            tmp_path,
-            include_images=True,
-            include_labels=True,
-            include_transcripts=True,
-            include_shapes=True,
-            shape_geometry="polygons",
-            invalid_geometries="keep",
-            rois=None,
-            scale_factors=DEFAULT_SCALE_FACTORS,
-            chunks=DEFAULT_CHUNKS,
-            path_policy="strict",
-        )
-        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
-
-    @pytest.mark.parametrize("geometry", ["polygons", "circles", "both"])
-    def test_paired_flags_repeated_order_and_geometry_choices(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock, geometry: str
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.seqfish.seqfish", return_value=reader_result)
-        result = runner.invoke(
-            seqfish_command,
-            [
-                "--input",
-                str(tmp_path),
-                "--output",
-                str(tmp_path / "out.zarr"),
-                "--no-include-images",
-                "--no-include-labels",
-                "--no-include-transcripts",
-                "--no-include-shapes",
-                "--shape-geometry",
-                geometry,
-                "--rois",
-                "Roi2",
-                "--rois",
-                "Roi1",
-                "--scale-factors",
-                "2",
-                "--scale-factors",
-                "3",
-                "--chunks",
-                "1",
-                "--chunks",
-                "16",
-                "--chunks",
-                "32",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once_with(
-            tmp_path,
-            include_images=False,
-            include_labels=False,
-            include_transcripts=False,
-            include_shapes=False,
-            shape_geometry=geometry,
-            invalid_geometries="keep",
-            rois=("Roi2", "Roi1"),
-            scale_factors=(2, 3),
-            chunks=(1, 16, 32),
-            path_policy="strict",
-        )
-
-    def test_scalar_chunks(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.seqfish.seqfish", return_value=reader_result)
-        result = runner.invoke(
-            seqfish_command, ["--input", str(tmp_path), "--output", str(tmp_path / "out.zarr"), "--chunks", "16"]
-        )
-        assert result.exit_code == 0, result.output
-        assert reader.call_args.kwargs["chunks"] == 16
-
-    @pytest.mark.parametrize(
-        "arguments",
-        [
-            ["--chunks", "1", "--chunks", "2"],
-            ["--chunks", "0"],
-            ["--chunks", "{invalid-json}"],
-            ["--shape-geometry", "invalid"],
-            ["--scale-factors", "1"],
-            ["--no-include-images", "false"],
-            ["--load-images", "false"],
-            ["--load-labels", "false"],
-            ["--load-points", "false"],
-            ["--load-shapes", "false"],
-            ["--cells-as-circles", "true"],
-            ["--imread-kwargs", "{}"],
-            ["--raster-models-scale-factors", "2"],
-        ],
-    )
-    def test_invalid_cardinality_values_and_removed_options_do_not_call_reader(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, arguments: list[str]
-    ) -> None:
+    def test_defaults_match_the_reader(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
         reader = mocker.patch("spatialdata_io.readers.seqfish.seqfish")
-        result = runner.invoke(
-            seqfish_command, ["--input", str(tmp_path), "--output", str(tmp_path / "out.zarr"), *arguments]
+        output = tmp_path / "out.zarr"
+        result = runner.invoke(seqfish_command, ["-i", str(tmp_path), "-o", str(output)])
+        assert result.exit_code == 0, result.output
+        reader.assert_called_once_with(
+            tmp_path,
+            **{
+                name: p.default for name, p in signature(seqfish).parameters.items() if p.kind == Parameter.KEYWORD_ONLY
+            },
         )
-        assert result.exit_code == 2, result.output
-        reader.assert_not_called()
+        reader.return_value.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
+        option = next(param for param in seqfish_command.params if param.name == "elements")
+        assert tuple(getattr(option.type, "choices", ())) == get_args(Element)
 
-    def test_option_order_matches_the_reader_signature(self) -> None:
-        options = [parameter.name for parameter in seqfish_command.params]
-        reader_parameters = list(inspect.signature(seqfish).parameters)
-
-        assert options == [
-            "input_path",
-            "output_path",
-            *reader_parameters[1:-1],
-            "raster_compressor",
-            "shapes_geometry_encoding",
-            "path_policy",
-        ]
-
-    def test_help_lists_new_contract(self, runner: CliRunner) -> None:
-        result = runner.invoke(seqfish_command, ["--help"])
-        assert result.exit_code == 0
-        for option in (
-            "--include-images",
-            "--no-include-images",
-            "--shape-geometry",
+    def test_order_and_unlinked_target(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+        reader = mocker.patch("spatialdata_io.readers.seqfish.seqfish")
+        args = [
+            "-i",
+            str(tmp_path),
+            "-o",
+            str(tmp_path / "out.zarr"),
+            "--elements",
+            "cell_boundaries",
+            "--elements",
+            "table",
             "--rois",
-            "--scale-factors",
-            "--chunks",
-        ):
-            assert option in result.output
+            "B",
+            "--rois",
+            "A",
+            "--invalid-geometries",
+            "drop",
+            "--table-target",
+            "none",
+            "--path-policy",
+            "relaxed",
+        ]
+        result = runner.invoke(seqfish_command, args)
+        assert result.exit_code == 0, result.output
+        options = reader.call_args.kwargs
+        assert options["elements"] == ("cell_boundaries", "table")
+        assert options["rois"] == ("B", "A")
+        assert options["table_target"] is None
+        assert options["invalid_geometries"] == "drop"
+        assert options["path_policy"] == "relaxed"
+
+    def test_removed_inclusion_flag(self, runner: CliRunner) -> None:
+        result = runner.invoke(seqfish_command, ["--include-images"])
+        assert result.exit_code == 2
+        assert "No such option" in result.output

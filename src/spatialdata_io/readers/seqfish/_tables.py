@@ -15,11 +15,20 @@ as canonical CSR; the dense expression matrix is never allocated. ``area``
 (µm²) becomes an observation column, ``(center_x, center_y)`` (µm) becomes
 ``obsm["spatial"]``, and the cell ID becomes ``obs["instance_id"]``.
 Observation names are positional strings starting at ``"0"``.
+
+Points alone consume the feature header and, for assigned events, the ID
+column. No expression array is allocated for these projections.
+
+References
+----------
+Example export, https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-test-dataset.zip
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from dataclasses import dataclass
+from io import BytesIO
+from typing import TYPE_CHECKING, Literal
 
 import anndata as ad
 import numpy as np
@@ -30,6 +39,7 @@ from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr, finalize_count_arrays
@@ -46,6 +56,8 @@ from spatialdata_io.readers.seqfish._schemas import (
 )
 
 if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _TABLE_CONTEXT = ReaderErrorContext("seqfish", "table")
@@ -55,95 +67,123 @@ _TABLE_CONTEXT = ReaderErrorContext("seqfish", "table")
 _BATCH_BYTES = 1024 * 1024
 
 
-def _read_counts(path: ArtifactFile) -> tuple[sparse.csr_array, pd.Index, tuple[str, ...]]:
-    """Accumulate canonical sparse blocks from bounded typed batches."""
-    types = count_types(csv_header(path, context=COUNTS_CONTEXT), path)
+@dataclass(frozen=True, slots=True)
+class Counts:
+    """Projected CellxGene columns in original order, before geometry filtering."""
+
+    features: tuple[str, ...]
+    ids: pd.Index | None = None
+    expression: sparse.csr_array | None = None
+
+
+def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matrix"]) -> Counts:
+    """Skip rows entirely for unassigned events and skip values for owner validation."""
     ids: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
-    with (
-        csv_errors(context=COUNTS_CONTEXT, path=path),
-        pacsv.open_csv(
-            path,
-            read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
-            convert_options=pacsv.ConvertOptions(
-                column_types=types, include_columns=types.names, null_values=[], strings_can_be_null=False
-            ),
-        ) as reader,
-    ):
-        for batch in reader:
-            ids.append(batch.column(0))
-            # Rows are never summed, so a batch's counts are complete once read.
-            # Finalizing it now retains float32 values instead of 8-byte
-            # integers; stacking promotes every block exactly to float64 if any
-            # block needs it, which is the dtype one final call would select.
-            blocks.append(
-                count_batch_to_csr(batch.select(range(1, batch.num_columns)), context=COUNTS_CONTEXT, path=path)
+    with open_csv_stream(path, context=COUNTS_CONTEXT, compressed=False) as stream:
+        raw = stream.readline(_BATCH_BYTES + 1)
+        if len(raw) > _BATCH_BYTES:
+            raise ReaderFormatError(
+                context=COUNTS_CONTEXT,
+                path=path,
+                found="oversized count header",
+                expected=f"at most {_BATCH_BYTES} bytes including the line ending",
             )
-
-    if not blocks:
+        header = csv_header(path, context=COUNTS_CONTEXT, source=BytesIO(raw))
+        types = count_types(header, path)
+        features = header[1:]
+        if projection == "features":
+            return Counts(features)
+        # Rewind so Arrow only treats a BOM at the start of the file as metadata.
+        stream.seek(0)
+        with (
+            csv_errors(context=COUNTS_CONTEXT, path=path),
+            pacsv.open_csv(
+                stream,
+                read_options=pacsv.ReadOptions(
+                    column_names=types.names, skip_rows=1, block_size=_BATCH_BYTES, use_threads=False
+                ),
+                convert_options=pacsv.ConvertOptions(
+                    column_types=types,
+                    include_columns=types.names if projection == "matrix" else types.names[:1],
+                    null_values=[],
+                    strings_can_be_null=False,
+                ),
+            ) as reader,
+        ):
+            for batch in reader:
+                ids.append(batch.column(0))
+                if projection == "matrix":
+                    # Counts are final per row. Stacking promotes all blocks if any needs float64.
+                    blocks.append(
+                        count_batch_to_csr(batch.select(range(1, batch.num_columns)), context=COUNTS_CONTEXT, path=path)
+                    )
+    if not ids:
         raise ReaderFormatError(
             context=COUNTS_CONTEXT, path=path, found="no count rows", expected="a nonempty cell population"
         )
-    identifiers = validate_cell_ids(pa.chunked_array(ids, types.field(0).type), context=COUNTS_CONTEXT, path=path)
-    return sparse.vstack(blocks, format="csr"), identifiers, tuple(types.names[1:])
+    identifiers = validate_cell_ids(pa.chunked_array(ids), context=COUNTS_CONTEXT, path=path)
+    return Counts(features, identifiers, sparse.vstack(blocks, format="csr") if blocks else None)
 
 
-def _read_cells(path: ArtifactFile) -> pd.DataFrame:
-    """Project cell metadata and validate its independent identity population."""
-    validate_cell_columns(csv_header(path, context=CELLS_CONTEXT), path)
-    with csv_errors(context=CELLS_CONTEXT, path=path):
-        source = pacsv.read_csv(
-            path,
-            # Quoted annotations may contain newlines.
-            parse_options=pacsv.ParseOptions(newlines_in_values=True),
-            convert_options=pacsv.ConvertOptions(
-                column_types=CELL_TYPES, include_columns=list(CELL_TYPES), null_values=[], strings_can_be_null=False
-            ),
-        )
+def read_cells(path: ArtifactFile, *, ids: pd.Index | None, align: bool) -> pd.DataFrame:
+    """Check all coordinates against any count IDs. Only a table dictates row order."""
+    with open_csv_stream(path, context=CELLS_CONTEXT, compressed=False) as stream:
+        header = csv_header(path, context=CELLS_CONTEXT, source=stream)
+        validate_cell_columns(header, path)
+        stream.seek(0)
+        with csv_errors(context=CELLS_CONTEXT, path=path):
+            source = pacsv.read_csv(
+                stream,
+                read_options=pacsv.ReadOptions(column_names=list(header), skip_rows=1),
+                parse_options=pacsv.ParseOptions(newlines_in_values=True),
+                convert_options=pacsv.ConvertOptions(
+                    column_types=CELL_TYPES, include_columns=list(CELL_TYPES), null_values=[], strings_can_be_null=False
+                ),
+            )
     validate_cell_values(source, path)
-    ids = validate_cell_ids(source["label"], context=CELLS_CONTEXT, path=path)
-    return source.drop_columns(["label"]).to_pandas(types_mapper=pd.ArrowDtype).set_axis(ids)
-
-
-def read_table(counts: ArtifactFile, cells: ArtifactFile) -> ad.AnnData:
-    """Return an owned unlinked CSR table in count-row and feature-header order."""
-    expression, identifiers, features = _read_counts(counts)
-    metadata = _read_cells(cells)
-    if not metadata.index.equals(identifiers):
-        positions = metadata.index.get_indexer(identifiers)
-        if len(metadata) != len(identifiers) or (positions < 0).any():
+    index = validate_cell_ids(source["label"], context=CELLS_CONTEXT, path=path)
+    cells = source.drop_columns(["label"]).to_pandas(types_mapper=pd.ArrowDtype).set_axis(index)
+    if ids is not None and not index.equals(ids):
+        positions = index.get_indexer(ids)
+        if len(index) != len(ids) or (positions < 0).any():
             raise ReaderFormatError(
                 context=CELLS_CONTEXT,
-                path=cells,
+                path=path,
                 found="different count and metadata IDs",
                 expected="identical unique cell populations",
             )
-        metadata = metadata.iloc[positions]
-
-    observations = pd.DataFrame(index=pd.Index([str(i) for i in range(len(identifiers))]))
-    observations["area"] = pd.Series(metadata["area"].array, index=observations.index)
-    observations["instance_id"] = pd.Series(identifiers.array, index=observations.index)
-    table = ad.AnnData(X=expression, obs=observations, var=pd.DataFrame(index=pd.Index(features)))
-    table.obsm["spatial"] = metadata[["center_x", "center_y"]].to_numpy(dtype=np.float64)
-    return table
+        if align:
+            return cells.iloc[positions]
+    return cells
 
 
-def select_cells(table: ad.AnnData, instance_ids: pd.Index, *, counts: ArtifactFile) -> ad.AnnData:
-    """Return an owned table of the cells in ``instance_ids``, keeping row names and order.
-
-    The retained counts select their dtype again, so dropping the only cell
-    that needed float64 gives the float32 table the remaining cells would
-    have produced on their own.
-    """
-    # The reader constructs an eager owned AnnData, never a backed Dataset2D.
-    observations = cast("pd.DataFrame", table.obs)
-    subset = table[observations["instance_id"].isin(instance_ids).to_numpy()].copy()
-    (subset.X,) = finalize_count_arrays((cast("sparse.csr_array", subset.X),), context=COUNTS_CONTEXT, path=counts)
-    return subset
-
-
-def finalize_table(table: ad.AnnData, *, frame: str, region: str | None, counts: ArtifactFile) -> ad.AnnData:
-    """Finalize owned annotations once and link only to an explicitly included target."""
+def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and final linkage.
+    counts: Counts,
+    cells: pd.DataFrame,
+    xy: NDArray[np.float64],
+    *,
+    path: ArtifactFile,
+    frame: str,
+    keep: NDArray[np.bool_] | None,
+    region: str | None,
+    target: pd.Index | None,
+) -> ad.AnnData:
+    """Apply the common row selection to CSR and original row numbers, then link once."""
+    expression = counts.expression
+    if expression is None:
+        message = "A table requires the matrix projection."
+        raise TypeError(message)
+    rows = np.arange(expression.shape[0])
+    if keep is not None:
+        rows = rows[keep]
+        (expression,) = finalize_count_arrays((expression[keep],), context=COUNTS_CONTEXT, path=path)
+    observations = pd.DataFrame(
+        {"area": cells["area"].array, "instance_id": cells.index.array}, index=pd.Index(rows.astype(str))
+    )
+    if region is not None:
+        observations.insert(1, "region", pd.Series(region, index=observations.index, dtype="category"))
+    variables = pd.DataFrame(index=pd.Index(counts.features))
     positions: PositionsMetadata = {
         "schema_version": 1,
         "coordinates": {
@@ -156,15 +196,19 @@ def finalize_table(table: ad.AnnData, *, frame: str, region: str | None, counts:
             }
         },
     }
-    table.uns[POSITIONS_KEY] = positions
-    # The reader constructs an eager owned AnnData, never a backed Dataset2D.
-    observations = cast("pd.DataFrame", table.obs)
-    if region is not None:
-        observations.insert(1, "region", pd.Series(region, index=observations.index, dtype="category"))
-    table.obs = prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT)
-    table.var = prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=_TABLE_CONTEXT)
-    if region is not None:
-        return parse_linked_table(
-            table, TableLinkage((region,), "region", "instance_id"), context=_TABLE_CONTEXT, path=counts
-        )
-    return table
+    table = ad.AnnData(
+        X=expression,
+        obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
+        var=prepare_anndata_dataframe(variables, context=_TABLE_CONTEXT),
+        uns={POSITIONS_KEY: positions},
+    )
+    table.obsm["spatial"] = xy
+    if region is None:
+        return table
+    return parse_linked_table(
+        table,
+        TableLinkage((region,), "region", "instance_id"),
+        context=_TABLE_CONTEXT,
+        path=path,
+        expected_instance_ids={region: target} if target is not None else None,
+    )

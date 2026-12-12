@@ -17,11 +17,16 @@ import spatialdata_io.readers.seqfish._transcripts as transcript_module
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.seqfish._transcripts import read_transcripts
+from spatialdata_io.readers.seqfish._transcripts import (
+    inspect_transcripts,
+    normalize_transcript_partition,
+    read_transcripts,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from dask.dataframe import DataFrame
     from pytest_mock import MockerFixture
 
 _FEATURES = ("GeneB", "Gene,A", "ZeroCount")
@@ -36,6 +41,74 @@ def _write_transcripts(path: Path, *, rows: int = 40, last_name: str = '"Gene,A"
     )
     path.write_text("".join(records), encoding="utf-8")
     return ArtifactFile(path)
+
+
+_IDS = pd.Index([1, 2, 2**53 + 1, 2**63 + 1, 2**64 - 1], dtype=pd.ArrowDtype(pa.uint64()))
+_NAMES = pd.Index(["A", "B", "ZeroCount"])
+
+
+def _partition(**columns: pa.Array) -> pd.DataFrame:
+    """Return a typed partition as the lazy CSV blocks produce it."""
+    return pa.table(columns).to_pandas(types_mapper=pd.ArrowDtype)
+
+
+class TestNormalizeTranscriptPartition:
+    """Normalize only the executed partition and preserve unassigned events."""
+
+    def test_partition_values_and_types(self, tmp_path: Path) -> None:
+        frame = _partition(
+            name=pa.array(["B", "A"]),
+            x=pa.array([0.1, 2.0]),
+            y=pa.array([3.0, 4.0]),
+            z=pa.array([0, 2**64 - 1], pa.uint64()),
+            cell=pa.array([0, 2**64 - 1], pa.uint64()),
+        )
+        result = normalize_transcript_partition(
+            frame, features=_NAMES, owners=None, path=ArtifactFile(tmp_path / "tx.csv")
+        )
+        assert result.columns.tolist() == ["name", "x", "y", "cell", "z_raw"]
+        assert result["name"].cat.categories.tolist() == ["A", "B", "ZeroCount"]
+        assert result["name"].tolist() == ["B", "A"]
+        assert result["x"].dtype == np.dtype(np.float64)
+        assert result["y"].dtype == np.dtype(np.float64)
+        np.testing.assert_array_equal(result["x"].to_numpy(), [0.1, 2.0])
+        assert result["cell"].dtype == pd.ArrowDtype(pa.uint64())
+        assert result["cell"].tolist() == [0, 2**64 - 1]
+        assert result["z_raw"].dtype == pd.ArrowDtype(pa.uint64())
+        assert result["z_raw"].tolist() == [0, 2**64 - 1]
+
+    def test_empty_partition(self, tmp_path: Path) -> None:
+        frame = _partition(name=pa.array([], pa.string()), x=pa.array([], pa.float64()), y=pa.array([], pa.float64()))
+        result = normalize_transcript_partition(
+            frame, features=_NAMES, owners=None, path=ArtifactFile(tmp_path / "tx.csv")
+        )
+        assert result.empty
+        assert result["name"].cat.categories.tolist() == _NAMES.tolist()
+
+    @pytest.mark.parametrize(
+        ("columns", "found"),
+        [
+            ({"name": ["unknown"], "x": [1.0], "y": [1.0]}, "unknown transcript names"),
+            ({"name": ["A"], "x": [float("nan")], "y": [1.0]}, "nonfinite 'x' values"),
+            ({"name": ["A"], "x": [1.0], "y": [float("-inf")]}, "nonfinite 'y' values"),
+        ],
+    )
+    def test_invalid_values(self, tmp_path: Path, columns: dict[str, list[object]], found: str) -> None:
+        frame = _partition(**{name: pa.array(values) for name, values in columns.items()})
+        with pytest.raises(ReaderFormatError) as caught:
+            normalize_transcript_partition(frame, features=_NAMES, owners=None, path=ArtifactFile(tmp_path / "tx.csv"))
+        assert caught.value.found == found
+        assert caught.value.context.artifact == "TranscriptList"
+
+
+def _points(path: ArtifactFile) -> DataFrame:
+    return read_transcripts(
+        inspect_transcripts(path),
+        features=_FEATURES,
+        frame="Roi1",
+        counts=ArtifactFile(path.with_name("counts.csv")),
+        ids=_IDS,
+    )
 
 
 class TestReadTranscripts:
@@ -53,7 +126,7 @@ class TestReadTranscripts:
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=96))
         tasks = mocker.Mock()
         with Callback(posttask=tasks):
-            points = read_transcripts(path, features=_FEATURES, frame="Roi1")
+            points = _points(path)
         tasks.assert_not_called()
         assert points.npartitions > 5
         assert points.dtypes["cell"] == pd.ArrowDtype(pa.uint64())
@@ -74,8 +147,9 @@ class TestReadTranscripts:
             ("annotation,2.5,GeneB,-1,1,1.5\n", "CSV conversion error to uint64: invalid value '-1'"),
             ("annotation,2.5,GeneB,1,-1,1.5\n", "CSV conversion error to uint64: invalid value '-1'"),
             ('"multiline\nannotation",2.5,GeneB,1,1,1.5\n', "odd number of double quotes"),
+            (f"annotation,2.5,GeneB,{2**64 - 2},1,1.5\n", "unknown transcript cell 18446744073709551614"),
         ],
-        ids=["cell", "plane", "quoted-newline"],
+        ids=["cell", "plane", "quoted-newline", "unknown-adjacent"],
     )
     def test_invalid_later_record_is_checked_when_executed(
         self, tmp_path: Path, mocker: MockerFixture, record: str, found: str
@@ -84,7 +158,7 @@ class TestReadTranscripts:
         with path.open("a", encoding="utf-8") as output:
             output.write(record)
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=128))
-        points = read_transcripts(path, features=_FEATURES, frame="Roi1")
+        points = _points(path)
         assert not points.partitions[0].compute().empty
         with pytest.raises(ReaderFormatError) as caught:
             points.partitions[-1].compute()
@@ -99,7 +173,7 @@ class TestReadTranscripts:
         tasks = mocker.Mock()
         filters = list(warnings.filters)
         with Callback(posttask=tasks):
-            points = read_transcripts(path, features=_FEATURES, frame="Roi1")
+            points = _points(path)
         tasks.assert_not_called()
         assert warnings.filters == filters
         assert points.npartitions > 1
@@ -121,7 +195,7 @@ class TestReadTranscripts:
     def test_optional_annotations_are_absent_and_empty_points_are_supported(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "transcripts.csv")
         path.write_text("name,x,y\n", encoding="utf-8")
-        points = read_transcripts(path, features=_FEATURES, frame="Roi1")
+        points = _points(path)
         assert set(points.columns) == {"name", "x", "y"}
         assert points.compute().empty
 
@@ -138,7 +212,7 @@ class TestReadTranscripts:
     ) -> None:
         path = _write_transcripts(tmp_path / "transcripts.csv", last_name=last_name, last_x=last_x)
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=128))
-        points = read_transcripts(path, features=_FEATURES, frame="Roi1")
+        points = _points(path)
         assert points.npartitions > 1
         first = points.partitions[0].compute()
         assert set(first["name"]) == {"GeneB"}
@@ -160,7 +234,7 @@ class TestReadTranscripts:
         path.write_bytes(content)
         parser = mocker.spy(transcript_module, "read_csv_blocks")
         with pytest.raises(ReaderFormatError, match=message):
-            _ = read_transcripts(path, features=_FEATURES, frame="Roi1")
+            inspect_transcripts(path)
         parser.assert_not_called()
 
     def test_warning_filters_restore_when_public_model_parser_fails(
@@ -170,7 +244,7 @@ class TestReadTranscripts:
         parser = mocker.patch.object(transcript_module.PointsModel, "parse", side_effect=RuntimeError("injected"))
         initial = list(warnings.filters)
         with pytest.raises(RuntimeError, match="injected"):
-            _ = read_transcripts(path, features=_FEATURES, frame="Roi1")
+            _ = _points(path)
         assert warnings.filters == initial
         parser.assert_called_once()
         assert parser.call_args.kwargs["sort"] is False

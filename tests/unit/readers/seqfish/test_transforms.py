@@ -116,3 +116,15 @@ class TestPixelScale:
         with pytest.raises(ReaderFormatError, match="representable in µm") as caught:
             pixel_scale(metadata, context=_CONTEXT)
         assert caught.value.context is _CONTEXT
+
+
+def test_last_pixel_edge_must_stay_finite(tmp_path: Path) -> None:
+    metadata = _metadata(tmp_path / "DAPI.tiff")
+    assert metadata.ome is not None
+    pixels = metadata.ome.images[0].pixels
+    pixels.physical_size_x = 1.8e307
+    scale = pixel_scale(metadata, context=_CONTEXT)
+    assert scale.to_scale_vector(("x", "y"))[0] == 1.8e307
+    pixels.physical_size_x = 1.95e307
+    with pytest.raises(ReaderFormatError, match="transformed x extent"):
+        pixel_scale(metadata, context=_CONTEXT)

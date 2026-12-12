@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
@@ -15,7 +14,6 @@ from spatialdata_io.readers.seqfish import _schemas as seqfish_schemas
 from spatialdata_io.readers.seqfish._schemas import (
     boundary_features,
     count_types,
-    normalize_transcript_partition,
     transcript_types,
     validate_cell_columns,
     validate_cell_ids,
@@ -24,13 +22,6 @@ from spatialdata_io.readers.seqfish._schemas import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-_FEATURES = pd.Index(["A", "B", "ZeroCount"])
-
-
-def _partition(**columns: pa.Array) -> pd.DataFrame:
-    """Return a typed partition as the lazy CSV blocks produce it."""
-    return pa.table(columns).to_pandas(types_mapper=pd.ArrowDtype)
 
 
 class TestCountTypes:
@@ -41,7 +32,7 @@ class TestCountTypes:
         types = count_types((first, "Gene-B", "GeneA"), ArtifactFile(tmp_path / "counts.csv"))
         assert types == pa.schema([(first, pa.uint64()), ("Gene-B", pa.uint64()), ("GeneA", pa.uint64())])
 
-    @pytest.mark.parametrize("header", [(), ("",), ("", ""), ("", "A\x00"), ("x", "")])
+    @pytest.mark.parametrize("header", [(), ("",), ("", ""), ("", "A\x00"), ("x", "Gene")])
     def test_unusable_headers(self, tmp_path: Path, header: tuple[str, ...]) -> None:
         with pytest.raises(ReaderFormatError) as caught:
             count_types(header, ArtifactFile(tmp_path / "counts.csv"))
@@ -98,51 +89,6 @@ class TestTranscriptTypes:
     def test_required_fields(self, tmp_path: Path) -> None:
         with pytest.raises(ReaderFormatError) as caught:
             transcript_types(("x", "y"), ArtifactFile(tmp_path / "tx.csv"))
-        assert caught.value.context.artifact == "TranscriptList"
-
-
-class TestNormalizeTranscriptPartition:
-    """Normalize only the executed partition and preserve unassigned events."""
-
-    def test_partition_values_and_types(self, tmp_path: Path) -> None:
-        frame = _partition(
-            name=pa.array(["B", "A"]),
-            x=pa.array([0.1, 2.0]),
-            y=pa.array([3.0, 4.0]),
-            z=pa.array([0, 2**64 - 1], pa.uint64()),
-            cell=pa.array([0, 2**64 - 1], pa.uint64()),
-        )
-        result = normalize_transcript_partition(frame, features=_FEATURES, path=ArtifactFile(tmp_path / "tx.csv"))
-        assert result.columns.tolist() == ["name", "x", "y", "cell", "z_raw"]
-        assert result["name"].cat.categories.tolist() == ["A", "B", "ZeroCount"]
-        assert result["name"].tolist() == ["B", "A"]
-        assert result["x"].dtype == np.dtype(np.float64)
-        assert result["y"].dtype == np.dtype(np.float64)
-        np.testing.assert_array_equal(result["x"].to_numpy(), [0.1, 2.0])
-        assert result["cell"].dtype == pd.ArrowDtype(pa.uint64())
-        assert result["cell"].tolist() == [0, 2**64 - 1]
-        assert result["z_raw"].dtype == pd.ArrowDtype(pa.uint64())
-        assert result["z_raw"].tolist() == [0, 2**64 - 1]
-
-    def test_empty_partition(self, tmp_path: Path) -> None:
-        frame = _partition(name=pa.array([], pa.string()), x=pa.array([], pa.float64()), y=pa.array([], pa.float64()))
-        result = normalize_transcript_partition(frame, features=_FEATURES, path=ArtifactFile(tmp_path / "tx.csv"))
-        assert result.empty
-        assert result["name"].cat.categories.tolist() == _FEATURES.tolist()
-
-    @pytest.mark.parametrize(
-        ("columns", "found"),
-        [
-            ({"name": ["unknown"], "x": [1.0], "y": [1.0]}, "unknown transcript names"),
-            ({"name": ["A"], "x": [float("nan")], "y": [1.0]}, "nonfinite 'x' values"),
-            ({"name": ["A"], "x": [1.0], "y": [float("-inf")]}, "nonfinite 'y' values"),
-        ],
-    )
-    def test_invalid_values(self, tmp_path: Path, columns: dict[str, list[object]], found: str) -> None:
-        frame = _partition(**{name: pa.array(values) for name, values in columns.items()})
-        with pytest.raises(ReaderFormatError) as caught:
-            normalize_transcript_partition(frame, features=_FEATURES, path=ArtifactFile(tmp_path / "tx.csv"))
-        assert caught.value.found == found
         assert caught.value.context.artifact == "TranscriptList"
 
 

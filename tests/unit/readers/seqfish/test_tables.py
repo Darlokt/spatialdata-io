@@ -6,15 +6,13 @@ from typing import TYPE_CHECKING
 
 import anndata as ad
 import numpy as np
-import pandas as pd
-import pyarrow as pa
 import pytest
 from scipy import sparse
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.seqfish import _tables as seqfish_tables
-from spatialdata_io.readers.seqfish._tables import finalize_table, read_table, select_cells
+from spatialdata_io.readers.seqfish._tables import make_table, read_cells, read_counts
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -37,6 +35,13 @@ def _sources(
     return ArtifactFile(count_path), ArtifactFile(cell_path)
 
 
+def _table(path: ArtifactFile, coordinates: ArtifactFile, *, region: str | None = None) -> ad.AnnData:
+    counts = read_counts(path, "matrix")
+    cells = read_cells(coordinates, ids=counts.ids, align=True)
+    xy = cells[["center_x", "center_y"]].to_numpy(dtype=np.float64)
+    return make_table(counts, cells, xy, path=path, frame="global", keep=None, region=region, target=None)
+
+
 class TestReadTable:
     """Preserve count row/feature order while aligning metadata by exact identity."""
 
@@ -46,7 +51,7 @@ class TestReadTable:
     ) -> None:
         mocker.patch.object(seqfish_tables, "_BATCH_BYTES", batch_bytes)
         counts = f",B,A,C\n2,0,2,3\n1,{2**53},0,16777217\n"
-        result = read_table(*_sources(tmp_path, counts))
+        result = _table(*_sources(tmp_path, counts))
         assert isinstance(result.X, sparse.csr_array)
         assert result.X.has_canonical_format
         assert result.X.dtype == np.dtype(np.float64)
@@ -61,9 +66,9 @@ class TestReadTable:
         first, second = ids
         counts = f",A\n{first},11\n{second},13\n"
         cells = f"label,area,center_x,center_y\n{second},20,30,40\n{first},2,3,4\n"
-        result = read_table(*_sources(tmp_path, counts, cells))
+        result = _table(*_sources(tmp_path, counts, cells))
         assert result.obs["instance_id"].tolist() == [first, second]
-        assert result.obs["instance_id"].dtype == pd.ArrowDtype(pa.uint64())
+        assert result.obs["instance_id"].dtype == np.dtype(np.uint64)
         assert result.obs["area"].tolist() == [2, 20]
         np.testing.assert_array_equal(result.obsm["spatial"], [[3, 4], [30, 40]])
 
@@ -83,11 +88,11 @@ class TestReadTable:
         counts = ",A\n" + "".join(f"{identifier},1\n" for identifier in count_ids)
         cells = "label,area,center_x,center_y\n" + "".join(f"{identifier},1,2,3\n" for identifier in cell_ids)
         with pytest.raises(ReaderFormatError, match="identical unique cell populations"):
-            read_table(*_sources(tmp_path, counts, cells))
+            _table(*_sources(tmp_path, counts, cells))
 
     def test_sparse_order_and_alignment(self, tmp_path: Path, mocker: MockerFixture) -> None:
         mocker.patch.object(seqfish_tables, "_BATCH_BYTES", 8)
-        result = read_table(*_sources(tmp_path))
+        result = _table(*_sources(tmp_path))
         assert isinstance(result.X, sparse.csr_array)
         assert not isinstance(result.X, sparse.spmatrix)
         assert result.X.has_canonical_format
@@ -97,9 +102,9 @@ class TestReadTable:
         assert result.var_names.tolist() == ["B", "A"]
         assert result.obs["instance_id"].tolist() == [2, 1]
         assert result.obs["area"].tolist() == [6, 4]
-        assert result.obs["area"].dtype == pd.ArrowDtype(pa.float64())
+        assert result.obs["area"].dtype == np.dtype(np.float64)
         np.testing.assert_array_equal(result.obsm["spatial"], [[7, 5], [2, 3]])
-        assert not result.uns
+        assert "spatialdata_attrs" not in result.uns
 
     def test_count_batches_are_bounded_by_source_bytes(self, tmp_path: Path, mocker: MockerFixture) -> None:
         """20,001 single-feature rows fit one 1 MiB batch; 4 KiB batches give the identical table."""
@@ -109,12 +114,12 @@ class TestReadTable:
         sources = _sources(tmp_path, counts, cells)
         blocks = mocker.spy(seqfish_tables, "count_batch_to_csr")
 
-        table = read_table(*sources)
+        table = _table(*sources)
 
         assert [call.args[0].num_rows for call in blocks.call_args_list] == [rows]
         mocker.patch.object(seqfish_tables, "_BATCH_BYTES", 4096)
         blocks.reset_mock()
-        small = read_table(*sources)
+        small = _table(*sources)
         assert len(blocks.call_args_list) == len(counts.encode()) // 4096 + 1
         assert max(call.args[0].num_rows for call in blocks.call_args_list) < 4096 // 4
         expected, actual = table.X, small.X
@@ -129,7 +134,7 @@ class TestReadTable:
     def test_records_must_fit_one_batch(self, tmp_path: Path, mocker: MockerFixture) -> None:
         mocker.patch.object(seqfish_tables, "_BATCH_BYTES", 1024)
         with pytest.raises(ReaderFormatError, match="straddles two block boundaries") as caught:
-            read_table(*_sources(tmp_path, ",A\n1," + "0" * 2048 + "\n"))
+            _table(*_sources(tmp_path, ",A\n1," + "0" * 2048 + "\n"))
         assert caught.value.context.artifact == "CellxGene"
 
     @pytest.mark.parametrize(("large", "dtype"), [(2**24, "float32"), (2**24 + 2, "float64"), (2**53, "float64")])
@@ -139,7 +144,7 @@ class TestReadTable:
         mocker.patch.object(seqfish_tables, "_BATCH_BYTES", 16)
         counts = f",A\n65537,1\n3,{large}\n"
         cells = "label,area,center_x,center_y\n3,1,2,3\n65537,4,5,6\n"
-        result = read_table(*_sources(tmp_path, counts, cells))
+        result = _table(*_sources(tmp_path, counts, cells))
         assert isinstance(result.X, sparse.csr_array)
         assert result.X.dtype == np.dtype(dtype)
         assert result.X.data.tolist() == [1, large]
@@ -148,7 +153,7 @@ class TestReadTable:
     @pytest.mark.parametrize("value", [2**53 + 1, 2**53 + 2, 2**63, 2**63 + 1, 2**64 - 1])
     def test_completed_counts_reject_above_float64_integer_range(self, tmp_path: Path, value: int) -> None:
         with pytest.raises(ReaderFormatError, match=r"counts above 2\*\*53") as caught:
-            read_table(*_sources(tmp_path, f",A\n1,{value}\n2,0\n"))
+            _table(*_sources(tmp_path, f",A\n1,{value}\n2,0\n"))
         assert caught.value.path == tmp_path / "counts.csv"
         assert caught.value.context.artifact == "CellxGene"
 
@@ -164,7 +169,7 @@ class TestReadTable:
     )
     def test_invalid_counts(self, tmp_path: Path, counts: str, found: str) -> None:
         with pytest.raises(ReaderFormatError) as caught:
-            read_table(*_sources(tmp_path, counts))
+            _table(*_sources(tmp_path, counts))
         assert found in caught.value.found
         assert caught.value.context.artifact == "CellxGene"
         assert caught.value.path == tmp_path / "counts.csv"
@@ -184,7 +189,7 @@ class TestReadTable:
     )
     def test_invalid_metadata(self, tmp_path: Path, cells: str, found: str) -> None:
         with pytest.raises(ReaderFormatError) as caught:
-            read_table(*_sources(tmp_path, cells=cells))
+            _table(*_sources(tmp_path, cells=cells))
         assert found in caught.value.found
         assert caught.value.context.artifact == "CellCoordinates"
         assert caught.value.path == tmp_path / "cells.csv"
@@ -194,7 +199,7 @@ class TestReadTable:
         counts = ',"Gene,A",B\r\n"1","2",3\r\n'
         cells = '"",label,area,center_x,center_y,ignored\r\n0,"1",0,"1.5",2,"line\nbreak"\r\n'
 
-        result = read_table(*_sources(tmp_path, counts, cells))
+        result = _table(*_sources(tmp_path, counts, cells))
 
         assert isinstance(result.X, sparse.csr_array)
         assert result.X.data.tolist() == [2, 3]
@@ -204,42 +209,16 @@ class TestReadTable:
         np.testing.assert_array_equal(result.obsm["spatial"], [[1.5, 2]])
 
 
-class TestSelectCells:
-    """Keep selected rows with their names and reselect the exact count dtype."""
-
-    @pytest.mark.parametrize(("kept", "dtype"), [([2], np.float32), ([1], np.float64), ([1, 2], np.float64)])
-    def test_rows_names_and_count_dtype(self, tmp_path: Path, kept: list[int], dtype: type[np.floating]) -> None:
-        table = read_table(*_sources(tmp_path, counts=f",B,A\n2,0,4\n1,{2**24 + 1},0\n"))
-        assert isinstance(table.X, sparse.csr_array)
-        assert table.X.dtype == np.dtype(np.float64)
-
-        result = select_cells(table, pd.Index(kept), counts=ArtifactFile(tmp_path / "counts.csv"))
-
-        assert result is not table
-        assert result.obs["instance_id"].tolist() == [i for i in (2, 1) if i in kept]
-        assert result.obs_names.tolist() == [name for name, i in (("0", 2), ("1", 1)) if i in kept]
-        assert isinstance(result.X, sparse.csr_array)
-        assert result.X.dtype == np.dtype(dtype)
-        np.testing.assert_array_equal(result.X.data, [v for v, i in ((4, 2), (2**24 + 1, 1)) if i in kept])
-        assert table.n_obs == 2
-
-
 class TestFinalizeTable:
     """Normalize final owned annotations and link only to the selected target."""
 
-    @pytest.mark.parametrize("region", [None, "Roi1_Segmentation"])
+    @pytest.mark.parametrize("region", [None, "cell_labels_Roi1"])
     @pytest.mark.parametrize("identifiers", [(2, 1), (2**64 - 1, 2**63)])
     def test_linkage_and_serialization(self, tmp_path: Path, region: str | None, identifiers: tuple[int, int]) -> None:
         first, second = identifiers
         counts = f",B,A\n{first},0,4\n{second},7,0\n"
         cells = f"label,area,center_x,center_y\n{second},4,2,3\n{first},6,7,5\n"
-        table = read_table(*_sources(tmp_path, counts, cells))
-        native = table.obsm["spatial"]
-        expression = table.X
-        result = finalize_table(table, frame="global", region=region, counts=ArtifactFile(tmp_path / "counts.csv"))
-        assert result is table
-        assert result.obsm["spatial"] is native
-        assert result.X is expression
+        result = _table(*_sources(tmp_path, counts, cells), region=region)
         assert result.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame"] == "global"
         assert result.obs["instance_id"].tolist() == list(identifiers)
         assert result.obs["instance_id"].dtype == np.dtype(np.uint64)
@@ -258,3 +237,47 @@ class TestFinalizeTable:
         assert restored.obs["instance_id"].tolist() == list(identifiers)
         assert restored.obs["instance_id"].dtype == np.dtype(np.uint64)
         assert restored.var_names.tolist() == ["B", "A"]
+
+
+class TestProjections:
+    @pytest.mark.parametrize("records", ["", "0,1\n", "1,0\n1,1\n", "-1,2\n", "1,0,5\n", "1\n", "\ufeff1,2\n"])
+    def test_owner_projection_checks_the_same_ids_and_width(self, tmp_path: Path, records: str) -> None:
+        path, _ = _sources(tmp_path, ",A\n" + records)
+        assert read_counts(path, "features").features == ("A",)
+        with pytest.raises(ReaderFormatError):
+            read_counts(path, "ids")
+        with pytest.raises(ReaderFormatError):
+            read_counts(path, "matrix")
+
+    def test_projection_skips_count_payloads(self, tmp_path: Path) -> None:
+        path, _ = _sources(tmp_path, f"label,A\r\n{2**64 - 1},x\r\n{2**64 - 2},0\r\n")
+        projected = read_counts(path, "ids")
+        assert projected.ids is not None
+        assert projected.ids.tolist() == [2**64 - 1, 2**64 - 2]
+        assert projected.expression is None
+        with pytest.raises(ReaderFormatError, match="invalid value"):
+            read_counts(path, "matrix")
+
+    def test_bounded_header_before_decoding(self, tmp_path: Path) -> None:
+        path, _ = _sources(tmp_path)
+        path.write_bytes(b",\xff" + b"x" * (1024 * 1024))
+        with pytest.raises(ReaderFormatError, match="oversized count header"):
+            read_counts(path, "features")
+
+    def test_misleading_suffix_bom_and_rewind(self, tmp_path: Path) -> None:
+        counts, cells = _sources(tmp_path, "\ufeff,A\r\n1,2\r\n", "\ufeffcenter_x,area,label,center_y\r\n3,2,1,1\r\n")
+        counts = ArtifactFile(counts.rename(counts.with_suffix(".gz")))
+        cells = ArtifactFile(cells.rename(cells.with_suffix(".gz")))
+        assert _table(counts, cells).obs["instance_id"].tolist() == [1]
+        cells.write_text("center_x,area,label,center_y\r\n\ufeff3,2,1,1\r\n")
+        with pytest.raises(ReaderFormatError, match="CellCoordinates"):
+            read_cells(cells, ids=None, align=False)
+
+    def test_stream_closes_on_batch_failure(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        path, _ = _sources(tmp_path)
+        stream = path.open("rb")
+        mocker.patch.object(seqfish_tables, "open_csv_stream", return_value=stream)
+        mocker.patch.object(seqfish_tables, "count_batch_to_csr", side_effect=RuntimeError("injected"))
+        with pytest.raises(RuntimeError, match="injected"):
+            read_counts(path, "matrix")
+        assert stream.closed

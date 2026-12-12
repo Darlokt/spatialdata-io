@@ -14,15 +14,23 @@ Both rasters are single-series TIFFs read at full resolution:
 
 Both are mapped into the ROI's micrometre frame by shifting pixel centres
 to integer indices and applying the DAPI pixel scale.
-Pixels are not read: the label dtype is checked against the largest table cell
+Pixels are not read: the label dtype is checked against the largest available cell
 ID instead of scanning label values. A non-singleton samples axis (RGB) is
 rejected, because DAPI and labels are single-component rasters.
+
+Reference-only reads inspect native dimensions, calibration and orientation
+without imposing an image channel model. A returned graph owns paths only.
+
+References
+----------
+Example export, https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-test-dataset.zip
+OME-TIFF, https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 from spatialdata.models import Image2DModel, Labels2DModel
@@ -41,7 +49,6 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
     from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -51,15 +58,28 @@ _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
 
 
-def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> TiffLevelSelection:
+def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> tuple[TiffLevelSelection, tuple[int, int]]:
     """Inspect a TIFF once and require exactly one series, read at full resolution."""
-    metadata = inspect_tiff(path, context=context)
-    return select_level(metadata, None, 0, context=context)
-
-
-def read_calibration(path: ArtifactFile) -> Scale:
-    """Inspect DAPI physical XY calibration without constructing a pixel graph."""
-    return pixel_scale(_inspect(path, _DAPI_CONTEXT).metadata, context=_DAPI_CONTEXT)
+    metadata = inspect_tiff(path, context=context, include_pages=True)
+    level = select_level(metadata, None, 0, context=context)
+    axes = level.storage.axes
+    if axes.count("Y") != 1 or axes.count("X") != 1:
+        raise ReaderFormatError(context=context, path=path, found=f"axes {axes}", expected="one Y and one X axis")
+    sizes = dict(zip(axes, level.storage.shape, strict=True))
+    # IFD numbers are independent of OME series. Check every possible base plane.
+    orientations = []
+    for page in metadata.pages or ():
+        dims = dict(zip(page.axes, page.shape, strict=True))
+        if page.dtype == level.storage.dtype and all(dims.get(a) == sizes[a] for a in ("Y", "X")):
+            orientations.append(page.orientation)
+    if not orientations or any(value not in (1, None) for value in orientations):
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"TIFF orientation tag 274 values {orientations!r}",
+            expected="identifiable top-left base planes (absent tag or 1)",
+        )
+    return level, (sizes["Y"], sizes["X"])
 
 
 def _array(selection: TiffLevelSelection, target_axes: tuple[str, ...], context: ReaderErrorContext) -> Array:
@@ -82,33 +102,32 @@ def _array(selection: TiffLevelSelection, target_axes: tuple[str, ...], context:
 
 
 @dataclass(frozen=True, slots=True)
-class DapiRaster:
-    """One normalized DAPI graph with its validated calibration and channel names."""
+class DapiGrid:
+    """Closed TIFF metadata and native extent shared by image, mask and boundaries."""
 
-    data: Array
+    level: TiffLevelSelection
+    shape: tuple[int, int]
     scale: Scale
-    channels: tuple[str, ...]
 
 
-def read_dapi(path: ArtifactFile) -> DapiRaster:
-    """Inspect once and prepare one full-resolution CYX source graph."""
-    selection = _inspect(path, _DAPI_CONTEXT)
-    metadata = selection.metadata
-    image = _array(selection, _IMAGE_AXES, _DAPI_CONTEXT)
-    scale = pixel_scale(metadata, context=_DAPI_CONTEXT)
-    # Axis normalization already rejected a non-singleton samples axis.
-    names = ome_channel_names(metadata, series=0, count=int(image.shape[0]), samples=False, context=_DAPI_CONTEXT)
-    # pixel_scale establishes exactly one OME image, so names are not None.
-    return DapiRaster(image, scale, tuple(cast("list[str]", names)))
+def inspect_dapi(path: ArtifactFile) -> DapiGrid:
+    """Resolve the grid without applying image-only channel requirements."""
+    level, shape = _inspect(path, _DAPI_CONTEXT)
+    scale = pixel_scale(level.metadata, context=_DAPI_CONTEXT)
+    return DapiGrid(level, shape, scale)
 
 
-def read_image(dapi: DapiRaster, *, frame: str, options: RasterOptions) -> DataArray | DataTree:
-    """Model the prepared CYX graph without rebuilding its source tasks."""
-    scale_factors = options.image_scale_factors(dapi.data, element="the seqFISH DAPI image")
+def read_image(dapi: DapiGrid, *, frame: str, options: RasterOptions) -> DataArray | DataTree:
+    """Build the CYX graph only when emitting the image."""
+    image = _array(dapi.level, _IMAGE_AXES, _DAPI_CONTEXT)
+    names = ome_channel_names(
+        dapi.level.metadata, series=0, count=int(image.shape[0]), samples=False, context=_DAPI_CONTEXT
+    )
+    scale_factors = options.image_scale_factors(image, element="the seqFISH DAPI image")
     return Image2DModel.parse(
-        dapi.data,
+        image,
         dims=_IMAGE_AXES,
-        c_coords=list(dapi.channels),
+        c_coords=names,
         rgb=False,
         scale_factors=scale_factors,
         chunks=options.image_chunks(),
@@ -116,54 +135,53 @@ def read_image(dapi: DapiRaster, *, frame: str, options: RasterOptions) -> DataA
     )
 
 
-def _check_calibration(metadata: TiffMetadata, reference: Scale) -> None:
-    """Require every declared segmentation pixel size to equal the DAPI one; absent sizes are inherited."""
+def inspect_labels(path: ArtifactFile, reference: DapiGrid) -> TiffLevelSelection:
+    """Check the native grid before decoding any counts or constructing mask tasks."""
+    selection, shape = _inspect(path, _SEGMENTATION_CONTEXT)
+    metadata = selection.metadata
+    if shape != reference.shape:
+        raise ReaderFormatError(
+            context=_SEGMENTATION_CONTEXT,
+            path=path,
+            found=f"segmentation YX shape {shape} and DAPI shape {reference.shape}",
+            expected="the same full-resolution pixel extent for segmentation and DAPI",
+        )
+    if selection.storage.dtype.kind not in {"i", "u"}:
+        raise ReaderFormatError(
+            context=_SEGMENTATION_CONTEXT,
+            path=path,
+            found=str(selection.storage.dtype),
+            expected="integer label pixels with zero reserved for background",
+        )
     require_matching_pixel_sizes(
         ome_pixel_sizes_um(metadata, series=0, axes=("y", "x"), context=_SEGMENTATION_CONTEXT),
-        [float(size) for size in reference.to_scale_vector(("y", "x"))],
+        [float(size) for size in reference.scale.to_scale_vector(("y", "x"))],
         axes="yx",
         context=_SEGMENTATION_CONTEXT,
         path=metadata.path,
         expected="the same calibrated pixel grid for segmentation and DAPI",
     )
+    return selection
 
 
 def read_labels(
-    path: ArtifactFile, *, reference: DapiRaster, frame: str, options: RasterOptions, max_instance_id: int
+    selection: TiffLevelSelection, *, scale: Scale, frame: str, options: RasterOptions, max_instance_id: int
 ) -> DataArray | DataTree:
-    """Return integer YX labels sharing the calibrated full-resolution DAPI grid."""
-    selection = _inspect(path, _SEGMENTATION_CONTEXT)
-    metadata = selection.metadata
-    labels = _array(selection, _LABEL_AXES, _SEGMENTATION_CONTEXT)
-    reference_shape = reference.data.shape[-2:]
-    if labels.shape != reference_shape:
+    """Check original IDs against the mask dtype before building the calibrated YX graph."""
+    if max_instance_id > np.iinfo(selection.storage.dtype.name).max:
         raise ReaderFormatError(
             context=_SEGMENTATION_CONTEXT,
-            path=path,
-            found=f"segmentation YX shape {labels.shape} and DAPI shape {reference_shape}",
-            expected="the same full-resolution pixel extent for segmentation and DAPI",
-        )
-    _check_calibration(metadata, reference.scale)
-    if labels.dtype.kind not in {"i", "u"}:
-        raise ReaderFormatError(
-            context=_SEGMENTATION_CONTEXT,
-            path=path,
-            found=str(labels.dtype),
-            expected="integer label pixels with zero reserved for background",
-        )
-    if max_instance_id > np.iinfo(labels.dtype).max:
-        raise ReaderFormatError(
-            context=_SEGMENTATION_CONTEXT,
-            path=path,
+            path=selection.path,
             found="cell IDs exceeding the label dtype",
-            expected=f"IDs representable by {labels.dtype}",
+            expected=f"IDs representable by {selection.storage.dtype}",
         )
 
+    labels = _array(selection, _LABEL_AXES, _SEGMENTATION_CONTEXT)
     scale_factors = options.label_scale_factors(labels, element="the seqFISH segmentation")
     return Labels2DModel.parse(
         labels,
         dims=_LABEL_AXES,
         scale_factors=scale_factors,
         chunks=options.label_chunks(),
-        transformations={frame: raster_transform(reference.scale)},
+        transformations={frame: raster_transform(scale)},
     )

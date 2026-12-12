@@ -159,6 +159,12 @@ class TestCliAlignment:
                 marks=pytest.mark.visium_hd,
             ),
             pytest.param(
+                "seqfish",
+                "test_defaults_match_the_reader",
+                "test_reader.py::TestSeqfish::test_staged_cli_matches_python",
+                marks=pytest.mark.seqfish,
+            ),
+            pytest.param(
                 "xenium",
                 "test_defaults_match_the_reader",
                 "test_reader.py::TestXenium::test_zarr_round_trip_through_the_cli",
@@ -348,39 +354,6 @@ class TestSteinbockCommandContract:
         assert "TestSteinbock::" not in completed.stdout
         assert "test_reader.py::" not in completed.stdout
         assert "test_positions.py::" not in completed.stdout
-
-
-@pytest.mark.seqfish
-class TestSeqfishCommandContract:
-    """Keep seqFISH CLI selection inclusive of command, alignment and persistence."""
-
-    def test_reader_cli_conjunction_collects_command_alignment_and_workflow_tests(self) -> None:
-        completed = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "--collect-only",
-                "--no-cov",
-                "-q",
-                "-m",
-                "seqfish and cli",
-                "tests/unit/cli/commands/test_seqfish.py",
-                "tests/unit/cli/test_cli_alignment.py",
-                "tests/integration/readers/seqfish",
-            ],
-            cwd=Path(__file__).parents[3],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        assert "TestSeqfishCommand::test_defaults_forward_and_write" in completed.stdout
-        assert "TestCliAlignment::test_vendor_command_and_reader_parameter_names_agree[seqfish]" in completed.stdout
-        assert "TestCliAlignment::test_raster_options_use_the_central_defaults[seqfish]" in completed.stdout
-        assert "test_cli.py::TestSeqfishCommand::test_complete_conversion" in completed.stdout
-        assert "test_cli.py::TestSeqfishCommand::test_table_only_conversion" in completed.stdout
-        assert "test_reader.py::" not in completed.stdout
-        assert "test_characterization.py::" not in completed.stdout
 
 
 @pytest.mark.generic

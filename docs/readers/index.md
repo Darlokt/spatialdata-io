@@ -24,7 +24,7 @@ Use the instrument or pipeline that produced your files to choose a reader.
 | [MCMICRO](mcmicro.md) | Labsyspharm and nf-core/mcmicro results | Registered images, Backsub, TMA cores and linked MCQuant measurements |
 | [MERSCOPE](merscope.md) | Vizgen region directory, optionally with a VPT analysis | Instrument output and VPT Cellpose, Cellpose2 and Watershed layouts |
 | [PhenoCycler](phenocycler.md) | Whole-slide QPTIFF or component TIFF | Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager, Vectra Polaris 1.1, PhenoImager HT 2.2 and inForm 2.2.1 |
-| [seqFISH](seqfish.md) | Spatial Genomics per-ROI tables and images | Unversioned Spatial Genomics ROI export |
+| [seqFISH](seqfish.md) | Select per-ROI tables, rasters, molecules and cell shapes | Flat Spatial Genomics export with pixel-index boundaries |
 | [Steinbock](steinbock.md) | Matched OME images, segmentation masks and an H5AD table | Unversioned Steinbock project |
 | [Stereo-seq](stereoseq.md) | SAW or flat exports with selected GEF, H5AD or image products | SAW 7.0/7.1 numbered and 8.0/8.1/8.2 outs layouts, compact numbered and flat exports |
 | [Visium](visium.md) | Classic Space Ranger counts and spot positions | Space Ranger 1.x headerless and 2.0+ headered positions |

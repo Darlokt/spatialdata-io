@@ -1,141 +1,229 @@
 # seqFISH
 
-{func}`spatialdata_io.seqfish` reads the repeated Spatial Genomics ROI export layout below. Each ROI produces an expression table and the requested images, segmentation, transcript points and cell geometry. The reader identifies the layout from the files in each ROI.
+{func}`spatialdata_io.seqfish` reads independent regions of interest (ROIs) from a flat Spatial Genomics export.
+You can read a single product, such as a mask or molecule positions, without constructing a table.
 
 ## Input
-
-Pass a dataset directory with a `<roi>_CellxGene.csv` count file and a
-`<roi>_CellCoordinates.csv` file for each selected ROI. The default read
-also uses the ROI's DAPI and segmentation TIFFs, transcript CSV and
-boundary GeoJSON. Set `rois` to select named ROIs.
-See [Dataset layout](#dataset-layout) for the exact filenames.
 
 ```python
 from spatialdata_io import seqfish
 
-sdata = seqfish("dataset", rois=("Roi1",))
-table = sdata.tables["table_Roi1"]
-first_cell_xy_um = table.obsm["spatial"][0]
+sdata = seqfish("dataset")
+```
+
+The default read requires the two cell CSVs, DAPI image, segmentation,
+transcript list and boundary polygons for every ROI.
+
+```{warning}
+Check the coordinate convention of your export. This reader expects **DAPI
+pixel indices for polygons**, physical XY in µm for cells and transcripts,
+and areas in µm². Some GenePS workflows use the same filenames for
+polygons already in µm. Reading those boundaries here would apply the
+pixel scale twice. Neither filenames nor the range of coordinates can
+identify the units reliably.
 ```
 
 ## Output
 
-| Element | Contract |
-| --- | --- |
-| `tables["table_<roi>"]` | Eager owned AnnData; canonical SciPy CSR sparse-array counts, source feature and expression-row order. |
-| `images["<roi>_DAPI"]` | On by default (`include_images`). Lazy `(c, y, x)` image retaining pixel dtype and channel order. |
-| `labels["<roi>_Segmentation"]` | On by default (`include_labels`). Lazy `(y, x)` integer labels retaining source pixel dtype. |
-| `points["<roi>_TranscriptList"]` | On by default (`include_transcripts`). Lazy transcript events with physical `x`, `y`, categorical `name`, optional `cell` and source slice annotation `z_raw`. |
-| `shapes["<roi>_Boundaries"]` | On by default (`include_shapes=True`, `shape_geometry="polygons"`). Eager polygons indexed by explicit source IDs, retaining GeoJSON source annotations. |
-| `shapes["<roi>_CellCoordinates"]` | With `shape_geometry="circles"` or `"both"` and shapes enabled. Eager centroid circles indexed by cell IDs, with radius `sqrt(area / pi)`. |
+Each key has the form `<element>_<discriminator>`, even when selecting a
+single ROI. For `Roi1` the six available products are
+
+| Key | SpatialData collection | Representation |
+| --- | --- | --- |
+| `table_Roi1` | `tables` | Cell-by-feature AnnData with raw counts and physical centroids |
+| `dapi_image_Roi1` | `images` | Lazy CYX image in the source dtype, OME channel names or IDs |
+| `cell_labels_Roi1` | `labels` | Lazy integer YX segmentation in the source dtype, zero for background |
+| `transcripts_Roi1` | `points` | Lazy XY molecules in µm, categorical `name` and optional `cell` and `z_raw` |
+| `cell_boundaries_Roi1` | `shapes` | Polygon or MultiPolygon per cell in DAPI pixel indices |
+| `cell_circles_Roi1` | `shapes` | Physical centroid in µm with radius `sqrt(area / π)` in µm |
+
+The discriminator preserves the prefix after storage-name repair. For
+example, `Roi 1` becomes `Roi_1` with a warning. A discoverable empty
+prefix becomes `unnamed`. Collisions ignoring case fail. The ordered
+`sdata.attrs["seqfish"]["rois"]` list records `prefix`, `discriminator`
+and `frame` for each ROI. With points it also records `features`, the
+complete ordered vocabulary, even when no events were decoded. Use this
+list after reopening a store where Dask may advertise unknown categories.
+Reader and package version are stored in the shared provenance attributes.
 
 ### AnnData tables
 
-`X` holds sparse counts, with `var_names` from the count header in source
-order. Completed counts use float32 through 2²⁴ and float64 through 2⁵³.
-Larger counts raise a precision error.
+`X` is a canonical SciPy CSR array with rows in CellxGene order and
+`var_names` in feature-header order. Completed counts use float32 through
+2²⁴ and float64 through 2⁵³. Larger counts fail before filtering. The
+retained rows determine the final width. Positional observation names
+start at `"0"` and retain gaps after drops.
 
-| AnnData field | Contents |
-| --- | --- |
-| `obs_names` | Original row positions `"0"`, `"1"`, …, which can retain gaps after geometry drops. |
-| `obs["instance_id"]` | The original uint64 cell ID. With labels included, this gives the label value. |
-| `obs["region"]` | Categorical target name `<roi>_Segmentation` when labels are included. Without labels the table is unlinked, even if shapes are present. |
-| `obs["area"]`, `obsm["spatial"]` | Vendor cell area in µm² and XY centroid in µm. |
+`obs["area"]` is the measured area in µm². `obs["instance_id"]` is the
+positive uint64 cell ID, local to the ROI. `obsm["spatial"]` holds float64
+XY centroids. `uns["spatialdata_io_positions"]` describes this position
+and its frame. A linked table has a categorical `region` column containing
+the actual target key. For example, `table_target="cell_circles"` links
+`table_Roi1` to `cell_circles_Roi1` by shape index. `table_target=None`
+leaves the table unlinked even when spatial elements are present.
 
-### Coordinate frames
+## Supported layouts
 
-A single selected ROI uses `global` in micrometres. When multiple independent
-ROIs are selected, each uses its ROI name as its own micrometre frame. The
-vendor supplies physical centroids, areas and transcript coordinates. The
-pixel-based DAPI, segmentation and polygons require the DAPI OME pixel size.
-Requesting those products without calibration raises an error.
-
-DAPI OME metadata calibrates X and Y independently into the ROI frame using PhysicalSizeX and PhysicalSizeY, including anisotropic pixels. The DAPI and segmentation transforms subtract 0.5 pixels along X and Y before scaling. This puts each SpatialData pixel centre at the corresponding integer vendor pixel index in physical units. GeoJSON polygon vertices already use the vendor pixel coordinates and receive the scale alone. Cell centroids and transcript X/Y already use the physical ROI frame and have identity transforms. Area supplies square physical units for circle radii.
-
-Segmentation inherits any pixel size it does not declare. Any size it declares must agree with DAPI. OME micrometers, nanometers and millimeters are converted to micrometers in the ROI frame. An omitted OME unit defaults to micrometers. Unsupported units, missing calibration and inconsistent metadata fail.
-
-When polygons are requested with both images and labels excluded, DAPI is inspected only for calibration; no DAPI pixel graph is constructed. This mode still requires a valid TIFF with exactly one series and one unambiguous OME image with finite positive physical X/Y sizes in supported units. Raster CYX normalization and channel naming apply only when images or labels are requested, so unrelated nonspatial-axis or channel metadata does not restrict calibration-only loading.
-
-Transcript `z` is retained as `uint64[pyarrow]` `z_raw`, preserving the nonnegative image-plane index exactly. The export does not establish a physical calibration for this slice index, so transcript points have two spatial coordinates, X and Y. Optional `cell` values preserve source assignments, including unassigned zero values, in `uint64[pyarrow]` storage in every partition. This stable dtype preserves exact assignments through `2**64 - 1` even when partitions contain different identifier ranges. The complete CellxGene feature header supplies the transcript feature vocabulary; unknown transcript names fail when their partition is computed. Transcript name categories follow the CellxGene feature header order, including zero-count features.
-
-Table `uns["spatialdata_io_positions"]` describes unchanged float64 vendor cell-centroid XY micrometres: `global` for one ROI and each ROI name for multiple independent ROIs. These positions do not derive from polygon centroids.
-
-## Dataset layout
+The supported example has one flat directory with case-sensitive filenames.
+It carries no reliable format version. The TIFF producer string and archive
+name do not identify an export schema.
 
 ```text
 dataset/
-├── Roi1_CellxGene.csv          # required expression counts, first header empty
-├── Roi1_CellCoordinates.csv    # required label, area, center_x, center_y
-├── Roi1_DAPI.tiff              # OME physical size metadata; lazy image
-├── Roi1_Segmentation.tiff      # lazy integer segmentation labels
-├── Roi1_TranscriptList.csv     # name, x, y; optional z and cell
-├── Roi1_Boundaries.geojson     # Polygon features with explicit top-level id
+├── Roi1_CellxGene.csv
+├── Roi1_CellCoordinates.csv
+├── Roi1_DAPI.tiff
+├── Roi1_Segmentation.tiff
+├── Roi1_TranscriptList.csv
+├── Roi1_Boundaries.geojson
 ├── Roi2_CellxGene.csv
-├── Roi2_CellCoordinates.csv
 └── ...
 ```
 
-ROI names are the file-name prefixes before `_CellxGene.csv` or `_CellCoordinates.csv`; macOS AppleDouble files such as `._Roi1_CellxGene.csv` are ignored. By default every ROI is read, in lexical prefix order. A nonempty, unique `rois` sequence of exact prefixes selects ROIs in the caller's order; a prefix without files fails as an unknown ROI. Each selected ROI requires both the expression and cell-coordinate files. Requested products must exist; disabled products need not exist unless their bounded metadata calibrates another requested product. In particular, table-only loading and circles need no DAPI, segmentation, transcript or boundary file. Pixel-based images, labels and polygons require DAPI physical-size metadata. Under the default `path_policy="strict"`, discovered artifacts, including symlink targets, must remain within the dataset root; see [dataset paths](../user/paths.md) for `"relaxed"`.
+By default the reader sorts prefixes lexically. It takes the union of
+prefixes from the primary files of selected elements. Either cell CSV
+identifies a table. Dependencies alone do not introduce candidates.
+For example, a DAPI-only prefix is ignored when selecting just labels.
+Pass `rois=("Roi2", "Roi1")` to choose exact source prefixes in that
+order. Unknown prefixes and missing required files fail. Relative links
+must resolve inside the dataset by default. Use `path_policy="relaxed"`
+for links staged from an external data store.
 
-The ROI name appears in every element name and, with several ROIs, names the ROI's coordinate system. A prefix that is not a valid SpatialData element name is repaired once with a warning: characters other than letters, digits, `_`, `-` and `.` become `_`, a leading `__` becomes `_`, and an empty prefix becomes `unnamed` (`Roi 1` is read as `Roi_1`). The files keep their names; select such a ROI with its prefix, `rois=["Roi 1"]`. Selected ROI names and the final element names of the requested products must be unique ignoring letter case. For example, ROI `table_a` yields an image named `table_a_DAPI` when images are included, which would collide with the table for ROI `a_DAPI`. These collisions fail during discovery.
+## Selecting elements
 
-The first CellxGene field contains positive cell identifiers; the remaining headers identify expression features in their source order and must be nonempty and free of NUL characters. Header names are unique in every file; CellCoordinates and TranscriptList may name their ignored columns freely, including the empty name of an index column written by pandas. CellCoordinates provides unique matching `label` values, finite `center_x` and `center_y`, and finite nonnegative `area`. Its rows may be reordered: alignment follows exact cell IDs, preserving the expression row order. Zero area is accepted for the table and polygon output; centroid circles require strictly positive areas.
+The default requires `table`, `dapi_image`, `cell_labels`, `transcripts`
+and `cell_boundaries`. An explicit, nonempty sequence of distinct names
+replaces that list. Every requested output must be available. Dependencies
+do not create extra outputs.
 
-Arrow parses every CSV field directly into its declared type:
-
-| File | Field | Type |
+| Element | Primary files after the ROI prefix and underscore | Additional input |
 | --- | --- | --- |
-| CellxGene | first field (cell ID) | uint64, positive |
-| CellxGene | every feature | uint64 count |
-| CellCoordinates | `label` | uint64, positive |
-| CellCoordinates | `area`, `center_x`, `center_y` | float64, finite |
-| TranscriptList | `name` | text, a CellxGene feature |
-| TranscriptList | `x`, `y` | float64, finite |
-| TranscriptList | `z` (optional) | uint64, nonnegative |
-| TranscriptList | `cell` (optional) | uint64, `0` unassigned |
-
-Arrow's CSV grammar is the contract. Spaces and tabs around a number are trimmed, and integers may be written in hexadecimal (`0x10` reads as 16). An integer field rejects `2.0`, `2e0`, `+2`, `1_0` and values outside its type, so positive cell IDs range from 1 through 2⁶⁴ − 1. Floats are correctly rounded: `1e-400` reads as 0 and `9007199254740993` as `9007199254740992.0`. Numeric fields read by the reader cannot be empty. Floating fields accept `nan` and `inf` during parsing and then fail the finiteness check; integer fields reject these spellings. Ignored annotation fields may be empty. Duplicate header names fail before parsing.
-
-GeoJSON is an eagerly parsed UTF-8 FeatureCollection. Every Feature requires a top-level `geometry` field and an explicit top-level `id` corresponding to a cell identifier. Arrow casts each ID, a JSON string or integer, to the uint64 cell-ID type (`"01"` and `"0x10"` are accepted, `" 1"` and `"1.0"` are not). Property fields cannot substitute for these source identifiers. Properties, including `properties.id`, are independent annotations and do not need to match the top-level ID ([GeoJSON feature semantics](https://datatracker.ietf.org/doc/html/rfc7946#section-3.2)). Property columns retain JSON values as objects, avoiding numerical inference of annotation IDs. The reserved property name `geometry` is rejected so annotations cannot replace the source geometry. Other source property annotations are retained. Features may be reordered. Polygon vertices are stored as float64, so integers beyond 2⁵³ may round. Missing, duplicate or mismatched IDs and missing or malformed geometry fail in every policy. Invalid topology follows `invalid_geometries`.
-
-## Options and execution
-
-`invalid_geometries="keep"` preserves invalid polygon topology by default. `"raise"` reports invalid cell IDs. `"drop"` removes the affected polygon, its requested centroid circle and its expression-table row, preserving surviving IDs, row order, sparse values and annotations. Complete boundary/table identity agreement is validated before dropping. Labels and lazy transcript assignments remain unchanged. A requested boundary element becoming empty fails the whole read. Circles-only and shapes-disabled modes never read boundaries or drop cells.
-
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): images default to `(1, 1024, 1024)` chunks and labels to `(1024, 1024)` chunks. Computing a region decodes the native TIFF tiles or strips required by its output chunks. A sequence such as `(2, 2)` builds image and label pyramids with the appropriate interpolation for each product. Generated label pyramids require segmentation dtypes of at most 32 bits, avoiding upstream integer rounding. Full-resolution source series and level remain fixed, so alternate scenes and uncalibrated source pyramid levels cannot be selected accidentally.
-
-Expression parsing uses bounded batches and preserves sparse counts without allocating a full dense expression table. Metadata, tables and shapes are eager. Pixels and transcript rows remain lazy through construction of the returned SpatialData. TIFF tasks reopen their path-backed source when computed and close their resources; retain the input files until computation or writing completes.
-
-### CSV input reference
-
-Provide valid CSV inputs. Arrow checks complete record widths but does not enforce strict quoting, so some malformed quote forms may be accepted. Quoted CellCoordinates annotations may contain newlines. Counts are read in batches of about 1 MiB of text, so a single CellxGene record must be shorter than that.
-
-Transcript CSVs require one physical header line and one physical line per record; quoted commas and doubled quotes are supported. A line with an odd number of double quotes, such as a quoted field spanning lines or a stray quote in `5" tall`, fails when its partition is computed. Every record must contain exactly the header field count, including projected-out fields. Transcript graph construction reads only the CSV header. Validation of unread transcript rows is deferred: malformed records or values, nonfinite coordinates, negative `z` planes and unknown features raise with source context when the affected partition is computed. Transcript rows keep file order and have unique integer labels within each ROI’s points element. The labels depend on CSV partitioning. Transcript inputs use plain CSV.
-
-The reader owns newly created tables and annotations and does not mutate caller containers or source files. Provenance records the reader and package version without absolute input paths; the export has no version marker, so no format version is recorded. Missing or wrong-kind paths raise the corresponding filesystem exception. Malformed schemas, ambiguous layouts and inconsistent scientific relationships raise `ReaderFormatError`, a `ValueError` subclass naming the artifact (`CellxGene`, `CellCoordinates`, `DAPI`, `Segmentation`, `TranscriptList`, `Boundaries`) and its path.
-
-## Python and command line
+| `table` | `CellxGene.csv` and `CellCoordinates.csv` | Select the target too, or set `table_target=None` |
+| `dapi_image` | `DAPI.tiff` | None |
+| `cell_labels` | `Segmentation.tiff` | DAPI grid metadata |
+| `transcripts` | `TranscriptList.csv` | CellxGene header and, if `cell` is present, the cell IDs |
+| `cell_boundaries` | `Boundaries.geojson` | DAPI grid metadata |
+| `cell_circles` | `CellCoordinates.csv` | None |
 
 ```python
 from spatialdata_io import seqfish
 
-sdata = seqfish(
-    "dataset",
-    rois=("Roi2", "Roi1"),
-    shape_geometry="both",
-    chunks=(1, 512, 512),
-)
-sdata.write("sample.zarr")
+cells = seqfish("dataset", elements=("table", "cell_circles"), rois=("Roi1",), table_target="cell_circles")
+cells.write("cells.zarr")
 ```
 
-The CLI uses paired inclusion flags and repeatable ROI, chunk and pyramid options, in the order of the reader's parameters:
+The store contains only `table_Roi1` and `cell_circles_Roi1`. The other
+link targets are `cell_labels` (default) and `cell_boundaries`. A shape
+target requires a table. To read only the counts and physical measurements,
+use `seqfish("dataset", elements=("table",), table_target=None)`.
+
+## Coordinates and transformations
+
+A single ROI uses `global` in µm. Multiple ROIs use independent
+`roi_<discriminator>` frames in µm, including `roi_global` for a prefix
+named `global`. Selecting an ROI alone changes its frame to `global` and
+keeps the keys stable. Separate acquisitions have no inferred registration.
+
+DAPI must provide one OME image with finite positive X and Y physical sizes.
+Accepted units are µm (also the OME default), nm and mm. Both TIFFs must
+have a single series, named XY axes and top-left orientation (tag 274 absent
+or 1). The reader uses level zero. The mask must match the DAPI grid and
+inherits missing spacing independently on each axis. Declared sizes must
+agree. Only the emitted image requires axes convertible to CYX and valid
+channel metadata.
+
+For spacings `sx` and `sy` in µm the raster transform maps intrinsic
+`(x, y)` to `((x - 0.5) * sx, (y - 0.5) * sy)`. Thus the centre of pixel
+at row 2, column 3 lands at `(3 * sx, 2 * sy)`. Polygon vertices already
+use integer-centred indices and scale directly. Centroids, circles and
+transcript XY use identity. The optional unsigned `z_raw` plane index
+has no physical calibration.
+
+On the example crop, assigning transcript XY to the nearest pixel centre
+reproduces all 744 matrix entries for 62 cells and 12 features. Of 9,051
+events, 3,588 land on cells. All 1,147 non-closing boundary vertices land
+on their own labels. The optional `cell` column and multiple independent
+ROIs are tested with synthetic fixtures.
+
+## Format-specific behavior
+
+- All CSVs have one physical header line and unique names. CellxGene
+  requires a blank or `label` first header. Every following column is a
+  feature with a nonempty, NUL-free name. There is no panel declaration to
+  distinguish extra numeric annotations from expression. Supply a pure
+  count matrix. Counts and IDs parse as uint64.
+- CellCoordinates requires `label`, `area`, `center_x` and `center_y`.
+  Area must be finite and nonnegative. Every retained circle requires
+  strictly positive area. TranscriptList requires `name`, `x` and `y`,
+  with optional uint64 `cell` and `z`. Named fields can be reordered and
+  additional annotations are ignored. XY values must be finite float64.
+- Numeric CSV fields follow [Arrow parsing rules](../development/tables.md#tabular-sources-and-execution).
+  Read numeric values cannot be empty. Surrounding spaces and tabs are
+  trimmed. Integers accept `0x10` and reject `+1` and `2.0`. Strings are
+  literal. Quoted CellCoordinates annotations can span lines. Each
+  transcript occupies one physical line and must have balanced quotes.
+- Molecule names must occur in the count header. The Dask marker
+  `__UNKNOWN_CATEGORIES__` is incompatible with lazy points. When present,
+  `cell` may be zero (unassigned) or any original cell ID from the same
+  ROI, including repeated assignments and cells dropped from geometry.
+- Boundaries require a nonempty GeoJSON FeatureCollection. The top-level
+  Feature `id` identifies a cell. `properties.id` is independent. Each
+  property must have a single non-null scalar type across features.
+  Supported types are UTF-8 text, booleans, uint64 for nonnegative integers,
+  int64 for signed integers and finite float64. Absent and null values
+  are missing. All-null fields use nullable text. Nested values, mixed
+  types, overflow and `properties.geometry` fail. GeoArrow may promote
+  polygons in a mixed layer to single-part MultiPolygons on write.
+- Complete cell populations must agree by unique positive ID before
+  filtering. Shapes follow table order, otherwise coordinate order when
+  circles are selected, otherwise boundary file order. A transcript ID
+  projection does not reorder shapes. The reader checks whether the label
+  dtype can hold known IDs without reading pixels to establish membership.
+- `invalid_geometries="keep"` retains original topology. `"raise"` fails
+  on invalid polygons. `"drop"` removes their polygons, circles and table
+  rows together. Labels and events remain unchanged. At least one polygon
+  must survive. Non-default policies require boundaries.
+
+## Performance and memory
+
+Tables and shapes are eager. Boundary construction reads the full GeoJSON
+document. Counts use 1 MiB source blocks and sparse stacking. The header
+including its line ending must fit one block. Keep each data record within
+one block too. A batch spanning two blocks can carry up to 8 MiB of typed
+uint64 counts, plus parser, conversion and sparse storage. Points without
+a table skip count values. Without `cell` they skip all count rows.
+
+Images, masks and transcript partitions stay lazy. Keep input files
+available until computation or writing finishes. Bad event records can
+fail during a write and leave a partial store. Output chunks default to
+`(1, 1024, 1024)` in CYX order. Labels use YX. `scale_factors="auto"`
+builds chunk-sized pyramids. Use `scale_factors=()` for native resolution
+alone. Pyramid labels require at most 32 bits. Non-default raster options
+require a raster selection.
+
+A small crop can read an entire output chunk. If the chunk spans the
+image, or compression requires decoding one full-plane strip, this can
+read the whole plane. For smaller crops on the example grid, try
+`chunks=(1, 256, 256)`.
+
+## CLI examples
 
 ```bash
-python -m spatialdata_io seqfish --input dataset --output sample.zarr \
-  --shape-geometry both --rois Roi2 --rois Roi1 \
-  --chunks 1 --chunks 512 --chunks 512
-
-python -m spatialdata_io seqfish --input dataset --output counts.zarr \
-  --no-include-images --no-include-labels \
-  --no-include-transcripts --no-include-shapes
+python -m spatialdata_io seqfish -i dataset -o cells.zarr \
+    --elements table --elements cell_circles --rois Roi1 --table-target cell_circles
 ```
+
+Repeat `--elements` and `--rois` for additional values. Use
+`--elements table --table-target none` for an unlinked table alone.
+`--path-policy relaxed` permits externally staged input links.
+
+## References
+
+The [Spatial Genomics assay description](https://spatialgenomics.com/technology/)
+and [sample page](https://spatialgenomics.com/data/) provide assay context.
+The file conventions above are based on the
+[example export](https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-test-dataset.zip).
+A [separate GenePS workflow](https://github.com/arjunrajlaboratory/NimbusImage/blob/2290c252496aea9a6bbab620d21ac821563f8f59/plugins/nimbusimage/skills/sg-ingest/SKILL.md#L67-L85)
+reports micrometre polygons with similar filenames. See also the
+[OME-TIFF specification](https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html)
+and [GeoJSON Feature semantics](https://datatracker.ietf.org/doc/html/rfc7946#section-3.2).

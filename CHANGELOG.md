@@ -182,7 +182,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Steinbock reads channel names from OME metadata and reserves `obs["cell_id"]` and `obs["region"]` for generated linkage.
   ISS and Steinbock each apply one `scale_factors` sequence to images and labels.
   [ISS](docs/readers/iss.md), [Steinbock](docs/readers/steinbock.md)
-- **seqFISH.** Select products with `include_*` options and `shape_geometry`.
+- **seqFISH (breaking).** Replace the inclusion flags and `shape_geometry`
+  with `elements` or repeated `--elements`. Every product can be read alone.
+  Keys now use `<element>_<ROI>` and multiple acquisitions use separate
+  `roi_<ROI>` frames. Select the `table_target` explicitly when linking
+  shapes, or use `None` for an unlinked table. The reader checks count
+  headers, transcript owners, scalar polygon properties and TIFF orientation.
   [seqFISH guide](docs/readers/seqfish.md)
 - **MERSCOPE.** Replace inclusion flags with `elements` or repeated `--elements`.
   Select VPT with `vpt_directory`. Choose image planes with `mosaic_z_layers`

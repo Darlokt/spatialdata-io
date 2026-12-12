@@ -19,7 +19,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.seqfish._rasters import read_calibration, read_dapi, read_image, read_labels
+from spatialdata_io.readers.seqfish._rasters import inspect_dapi, inspect_labels, read_image, read_labels
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -68,7 +68,7 @@ class TestReadCalibration:
         graph = mocker.spy(raster_module, "read_tiff")
         tasks = mocker.Mock()
         with Callback(posttask=tasks):
-            scale = read_calibration(ArtifactFile(path))
+            scale = inspect_dapi(ArtifactFile(path)).scale
         inspection.assert_called_once()
         graph.assert_not_called()
         tasks.assert_not_called()
@@ -89,20 +89,20 @@ class TestReadCalibration:
             )
         else:
             _write_dapi(path)
-            metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True)
             ome = metadata.ome
             assert ome is not None
             ome.images[0].pixels.channels = []
             mocker.patch.object(raster_module, "inspect_tiff", return_value=metadata)
-        np.testing.assert_array_equal(read_calibration(ArtifactFile(path)).to_scale_vector(("x", "y")), [0.2, 0.5])
+        np.testing.assert_array_equal(inspect_dapi(ArtifactFile(path)).scale.to_scale_vector(("x", "y")), [0.2, 0.5])
         with pytest.raises(ReaderFormatError):
-            read_dapi(ArtifactFile(path))
+            read_image(inspect_dapi(ArtifactFile(path)), frame="global", options=DEFAULT_OPTIONS)
 
     def test_malformed_tiff_retains_context(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "DAPI.tiff")
         path.write_bytes(b"not TIFF")
         with pytest.raises(ValueError, match="TIFF") as caught:
-            read_calibration(path)
+            inspect_dapi(path)
         assert any("seqfish" in note and str(path) in note for note in caught.value.__notes__)
 
     def test_multiple_series_fail_before_pixel_graph(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -112,40 +112,18 @@ class TestReadCalibration:
             output.write(np.zeros((8, 8), dtype=np.uint16))
         graph = mocker.spy(raster_module, "read_tiff")
         with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series"):
-            read_calibration(ArtifactFile(path))
+            read_image(inspect_dapi(ArtifactFile(path)), frame="global", options=DEFAULT_OPTIONS)
         graph.assert_not_called()
 
     def test_missing_physical_size_rejected(self, tmp_path: Path) -> None:
         path = tmp_path / "DAPI.tiff"
         tifffile.imwrite(path, np.zeros((16, 16), dtype=np.uint16), ome=True, metadata={"axes": "YX"})
         with pytest.raises(ReaderFormatError, match="physical"):
-            read_calibration(ArtifactFile(path))
+            read_image(inspect_dapi(ArtifactFile(path)), frame="global", options=DEFAULT_OPTIONS)
 
 
 class TestReadDapi:
     """Validate series, calibration and named axes without decoding pixels."""
-
-    def test_malformed_tiff_retains_context(self, tmp_path: Path) -> None:
-        path = tmp_path / "DAPI.tiff"
-        path.write_bytes(b"not TIFF")
-        with pytest.raises(ValueError, match="TIFF") as caught:
-            read_dapi(ArtifactFile(path))
-        assert any("seqfish" in note and str(path) in note for note in caught.value.__notes__)
-
-    def test_multiple_series_fail(self, tmp_path: Path) -> None:
-        path = tmp_path / "DAPI.tiff"
-        with tifffile.TiffWriter(path) as output:
-            output.write(np.zeros((16, 16), dtype=np.uint16))
-            output.write(np.zeros((8, 8), dtype=np.uint16))
-        with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series"):
-            read_dapi(ArtifactFile(path))
-
-    @pytest.mark.parametrize(("axes", "shape"), [("ZYX", (2, 16, 16)), ("QYX", (2, 16, 16))])
-    def test_non_singleton_nonspatial_axes_fail(self, tmp_path: Path, axes: str, shape: tuple[int, int, int]) -> None:
-        path = tmp_path / "DAPI.tiff"
-        tifffile.imwrite(path, np.zeros(shape, dtype=np.uint16), photometric="minisblack", metadata={"axes": axes})
-        with pytest.raises(ReaderFormatError, match="singleton additional axes"):
-            read_dapi(ArtifactFile(path))
 
     def test_rgb_ome_samples_fail_before_channel_names(self, tmp_path: Path) -> None:
         """A DAPI stain is a scientific channel; an interleaved RGB samples axis is not interpreted."""
@@ -157,7 +135,7 @@ class TestReadDapi:
             metadata={"axes": "YXS", "PhysicalSizeX": 0.2, "PhysicalSizeY": 0.5},
         )
         with pytest.raises(ReaderFormatError, match="Axis 's' has length 3"):
-            read_dapi(ArtifactFile(path))
+            read_image(inspect_dapi(ArtifactFile(path)), frame="global", options=DEFAULT_OPTIONS)
 
     def test_singleton_axes_preserve_singleton_spatial_dimensions(self, tmp_path: Path) -> None:
         path = tmp_path / "DAPI.tiff"
@@ -169,7 +147,7 @@ class TestReadDapi:
             photometric="minisblack",
             metadata={"axes": "ZCYX", "PhysicalSizeX": 0.2, "PhysicalSizeY": 0.5},
         )
-        dapi = read_dapi(ArtifactFile(path))
+        dapi = inspect_dapi(ArtifactFile(path))
         image = read_image(dapi, frame="Roi1", options=DEFAULT_OPTIONS)
         assert isinstance(image, DataArray)
         assert image.shape == (1, 1, 16)
@@ -179,7 +157,7 @@ class TestReadDapi:
     def test_invalid_external_channel_metadata(self, tmp_path: Path, mocker: MockerFixture, invalid: str) -> None:
         path = tmp_path / "DAPI.tiff"
         _write_dapi(path)
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True)
         ome = metadata.ome
         assert ome is not None
         ome.images[0].pixels.channels = (
@@ -187,7 +165,7 @@ class TestReadDapi:
         )
         mocker.patch.object(raster_module, "inspect_tiff", return_value=metadata)
         with pytest.raises(ReaderFormatError, match="OME"):
-            read_dapi(ArtifactFile(path))
+            read_image(inspect_dapi(ArtifactFile(path)), frame="global", options=DEFAULT_OPTIONS)
 
 
 class TestReadImage:
@@ -202,7 +180,7 @@ class TestReadImage:
         pixels = mocker.spy(tiff_dask, "_read_tiff_selection")
         tasks = mocker.Mock()
         with Callback(posttask=tasks):
-            dapi = read_dapi(ArtifactFile(path))
+            dapi = inspect_dapi(ArtifactFile(path))
             image = read_image(dapi, frame="Roi1", options=NATIVE_CHUNKS)
         assert isinstance(image, DataArray)
         tasks.assert_not_called()
@@ -224,7 +202,7 @@ class TestReadImage:
     def test_missing_or_duplicate_names_use_ome_ids(self, tmp_path: Path, names: list[str] | None) -> None:
         path = tmp_path / "DAPI.tiff"
         _write_dapi(path, names=names)
-        dapi = read_dapi(ArtifactFile(path))
+        dapi = inspect_dapi(ArtifactFile(path))
         image = read_image(dapi, frame="Roi1", options=make_raster_options((), chunks=(2, 12, 16)))
         assert isinstance(image, DataArray)
         assert image.coords["c"].values.tolist() == ["Channel:0:0", "Channel:0:1"]
@@ -233,7 +211,7 @@ class TestReadImage:
     def test_pyramid_generation_is_explicit_and_extent_bounded(self, tmp_path: Path) -> None:
         path = tmp_path / "DAPI.tiff"
         _write_dapi(path)
-        dapi = read_dapi(ArtifactFile(path))
+        dapi = inspect_dapi(ArtifactFile(path))
         pyramid = read_image(dapi, frame="Roi1", options=make_raster_options([2, 2], 16))
         assert isinstance(pyramid, DataTree)
         assert list(pyramid.children) == ["scale0", "scale1", "scale2"]
@@ -251,21 +229,21 @@ class TestReadLabels:
         dapi, path = tmp_path / "DAPI.tiff", tmp_path / "Segmentation.tiff"
         _write_dapi(dapi)
         tifffile.imwrite(path, np.zeros((48, 64), dtype=np.uint16), photometric="minisblack")
-        reference = read_dapi(ArtifactFile(dapi))
+        reference = inspect_dapi(ArtifactFile(dapi))
         pixels = mocker.spy(tiff_dask, "_read_tiff_selection")
         if maximum > np.iinfo(np.uint16).max:
             with pytest.raises(ReaderFormatError, match="label dtype"):
                 read_labels(
-                    ArtifactFile(path),
-                    reference=reference,
+                    inspect_labels(ArtifactFile(path), reference),
+                    scale=reference.scale,
                     max_instance_id=maximum,
                     frame="Roi1",
                     options=DEFAULT_OPTIONS,
                 )
         else:
             result = read_labels(
-                ArtifactFile(path),
-                reference=reference,
+                inspect_labels(ArtifactFile(path), reference),
+                scale=reference.scale,
                 max_instance_id=maximum,
                 frame="Roi1",
                 options=DEFAULT_OPTIONS,
@@ -291,10 +269,10 @@ class TestReadLabels:
             photometric="minisblack",
             metadata={"axes": "YX", **calibration},
         )
-        reference = read_dapi(ArtifactFile(dapi))
+        reference = inspect_dapi(ArtifactFile(dapi))
         result = read_labels(
-            ArtifactFile(path),
-            reference=reference,
+            inspect_labels(ArtifactFile(path), reference),
+            scale=reference.scale,
             max_instance_id=1,
             frame="Roi1",
             options=DEFAULT_OPTIONS,
@@ -317,11 +295,11 @@ class TestReadLabels:
         source = np.zeros((48, 64), dtype=np.uint64)
         source[:4, :6] = 2**54 + 1
         tifffile.imwrite(path, source, tile=(16, 16), photometric="minisblack", compression="deflate")
-        reference = read_dapi(ArtifactFile(dapi))
+        reference = inspect_dapi(ArtifactFile(dapi))
         pixels = mocker.spy(tiff_dask, "_read_tiff_selection")
         result = read_labels(
-            ArtifactFile(path),
-            reference=reference,
+            inspect_labels(ArtifactFile(path), reference),
+            scale=reference.scale,
             max_instance_id=2**54 + 1,
             frame="Roi1",
             options=make_raster_options(chunks=chunks),
@@ -334,27 +312,15 @@ class TestReadLabels:
         np.testing.assert_array_equal(result.data[:4, :6].compute(), source[:4, :6])
         assert pixels.call_count == 1
 
-    @pytest.mark.parametrize("invalid", ["shape", "dtype", "uint64", "calibration"])
-    def test_invalid_labels(self, tmp_path: Path, invalid: str) -> None:
+    def test_wide_label_pyramid_rejected(self, tmp_path: Path) -> None:
         dapi, path = tmp_path / "DAPI.tiff", tmp_path / "Segmentation.tiff"
         _write_dapi(dapi)
-        shape = (47, 64) if invalid == "shape" else (48, 64)
-        dtype = np.float32 if invalid == "dtype" else np.uint64 if invalid == "uint64" else np.uint32
-        tifffile.imwrite(
-            path,
-            np.zeros(shape, dtype=dtype),
-            photometric="minisblack",
-            ome=invalid == "calibration",
-            metadata={"axes": "YX", "PhysicalSizeX": 0.3, "PhysicalSizeY": 0.5},
-        )
-        reference = read_dapi(ArtifactFile(dapi))
-        with pytest.raises(ValueError, match=r"extent|integer label|32-bit|calibrated pixel"):
+        tifffile.imwrite(path, np.zeros((48, 64), dtype=np.uint64))
+        reference = inspect_dapi(ArtifactFile(dapi))
+        selection = inspect_labels(ArtifactFile(path), reference)
+        with pytest.raises(ValueError, match="32-bit"):
             read_labels(
-                ArtifactFile(path),
-                reference=reference,
-                max_instance_id=1,
-                frame="Roi1",
-                options=make_raster_options((2,) if invalid == "uint64" else ()),
+                selection, scale=reference.scale, max_instance_id=1, frame="Roi1", options=make_raster_options((2,))
             )
 
     @pytest.mark.parametrize(
@@ -382,11 +348,9 @@ class TestReadLabels:
             ome=invalid in {"calibration", "incomplete"},
             metadata={"axes": "YX", **calibration},
         )
-        reference = read_dapi(ArtifactFile(dapi))
+        reference = inspect_dapi(ArtifactFile(dapi))
         with pytest.raises(ReaderFormatError) as caught:
-            read_labels(
-                ArtifactFile(path), reference=reference, max_instance_id=1, frame="Roi1", options=DEFAULT_OPTIONS
-            )
+            inspect_labels(ArtifactFile(path), reference)
         assert caught.value.context == ReaderErrorContext("seqfish", "Segmentation")
         assert caught.value.found == found
         assert caught.value.path == path.resolve()
@@ -396,10 +360,10 @@ class TestReadLabels:
         _write_dapi(dapi)
         source = np.full((48, 64), np.iinfo(np.uint32).max, dtype=np.uint32)
         tifffile.imwrite(path, source, tile=(16, 16), photometric="minisblack")
-        reference = read_dapi(ArtifactFile(dapi))
+        reference = inspect_dapi(ArtifactFile(dapi))
         result = read_labels(
-            ArtifactFile(path),
-            reference=reference,
+            inspect_labels(ArtifactFile(path), reference),
+            scale=reference.scale,
             max_instance_id=np.iinfo(np.uint32).max,
             frame="Roi1",
             options=make_raster_options([2, 2]),
@@ -410,22 +374,33 @@ class TestReadLabels:
             assert array.dtype == np.dtype(np.uint32)
             np.testing.assert_array_equal(np.unique(array), [np.iinfo(np.uint32).max])
 
-    @pytest.mark.parametrize("fail", [False, True])
-    def test_task_resources_close_on_success_and_failure(
-        self, tmp_path: Path, mocker: MockerFixture, *, fail: bool
-    ) -> None:
-        path = tmp_path / "DAPI.tiff"
-        _write_dapi(path)
-        reference = read_dapi(ArtifactFile(path))
-        image = read_image(reference, frame="Roi1", options=NATIVE_CHUNKS)
-        assert isinstance(image, DataArray)
-        with tifffile.TiffFile(path) as tiff:
-            mocker.patch.object(tiff_dask.tifffile, "TiffFile", return_value=tiff)
-            if fail:
-                mocker.patch.object(tiff_dask, "read_single_tile", side_effect=RuntimeError("injected"))
-                with pytest.raises(RuntimeError, match="injected"):
-                    image.data[:, :4, :6].compute(scheduler="synchronous")
-            else:
-                image.data[:1, :4, :6].compute(scheduler="synchronous")
-            assert tiff.filehandle.closed
-            assert tiff.filehandle.closed
+
+@pytest.mark.parametrize(("dapi_tag", "mask_tag"), [(1, 1), (2, 1), (1, 4)])
+def test_orientation_of_each_grid(tmp_path: Path, dapi_tag: int, mask_tag: int) -> None:
+    reference = ArtifactFile(tmp_path / "DAPI.tiff")
+    mask = ArtifactFile(tmp_path / "Segmentation.tiff")
+    data = np.zeros((8, 12), dtype=np.uint16)
+    tifffile.imwrite(
+        reference,
+        data,
+        ome=True,
+        metadata={"PhysicalSizeX": 0.2, "PhysicalSizeY": 0.5},
+        extratags=[(274, "H", 1, dapi_tag, False)],
+    )
+    tifffile.imwrite(mask, data, extratags=[(274, "H", 1, mask_tag, False)])
+    if dapi_tag != 1:
+        with pytest.raises(ReaderFormatError, match="orientation tag 274") as error:
+            inspect_dapi(reference)
+        assert error.value.path == reference
+        return
+    grid = inspect_dapi(reference)
+    if mask_tag != 1:
+        with pytest.raises(ReaderFormatError, match="orientation tag 274") as error:
+            inspect_labels(mask, grid)
+        assert error.value.path == mask
+        return
+    labels = read_labels(
+        inspect_labels(mask, grid), scale=grid.scale, frame="global", options=DEFAULT_OPTIONS, max_instance_id=0
+    )
+    assert isinstance(labels, DataArray)
+    np.testing.assert_array_equal(labels.data.compute(), data)

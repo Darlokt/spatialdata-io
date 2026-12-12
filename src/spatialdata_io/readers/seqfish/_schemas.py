@@ -5,7 +5,7 @@ artifacts are UTF-8 CSV files with one header record, read by Arrow with the
 types declared here:
 
 - ``CellxGene.csv``: the first field is the positional cell ID (its header is
-  normally empty); every further, nonempty header is a feature, in source
+  empty or ``label``); every further, nonempty header is a feature, in source
   order, holding a count. Cell IDs are positive ``uint64``, counts ``uint64``.
 - ``CellCoordinates.csv``: named fields ``label`` (cell ID, positive
   ``uint64``), ``area`` (µm², finite and nonnegative ``float64``), ``center_x``
@@ -28,19 +28,25 @@ MultiPolygon features in DAPI pixel coordinates. Each feature's top-level
 ``id`` (string or integer) is its cell ID, cast by Arrow to the cell-ID type;
 ``properties`` are independent annotations, so ``properties.id`` need not match
 it.
+
+The leading count header and scalar-only property restrictions are reader
+policies. They prevent accidental feature loss and lossy serialization.
+
+References
+----------
+Example export, https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-test-dataset.zip
+GeoJSON features, https://datatracker.ietf.org/doc/html/rfc7946#section-3.2
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.points import categorize_features
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -68,6 +74,13 @@ def count_types(header: Sequence[str], path: ArtifactFile) -> pa.Schema:
             path=path,
             found="no feature columns",
             expected="a cell-ID field and at least one count feature",
+        )
+    if header[0] not in ("", "label"):
+        raise ReaderFormatError(
+            context=COUNTS_CONTEXT,
+            path=path,
+            found=f"first header {header[0]!r}",
+            expected="an empty cell-ID header or label",
         )
     # Feature names become the table's var names; Arrow keeps empty and NUL names.
     if any(not name or "\x00" in name for name in features):
@@ -115,40 +128,6 @@ def transcript_types(header: Sequence[str], path: ArtifactFile) -> dict[str, pa.
             expected="transcript fields name, x and y",
         )
     return {name: kind for name, kind in TRANSCRIPT_TYPES.items() if name in header}
-
-
-def normalize_transcript_partition(frame: pd.DataFrame, *, features: pd.Index, path: ArtifactFile) -> pd.DataFrame:
-    """Validate one owned typed partition without scanning any other source rows.
-
-    ``name`` becomes categorical with ``features`` as categories, and ``x`` and
-    ``y`` become NumPy float64, as :class:`~spatialdata.models.PointsModel`
-    requires; ``cell`` keeps its Arrow type and ``z`` becomes ``z_raw``.
-    """
-    categories = categorize_features(frame["name"], features)
-    if categories is None:
-        raise ReaderFormatError(
-            context=TRANSCRIPTS_CONTEXT,
-            path=path,
-            found="unknown transcript names",
-            expected="names in the expression vocabulary",
-        )
-    frame["name"] = categories
-
-    for axis in ("x", "y"):
-        values = frame[axis].to_numpy(dtype=np.float64)
-        if not np.isfinite(values).all():
-            raise ReaderFormatError(
-                context=TRANSCRIPTS_CONTEXT,
-                path=path,
-                found=f"nonfinite {axis!r} values",
-                expected="finite coordinates",
-            )
-        frame[axis] = values
-
-    if "z" in frame:
-        # Vendor z is a nonnegative image-plane index, not physical distance.
-        frame["z_raw"] = frame.pop("z")
-    return frame
 
 
 class BoundaryFeature(TypedDict):
@@ -244,3 +223,40 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
     # The schema above validates feature identity and properties. Geometry
     # structure belongs to the shared GeoJSON polygon constructor.
     return cast("list[BoundaryFeature]", features), index
+
+
+def boundary_properties(
+    features: list[BoundaryFeature], path: ArtifactFile
+) -> dict[str, pd.arrays.ArrowExtensionArray]:
+    """Type each property before pandas can promote a nullable integer to float."""
+    rows = [feature["properties"] or {} for feature in features]
+    columns = {}
+    for name in dict.fromkeys(key for row in rows for key in row):
+        values = [row.get(name) for row in rows]
+        kinds = {type(value) for value in values if value is not None}
+        try:
+            name.encode("utf-8")
+            dtype = _property_type(kinds, values)
+            columns[name] = pd.arrays.ArrowExtensionArray(pa.array(values, type=dtype))
+        except (ValueError, OverflowError, pa.ArrowTypeError) as error:
+            raise ReaderFormatError(
+                context=BOUNDARIES_CONTEXT,
+                path=path,
+                found=f"property {name!r} ({error})",
+                expected="one nullable scalar type per property (UTF-8, boolean, uint64, int64 or finite float64)",
+            ) from error
+    return columns
+
+
+def _property_type(kinds: set[type], values: list[object]) -> pa.DataType:
+    """Choose one lossless scalar type for all non-null source values."""
+    if not kinds or kinds == {str}:
+        return pa.string()
+    if kinds == {bool}:
+        return pa.bool_()
+    if kinds == {int}:
+        return pa.int64() if any(isinstance(v, int) and v < 0 for v in values) else pa.uint64()
+    if kinds == {float}:
+        return pa.float64()
+    message = f"types {sorted(kind.__name__ for kind in kinds)}"
+    raise ValueError(message)

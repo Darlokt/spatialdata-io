@@ -10,15 +10,23 @@ cell IDs exactly, under every invalid-geometry policy.
 Circles are derived from ``<ROI>_CellCoordinates.csv``: the centroid
 ``(center_x, center_y)`` in µm and the radius ``sqrt(area / pi)`` of a disc with
 the cell's area in µm², so they need no calibration and use the identity.
+
+With no table, coordinates set the order for circles and shared boundaries.
+A standalone polygon layer retains feature order. Properties are typed across
+the entire original population before dropping any invalid polygons.
+
+References
+----------
+Example export, https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-test-dataset.zip
+GeoJSON features, https://datatracker.ietf.org/doc/html/rfc7946#section-3.2
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import geopandas as gpd
 import numpy as np
-import pandas as pd
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
@@ -26,10 +34,16 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.metadata.json import read_json_object
-from spatialdata_io.readers.seqfish._schemas import BOUNDARIES_CONTEXT, CELLS_CONTEXT, boundary_features
+from spatialdata_io.readers.seqfish._schemas import (
+    BOUNDARIES_CONTEXT,
+    CELLS_CONTEXT,
+    boundary_features,
+    boundary_properties,
+)
 
 if TYPE_CHECKING:
-    from anndata import AnnData
+    import pandas as pd
+    from numpy.typing import NDArray
     from spatialdata.transformations import Scale
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
@@ -37,65 +51,71 @@ if TYPE_CHECKING:
 
 
 def read_boundaries(
-    path: ArtifactFile, *, instance_ids: pd.Index, frame: str, scale: Scale, policy: InvalidGeometryPolicy
+    path: ArtifactFile, *, instance_ids: pd.Index | None, scale: Scale, align: bool
 ) -> gpd.GeoDataFrame:
-    """Read eager GeoJSON polygons and align their independently encoded IDs."""
-    document = read_json_object(path, context=BOUNDARIES_CONTEXT)
-    features, identifiers = boundary_features(document, path)
+    """Check all original IDs and transformed bounds before a topology drop."""
+    features, identifiers = boundary_features(read_json_object(path, context=BOUNDARIES_CONTEXT), path)
     geometries = geojson_polygons([feature["geometry"] for feature in features], context=BOUNDARIES_CONTEXT, path=path)
-    # Keep arbitrary annotation IDs exact, including nullable integers, rather
-    # than allowing pandas to infer a lossy floating column from JSON values.
-    properties = pd.DataFrame(
-        [feature["properties"] or {} for feature in features],
-        index=identifiers.rename("instance_id"),
-        dtype=object,
+    shapes = gpd.GeoDataFrame(
+        boundary_properties(features, path), geometry=geometries, index=identifiers.rename("instance_id")
     )
-    properties.insert(0, "geometry", geometries)
-    shapes = gpd.GeoDataFrame(properties, geometry="geometry", copy=False)
-    if len(shapes) != len(instance_ids) or (shapes.index.get_indexer(instance_ids) < 0).any():
+    with np.errstate(over="ignore"):
+        bounds = shapes.total_bounds.reshape(2, 2) * scale.to_scale_vector(("x", "y"))
+    if not np.isfinite(bounds).all():
         raise ReaderFormatError(
             context=BOUNDARIES_CONTEXT,
             path=path,
-            found="boundary/cell ID disagreement",
-            expected="exactly the table cell IDs",
+            found="nonfinite transformed bounds",
+            expected="finite boundary coordinates in micrometres",
         )
-    if not shapes.index.equals(instance_ids):
-        shapes = shapes.loc[instance_ids]
-
-    if policy != "keep":
-        invalid = invalid_geometry_mask(shapes.geometry.to_numpy())
-        if policy == "raise":
-            raise_invalid_geometries(invalid, shapes.index, context=BOUNDARIES_CONTEXT, path=path)
-        elif invalid.any():
-            shapes = shapes.loc[~invalid]
-            if shapes.empty:
-                raise ReaderFormatError(
-                    context=BOUNDARIES_CONTEXT,
-                    path=path,
-                    found="all boundaries dropped, leaving an empty element",
-                    expected="at least one retained cell boundary",
-                )
-    return ShapesModel.parse(shapes, transformations={frame: scale})
+    if instance_ids is not None and not shapes.index.equals(instance_ids):
+        positions = shapes.index.get_indexer(instance_ids)
+        if len(shapes) != len(instance_ids) or (positions < 0).any():
+            raise ReaderFormatError(
+                context=BOUNDARIES_CONTEXT,
+                path=path,
+                found="boundary/cell ID disagreement",
+                expected="identical cell populations",
+            )
+        if align:
+            return shapes.iloc[positions]
+    return shapes
 
 
-def make_circles(table: AnnData, *, frame: str, cells: ArtifactFile) -> gpd.GeoDataFrame:
-    """Use physical centroids and square-micrometre areas for cell circles."""
-    # The table parser owns eager, finite, float64 XY coordinates and areas.
-    coordinates = cast("np.ndarray", table.obsm["spatial"])
-    # The reader-created table is eager; AnnData's backed Dataset2D alternative
-    # does not apply at this private producer boundary.
-    obs = cast("pd.DataFrame", table.obs)
-    # ShapesModel validates radii with NumPy, which Arrow-backed values do not support.
-    areas = obs["area"].to_numpy(dtype=np.float64)
-    if (areas <= 0).any():
+def retained_rows(
+    shapes: gpd.GeoDataFrame, policy: InvalidGeometryPolicy, path: ArtifactFile
+) -> NDArray[np.bool_] | None:
+    """Return one mask for all aligned cell products, or None to keep every row."""
+    if policy == "keep":
+        return None
+    invalid = invalid_geometry_mask(shapes.geometry.to_numpy())
+    if policy == "raise":
+        raise_invalid_geometries(invalid, shapes.index, context=BOUNDARIES_CONTEXT, path=path)
+    if invalid.all():
+        raise ReaderFormatError(
+            context=BOUNDARIES_CONTEXT,
+            path=path,
+            found="all boundaries dropped, leaving an empty element",
+            expected="at least one retained cell boundary",
+        )
+    return ~invalid if invalid.any() else None
+
+
+def make_circles(cells: pd.DataFrame, xy: NDArray[np.float64], *, frame: str, path: ArtifactFile) -> gpd.GeoDataFrame:
+    """Use physical centroids and square-micrometre areas of surviving cells."""
+    areas = cells["area"].to_numpy(dtype=np.float64)
+    if not len(areas) or (areas <= 0).any():
         raise ReaderFormatError(
             context=CELLS_CONTEXT,
-            path=cells,
-            found="nonpositive cell area",
+            path=path,
+            found="empty population or nonpositive cell area",
             expected="positive cell areas for centroid circles",
         )
+    # Keep even the smallest positive float64 area representable.
+    radii = np.sqrt(areas / np.pi)
+    tiny = areas < np.finfo(np.float64).tiny * np.pi
+    radii[tiny] = np.sqrt(areas[tiny]) / np.sqrt(np.pi)
     circles = gpd.GeoDataFrame(
-        {"geometry": gpd.points_from_xy(coordinates[:, 0], coordinates[:, 1]), "radius": np.sqrt(areas / np.pi)},
-        index=pd.Index(obs["instance_id"].array, name="instance_id"),
+        {"geometry": gpd.points_from_xy(xy[:, 0], xy[:, 1]), "radius": radii}, index=cells.index.rename("instance_id")
     )
     return ShapesModel.parse(circles, transformations={frame: Identity()})

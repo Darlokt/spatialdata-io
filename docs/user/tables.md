@@ -37,6 +37,11 @@ A vendor total in `obs` can cover a different population or feature set from
 Check the reader guide before using a source summary as a library size.
 ```
 
+[seqFISH](../readers/seqfish.md#anndata-tables) links each ROI table by
+`instance_id` to its selected labels, boundaries or circles. With
+`table_target=None` it keeps the original IDs and physical centroids
+without a region link.
+
 ### Raw-count precision
 
 For seqFISH, MERSCOPE, CosMx, Pyxa, raw Stereo-seq and the 10x-backed readers,

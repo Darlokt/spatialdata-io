@@ -158,7 +158,7 @@ from spatialdata_io import seqfish
 
 
 def test_seqfish_roi_dimensions(require_test_dataset: Callable[[str], Path]) -> None:
-    sdata = seqfish(require_test_dataset("seqfish"))
+    sdata = seqfish(require_test_dataset("seqfish"), elements=("table",), rois=("Roi1",), table_target=None)
     assert sdata.tables["table_Roi1"].shape == (62, 12)
 ```
 
