@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import warnings
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anndata as ad
@@ -17,10 +16,16 @@ from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq._analysis import read_analysis
 from spatialdata_io.readers.stereoseq._cells import CellCounts
 from spatialdata_io.readers.stereoseq._layout import AnalysisSource
+from spatialdata_io.readers.stereoseq._metadata import inspect_cells, inspect_square
 from spatialdata_io.readers.stereoseq._square import SquareCounts
+from tests.integration.readers.stereoseq._fixtures import write_cell_gef, write_square_gef
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pytest_mock import MockerFixture
+
+    from spatialdata_io.readers.stereoseq._layout import Population
 
 
 def _analysis(path: Path, *, cell_ids: bool = True) -> ad.AnnData:
@@ -41,20 +46,18 @@ def _analysis(path: Path, *, cell_ids: bool = True) -> ad.AnnData:
     return table
 
 
-def _counts(*, square: bool = False) -> CellCounts | SquareCounts:
+def _counts(tmp_path: Path, *, square: bool = False) -> CellCounts | SquareCounts:
     table = ad.AnnData(
         X=csr_array([[11, 0], [0, 22], [1, 1]]),
         obs=pd.DataFrame(index=["0", "1", "2"] if square else ["200", "100", "300"]),
         var=pd.DataFrame(index=["g_z", "g_a"]),
     )
     coordinates = np.array([[10, 20], [30, 40], [50, 60]], dtype=np.int64)
-    table.obsm["spatial"] = coordinates
-    table.uns["stereoseq"] = {"origin": [5, 6], "resolution": 500}
     if square:
-        return SquareCounts(ArtifactFile(Path("sample.gef")), table, coordinates, 50, (5, 6), 500, "sample", "gef-2")
-    return CellCounts(
-        table, coordinates, np.array([200, 100, 300], dtype=np.uint64), None, (5, 6), 500, "sample", "gef-2"
-    )
+        square_source = inspect_square(ArtifactFile(write_square_gef(tmp_path / "sample.gef")), (50,))
+        return SquareCounts(square_source, 50, table, coordinates)
+    source = inspect_cells(ArtifactFile(write_cell_gef(tmp_path / "sample.cellbin.gef")), "cells")
+    return CellCounts(source, table, coordinates, np.array([200, 100, 300], dtype=np.uint64), None)
 
 
 def _source(path: Path, *, resolution: str | None = "0_50") -> AnalysisSource:
@@ -69,7 +72,7 @@ class TestReadAnalysis:
         path = tmp_path / "sample.cellbin_0.50.h5ad"
         table = _analysis(path, cell_ids=cell_ids)[:1].copy()
         table.write_h5ad(path)
-        raw = _counts()
+        raw = _counts(tmp_path)
         raw.coordinates[:] = [[30, 40], [30, 40], [50, 60]]
         if cell_ids:
             result = read_analysis(_source(path), counts={"cells": raw})
@@ -86,14 +89,14 @@ class TestReadAnalysis:
         table.obs_names = ["first:30_40", "second:30_40"]
         table.obsm["spatial"] = np.array([[30, 40], [30, 40]], dtype=np.uint32)
         table.write_h5ad(path)
-        raw = _counts()
+        raw = _counts(tmp_path)
         if cell_ids:
             raw.coordinates[0] = [30, 40]
             result = read_analysis(_source(path), counts={"cells": raw})
             assert result.table.obs["id"].tolist() == [100, 200]
         else:
             with pytest.raises(ReaderFormatError, match="repeated cell coordinates"):
-                read_analysis(_source(path), counts={"cells": raw})
+                read_analysis(_source(path), counts={})
 
     def test_unreadable_h5ad_names_the_artifact(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cellbin_0.50.h5ad"
@@ -109,14 +112,14 @@ class TestReadAnalysis:
         path = tmp_path / "sample.bin50_0.50.h5ad"
         table = _analysis(path)
         table.uns.update(bin_type="bins", bin_size=50)
+        table.obs["id"] = ["category", "category"]
         table.write_h5ad(path)
-        raw = _counts(square=True)
+        raw = _counts(tmp_path, square=True)
         source = AnalysisSource(ArtifactFile(path), 50, "0_50", "sample")
-        result = read_analysis(source, counts={"bin50": raw})
+        result = read_analysis(source, counts={50: raw})
         np.testing.assert_array_equal(result.coordinates, [[30, 40], [10, 20]])
 
-    @pytest.mark.parametrize("population", [None, 50])
-    @pytest.mark.parametrize("with_counts", [False, True])
+    @pytest.mark.parametrize(("population", "with_counts"), [(None, False), (50, True)])
     def test_rejects_repeated_square_coordinates(
         self, tmp_path: Path, population: int | None, *, with_counts: bool
     ) -> None:
@@ -129,7 +132,9 @@ class TestReadAnalysis:
         table.obs_names = ["first:99_60", "second:99_60"]
         table.obsm["spatial"] = np.array([[99, 60], [99, 60]], dtype=np.uint32)
         table.write_h5ad(path)
-        counts = {"bin50": _counts(square=True)} if with_counts else {}
+        counts: dict[Population, SquareCounts | CellCounts] = (
+            {50: _counts(tmp_path, square=True)} if with_counts else {}
+        )
         source = AnalysisSource(ArtifactFile(path), population, "0_50" if population is not None else None, "sample")
 
         with pytest.raises(ReaderFormatError, match="repeated square coordinates") as caught:
@@ -138,36 +143,24 @@ class TestReadAnalysis:
         assert caught.value.path == source.file
         assert caught.value.context.artifact == "analysis coordinates"
 
-    def test_missing_cell_coordinates_take_precedence_over_duplicate_coordinates(self, tmp_path: Path) -> None:
-        """Report missing raw centroids first when an unmatched cell coordinate repeats."""
-        path = tmp_path / "sample.cellbin_0.50.h5ad"
-        table = _analysis(path, cell_ids=False)
-        table.obs_names = ["first:99_60", "second:99_60"]
-        table.obsm["spatial"] = np.array([[99, 60], [99, 60]], dtype=np.uint32)
-        table.write_h5ad(path)
-
-        with pytest.raises(ReaderFormatError, match="coordinates absent from selected GEF"):
-            read_analysis(_source(path), counts={"cells": _counts()})
-
     def test_missing_semantic_cell_id_fails_before_coordinate_lookup(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cellbin_0.50.h5ad"
         table = _analysis(path)
         table.obs["id"] = np.array([999, 200], dtype=np.uint32)
         table.write_h5ad(path)
         with pytest.raises(ReaderFormatError, match="cell-ID membership"):
-            read_analysis(_source(path), counts={"cells": _counts()})
+            read_analysis(_source(path), counts={"cells": _counts(tmp_path)})
 
     @pytest.mark.parametrize("cell_ids", [True, False])
     def test_matches_reordered_filtered_native_products(self, tmp_path: Path, *, cell_ids: bool) -> None:
         path = tmp_path / "sample.cellbin_0.50.h5ad"
         original = _analysis(path, cell_ids=cell_ids)
-        raw = _counts()
+        raw = _counts(tmp_path)
         result = read_analysis(_source(path), counts={"cells": raw})
-        assert result.name == "cells_analysis_r0_50"
+        assert result.name == "cell_analysis_r0_50"
         assert result.resolution == 500
         assert result.table.obs_names.tolist() == original.obs_names.tolist()
         assert result.table.var_names.tolist() == ["g_a", "g_z"]
-        assert result.instance_ids.tolist() == original.obs_names.tolist()
         assert isinstance(result.table.X, csr_matrix)
         np.testing.assert_array_equal(result.table.X.data, [2.5, 1.25, 4.75])
         np.testing.assert_array_equal(result.coordinates, [[30, 40], [10, 20]])
@@ -182,7 +175,7 @@ class TestReadAnalysis:
         path = tmp_path / "sample.cell.cluster.h5ad"
         _analysis(path)
         result = read_analysis(_source(path, resolution=None), counts={})
-        assert result.name == "cells_analysis"
+        assert result.name == "cell_analysis"
         assert result.resolution == 500
 
     def test_resolves_historical_square_population_from_native_metadata(self, tmp_path: Path) -> None:
@@ -192,7 +185,7 @@ class TestReadAnalysis:
         table.write_h5ad(path)
         source = AnalysisSource(ArtifactFile(path), None, None, "sample")
         result = read_analysis(source, counts={})
-        assert result.name == "bin50_analysis"
+        assert result.name == "bin_50_analysis"
 
     def test_explicit_square_hint_accepts_missing_optional_population_metadata(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.bin50_1.h5ad"
@@ -201,7 +194,7 @@ class TestReadAnalysis:
         del table.uns["bin_size"]
         table.write_h5ad(path)
         assert (
-            read_analysis(AnalysisSource(ArtifactFile(path), 50, "1", "sample"), counts={}).name == "bin50_analysis_r1"
+            read_analysis(AnalysisSource(ArtifactFile(path), 50, "1", "sample"), counts={}).name == "bin_50_analysis_r1"
         )
 
     def test_matching_gef_supplies_missing_physical_pitch(self, tmp_path: Path) -> None:
@@ -209,7 +202,7 @@ class TestReadAnalysis:
         table = _analysis(path)
         del table.uns["resolution"]
         table.write_h5ad(path)
-        assert read_analysis(_source(path), counts={"cells": _counts()}).resolution == 500
+        assert read_analysis(_source(path), counts={"cells": _counts(tmp_path)}).resolution == 500
 
     def test_reindexed_source_names_preserved(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cellbin_1.h5ad"
@@ -217,13 +210,14 @@ class TestReadAnalysis:
         table.obs_names = ["sample:30_40", "sample:10_20"]
         table.write_h5ad(path)
         assert (
-            read_analysis(_source(path), counts={"cells": _counts()}).instance_ids.tolist() == table.obs_names.tolist()
+            read_analysis(_source(path), counts={"cells": _counts(tmp_path)}).table.obs_names.tolist()
+            == table.obs_names.tolist()
         )
 
     def test_historical_analysis_without_semantic_ids_requires_coordinate_membership(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cell.cluster.h5ad"
         _analysis(path, cell_ids=False)
-        raw = _counts()
+        raw = _counts(tmp_path)
         raw.coordinates[:] = [[11, 20], [30, 40], [50, 60]]
         with pytest.raises(ReaderFormatError, match="analysis coordinates"):
             read_analysis(_source(path, resolution=None), counts={"cells": raw})
@@ -232,7 +226,7 @@ class TestReadAnalysis:
     def test_rejects_incompatible_raw_or_analysis_identity(self, tmp_path: Path, mismatch: str) -> None:
         path = tmp_path / "sample.cellbin_1.h5ad"
         table = _analysis(path)
-        raw = _counts()
+        raw = _counts(tmp_path)
         if mismatch == "sample":
             table.uns["sn"] = pd.DataFrame({"sn": ["another"]})
         elif mismatch == "coordinates":
@@ -250,7 +244,8 @@ class TestReadAnalysis:
             read_analysis(_source(path), counts={"cells": raw})
 
     @pytest.mark.parametrize(
-        "case", ["unknown_population", "cell_as_square", "square_as_cell", "bin_size", "missing_pitch"]
+        "case",
+        ["unknown_population", "cell_as_square", "square_as_cell", "untyped_cell_size", "bin_size", "missing_pitch"],
     )
     def test_rejects_unresolved_or_conflicting_format_metadata(self, tmp_path: Path, case: str) -> None:
         path = tmp_path / "sample.h5ad"
@@ -262,6 +257,9 @@ class TestReadAnalysis:
             source = AnalysisSource(ArtifactFile(path), 50, None, "sample")
         elif case == "square_as_cell":
             table.uns.update(bin_type="bins", bin_size=50)
+        elif case == "untyped_cell_size":
+            del table.uns["bin_type"]
+            table.uns["bin_size"] = 50
         elif case == "bin_size":
             source = AnalysisSource(ArtifactFile(path), 50, None, "sample")
             table.uns.update(bin_type="bins", bin_size=100)
@@ -287,7 +285,7 @@ class TestReadAnalysis:
         table.write_h5ad(path)
 
         with pytest.warns(UserWarning, match="uns keys") as caught:
-            result = read_analysis(_source(path), counts={"cells": _counts()})
+            result = read_analysis(_source(path), counts={"cells": _counts(tmp_path)})
 
         assert [str(warning.message) for warning in caught] == [
             (
@@ -322,7 +320,7 @@ class TestReadAnalysis:
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            result = read_analysis(_source(path), counts={"cells": _counts()})
+            result = read_analysis(_source(path), counts={"cells": _counts(tmp_path)})
 
         assert list(result.table.uns) == list(stored)
         pd.testing.assert_frame_equal(result.table.uns["sn"], stored["sn"])

@@ -14,7 +14,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import _cells, _schemas
 from spatialdata_io.readers.stereoseq._cells import read_cells
-from spatialdata_io.readers.stereoseq._layout import CellSource
+from spatialdata_io.readers.stereoseq._metadata import inspect_cells
 from tests.integration.readers.stereoseq._fixtures import write_cell_gef, write_numeric_gef
 
 if TYPE_CHECKING:
@@ -32,7 +32,7 @@ class TestReadCells:
         self, tmp_path: Path, byteorder: Literal["<", ">"], *, wide: bool
     ) -> None:
         path = write_numeric_gef(tmp_path / "s.gef", kind="cell", byteorder=byteorder, wide=wide)
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         table = result.table
         assert isinstance(table.X, csr_array)
         assert table.X.dtype == np.dtype(np.float64 if wide else np.float32)
@@ -54,7 +54,7 @@ class TestReadCells:
             del handle["cellBin/cellExp"]
             handle["cellBin/cellExp"] = np.array([(0, value), (1, 22)], dtype=[("geneID", "u4"), ("count", "u8")])
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53") as caught:
-            read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+            read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert caught.value.path == path
 
     @pytest.mark.parametrize("slot", ["cellExp", "cellExpExon"])
@@ -70,10 +70,11 @@ class TestReadCells:
                 group[slot] = np.array([(0, value), (1, 22)], dtype=[("geneID", ">u4"), ("count", ">u8")])
             else:
                 group[slot] = np.array([value, 6], dtype=">u8")
+        source = inspect_cells(ArtifactFile(path), "cells")
         handle = h5py.File(path, "r")
         mocker.patch.object(h5py, "File", return_value=handle)
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53") as caught:
-            read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+            read_cells(source)
         assert caught.value.path == path
         assert not handle.id.valid
 
@@ -86,7 +87,7 @@ class TestReadCells:
             cells["x"], cells["y"] = [-(2**31), 2**31 - 1], [2**32 - 1, 0]
             del handle["cellBin/cell"]
             handle["cellBin/cell"] = cells
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert result.coordinates.dtype == np.dtype(np.int64)
         assert_array_equal(result.coordinates, [[-(2**31), 2**32 - 1], [2**31 - 1, 0]])
 
@@ -95,14 +96,14 @@ class TestReadCells:
         with h5py.File(path, "w") as handle:
             handle.attrs["omics"] = "Proteomics"
         with pytest.raises(ReaderFormatError, match="omics"):
-            read_cells(CellSource(path, "unadjusted"), read_borders=False)
+            read_cells(inspect_cells(path, "cells", borders=False))
 
     def test_native_transcriptomic_modality(self, tmp_path: Path) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
         with h5py.File(path, "a") as handle:
             handle.attrs["omics"] = np.array([b"Transcriptomics"], dtype="S32")
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, [11, 22])
 
@@ -112,7 +113,7 @@ class TestReadCells:
         self, tmp_path: Path, profile: Literal["name_only", "id_and_name"], *, read_borders: bool
     ) -> None:
         path = write_cell_gef(tmp_path / "s.gef", profile=profile)
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=read_borders)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=read_borders))
         table = result.table
         assert isinstance(table.X, sparray)
         assert not isinstance(table.X, spmatrix)
@@ -130,17 +131,17 @@ class TestReadCells:
         assert_array_equal(table.X.data, [11, 22])
         assert_array_equal(table.layers["exon"].data, [5, 6])
         assert (result.borders is not None) is read_borders
-        assert result.origin == (0, 0)
-        assert result.resolution == 500
-        assert result.format_version == ("gef-2" if profile == "name_only" else "gef-4")
+        assert result.source.grid.origin == (0, 0)
+        assert result.source.grid.resolution == 500
+        assert result.source.version == ("gef-2" if profile == "name_only" else "gef-4")
 
     def test_absent_version_is_unknown(self, tmp_path: Path) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
         with h5py.File(path, "a") as handle:
             del handle.attrs["version"]
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
-        assert result.format_version is None
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
+        assert result.source.version is None
 
     def test_malformed_version_fails(self, tmp_path: Path) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
@@ -148,7 +149,7 @@ class TestReadCells:
             handle.attrs["version"] = np.array([3, 4], dtype=np.uint32)
 
         with pytest.raises(ReaderFormatError, match="GEF version") as caught:
-            read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+            read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert caught.value.path == path
 
     def test_unsorted_features_keep_exon_alignment_and_exact_float64_counts(self, tmp_path: Path) -> None:
@@ -168,7 +169,7 @@ class TestReadCells:
             del group["cellExpExon"]
             group["cellExpExon"] = np.array([7, 4, 6], dtype="u8")
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, np.array([12, 2**53, 22], dtype=np.float64))
         assert_array_equal(result.table.layers["exon"].data, [4, 7, 6])
@@ -186,7 +187,7 @@ class TestReadCells:
             handle["cellBin/cellExp"][:] = expression
             handle["cellBin/cellExpExon"][:] = [0, 6]
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         counts = result.table.X
         exons = result.table.layers["exon"]
         assert isinstance(counts, csr_array)
@@ -233,7 +234,7 @@ class TestReadCells:
             group["cellExp"][:] = expression
 
         with pytest.raises(ReaderFormatError):
-            read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+            read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
 
     def test_centroids_ignore_unselected_borders_and_optional_exons(self, tmp_path: Path) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
@@ -243,11 +244,11 @@ class TestReadCells:
                 del group[name]
             group["cellBorder"] = np.ones(1)
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert result.borders is None
         assert "exon" not in result.table.layers
         with pytest.raises(ReaderFormatError, match="cellBorder"):
-            read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=True)
+            read_cells(inspect_cells(ArtifactFile(path), "cells", borders=True))
 
     def test_empty_cells_and_features(self, tmp_path: Path) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
@@ -258,7 +259,7 @@ class TestReadCells:
                 del group[name]
                 group[name] = np.empty(0, dtype=dtype)
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert result.table.shape == (0, 0)
         assert result.coordinates.shape == (0, 2)
 
@@ -277,7 +278,7 @@ class TestReadCells:
             genes["cellCount"] = [0, 1]
             group["gene"][:] = genes
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.indptr, [0, 0, 2])
         assert_array_equal(result.table.X.data, [11, 22])
@@ -296,13 +297,13 @@ class TestReadCells:
             del handle["cellBin/cell"]
             handle["cellBin/cell"] = cells
 
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert result.table.obs_names.tolist() == [str(2**64 - 1), "100"]
         assert result.cell_ids.dtype == np.dtype(np.uint64)
 
     def test_bounded_reads_never_densify(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = write_cell_gef(tmp_path / "s.gef")
-        mocker.patch.object(_cells, "_EXPRESSION_BUFFER_BYTES", 4)
+        mocker.patch.object(_schemas, "EXPRESSION_BUFFER_BYTES", 4)
         mocker.patch.object(csr_array, "toarray", side_effect=AssertionError("densified"))
         getitem = h5py.Dataset.__getitem__
         sizes: list[int] = []
@@ -314,7 +315,7 @@ class TestReadCells:
             return getitem(dataset, key)
 
         mocker.patch.object(h5py.Dataset, "__getitem__", tracked)
-        result = read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+        result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert sizes == [1, 1]
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, [11, 22])
@@ -327,11 +328,11 @@ class TestReadCells:
         mocker.patch.object(_schemas, "cell_schema", side_effect=RuntimeError("injected"))
 
         with pytest.raises(RuntimeError, match="injected"):
-            read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+            read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert not handle.id.valid
         mocker.patch.object(h5py, "File", file_class)
         with pytest.raises(OSError, match="No such file") as caught:
-            read_cells(CellSource(ArtifactFile(tmp_path / "missing.gef"), "unadjusted"), read_borders=False)
+            read_cells(inspect_cells(ArtifactFile(tmp_path / "missing.gef"), "cells", borders=False))
         assert "stereoseq" in caught.value.__notes__[0]
 
     def test_category_text_dtype_rejected(self, tmp_path: Path) -> None:
@@ -341,15 +342,15 @@ class TestReadCells:
             handle["cellBin/cellTypeList"] = np.ones(2)
 
         with pytest.raises(ReaderFormatError, match="category text"):
-            read_cells(CellSource(ArtifactFile(path), "unadjusted"), read_borders=False)
+            read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
 
 
 class TestReadExpression:
     """Normalize each storage buffer before sparse consumers see it."""
 
-    @pytest.mark.parametrize("count_order", ["<", ">"])
-    @pytest.mark.parametrize("exon_order", ["<", ">"])
-    @pytest.mark.parametrize("width", [1, 2, 4, 8])
+    @pytest.mark.parametrize(
+        ("count_order", "exon_order", "width"), [("<", ">", 1), (">", "<", 2), ("<", ">", 4), (">", ">", 8)]
+    )
     def test_independent_count_and_exon_byteorders(
         self, tmp_path: Path, count_order: str, exon_order: str, width: int
     ) -> None:

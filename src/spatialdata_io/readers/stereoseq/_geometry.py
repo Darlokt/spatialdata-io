@@ -6,6 +6,15 @@ analysis observations, unchanged. Cell GEFs store each contour in
 relative to the cell centre, followed by paired ``(32767, 32767)`` padding;
 vertices are centre plus offset. Contours are not repaired; the
 ``invalid_geometries`` policy keeps, drops or rejects invalid ones.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
+- `STOmics contour encoding
+  <https://github.com/STOmics/geftools/blob/91998d84dd7a2f311304aca7f44122512bce8eae/mask.cpp#L86-L104>`_
 """
 
 from __future__ import annotations
@@ -64,9 +73,6 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
             found="empty cell population",
             expected="a nonempty polygon target (SpatialData requires nonempty shapes)",
         )
-    # The producer stores centroid-relative pairs followed by paired SHRT_MAX
-    # padding, rather than relative steps or an additional ring:
-    # https://github.com/STOmics/geftools/blob/91998d84dd7a2f311304aca7f44122512bce8eae/mask.cpp#L86-L104
     padding_components = borders == _PADDING
     paired_padding = padding_components[:, :, 0] & padding_components[:, :, 1]
     vertex_counts = np.count_nonzero(~paired_padding, axis=1)

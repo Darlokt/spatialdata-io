@@ -43,6 +43,14 @@ python -m spatialdata_io visium-hd --input "outs" --output "bins.zarr" \
     --elements bins --bin-sizes 8 --bin-sizes 16
 ```
 
+For [Stereo-seq](readers/stereoseq.md#selecting-elements), the default reads original
+cells and their centroids. Select stored square bins explicitly. Sizes are in
+DNA nanoball grid units.
+
+```bash
+python -m spatialdata_io stereoseq -i task -o bins.zarr --elements bins --bin-sizes 50
+```
+
 ## Output encoding
 
 Commands that can write images or labels accept `--raster-compressor CODEC LEVEL`.

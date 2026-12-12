@@ -126,7 +126,7 @@ class TestCompressedSparseIntegrity:
             handle["X/indices"][0] = 2
 
         with pytest.raises(ValueError, match="indices must be <"):
-            stereoseq(tmp_path, analysis_files=(path,))
+            stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
     def test_iss_rejects_malformed_expression(self, tmp_path: Path) -> None:
         tifffile.imwrite(

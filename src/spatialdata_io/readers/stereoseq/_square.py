@@ -7,6 +7,15 @@ first occurrence; records of the same position and feature are summed, because
 bin-1 files may repeat them while coarser producer bins already sum them
 (geftools ``bin_task.cpp``). Sums use float32 or float64 only when every partial
 sum is exactly representable; otherwise exact integers are summed first.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
+- `STOmics bin aggregation
+  <https://github.com/STOmics/geftools/blob/91998d84dd7a2f311304aca7f44122512bce8eae/bin_task.cpp#L11-L76>`_
 """
 
 from __future__ import annotations
@@ -14,40 +23,35 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
-import anndata as ad
-import h5py
 import numpy as np
 import pandas as pd
 from scipy.sparse import csc_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.counts import count_accumulation_dtype, finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.stereoseq import _schemas
+from spatialdata_io.readers.stereoseq._metadata import open_gef
+from spatialdata_io.readers.stereoseq._tables import count_table, feature_annotations
 
 if TYPE_CHECKING:
+    import anndata as ad
+    import h5py
     import numpy.typing as npt
     from scipy.sparse import csr_array
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.stereoseq._layout import SquareSource
-
-_EXPRESSION_BUFFER_BYTES = 8 * 1024 * 1024
+    from spatialdata_io.readers.stereoseq._metadata import SquareSource, StoredBin
 
 
 @dataclass(frozen=True, slots=True)
 class SquareCounts:
     """Own one stored-bin table and its normalized-grid coordinates."""
 
-    file: ArtifactFile
+    source: SquareSource
+    bin_size: int
     table: ad.AnnData
     coordinates: npt.NDArray[np.int64]
-    bin_size: int
-    origin: tuple[int, int]
-    resolution: int
-    sample_id: str | None
-    # GEF schema version ``gef-<n>`` of the source file, ``None`` when absent.
-    format_version: str | None
 
 
 def _aggregate_counts(
@@ -110,7 +114,7 @@ def _read_records(
     exon_counts = None if exons is None else np.empty(len(expression), dtype=exons.dtype.newbyteorder("="))
 
     record_bytes = expression.dtype.itemsize + (0 if exons is None else exons.dtype.itemsize)
-    records_per_slice = max(1, _EXPRESSION_BUFFER_BYTES // record_bytes)
+    records_per_slice = max(1, _schemas.EXPRESSION_BUFFER_BYTES // record_bytes)
     for start in range(0, len(expression), records_per_slice):
         stop = min(start + records_per_slice, len(expression))
         block = expression[start:stop]
@@ -124,78 +128,40 @@ def _read_records(
     return coordinates, counts, exon_counts
 
 
-def _read_bin(
-    group: h5py.Group, bin_size: int, path: ArtifactFile, sample_id: str | None, format_version: str | None
-) -> SquareCounts:
-    """Turn one stored bin into an exact sparse table with its native grid metadata."""
+def _read_bin(group: h5py.Group, source: SquareSource, stored: StoredBin) -> SquareCounts:
+    """Decode only this validated bin in source feature order."""
+    path = source.file
+    schema = stored.features
     genes = _schemas.require_dataset(group, "gene", path)
     expression = _schemas.require_dataset(group, "expression", path)
-    schema = _schemas.feature_schema(genes, path, kind="square")
-    _schemas.expression_schema(expression, path, kind="square")
-
     # h5py returns unparameterized arrays; the validated compound dtype supplies
     # the named structured-array contract used below.
     features = cast("npt.NDArray[np.void]", genes[:])
     indptr = _schemas.validate_spans(features["offset"], features[schema.count], len(expression), path, genes.name)
-    annotations = _schemas.feature_annotations(features, schema, path)
+    annotations = feature_annotations(features, schema, path)
     exons = _schemas.optional_counts(group, "exon", len(expression), path)
 
-    origin = (
-        _schemas.integer_attribute(expression.attrs, "minX", path, expression.name),
-        _schemas.integer_attribute(expression.attrs, "minY", path, expression.name),
-    )
-    resolution = _schemas.integer_attribute(expression.attrs, "resolution", path, expression.name, positive=True)
     coordinates, counts, exon_counts = _read_records(expression, exons)
 
-    # Bin1 can retain repeated coordinate-feature events; coarser producer bins
-    # sum them. Promote first so both paths have the same additive semantics:
-    # https://github.com/STOmics/geftools/blob/91998d84dd7a2f311304aca7f44122512bce8eae/bin_task.cpp#L11-L76
     coordinates, observation_indices = _coordinate_rows(coordinates)
     matrix = _aggregate_counts(counts, observation_indices, indptr, len(coordinates), path)
     matrices = (matrix,)
     if exon_counts is not None:
         matrices += (_aggregate_counts(exon_counts, observation_indices, indptr, len(coordinates), path),)
     completed = finalize_count_arrays(
-        matrices, context=ReaderErrorContext("stereoseq", f"square bin{bin_size} counts"), path=path
+        matrices, context=ReaderErrorContext("stereoseq", f"square bin{stored.size} counts", source.version), path=path
     )
 
-    table = ad.AnnData(
-        completed[0], obs=pd.DataFrame(index=pd.Index([str(row) for row in range(len(coordinates))])), var=annotations
-    )
-    if exon_counts is not None:
-        table.layers["exon"] = completed[1]
-
-    table.obsm["spatial"] = coordinates
-    table.uns["stereoseq"] = {"origin": list(origin), "resolution": resolution}
-    return SquareCounts(path, table, coordinates, bin_size, origin, resolution, sample_id, format_version)
+    obs = pd.DataFrame(index=pd.Index([str(row) for row in range(len(coordinates))]))
+    table = count_table(obs, annotations, completed[0], completed[1] if exon_counts is not None else None, source.grid)
+    return SquareCounts(source, stored.size, table, coordinates)
 
 
 def read_square(source: SquareSource) -> tuple[SquareCounts, ...]:
-    """Read only selected stored bins under one HDF5 resource owner."""
-    try:
-        with h5py.File(source.file, "r") as handle:
-            _schemas.validate_transcriptomics(handle.attrs, source.file)
-            group = _schemas.require_group(handle, "geneExp", source.file)
-
-            available = _schemas.square_bin_names(group, source.file)
-            selected = tuple(sorted(available)) if source.bins == "all" else source.bins
-            if not selected or any(size not in available for size in selected):
-                raise _schemas.schema_error(
-                    source.file,
-                    "geneExp",
-                    found=f"available bins {sorted(available)}",
-                    expected=f"selected stored bins {selected}",
-                )
-
-            sample = _schemas.sample_id(handle, source.file)
-            version = _schemas.format_version(handle.attrs, source.file)
-
-            return tuple(
-                _read_bin(
-                    _schemas.require_group(group, available[size], source.file), size, source.file, sample, version
-                )
-                for size in selected
-            )
-    except OSError as error:
-        add_reader_context(error, context=ReaderErrorContext("stereoseq", "square counts"), path=source.file)
-        raise
+    """Decode all selected bins during a single payload open."""
+    with open_gef(source) as (handle, _):
+        group = _schemas.require_group(handle, "geneExp", source.file)
+        return tuple(
+            _read_bin(_schemas.require_group(group, stored.group, source.file), source, stored)
+            for stored in source.bins
+        )

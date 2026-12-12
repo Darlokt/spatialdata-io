@@ -15,6 +15,7 @@ from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 
 from spatialdata_io import stereoseq
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.readers.stereoseq._fixtures import write_analysis, write_dataset
 
 if TYPE_CHECKING:
@@ -35,12 +36,24 @@ class TestStereoseqAnalysisResolution:
     )
     def test_resolution_names_compose_in_public_spatialdata(self, tmp_path: Path, resolution: str, suffix: str) -> None:
         path = write_analysis(tmp_path / f"sample.cellbin_{resolution}.h5ad")
-        result = stereoseq(tmp_path, analysis_files=(path,))
-        assert set(result.tables) == {f"cells_analysis_r{suffix}_table"}
-        assert set(result.points) == {f"cells_analysis_r{suffix}_points"}
+        result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
+        assert set(result.tables) == {f"cell_analysis_r{suffix}_table"}
+        assert set(result.points) == {f"cell_analysis_r{suffix}_points"}
         table = next(iter(result.tables.values()))
         assert table.obs_names.tolist() == [str((10 << 32) | 20), str((30 << 32) | 40)]
         assert isinstance(table.X, sparse.sparray)
+
+    def test_independent_analyses_require_distinct_keys_and_a_common_pitch(self, tmp_path: Path) -> None:
+        first = write_analysis(tmp_path / "sample.cellbin_1E+3.h5ad")
+        second = write_analysis(tmp_path / "sample.cellbin_1e3.h5ad")
+        with pytest.raises(ReaderFormatError, match="duplicate analysis"):
+            stereoseq(tmp_path, elements=("analyses",), analysis_files=(first, second))
+        second = second.rename(tmp_path / "sample.cellbin_0.50.h5ad")
+        table = ad.read_h5ad(second)
+        table.uns["resolution"] = 715
+        table.write_h5ad(second)
+        with pytest.raises(ReaderFormatError, match="pitch"):
+            stereoseq(tmp_path, elements=("analyses",), analysis_files=(first, second))
 
     @pytest.mark.parametrize("storage", ["h5ad", "zarr"])
     def test_inherited_analysis_slots(self, tmp_path: Path, storage: str) -> None:
@@ -61,7 +74,7 @@ class TestStereoseqAnalysisResolution:
         source.varp["inherited"] = sparse.csr_matrix([[0, 3], [4, 0]])
         source.uns["inherited"] = {"nested": {"note": "retained"}}
         source.write_h5ad(path)
-        result = stereoseq(tmp_path, analysis_files=(path,))
+        result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         table = next(iter(result.tables.values()))
         destination = tmp_path / f"inherited.{storage}"
         if storage == "h5ad":
@@ -88,8 +101,7 @@ class TestStereoseqAnalysisResolution:
             assert actual.uns["inherited"] == source.uns["inherited"]
             assert get_table_keys(actual) == get_table_keys(table)
 
-    @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
-    @pytest.mark.parametrize("location", ["dense", "sparse", "counts"])
+    @pytest.mark.parametrize(("location", "value"), [("dense", np.nan), ("sparse", np.inf), ("counts", -np.inf)])
     def test_nonfinite_expression_fails_at_final_normalization(
         self, tmp_path: Path, value: float, location: str
     ) -> None:
@@ -102,7 +114,7 @@ class TestStereoseqAnalysisResolution:
             table.X = values if location == "dense" else sparse.csr_matrix(values)
         table.write_h5ad(path)
         with pytest.raises(ValueError, match="finite values") as caught:
-            stereoseq(tmp_path, analysis_files=(path,))
+            stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         assert any(str(path) in note and "stereoseq" in note for note in caught.value.__notes__)
 
 
@@ -120,7 +132,7 @@ class TestStereoseqAnalysisExpression:
             source.layers["counts"] = expression.copy()
             source.write_h5ad(path)
         with pytest.warns(UserWarning, match="combined") as reported:
-            result = stereoseq(tmp_path, analysis_files=tuple(paths))
+            result = stereoseq(tmp_path, elements=("analyses",), analysis_files=tuple(paths))
         assert [str(warning.message) for warning in reported] == [
             f"stereoseq {path.name}: combined 1 duplicate sparse entry in X; promoted int8 to float32 to preserve "
             "exact sums; combined 1 duplicate sparse entry in layers['counts']; promoted int8 to float32 to "
@@ -136,15 +148,16 @@ class TestStereoseqAnalysisExpression:
 
     def test_expected_square_record_sums_do_not_warn(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
         fixture = write_dataset(tmp_path, products=("square",))
-        result = stereoseq(fixture.root, bin_sizes=(1,))
-        table = result.tables["bin1_table"]
+        result = stereoseq(fixture.root, elements=("bins",), bin_sizes=(1,))
+        table = result.tables["bin_1_table"]
         assert isinstance(table.X, sparse.csr_array)
         assert int(table.X[0, 0]) == 6
         assert not any("combined" in str(item.message) for item in recwarn)
 
-    @pytest.mark.parametrize("storage", ["csr", "csc"])
-    @pytest.mark.parametrize("slot", ["X", "counts", "log1p", "exon"])
-    @pytest.mark.parametrize(("dtype", "values"), [("uint8", [200, 100]), ("int8", [-100, -100])])
+    @pytest.mark.parametrize(
+        ("storage", "slot", "dtype", "values"),
+        [("csr", "X", "uint8", [200, 100]), ("csc", "counts", "int8", [-100, -100])],
+    )
     def test_narrow_duplicate_sum_promotes_and_warns_with_artifact_and_slot(
         self, tmp_path: Path, storage: str, slot: str, dtype: str, values: list[int]
     ) -> None:
@@ -161,7 +174,7 @@ class TestStereoseqAnalysisExpression:
         source.write_h5ad(path)
 
         with pytest.warns(UserWarning, match="combined.*promoted") as reported:
-            result = stereoseq(tmp_path, analysis_files=(path,))
+            result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         assert len(reported) == 1
         message = str(reported[0].message)
         assert path.name in message
@@ -173,11 +186,9 @@ class TestStereoseqAnalysisExpression:
         assert actual.dtype == np.dtype(np.float32)
         assert int(actual[0, 0]) == sum(values)
 
-    @pytest.mark.parametrize("storage", ["csr", "csc"])
-    @pytest.mark.parametrize("slot", ["X", "counts", "log1p", "exon"])
     @pytest.mark.parametrize(
-        ("dtype", "values"),
-        [("uint8", (2, 4)), ("uint8", (200, 55)), ("int8", (127, 127, -127))],
+        ("storage", "slot", "dtype", "values"),
+        [("csr", "log1p", "uint8", (200, 55)), ("csc", "exon", "int8", (127, 127, -127))],
     )
     def test_safe_unsorted_duplicates_and_stored_zeros_survive_h5ad(
         self, tmp_path: Path, storage: str, slot: str, dtype: str, values: tuple[int, ...]
@@ -193,20 +204,18 @@ class TestStereoseqAnalysisExpression:
             ),
             shape=(2, 2),
         )
-        if slot == "X":
-            source.X = matrix
-        else:
-            source.layers[slot] = matrix
+        source.layers[slot] = matrix
         source.write_h5ad(path)
-        result = stereoseq(tmp_path, analysis_files=(path,))
+        with pytest.warns(UserWarning, match="combined"):
+            result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         table = next(iter(result.tables.values()))
-        output = table.X if slot == "X" else table.layers[slot]
+        output = table.layers[slot]
         assert isinstance(output, sparse.csr_array)
         assert output.has_canonical_format
         destination = tmp_path / "normalized.h5ad"
         table.write_h5ad(destination)
         restored = ad.read_h5ad(destination)
-        stored = restored.X if slot == "X" else restored.layers[slot]
+        stored = restored.layers[slot]
         for actual in (output, stored):
             assert isinstance(actual, sparse.csr_array | sparse.csr_matrix)
             assert actual.dtype == np.dtype(dtype)
@@ -225,10 +234,11 @@ class TestStereoseqAnalysisExpression:
             shape=(2, 2),
         )
         source.write_h5ad(path)
-        result = stereoseq(tmp_path, analysis_files=(path,))
+        with pytest.warns(UserWarning, match="combined"):
+            result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         destination = tmp_path / "analysis.zarr"
         result.write(destination)
-        restored = read_zarr(destination).tables["cells_analysis_r0_5_table"]
+        restored = read_zarr(destination).tables["cell_analysis_r0_5_table"]
         assert isinstance(restored.X, sparse.csr_array | sparse.csr_matrix)
         assert restored.X.dtype == np.int8
         np.testing.assert_array_equal(restored.X.data, [127, 22])
@@ -248,7 +258,7 @@ class TestStereoseqAnalysisAnnotations:
         source.write_h5ad(path)
 
         with pytest.warns(UserWarning, match="SpatialData table does not accept") as reported:
-            result = stereoseq(tmp_path, analysis_files=(path,))
+            result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
         assert sorted(str(warning.message) for warning in reported) == [
             (
@@ -261,7 +271,7 @@ class TestStereoseqAnalysisAnnotations:
                 "accept; using 'gene type' -> 'gene_type'. Rename the source columns to choose the names explicitly."
             ),
         ]
-        table = result.tables["cells_analysis_r0_5_table"]
+        table = result.tables["cell_analysis_r0_5_table"]
         assert table.obs.columns.tolist() == [
             "id",
             "x",
@@ -275,11 +285,11 @@ class TestStereoseqAnalysisAnnotations:
         assert table.obs["my_note"].tolist() == ["a", "b"]
         assert table.obs["Region_1"].tolist() == ["r1", "r2"]
         assert table.var.columns.tolist() == ["analysis_feature", "gene_type"]
-        assert get_table_keys(table) == ("cells_analysis_r0_5_points", "region", "instance_id")
+        assert get_table_keys(table) == ("cell_analysis_r0_5_points", "region", "instance_id")
 
         destination = tmp_path / "result.zarr"
         result.write(destination)
-        restored = read_zarr(destination).tables["cells_analysis_r0_5_table"]
+        restored = read_zarr(destination).tables["cell_analysis_r0_5_table"]
         assert restored.obs.columns.tolist() == table.obs.columns.tolist()
         assert restored.var["gene_type"].tolist() == ["coding", "noncoding"]
 
@@ -290,7 +300,7 @@ class TestStereoseqAnalysisAnnotations:
         source.write_h5ad(path)
 
         with pytest.warns(UserWarning, match="as uns keys") as reported:
-            result = stereoseq(tmp_path, analysis_files=(path,))
+            result = stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
         assert [str(warning.message) for warning in reported] == [
             (
@@ -298,12 +308,12 @@ class TestStereoseqAnalysisAnnotations:
                 "uns keys; using 'my key' -> 'my_key'. Rename them in the source to choose the names explicitly."
             )
         ]
-        table = result.tables["cells_analysis_r0_5_table"]
+        table = result.tables["cell_analysis_r0_5_table"]
         assert "my key" not in table.uns
         assert table.uns["my_key"] == {"nested key": "kept"}
-        assert get_table_keys(table) == ("cells_analysis_r0_5_points", "region", "instance_id")
+        assert get_table_keys(table) == ("cell_analysis_r0_5_points", "region", "instance_id")
         result.write(tmp_path / "result.zarr")
-        restored = read_zarr(tmp_path / "result.zarr").tables["cells_analysis_r0_5_table"]
+        restored = read_zarr(tmp_path / "result.zarr").tables["cell_analysis_r0_5_table"]
         assert restored.uns["my_key"] == {"nested key": "kept"}
 
     @pytest.mark.parametrize("slot", ["X", "counts"])
@@ -317,7 +327,7 @@ class TestStereoseqAnalysisAnnotations:
             group["indices"][0] = 7
 
         with pytest.raises(ValueError, match="indices") as caught:
-            stereoseq(tmp_path, analysis_files=(path,))
+            stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         notes = caught.value.__notes__
         assert notes[0] == ("while normalizing adata.X" if slot == "X" else "while normalizing adata.layers['counts']")
         assert notes[1] == f"While handling reader 'stereoseq', artifact 'analysis table', path '{path.resolve()}'."

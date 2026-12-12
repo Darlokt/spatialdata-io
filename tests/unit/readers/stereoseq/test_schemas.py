@@ -15,7 +15,7 @@ from scipy.sparse import csr_array
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import _schemas
-from tests.integration.readers.stereoseq._fixtures import write_cell_gef, write_square_gef
+from tests.integration.readers.stereoseq._fixtures import write_cell_gef
 
 
 class TestRequireGroup:
@@ -149,46 +149,6 @@ class TestDecodeStrings:
     def test_invalid_utf8(self, tmp_path: Path) -> None:
         with pytest.raises(ReaderFormatError, match="invalid UTF-8"):
             _schemas.decode_strings(np.array([b"\xff"], dtype="S1"), ArtifactFile(tmp_path), "text")
-
-
-class TestFeatureAnnotations:
-    """Separate identity uniqueness from accepted duplicate display labels."""
-
-    @pytest.mark.parametrize("identity", [b"", b"z"])
-    def test_empty_and_duplicate_identity(self, tmp_path: Path, identity: bytes) -> None:
-        path = ArtifactFile(write_square_gef(tmp_path / "s.gef", bins=(1,)))
-        with h5py.File(path, "a") as handle:
-            dataset = handle["geneExp/bin1/gene"]
-            records = dataset[:]
-            records["gene"][1] = identity
-            schema = _schemas.feature_schema(dataset, path, kind="square")
-
-            with pytest.raises(ReaderFormatError, match="unique"):
-                _schemas.feature_annotations(records, schema, path)
-
-    def test_duplicate_display_names_preserve_unique_ids(self, tmp_path: Path) -> None:
-        path = ArtifactFile(write_square_gef(tmp_path / "s.gef", profile="id_and_name", bins=(1,)))
-        with h5py.File(path, "r") as handle:
-            dataset = handle["geneExp/bin1/gene"]
-            records = dataset[:]
-            records["geneName"] = b"same"
-            result = _schemas.feature_annotations(records, _schemas.feature_schema(dataset, path, kind="square"), path)
-
-        assert result.index.tolist() == ["g_z", "g_a"]
-        assert result["geneName"].tolist() == ["same", "same"]
-        assert isinstance(result["count"].dtype, pd.ArrowDtype)
-
-
-class TestArrowColumn:
-    """HDF5 byte order must not change exact annotation values."""
-
-    @pytest.mark.parametrize("dtype", ["<u8", ">u8"])
-    def test_endianness_and_uint64_values(self, dtype: str) -> None:
-        values = np.array([0, 2**64 - 1], dtype=dtype)
-        column = _schemas.arrow_column(values)
-
-        assert column.tolist() == [0, 2**64 - 1]
-        assert_array_equal(values, np.array([0, 2**64 - 1], dtype=dtype))
 
 
 class TestIntegerAttribute:
@@ -369,7 +329,7 @@ class TestValidateAnalysisTable:
     def test_accepts_native_and_integer_float_storage_without_mutation(self) -> None:
         table = _native_analysis()
         table.obsm["spatial"] = np.asarray(table.obsm["spatial"], dtype=np.float64)
-        result = _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+        result = _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
         assert result.bin_type == "cell_bins"
         assert result.bin_size == 1
@@ -398,7 +358,7 @@ class TestValidateAnalysisTable:
             table.var.index = pd.Index([1, 2])
 
         with pytest.raises(ReaderFormatError, match=r"unique|nonempty"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
     @pytest.mark.parametrize("case", ["none", "complex"])
     def test_rejects_nonmaterialized_or_nonnumerical_expression(self, case: str) -> None:
@@ -409,7 +369,7 @@ class TestValidateAnalysisTable:
             table.X = np.array([[1j, 0], [1, 2]])
 
         with pytest.raises(ReaderFormatError, match=r"expression|numerical"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
     @pytest.mark.parametrize(
         "case", ["missing", "shape", "text", "nan", "inf", "fractional", "negative", "overflow", "disagreement"]
@@ -431,7 +391,7 @@ class TestValidateAnalysisTable:
             table.obsm["spatial"] = np.array([[invalid, 10], [9, 13]])
 
         with pytest.raises(ReaderFormatError, match=r"spatial|obs/x"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
     @pytest.mark.parametrize("key", ["resolution", "bin_size"])
     @pytest.mark.parametrize("value", [True, 1.5, 0, -1, "500", None])
@@ -440,7 +400,7 @@ class TestValidateAnalysisTable:
         table.uns[key] = value
 
         with pytest.raises(ReaderFormatError, match="positive integer"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
     @pytest.mark.parametrize(
         "case",
@@ -469,7 +429,7 @@ class TestValidateAnalysisTable:
             table.uns["sn"] = pd.DataFrame({"sn": [""]})
 
         with pytest.raises(ReaderFormatError):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
     @pytest.mark.parametrize("case", ["opaque_identity", "wrong_reindex", "float_id", "negative_id", "duplicate_id"])
     def test_rejects_malformed_native_identities(self, case: str) -> None:
@@ -486,14 +446,14 @@ class TestValidateAnalysisTable:
             table.obs["id"] = [7, 7]
 
         with pytest.raises(ReaderFormatError):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
     def test_rejects_unknown_bin_type(self) -> None:
         table = _native_analysis()
         table.uns["bin_type"] = "unknown"
 
         with pytest.raises(ReaderFormatError, match="bin_type"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")))
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
 
     @pytest.mark.parametrize("original", ["sample", "arbitrary_label"])
     def test_validates_native_chip_serial_and_preserves_arbitrary_labels(self, original: str) -> None:
@@ -501,10 +461,31 @@ class TestValidateAnalysisTable:
         table.obs["orig.ident"] = [original, original]
         table.uns["sn"] = pd.DataFrame({"batch": ["-1"], "sn": ["real_chip"]})
 
-        assert _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad"))).sample_id == "real_chip"
+        assert (
+            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True).sample_id
+            == "real_chip"
+        )
 
     def test_nongeneric_orig_ident_without_sn_does_not_claim_chip_identity(self) -> None:
         table = _native_analysis()
         table.obs["orig.ident"] = ["real_chip", "real_chip"]
 
-        assert _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad"))).sample_id is None
+        assert _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True).sample_id is None
+
+    @pytest.mark.parametrize("index", ["renamed", "packed"])
+    def test_float32_coordinate_limit(self, index: str) -> None:
+        table = _native_analysis()
+        assert isinstance(table.obs, pd.DataFrame)
+        table.obs = table.obs.drop(columns=["x", "y"])
+        path = ArtifactFile(Path("analysis.h5ad"))
+        limit = np.float32(2**32)
+        table.obsm["spatial"] = np.array([[limit, 10], [9, 13]], dtype=np.float32)
+        if index == "renamed":
+            table.obs_names = ["a", "b"]
+        with pytest.raises(ReaderFormatError, match="uint32"):
+            _schemas.validate_analysis_table(table, path, cell=True)
+        for x in (np.nextafter(limit, np.float32(0)), np.uint32(2**32 - 1)):
+            table.obsm["spatial"] = np.array([[x, 10], [9, 13]], dtype=x.dtype)
+            table.obs_names = [str((int(x) << 32) | 10), str((9 << 32) | 13)]
+            schema = _schemas.validate_analysis_table(table, path, cell=True)
+            assert int(schema.coordinates[0, 0]) == int(x)

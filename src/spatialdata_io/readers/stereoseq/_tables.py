@@ -1,36 +1,89 @@
-"""Finalize Stereo-seq tables: dropped cells, physical positions and linkage.
+"""Build and link sparse count tables and independent clustering results.
 
-Every table reaches this module with its native DNB-grid coordinates in
-``obsm["spatial"]``. :func:`finalize_positions` moves them to
-``obsm["spatial_grid"]`` and stores float64 micrometres (grid value times the
-pitch in nm divided by 1000) in ``obsm["spatial"]``, described in
-``uns["spatialdata_io_positions"]``. :func:`link_table` adds categorical
-``obs["region"]`` and ``obs["instance_id"]`` and links the table once.
+A GEF supplies the ordered feature annotations, counts and optional exon layer.
+After contour filtering, the retained raw cells determine the common precision
+of both sparse arrays. Native H5ADs keep their own rows and annotations.
+
+For both sources, :func:`finalize_positions` moves the source positions to
+``obsm["spatial_grid"]`` and stores float64 XY micrometres in ``obsm["spatial"]``.
+The position declaration in ``uns["spatialdata_io_positions"]`` describes both
+frames. :func:`link_table` sets the categorical target region and the matching
+instance IDs after all row selection is complete.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
+import anndata as ad
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
+from spatialdata_io.readers.stereoseq._schemas import EXPRESSION_LAYERS, decode_strings, schema_error
+from spatialdata_io.readers.stereoseq._transforms import physical_positions
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import anndata as ad
     import numpy.typing as npt
     from scipy.sparse import csr_array
 
     from spatialdata_io._positions import FixedFrame, PositionsMetadata
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
+    from spatialdata_io.readers.stereoseq._analysis import AnalysisResult
+    from spatialdata_io.readers.stereoseq._metadata import Grid
+    from spatialdata_io.readers.stereoseq._schemas import FeatureSchema
+
+
+def arrow_column(values: npt.NDArray[np.generic]) -> pd.api.extensions.ExtensionArray:
+    """Create explicit Arrow-backed storage for owned primitive annotations."""
+    # HDF5 may expose non-native endianness; Arrow requires native buffers.
+    native = values.astype(values.dtype.newbyteorder("="), copy=False)
+    return pd.arrays.ArrowExtensionArray(pa.array(native, type=pa.from_numpy_dtype(native.dtype)))
+
+
+def feature_annotations(records: npt.NDArray[np.void], schema: FeatureSchema, path: ArtifactFile) -> pd.DataFrame:
+    """Normalize feature identity while preserving source order and metadata."""
+    identities = decode_strings(records[schema.identity], path, "feature identities")
+    if any(not value for value in identities) or len(set(identities)) != len(identities):
+        raise schema_error(
+            path, "feature identities", found=repr(identities[:5]), expected="nonempty unique source identities"
+        )
+
+    frame = pd.DataFrame(index=pd.Index(identities))
+    frame[schema.identity] = pd.array(identities, dtype="string[pyarrow]")
+    if schema.name is not None:
+        frame[schema.name] = pd.array(decode_strings(records[schema.name], path, "geneName"), dtype="string[pyarrow]")
+    for name in schema.columns:
+        frame[name] = arrow_column(records[name])
+    return frame
+
+
+def count_table(
+    obs: pd.DataFrame, var: pd.DataFrame, counts: csr_array, exons: csr_array | None, grid: Grid
+) -> ad.AnnData:
+    """Own canonical expression buffers and record source calibration once."""
+    table = ad.AnnData(counts, obs=obs, var=var)
+    if exons is not None:
+        table.layers["exon"] = exons
+    table.uns["stereoseq"] = {"origin": list(grid.origin), "resolution": grid.resolution}
+    return table
 
 
 def select_cells(table: ad.AnnData, retained: pd.Index, *, context: ReaderErrorContext, path: Path) -> ad.AnnData:
@@ -38,10 +91,15 @@ def select_cells(table: ad.AnnData, retained: pd.Index, *, context: ReaderErrorC
 
     Counts are re-finalized because dropping rows can make float32 exact again.
     """
-    if len(retained) == table.n_obs:
+    selected = retained.astype(str)
+    if table.obs_names.equals(selected):
         return table
-
-    table = table[table.obs_names.isin(retained.astype(str))].copy()
+    keep = table.obs_names.isin(selected)
+    if not table.obs_names[keep].equals(selected):
+        raise ReaderFormatError(
+            context=context, path=path, found="inconsistent retained cells", expected="selected targets in source order"
+        )
+    table = table[keep].copy()
     layers = ("exon",) if "exon" in table.layers else ()
     completed = finalize_count_arrays(
         (cast("csr_array", table.X), *(cast("csr_array", table.layers[name]) for name in layers)),
@@ -68,7 +126,7 @@ def finalize_positions(  # noqa: PLR0913 - position meaning and error context ar
     # Producers validated exact 32-bit grid values and a pitch of at most 64
     # bits, so the float64 product is always finite.
     native = cast("npt.NDArray[np.integer | np.floating]", table.obsm["spatial"])
-    physical = np.multiply(native, pitch_nm / 1000, dtype=np.float64)
+    physical = physical_positions(native, pitch_nm)
 
     physical_description: FixedFrame = {
         "axes": ["x", "y"],
@@ -128,4 +186,39 @@ def link_table(
         context=context,
         path=path,
         expected_instance_ids={target: index},
+    )
+
+
+def analysis_table(
+    analysis: AnalysisResult, target: str, *, from_gef: bool, duplicate_sums: list[SparseDuplicateSummary]
+) -> ad.AnnData:
+    """Normalize only expression layers on an independently owned analysis."""
+    source = analysis.source
+    context = ReaderErrorContext("stereoseq", "analysis table")
+    population = analysis.population
+    finalize_positions(
+        analysis.table,
+        analysis.resolution,
+        "vendor_cell_center" if population in ("cells", "adjusted_cells") else "source_bin_reference_position",
+        calibration=(
+            f"Matching raw GEF {population} resolution = {analysis.resolution} nm per grid unit"
+            if from_gef
+            else f"H5AD uns/resolution = {analysis.resolution} nm per grid unit"
+        ),
+        context=context,
+        path=source.file,
+    )
+    normalize_owned_anndata(
+        analysis.table,
+        expression_layers=tuple(name for name in EXPRESSION_LAYERS if name in analysis.table.layers),
+        duplicate_sums=duplicate_sums,
+        context=context,
+        path=source.file,
+    )
+    return link_table(
+        analysis.table,
+        target,
+        analysis.table.obs_names,
+        context=context,
+        path=source.file,
     )

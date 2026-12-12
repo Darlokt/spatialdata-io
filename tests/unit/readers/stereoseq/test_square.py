@@ -13,7 +13,7 @@ from scipy.sparse import csr_array, sparray, spmatrix
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import _schemas, _square
-from spatialdata_io.readers.stereoseq._layout import SquareSource
+from spatialdata_io.readers.stereoseq._metadata import inspect_square
 from spatialdata_io.readers.stereoseq._square import read_square
 from tests.integration.readers.stereoseq._fixtures import write_numeric_gef, write_square_gef
 
@@ -32,7 +32,7 @@ class TestReadSquare:
         self, tmp_path: Path, byteorder: Literal["<", ">"], *, wide: bool
     ) -> None:
         path = write_numeric_gef(tmp_path / "s.gef", kind="square", byteorder=byteorder, wide=wide)
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         table = result.table
         assert isinstance(table.X, csr_array)
         assert table.X.dtype == np.dtype(np.float64 if wide else np.float32)
@@ -45,14 +45,14 @@ class TestReadSquare:
         with h5py.File(path, "w") as handle:
             handle.attrs["omics"] = "Proteomics"
         with pytest.raises(ReaderFormatError, match="omics"):
-            read_square(SquareSource(path, (1,)))
+            read_square(inspect_square(path, (1,)))
 
     def test_native_transcriptomic_modality(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))
         with h5py.File(path, "a") as handle:
             handle.attrs["omics"] = np.array([b"Transcriptomics"], dtype="S32")
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, [6, 3])
 
@@ -61,7 +61,7 @@ class TestReadSquare:
         self, tmp_path: Path, profile: Literal["name_only", "id_and_name"]
     ) -> None:
         path = write_square_gef(tmp_path / "s.gef", profile=profile, overflow=True, empty_feature=True)
-        (result,) = read_square(SquareSource(ArtifactFile(path), (50,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (50,)))
         table = result.table
         assert isinstance(table.X, sparray)
         assert not isinstance(table.X, spmatrix)
@@ -76,26 +76,25 @@ class TestReadSquare:
         assert_array_equal(table.X.indices, [0, 1])
         assert_array_equal(table.layers["exon"].data, [3, 1])
         assert result.bin_size == 50
-        assert result.origin == (0, 0)
-        assert result.resolution == 500
-        assert result.sample_id is None
-        assert result.format_version == ("gef-2" if profile == "name_only" else "gef-4")
+        assert result.source.grid.origin == (0, 0)
+        assert result.source.grid.resolution == 500
+        assert result.source.version == ("gef-2" if profile == "name_only" else "gef-4")
 
     def test_root_version_applies_to_every_bin(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1, 50))
         with h5py.File(path, "a") as handle:
             handle.attrs["version"] = np.array([3], dtype=np.uint32)
 
-        results = read_square(SquareSource(ArtifactFile(path), "all"))
-        assert [result.format_version for result in results] == ["gef-3", "gef-3"]
+        results = read_square(inspect_square(ArtifactFile(path), "all"))
+        assert [result.source.version for result in results] == ["gef-3", "gef-3"]
 
     def test_absent_version_is_unknown(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))
         with h5py.File(path, "a") as handle:
             del handle.attrs["version"]
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
-        assert result.format_version is None
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
+        assert result.source.version is None
 
     def test_malformed_version_fails(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))
@@ -103,17 +102,15 @@ class TestReadSquare:
             handle.attrs["version"] = np.uint32(0)
 
         with pytest.raises(ReaderFormatError, match="GEF version"):
-            read_square(SquareSource(ArtifactFile(path), (1,)))
+            read_square(inspect_square(ArtifactFile(path), (1,)))
 
     def test_all_stored_bins_numeric_order(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(50, 1))
         with h5py.File(path, "a") as handle:
-            handle.attrs["sn"] = "sample.with.dots"
             handle["geneExp"].create_group("other")
 
-        results = read_square(SquareSource(ArtifactFile(path), "all"))
+        results = read_square(inspect_square(ArtifactFile(path), "all"))
         assert [result.bin_size for result in results] == [1, 50]
-        assert results[0].sample_id == "sample.with.dots"
 
     def test_unselected_bin_and_absent_exons_are_not_requirements(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1, 50))
@@ -121,7 +118,7 @@ class TestReadSquare:
             del handle["geneExp/bin1/exon"]
             del handle["geneExp/bin50/expression"]
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert "exon" not in result.table.layers
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, [6, 3])
@@ -134,7 +131,7 @@ class TestReadSquare:
                 handle.copy("geneExp/bin1", f"geneExp/{name}")
 
         with pytest.raises(ReaderFormatError, match=r"bins|bin names"):
-            read_square(SquareSource(ArtifactFile(path), (50,)))
+            read_square(inspect_square(ArtifactFile(path), (50,)))
 
     def test_empty_bin_and_explicit_zeros(self, tmp_path: Path) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))
@@ -151,7 +148,7 @@ class TestReadSquare:
             replacement.attrs.update(attrs)
             del group["exon"]
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert result.table.shape == (0, 2)
         assert isinstance(result.table.X, csr_array)
         assert result.table.X.nnz == 0
@@ -162,7 +159,7 @@ class TestReadSquare:
             expression["count"] = 0
             handle["geneExp/bin1/expression"][:] = expression
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert result.table.shape == (2, 2)
         assert isinstance(result.table.X, csr_array)
         assert result.table.X.nnz == 2
@@ -191,7 +188,7 @@ class TestReadSquare:
             )
             dataset.attrs.update(attrs)
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert result.coordinates.dtype == np.dtype(np.int64)
         assert_array_equal(result.coordinates, [coordinates, coordinates[::-1]])
 
@@ -210,14 +207,14 @@ class TestReadSquare:
             )
             dataset.attrs.update(attrs)
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert_array_equal(result.coordinates, [[-1, 4294967295], [-1, 0], [0, 4294967295]])
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, [1, 2, 3])
 
     def test_bounded_slices_and_no_densification(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = write_square_gef(tmp_path / "s.gef", bins=(1,))
-        mocker.patch.object(_square, "_EXPRESSION_BUFFER_BYTES", 18)
+        mocker.patch.object(_schemas, "EXPRESSION_BUFFER_BYTES", 18)
         mocker.patch.object(csr_array, "toarray", side_effect=AssertionError("densified"))
         getitem = h5py.Dataset.__getitem__
         sizes: list[int] = []
@@ -230,7 +227,7 @@ class TestReadSquare:
 
         mocker.patch.object(h5py.Dataset, "__getitem__", tracked)
 
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert sizes == [9, 9, 9]
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, [6, 3])
@@ -242,12 +239,12 @@ class TestReadSquare:
         mocker.patch.object(_schemas, "feature_schema", side_effect=RuntimeError("injected"))
 
         with pytest.raises(RuntimeError, match="injected"):
-            read_square(SquareSource(ArtifactFile(path), (1,)))
+            read_square(inspect_square(ArtifactFile(path), (1,)))
         assert not handle.id.valid
 
     def test_external_io_error_has_context(self, tmp_path: Path) -> None:
         with pytest.raises(OSError, match="No such file") as caught:
-            read_square(SquareSource(ArtifactFile(tmp_path / "missing.gef"), (1,)))
+            read_square(inspect_square(ArtifactFile(tmp_path / "missing.gef"), (1,)))
         assert "stereoseq" in caught.value.__notes__[0]
 
 
@@ -266,7 +263,7 @@ class TestReadSquareAggregation:
             )
             group["expression"].attrs.update(attrs)
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53") as caught:
-            read_square(SquareSource(ArtifactFile(path), (1,)))
+            read_square(inspect_square(ArtifactFile(path), (1,)))
         assert caught.value.path == path
 
     def test_float64_output_preserves_completed_sum_and_exon_dtype(self, tmp_path: Path) -> None:
@@ -279,7 +276,7 @@ class TestReadSquareAggregation:
                 [(5, 6, 2**24), (5, 6, 1), (1, 2, 3)], dtype=[("x", "i4"), ("y", "i4"), ("count", "u4")]
             )
             group["expression"].attrs.update(attrs)
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert isinstance(result.table.X, csr_array)
         assert result.table.X.dtype == result.table.layers["exon"].dtype == np.dtype(np.float64)
         assert int(result.table.X.data[0]) == 2**24 + 1
@@ -299,7 +296,7 @@ class TestReadSquareAggregation:
                 ),
             )
             dataset.attrs.update(attrs)
-        (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+        (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert isinstance(result.table.X, csr_array)
         assert int(result.table.X.data[0]) == maximum + 1
 
@@ -321,9 +318,9 @@ class TestReadSquareAggregation:
             handle["geneExp/bin1/exon"] = np.array([first, second, 0], dtype="u8")
         if error is not None:
             with pytest.raises(ReaderFormatError, match=error):
-                read_square(SquareSource(ArtifactFile(path), (1,)))
+                read_square(inspect_square(ArtifactFile(path), (1,)))
         else:
-            (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+            (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
             assert isinstance(result.table.X, csr_array)
             assert result.table.X.dtype == result.table.layers["exon"].dtype == np.dtype(np.float64)
             assert int(result.table.layers["exon"].data[0]) == 2**53
@@ -355,9 +352,9 @@ class TestReadSquareAggregation:
 
         if error is not None:
             with pytest.raises(ReaderFormatError, match=error):
-                read_square(SquareSource(ArtifactFile(path), (1,)))
+                read_square(inspect_square(ArtifactFile(path), (1,)))
         else:
-            (result,) = read_square(SquareSource(ArtifactFile(path), (1,)))
+            (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
             assert isinstance(result.table.X, csr_array)
             assert int(result.table.X.data[0]) == sum(values)
 

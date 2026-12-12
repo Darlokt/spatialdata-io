@@ -296,18 +296,17 @@ class TestStereoseqData:
         # a default 1024-row tile spans three bands.
         result = stereoseq(
             root,
-            cell_bins="unadjusted",
+            elements=("cells", "registered_images"),
             cell_counts_file="C04687E314.cellbin.gef",
-            image_roles=("registered",),
             chunks=(1, 475, 11760),
             scale_factors=(),
         )
         reads.assert_not_called()
-        assert set(result.tables) == {"cells_table"}
-        assert set(result.points) == {"cells_centroids"}
-        assert set(result.images) == {"HE_registered"}
-        _assert_native_cells(result.tables["cells_table"], root / "C04687E314.cellbin.gef")
-        table = result.tables["cells_table"]
+        assert set(result.tables) == {"cell_table"}
+        assert set(result.points) == {"cell_centroids"}
+        assert set(result.images) == {"HE_registered_image"}
+        _assert_native_cells(result.tables["cell_table"], root / "C04687E314.cellbin.gef")
+        table = result.tables["cell_table"]
         assert isinstance(table.X, csr_array)
         assert isinstance(table.layers["exon"], csr_array)
         assert table.shape == (7541, 27694)
@@ -315,10 +314,10 @@ class TestStereoseqData:
         assert int(table.X.sum(dtype=np.float64)) == 5857957
         assert int(table.layers["exon"].sum(dtype=np.float64)) == 4667531
         assert len(set(table.var["geneName"])) == table.n_vars - 18
-        points = result.points["cells_centroids"].compute()
-        np.testing.assert_array_equal(points[["x", "y"]], result.tables["cells_table"].obsm["spatial_grid"])
-        np.testing.assert_array_equal(points.index, result.tables["cells_table"].obs["instance_id"])
-        image = result.images["HE_registered"]
+        points = result.points["cell_centroids"].compute()
+        np.testing.assert_array_equal(points[["x", "y"]], result.tables["cell_table"].obsm["spatial_grid"])
+        np.testing.assert_array_equal(points.index, result.tables["cell_table"].obs["instance_id"])
+        image = result.images["HE_registered_image"]
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
         assert image.shape == (3, 14700, 11760)
@@ -343,11 +342,11 @@ class TestStereoseqData:
     ) -> None:
         root = require_test_dataset("stereoseq_mouse_kidney_saw7")
         _forbid_densification(mocker)
-        result = stereoseq(root, cell_bins="unadjusted", cell_counts_file="C02533C1.cellbin.gef")
+        result = stereoseq(root, cell_counts_file="C02533C1.cellbin.gef")
 
-        assert set(result.tables) == {"cells_table"}
-        assert set(result.points) == {"cells_centroids"}
-        table = result.tables["cells_table"]
+        assert set(result.tables) == {"cell_table"}
+        assert set(result.points) == {"cell_centroids"}
+        table = result.tables["cell_table"]
         _assert_native_cells(table, root / "C02533C1.cellbin.gef")
         assert isinstance(table.X, csr_array)
         assert table.shape == (110646, 26220)
@@ -356,10 +355,10 @@ class TestStereoseqData:
         assert isinstance(table.layers["exon"], csr_array)
         assert int(table.layers["exon"].sum(dtype=np.float64)) == 48075283
 
-        points = result.points["cells_centroids"].compute()
+        points = result.points["cell_centroids"].compute()
         np.testing.assert_array_equal(points[["x", "y"]], table.obsm["spatial_grid"])
         np.testing.assert_array_equal(points.index, table.obs["instance_id"])
-        assert set(table.obs["region"]) == {"cells_centroids"}
+        assert set(table.obs["region"]) == {"cell_centroids"}
         assert table.uns["stereoseq"]["origin"] == [0, 0]
         assert table.uns["stereoseq"]["resolution"] == 500
         assert result.attrs["spatialdata_io_format_version"] == "gef-2"
@@ -370,11 +369,11 @@ class TestStereoseqData:
         root = require_test_dataset("stereoseq_mouse_eyeball")
         _forbid_densification(mocker)
         source = "C04687E314.adjusted.cellbin.gef"
-        result = stereoseq(root, cell_bins="adjusted", adjusted_cell_counts_file=source)
+        result = stereoseq(root, elements=("adjusted_cells",), adjusted_cell_counts_file=source)
 
-        assert set(result.tables) == {"adjusted_cells_table"}
-        assert set(result.points) == {"adjusted_cells_centroids"}
-        table = result.tables["adjusted_cells_table"]
+        assert set(result.tables) == {"adjusted_cell_table"}
+        assert set(result.points) == {"adjusted_cell_centroids"}
+        table = result.tables["adjusted_cell_table"]
         _assert_native_cells(table, root / source)
         assert isinstance(table.X, csr_array)
         assert table.shape == (7546, 27694)
@@ -383,10 +382,10 @@ class TestStereoseqData:
         assert isinstance(table.layers["exon"], csr_array)
         assert int(table.layers["exon"].sum(dtype=np.float64)) == 8243004
 
-        points = result.points["adjusted_cells_centroids"].compute()
+        points = result.points["adjusted_cell_centroids"].compute()
         np.testing.assert_array_equal(points[["x", "y"]], table.obsm["spatial_grid"])
         np.testing.assert_array_equal(points.index, table.obs["instance_id"])
-        assert set(table.obs["region"]) == {"adjusted_cells_centroids"}
+        assert set(table.obs["region"]) == {"adjusted_cell_centroids"}
         assert result.attrs["spatialdata_io_format_version"] == "gef-4"
 
     @pytest.mark.parametrize(
@@ -413,17 +412,17 @@ class TestStereoseqData:
             for name in ("gene", "expression", "exon"):
                 assert reduced[f"geneExp/bin1/{name}"].dtype == original[f"geneExp/bin1/{name}"].dtype
 
-        result = stereoseq(tmp_path, bin_sizes=(1,), square_counts_file=filename)
-        assert set(result.tables) == {"bin1_table"}
-        assert set(result.points) == {"bin1_genes"}
-        table = result.tables["bin1_table"]
+        result = stereoseq(tmp_path, elements=("bins",), bin_sizes=(1,), square_counts_file=filename)
+        assert set(result.tables) == {"bin_1_table"}
+        assert set(result.points) == {"bin_1_points"}
+        table = result.tables["bin_1_table"]
         assert table.n_vars == features
         _assert_square_prefix(table, root / filename)
 
-        points = result.points["bin1_genes"].compute()
+        points = result.points["bin_1_points"].compute()
         np.testing.assert_array_equal(points[["x", "y"]], table.obsm["spatial_grid"])
         np.testing.assert_array_equal(points.index, table.obs["instance_id"])
-        assert set(table.obs["region"]) == {"bin1_genes"}
+        assert set(table.obs["region"]) == {"bin_1_points"}
 
     def test_vendor_nonsimple_contours_fail_strict_polygon_mode(
         self, require_test_dataset: Callable[[str], Path]
@@ -431,11 +430,7 @@ class TestStereoseqData:
         root = require_test_dataset("stereoseq_mouse_eyeball")
         with pytest.raises(ReaderFormatError, match=r"invalid geometries.*55"):
             stereoseq(
-                root,
-                cell_bins="unadjusted",
-                cell_geometry="polygons",
-                invalid_geometries="raise",
-                cell_counts_file="C04687E314.cellbin.gef",
+                root, cell_geometry="polygon", invalid_geometries="raise", cell_counts_file="C04687E314.cellbin.gef"
             )
 
     def test_company_saw7_numbered_tree_matches_flat_export(
@@ -457,12 +452,12 @@ class TestStereoseqData:
         copyfile(flat / square, numbered / "05.tissuecut" / square)
 
         expected = stereoseq(
-            flat, bin_sizes=(1,), cell_bins="unadjusted", square_counts_file=square, cell_counts_file=cells
+            flat, elements=("bins", "cells"), bin_sizes=(1,), square_counts_file=square, cell_counts_file=cells
         )
-        actual = stereoseq(numbered, bin_sizes=(1,), cell_bins="unadjusted")
+        actual = stereoseq(numbered, elements=("bins", "cells"), bin_sizes=(1,))
 
-        assert set(actual.tables) == {"bin1_table", "cells_table"}
-        assert set(actual.points) == {"bin1_genes", "cells_centroids"}
+        assert set(actual.tables) == {"bin_1_table", "cell_table"}
+        assert set(actual.points) == {"bin_1_points", "cell_centroids"}
         _assert_layout_equivalent(actual, expected)
 
     @pytest.mark.parametrize("direct_outs", [False, True], ids=["task_root", "direct_outs"])
@@ -499,33 +494,31 @@ class TestStereoseqData:
 
         expected = stereoseq(
             flat,
+            elements=("bins", "cells", "adjusted_cells", "registered_images"),
             bin_sizes=(1,),
-            cell_bins="both",
             square_counts_file=square,
             cell_counts_file=cells,
             adjusted_cell_counts_file=adjusted,
-            image_roles=("registered",),
             scale_factors=(),
         )
         selected_root = task / "outs" if direct_outs else task
         # Whole-chip raw counts always require an explicit source selection.
         actual = stereoseq(
             selected_root,
+            elements=("bins", "cells", "adjusted_cells", "registered_images"),
             bin_sizes=(1,),
-            cell_bins="both",
             square_counts_file=(expressions / square).relative_to(selected_root),
-            image_roles=("registered",),
             scale_factors=(),
         )
 
         reads.assert_not_called()
-        assert set(actual.tables) == {"bin1_table", "cells_table", "adjusted_cells_table"}
-        assert set(actual.points) == {"bin1_genes", "cells_centroids", "adjusted_cells_centroids"}
-        assert set(actual.images) == {"HE_registered"}
+        assert set(actual.tables) == {"bin_1_table", "cell_table", "adjusted_cell_table"}
+        assert set(actual.points) == {"bin_1_points", "cell_centroids", "adjusted_cell_centroids"}
+        assert set(actual.images) == {"HE_registered_image"}
         _assert_layout_equivalent(actual, expected)
         reads.assert_not_called()
 
-        image, reference = actual.images["HE_registered"], expected.images["HE_registered"]
+        image, reference = actual.images["HE_registered_image"], expected.images["HE_registered_image"]
         assert isinstance(image, DataArray)
         assert isinstance(reference, DataArray)
         assert image.data.chunks == reference.data.chunks
@@ -547,12 +540,12 @@ class TestStereoseqData:
     ) -> None:
         root = require_test_dataset("stereoseq_saw6_square")
         _forbid_densification(mocker)
-        result = stereoseq(root, bin_sizes=(1,), square_counts_file="A01785D6.tissue.gef")
-        assert set(result.tables) == {"bin1_table"}
-        assert set(result.points) == {"bin1_genes"}
+        result = stereoseq(root, elements=("bins",), bin_sizes=(1,), square_counts_file="A01785D6.tissue.gef")
+        assert set(result.tables) == {"bin_1_table"}
+        assert set(result.points) == {"bin_1_points"}
         assert not result.images
         assert not result.shapes
-        _assert_native_square(result.tables["bin1_table"], root / "A01785D6.tissue.gef")
-        first_points = result.points["bin1_genes"].head(5)
-        np.testing.assert_array_equal(first_points[["x", "y"]], result.tables["bin1_table"].obsm["spatial_grid"][:5])
+        _assert_native_square(result.tables["bin_1_table"], root / "A01785D6.tissue.gef")
+        first_points = result.points["bin_1_points"].head(5)
+        np.testing.assert_array_equal(first_points[["x", "y"]], result.tables["bin_1_table"].obsm["spatial_grid"][:5])
         assert result.attrs["spatialdata_io_format_version"] == "gef-2"

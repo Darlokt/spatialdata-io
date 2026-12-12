@@ -5,6 +5,13 @@ records, whose ``geneID`` indexes ``cellBin/gene``. A feature may occur at most
 once per cell. Observations keep the source cell order and are named by the
 decimal source ID; ``cellTypeID`` and ``clusterID`` become categories. Contours
 (``cellBorder``) are read only when polygons are requested.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
 """
 
 from __future__ import annotations
@@ -12,41 +19,35 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
-import anndata as ad
-import h5py
 import numpy as np
 import pandas as pd
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.stereoseq import _schemas
+from spatialdata_io.readers.stereoseq._metadata import open_gef
+from spatialdata_io.readers.stereoseq._tables import arrow_column, count_table, feature_annotations
 
 if TYPE_CHECKING:
+    import anndata as ad
+    import h5py
     import numpy.typing as npt
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.stereoseq._layout import CellSource
-
-_EXPRESSION_BUFFER_BYTES = 8 * 1024 * 1024
-_BORDER_VERTICES = 32
-_SPATIAL_DIMENSIONS = 2
+    from spatialdata_io.readers.stereoseq._metadata import CellSource
 
 
 @dataclass(frozen=True, slots=True)
 class CellCounts:
     """Own native cell counts, source IDs and optional paired contours."""
 
+    source: CellSource
     table: ad.AnnData
     coordinates: npt.NDArray[np.int64]
     cell_ids: npt.NDArray[np.uint64]
     borders: npt.NDArray[np.int16] | None
-    origin: tuple[int, int]
-    resolution: int
-    sample_id: str | None
-    # GEF schema version ``gef-<n>`` of the source file, ``None`` when absent.
-    format_version: str | None
 
 
 def _canonical_native(
@@ -81,7 +82,7 @@ def _read_expression(
     feature_indices = np.empty(len(expression), dtype=np.int64)
     exon_values = None if exons is None else np.empty(len(expression), dtype=exons.dtype.newbyteorder("="))
     record_bytes = expression.dtype.itemsize + (0 if exons is None else exons.dtype.itemsize)
-    records_per_slice = max(1, _EXPRESSION_BUFFER_BYTES // record_bytes)
+    records_per_slice = max(1, _schemas.EXPRESSION_BUFFER_BYTES // record_bytes)
 
     for start in range(0, len(expression), records_per_slice):
         stop = min(start + records_per_slice, len(expression))
@@ -114,34 +115,14 @@ def _read_expression(
     return completed[0], None if exon_matrix is None else completed[1]
 
 
-def _borders(group: h5py.Group, cell_count: int, path: ArtifactFile) -> npt.NDArray[np.int16]:
-    """Read the fixed-size signed offsets that encode each cell contour."""
-    value = _schemas.require_dataset(group, "cellBorder", path, ndim=3)
-    if value.shape != (cell_count, _BORDER_VERTICES, _SPATIAL_DIMENSIONS) or value.dtype != np.dtype(np.int16):
-        raise _schemas.schema_error(path, "cellBorder", found=str(value), expected=f"int16 shape ({cell_count}, 32, 2)")
-    # The complete eager contour representation is required only in polygon mode.
-    return cast("npt.NDArray[np.int16]", value[:])
-
-
-def _read_cells(handle: h5py.File, source: CellSource, *, read_borders: bool) -> CellCounts:
-    """Read one population's source-order counts, annotations, grid metadata and optional borders."""
+def _read_cells(handle: h5py.File, source: CellSource) -> CellCounts:
+    """Decode one population in native cell order."""
     path = source.file
     group = _schemas.require_group(handle, "cellBin", path)
     cells_dataset = _schemas.require_dataset(group, "cell", path)
-    columns = _schemas.cell_schema(cells_dataset, path)
     genes_dataset = _schemas.require_dataset(group, "gene", path)
-    schema = _schemas.feature_schema(genes_dataset, path, kind="cell")
     expression = _schemas.require_dataset(group, "cellExp", path)
-    _schemas.expression_schema(expression, path, kind="cell")
     exons = _schemas.optional_counts(group, "cellExpExon", len(expression), path)
-
-    origin = (
-        _schemas.integer_attribute(handle.attrs, "offsetX", path, "cell origin"),
-        _schemas.integer_attribute(handle.attrs, "offsetY", path, "cell origin"),
-    )
-    resolution = _schemas.integer_attribute(handle.attrs, "resolution", path, "cell resolution", positive=True)
-    sample = _schemas.sample_id(handle, path)
-    version = _schemas.format_version(handle.attrs, path)
 
     # Named dtypes were validated before materializing required cell/feature metadata.
     cells = cast("npt.NDArray[np.void]", cells_dataset[:])
@@ -158,46 +139,33 @@ def _read_cells(handle: h5py.File, source: CellSource, *, read_borders: bool) ->
 
     # Native IDs establish the observation order for both the table and contours.
     observations = pd.DataFrame(index=pd.Index([str(identity) for identity in ids]))
-    for name in columns:
+    for name in source.columns:
         observations[name] = (
             pd.Categorical(cells[name].astype(cells.dtype[name].newbyteorder("="), copy=False))
             if name in {"cellTypeID", "clusterID"}
-            else _schemas.arrow_column(cells[name])
+            else arrow_column(cells[name])
         )
-    annotations = _schemas.feature_annotations(genes, schema, path)
+    annotations = feature_annotations(genes, source.features, path)
 
     for name, frame in (("cellExon", observations), ("geneExon", annotations)):
         summary = _schemas.optional_counts(group, name, len(frame), path)
         if summary is not None:
-            frame[name] = _schemas.arrow_column(summary[:])
+            frame[name] = arrow_column(summary[:])
 
     matrix, exon_matrix = _read_expression(expression, exons, cell_indptr, len(genes), path)
-    table = ad.AnnData(matrix, obs=observations, var=annotations)
-    if exon_matrix is not None:
-        table.layers["exon"] = exon_matrix
+    table = count_table(observations, annotations, matrix, exon_matrix, source.grid)
+    names = _schemas.cell_type_names(group, path)
+    if names is not None:
+        table.uns["stereoseq"]["cell_type_names"] = _schemas.decode_strings(names[:], path, names.name)
 
-    table.obsm["spatial"] = coordinates
-    metadata: dict[str, int | list[int] | list[str]] = {"origin": list(origin), "resolution": resolution}
-    table.uns["stereoseq"] = metadata
-
-    if "cellTypeList" in group:
-        names = _schemas.require_dataset(group, "cellTypeList", path)
-        if names.dtype.kind != "S":
-            raise _schemas.schema_error(
-                path, names.name, found=str(names.dtype), expected="fixed-width UTF-8 category text"
-            )
-        metadata["cell_type_names"] = _schemas.decode_strings(names[:], path, names.name)
-
-    borders = _borders(group, len(cells), path) if read_borders else None
-    return CellCounts(table, coordinates, ids, borders, origin, resolution, sample, version)
+    borders = None
+    if source.borders:
+        offsets = _schemas.require_dataset(group, "cellBorder", path, ndim=3)
+        borders = cast("npt.NDArray[np.int16]", offsets[:])
+    return CellCounts(source, table, coordinates, ids, borders)
 
 
-def read_cells(source: CellSource, *, read_borders: bool) -> CellCounts:
-    """Read one raw cell population with one visible HDF5 owner."""
-    try:
-        with h5py.File(source.file, "r") as handle:
-            _schemas.validate_transcriptomics(handle.attrs, source.file)
-            return _read_cells(handle, source, read_borders=read_borders)
-    except OSError as error:
-        add_reader_context(error, context=ReaderErrorContext("stereoseq", "cell counts"), path=source.file)
-        raise
+def read_cells(source: CellSource) -> CellCounts:
+    """Close the input before exposing any cell or contour arrays."""
+    with open_gef(source) as (handle, _):
+        return _read_cells(handle, source)

@@ -20,6 +20,13 @@ contextual ``ReaderFormatError``.
 
 Only the first full-resolution level is read; pyramids are generated from
 ``scale_factors``, by nearest neighbour for labels.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
 """
 
 from __future__ import annotations
@@ -43,12 +50,11 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.image.raster import LazyRaster
     from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
     from spatialdata_io.readers.stereoseq._layout import ImageSource
 
 
-def _read(source: ImageSource) -> LazyRaster | TiffRaster:
+def _read(source: ImageSource) -> TiffRaster:
     """Read the single full-resolution series of one registered TIFF."""
     context = ReaderErrorContext("stereoseq", source.name)
     metadata = inspect_tiff(source.file, context=context)
@@ -56,7 +62,7 @@ def _read(source: ImageSource) -> LazyRaster | TiffRaster:
 
 
 def _normalize(
-    lazy: LazyRaster | TiffRaster, source: ImageSource, axes: tuple[str, ...], *, target: tuple[str, ...], expected: str
+    lazy: TiffRaster, source: ImageSource, axes: tuple[str, ...], *, target: tuple[str, ...], expected: str
 ) -> Array:
     """Normalize declared axes to ``target``; a failure is malformed content of the file."""
     try:

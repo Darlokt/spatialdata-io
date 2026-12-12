@@ -18,6 +18,15 @@ coordinate and cell ID must belong to it. ``obs`` and ``var`` column names and
 top-level ``uns`` keys that SpatialData rejects are sanitized with one warning
 per frame or mapping; the names the reader reads or adds keep their spelling,
 and ``uns`` values, their order and nested keys stay as stored.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
+- `Stereopy H5AD resolution metadata
+  <https://github.com/STOmics/Stereopy/blob/2b21b0019777dc875ab624a1aed42392f227c2bb/stereo/io/reader.py#L989-L996>`_
 """
 
 from __future__ import annotations
@@ -41,9 +50,8 @@ if TYPE_CHECKING:
     import numpy.typing as npt
     from anndata import AnnData
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.stereoseq._cells import CellCounts
-    from spatialdata_io.readers.stereoseq._layout import AnalysisSource
+    from spatialdata_io.readers.stereoseq._layout import AnalysisSource, Population
     from spatialdata_io.readers.stereoseq._square import SquareCounts
 
 # Columns and uns keys the reader relies on by name or adds before linkage.
@@ -57,14 +65,17 @@ class AnalysisResult:
 
     table: AnnData
     coordinates: npt.NDArray[np.int64]
-    instance_ids: pd.Index
+    source: AnalysisSource
     name: str
-    population: str
+    population: Population
     resolution: int
 
 
 def read_analyses(
-    sources: tuple[AnalysisSource, ...], *, counts: Mapping[str, SquareCounts | CellCounts], resolution: int | None
+    sources: tuple[AnalysisSource, ...],
+    *,
+    counts: Mapping[Population, SquareCounts | CellCounts],
+    resolution: int | None,
 ) -> tuple[tuple[AnalysisResult, ...], int | None]:
     """Read independent analyses and reconcile their normalized names and pitch.
 
@@ -92,17 +103,17 @@ def read_analyses(
             )
         names.add(analysis.name)
         results.append(analysis)
-    return tuple(results), resolution
+    return tuple(sorted(results, key=lambda product: product.name)), resolution
 
 
-def read_analysis(source: AnalysisSource, *, counts: Mapping[str, SquareCounts | CellCounts]) -> AnalysisResult:
+def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareCounts | CellCounts]) -> AnalysisResult:
     """Read a native analysis product, preserving its values and row/feature order."""
     try:
         table = ad.read_h5ad(source.file)
     except OSError as error:
         add_reader_context(error, context=ReaderErrorContext("stereoseq", "analysis table"), path=source.file)
         raise
-    schema = _schemas.validate_analysis_table(table, source.file)
+    schema = _schemas.validate_analysis_table(table, source.file, cell=isinstance(source.population, str))
 
     # The default read_h5ad mode materializes annotations; AnnData also types backed frames.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
@@ -117,21 +128,34 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[str, SquareCounts |
             source.file, "sample identity", found=schema.sample_id, expected=f"filename sample {source.sample_id!r}"
         )
 
-    population_name = _population_name(source, schema)
-    matching = counts.get(population_name)
+    population = _population(source, schema)
+    matching = counts.get(population)
     physical_resolution = schema.resolution
+    identities = schema.cell_ids if schema.cell_ids is not None else _coordinate_index(schema.coordinates)
+    if isinstance(identities, pd.MultiIndex) and not identities.is_unique:
+        if isinstance(population, int):
+            raise _schemas.schema_error(
+                source.file,
+                "analysis coordinates",
+                found="repeated square coordinates",
+                expected="one observation per square site",
+            )
+        raise _schemas.schema_error(
+            source.file,
+            "analysis coordinates",
+            found="repeated cell coordinates",
+            expected="distinct semantic cell IDs for coincident centres",
+        )
     if matching is not None:
-        _match_counts(table, schema, matching, source)
-        if physical_resolution is not None and physical_resolution != matching.resolution:
+        _match_counts(table, schema.coordinates, matching, source, identities)
+        if physical_resolution is not None and physical_resolution != matching.source.grid.resolution:
             raise _schemas.schema_error(
                 source.file,
                 "physical pitch",
                 found=str(physical_resolution),
-                expected=f"matching GEF pitch {matching.resolution} nm",
+                expected=f"matching GEF pitch {matching.source.grid.resolution} nm",
             )
-        physical_resolution = matching.resolution
-    elif population_name.startswith("bin"):
-        _require_unique_square_coordinates(_coordinate_index(schema.coordinates), source.file)
+        physical_resolution = matching.source.grid.resolution
 
     if physical_resolution is None:
         raise _schemas.schema_error(
@@ -141,7 +165,7 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[str, SquareCounts |
             expected="native uns['resolution'] pitch in nm or matching GEF",
         )
 
-    analysis_name = f"{population_name}_analysis"
+    analysis_name = f"{population_stem(population)}_analysis"
     if source.resolution is not None:
         analysis_name = f"{analysis_name}_r{source.resolution}"
 
@@ -150,14 +174,21 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[str, SquareCounts |
     return AnalysisResult(
         table=table,
         coordinates=schema.coordinates,
-        instance_ids=table.obs_names.copy(),
+        source=source,
         name=analysis_name,
-        population=population_name,
+        population=population,
         resolution=physical_resolution,
     )
 
 
-def _population_name(source: AnalysisSource, schema: _schemas.AnalysisSchema) -> str:
+def population_stem(population: Population) -> str:
+    """Spell a population consistently for raw and derived products."""
+    if isinstance(population, int):
+        return f"bin_{population}"
+    return "cell" if population == "cells" else "adjusted_cell"
+
+
+def _population(source: AnalysisSource, schema: _schemas.AnalysisSchema) -> Population:
     """Reconcile filename evidence with native population metadata once."""
     population = source.population
     if population is None:
@@ -172,62 +203,59 @@ def _population_name(source: AnalysisSource, schema: _schemas.AnalysisSchema) ->
     if isinstance(population, int):
         if schema.bin_type == "cell_bins" or (schema.bin_size is not None and schema.bin_size != population):
             raise _schemas.schema_error(
-                source.file, "analysis population", found=repr(schema), expected=f"square bin {population}"
+                source.file,
+                "analysis population",
+                found=f"bin type {schema.bin_type!r}, size {schema.bin_size}",
+                expected=f"square bin {population}",
             )
-        population_name = f"bin{population}"
-    else:
-        if schema.bin_type == "bins":
-            raise _schemas.schema_error(
-                source.file, "analysis population", found="square-bin metadata", expected="native cell-bin metadata"
-            )
-        population_name = population
-    return population_name
+    elif schema.bin_type == "bins":
+        raise _schemas.schema_error(
+            source.file, "analysis population", found="square-bin metadata", expected="native cell-bin metadata"
+        )
+    return population
 
 
 def _match_counts(
-    table: AnnData, schema: _schemas.AnalysisSchema, matching: SquareCounts | CellCounts, source: AnalysisSource
+    table: AnnData,
+    analysis_xy: npt.NDArray[np.int64],
+    matching: SquareCounts | CellCounts,
+    source: AnalysisSource,
+    identities: pd.MultiIndex | tuple[str, ...],
 ) -> None:
     """Compare filtered/reordered native identities against independent raw targets."""
     coordinates = matching.coordinates
-    cell_population = isinstance(source.population, str)
-    if cell_population and schema.cell_ids is not None:
+    if isinstance(identities, tuple):
         # Integer centroids may coincide. Explicit semantic cell IDs identify
         # filtered cells independently; coordinates then verify that association.
-        positions = matching.table.obs_names.get_indexer(pd.Index(schema.cell_ids))
-        if np.any(positions < 0) or not np.array_equal(coordinates[positions], schema.coordinates):
+        positions = matching.table.obs_names.get_indexer(pd.Index(identities))
+        if np.any(positions < 0) or not np.array_equal(coordinates[positions], analysis_xy):
             raise _schemas.schema_error(
                 source.file,
                 "analysis cell IDs/coordinates",
-                found=repr(schema.cell_ids),
+                found=f"mismatched cell IDs or coordinates among {len(identities)} observations",
                 expected="GEF cell-ID membership with exact coordinate agreement",
             )
     else:
         raw_index = _coordinate_index(coordinates)
-        if cell_population and not raw_index.is_unique:
-            raise _schemas.schema_error(
-                source.file,
-                "GEF coordinates",
-                found="ambiguous source centroids without semantic analysis cell IDs",
-                expected="unique coordinate identities for native analysis matching",
-            )
-
-        analysis_index = _coordinate_index(schema.coordinates)
-        positions = raw_index.get_indexer(analysis_index)
-        if not cell_population:
-            _require_unique_square_coordinates(analysis_index, source.file)
+        if isinstance(source.population, str) and not raw_index.is_unique:
+            # A filtered analysis may omit every ambiguous site. Only lookups
+            # that actually hit one of those sites require semantic IDs.
+            repeated = raw_index.duplicated(keep=False)
+            if identities.isin(raw_index[repeated]).any():
+                raise _schemas.schema_error(
+                    source.file,
+                    "GEF coordinates",
+                    found="ambiguous source centroids without semantic analysis cell IDs",
+                    expected="one raw match per selected centre",
+                )
+            raw_index = raw_index[~repeated]
+        positions = raw_index.get_indexer(identities)
         if np.any(positions < 0):
             raise _schemas.schema_error(
                 source.file,
                 "analysis coordinates",
                 found="coordinates absent from selected GEF",
                 expected="exact source-coordinate membership",
-            )
-        if cell_population and not analysis_index.is_unique:
-            raise _schemas.schema_error(
-                source.file,
-                "analysis coordinates",
-                found="repeated cell coordinates",
-                expected="unique coordinate matches or explicit source cell IDs",
             )
 
     if np.any(matching.table.var_names.get_indexer(table.var_names) < 0):
@@ -242,11 +270,3 @@ def _match_counts(
 def _coordinate_index(coordinates: npt.NDArray[np.int64]) -> pd.MultiIndex:
     """Index exact coordinate pairs without packing or converting them to floats."""
     return pd.MultiIndex.from_arrays((coordinates[:, 0], coordinates[:, 1]))
-
-
-def _require_unique_square_coordinates(index: pd.MultiIndex, path: ArtifactFile) -> None:
-    """Reject analyses with more than one observation per square bin."""
-    if not index.is_unique:
-        raise _schemas.schema_error(
-            path, "analysis coordinates", found="repeated square coordinates", expected="one observation per square bin"
-        )

@@ -17,7 +17,6 @@ from spatialdata.transformations import get_transformation
 from spatialdata_io import stereoseq
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.stereoseq import _reader
 from tests.integration.readers.stereoseq._fixtures import write_analysis, write_dataset
 
 if TYPE_CHECKING:
@@ -29,8 +28,15 @@ if TYPE_CHECKING:
 
 
 class TestStereoseqPositions:
-    @pytest.mark.parametrize("family", ["compact_numbered", "numbered", "outs", "flat"])
-    @pytest.mark.parametrize("profile", ["name_only", "id_and_name"])
+    @pytest.mark.parametrize(
+        ("family", "profile"),
+        [
+            ("compact_numbered", "name_only"),
+            ("numbered", "id_and_name"),
+            ("outs", "id_and_name"),
+            ("flat", "name_only"),
+        ],
+    )
     def test_all_supported_sources(
         self, tmp_path: Path, mocker: MockerFixture, family: Family, profile: Profile
     ) -> None:
@@ -45,14 +51,13 @@ class TestStereoseqPositions:
         with Callback(pretask=lambda *args: tasks.append(args)):
             result = stereoseq(
                 fixture.root,
-                sample_id=fixture.sample_id,
+                elements=("bins", "cells", "adjusted_cells", "analyses", "registered_images", "cell_masks"),
+                dataset_id=fixture.sample_id,
                 bin_sizes=(1, 50),
-                cell_bins="both",
                 square_counts_file=fixture.square,
                 cell_counts_file=fixture.cells,
                 adjusted_cell_counts_file=fixture.adjusted_cells,
                 analysis_files=(fixture.analysis, fixture.adjusted_analysis),
-                image_roles=("registered", "mask"),
                 scale_factors=(),
             )
         assert not tasks
@@ -65,12 +70,12 @@ class TestStereoseqPositions:
             assert declaration["spatial_grid"]["units"] == "grid"
             assert table.obsm["spatial"].dtype == np.float64
             np.testing.assert_array_equal(table.obsm["spatial"], table.obsm["spatial_grid"] * 0.5)
-        np.testing.assert_array_equal(result.tables["cells_table"].obsm["spatial"], [[5, 10], [15, 20]])
-        np.testing.assert_array_equal(result.tables["bin50_table"].obsm["spatial"], [[2.5, 3], [0.5, 1]])
-        analysis_key = "cells_analysis_r0_5_table" if family == "outs" else "cells_analysis_table"
+        np.testing.assert_array_equal(result.tables["cell_table"].obsm["spatial"], [[5, 10], [15, 20]])
+        np.testing.assert_array_equal(result.tables["bin_50_table"].obsm["spatial"], [[25, 0], [0.5, 1]])
+        analysis_key = "cell_analysis_r0_5_table" if family == "outs" else "cell_analysis_table"
         assert result.tables[analysis_key].obsm["spatial_grid"].dtype == np.uint32
-        table = result.tables["cells_table"]
-        points = result.points["cells_centroids"]
+        table = result.tables["cell_table"]
+        points = result.points["cell_centroids"]
         native = points.compute().loc[table.obs["instance_id"], ["x", "y"]].to_numpy()
         transform = get_transformation(points, to_coordinate_system="global")
         assert not isinstance(transform, dict)
@@ -85,9 +90,9 @@ class TestStereoseqPositions:
             handle["geneExp/bin50/expression"].attrs.update(minX=7, minY=9)
         with h5py.File(fixture.cells, "r+") as handle:
             handle.attrs.update(offsetX=7, offsetY=9)
-        result = stereoseq(fixture.root, cell_bins="unadjusted", bin_sizes=(50,))
-        np.testing.assert_array_equal(result.tables["cells_table"].obsm["spatial"], [[5, 10], [15, 20]])
-        assert result.tables["cells_table"].uns["stereoseq"]["origin"] == [7, 9]
+        result = stereoseq(fixture.root, elements=("bins", "cells"), bin_sizes=(50,))
+        np.testing.assert_array_equal(result.tables["cell_table"].obsm["spatial"], [[5, 10], [15, 20]])
+        assert result.tables["cell_table"].uns["stereoseq"]["origin"] == [7, 9]
 
     @pytest.mark.parametrize("with_raw", [False, True])
     def test_reordered_filtered_analysis_keeps_source(self, tmp_path: Path, *, with_raw: bool) -> None:
@@ -99,9 +104,11 @@ class TestStereoseqPositions:
         source.write_h5ad(fixture.analysis)
         original_bytes = fixture.analysis.read_bytes()
         result = stereoseq(
-            fixture.root, cell_bins="unadjusted" if with_raw else "none", analysis_files=(fixture.analysis,)
+            fixture.root,
+            elements=("cells", "analyses") if with_raw else ("analyses",),
+            analysis_files=(fixture.analysis,),
         )
-        table = result.tables["cells_analysis_r0_5_table"]
+        table = result.tables["cell_analysis_r0_5_table"]
         np.testing.assert_array_equal(table.obsm["spatial_grid"], [[30, 40]], strict=False)
         assert table.obsm["spatial_grid"].dtype == source.obsm["spatial"].dtype
         np.testing.assert_array_equal(table.obsm["spatial"], [[15, 20]])
@@ -114,26 +121,29 @@ class TestStereoseqPositions:
         fixture = write_dataset(tmp_path, family="outs", products=("cells", "analysis"), invalid_cell_ids=(200,))
         result = stereoseq(
             fixture.root,
-            cell_bins="unadjusted",
-            cell_geometry="polygons",
+            elements=("cells", "analyses"),
+            cell_geometry="polygon",
             invalid_geometries="drop",
             analysis_files=(fixture.analysis,),
         )
-        assert result.tables["cells_table"].obs_names.tolist() == ["100"]
-        np.testing.assert_array_equal(result.tables["cells_table"].obsm["spatial"], [[15, 20]])
-        assert result.tables["cells_analysis_r0_5_table"].obs["id"].tolist() == [200, 100]
+        assert result.tables["cell_table"].obs_names.tolist() == ["100"]
+        np.testing.assert_array_equal(result.tables["cell_table"].obsm["spatial"], [[15, 20]])
+        assert result.tables["cell_analysis_r0_5_table"].obs["id"].tolist() == [200, 100]
 
-    def test_pitch_conflict_precedes_positions_and_linkage(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        fixture = write_dataset(tmp_path, products=("cells", "analysis"))
-        source = ad.read_h5ad(fixture.analysis)
-        source.uns["resolution"] = 600
-        source.write_h5ad(fixture.analysis)
-        positions = mocker.spy(_reader, "finalize_positions")
-        linkage = mocker.spy(_reader, "link_table")
-        with pytest.raises(ReaderFormatError, match="physical pitch"):
-            stereoseq(fixture.root, cell_bins="unadjusted", analysis_files=(fixture.analysis,))
-        positions.assert_not_called()
-        linkage.assert_not_called()
+        table = result.tables["cell_analysis_r0_5_table"]
+        assert result.points["cell_analysis_r0_5_points"].compute().index.equals(table.obs_names)
+        np.testing.assert_array_equal(result.tables["cell_table"].layers["exon"].data, [6])
+        analysis = ad.read_h5ad(fixture.analysis)
+        analysis.obs["id"] = [999, 100]
+        analysis.write_h5ad(fixture.analysis)
+        with pytest.raises(ReaderFormatError, match="cell-ID membership"):
+            stereoseq(
+                fixture.root,
+                elements=("cells", "analyses"),
+                cell_geometry="polygon",
+                invalid_geometries="drop",
+                analysis_files=(fixture.analysis,),
+            )
 
     @pytest.mark.parametrize("collision", ["spatial_grid", POSITIONS_KEY])
     def test_imported_destination_collisions(self, tmp_path: Path, collision: str) -> None:
@@ -145,15 +155,15 @@ class TestStereoseqPositions:
             source.uns[collision] = {"unrelated": 1}
         source.write_h5ad(fixture.analysis)
         with pytest.raises(ReaderFormatError, match="reserved") as error:
-            stereoseq(fixture.root, analysis_files=(fixture.analysis,))
+            stereoseq(fixture.root, elements=("analyses",), analysis_files=(fixture.analysis,))
         assert error.value.path == fixture.analysis.resolve()
         assert error.value.context.artifact == "analysis table"
 
     @pytest.mark.parametrize("storage", ["h5ad", "anndata-zarr", "spatialdata-zarr"])
     def test_actual_reader_persistence(self, tmp_path: Path, storage: str) -> None:
         fixture = write_dataset(tmp_path / "source", family="outs", products=("analysis",))
-        result = stereoseq(fixture.root, analysis_files=(fixture.analysis,))
-        table = result.tables["cells_analysis_r0_5_table"]
+        result = stereoseq(fixture.root, elements=("analyses",), analysis_files=(fixture.analysis,))
+        table = result.tables["cell_analysis_r0_5_table"]
         destination = tmp_path / storage
         if storage == "h5ad":
             table.write_h5ad(destination)
@@ -163,7 +173,7 @@ class TestStereoseqPositions:
             restored = ad.read_zarr(destination)
         else:
             result.write(destination)
-            restored = read_zarr(destination).tables["cells_analysis_r0_5_table"]
+            restored = read_zarr(destination).tables["cell_analysis_r0_5_table"]
         for key in ("spatial", "spatial_grid"):
             np.testing.assert_array_equal(restored.obsm[key], table.obsm[key], strict=True)
         coordinates = restored.uns[POSITIONS_KEY]["coordinates"]

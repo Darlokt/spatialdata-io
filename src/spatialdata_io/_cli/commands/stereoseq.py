@@ -1,4 +1,9 @@
-"""Convert independently selected Stereo-seq products to SpatialData."""
+"""Convert one Stereo-seq chip to SpatialData.
+
+Repeat options to select products, stored bins and native analyses. Keep
+filenames lexical so staged jobs resolve them against the input directory.
+Load the scientific reader only once Click has parsed the command.
+"""
 
 from __future__ import annotations
 
@@ -20,20 +25,20 @@ if TYPE_CHECKING:
     from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io.readers.stereoseq._layout import Element
 
     class _StereoseqOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values produced by the command's explicit option parsers."""
 
-        sample_id: str | None
+        elements: tuple[Element, ...]
+        dataset_id: str | None
         bin_sizes: tuple[int, ...] | Literal["all"]
-        cell_bins: Literal["none", "unadjusted", "adjusted", "both"]
-        cell_geometry: Literal["centroids", "polygons"]
-        invalid_geometries: Literal["keep", "drop", "raise"]
         square_counts_file: Path | None
         cell_counts_file: Path | None
         adjusted_cell_counts_file: Path | None
         analysis_files: tuple[Path, ...]
-        image_roles: tuple[Literal["registered", "mask", "tissue_cut", "distance_mask", "expression"], ...]
+        cell_geometry: Literal["centroid", "polygon"]
+        invalid_geometries: Literal["keep", "drop", "raise"]
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
@@ -42,44 +47,76 @@ if TYPE_CHECKING:
 def _bin_sizes(
     _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
 ) -> tuple[int, ...] | Literal["all"]:
-    """Normalize repeatable positive sizes or the sole explicit all-bin request."""
+    """Preserve order and duplicates for the reader to validate."""
     if values == ("all",):
         return "all"
-
-    if any(not value.isascii() or not value.isdecimal() or int(value) == 0 for value in values):
-        message = "Pass distinct positive integer sizes, or --bin-sizes all alone."
+    if any(not value.isascii() or not value.isdecimal() for value in values):
+        message = "Pass positive integer sizes or all on its own."
         raise click.BadParameter(message)
-
-    sizes = tuple(int(value) for value in values)
-    if len(set(sizes)) != len(sizes):
-        message = "Bin sizes must be distinct."
-        raise click.BadParameter(message)
-    return tuple(sorted(sizes))
+    return tuple(int(value) for value in values)
 
 
 @click.command(name="stereoseq")
 @dataset_io_options
-@click.option("--sample-id", default=None, help="Source sample selector; required for multiple samples.")
+@click.option(
+    "--elements",
+    multiple=True,
+    default=(),
+    type=click.Choice(
+        [
+            "bins",
+            "cells",
+            "adjusted_cells",
+            "analyses",
+            "registered_images",
+            "cell_masks",
+            "tissue_masks",
+            "distance_masks",
+            "expression_image",
+            "expression_tissue_mask",
+        ]
+    ),
+    help="Repeat to select required products. Defaults to cells with centroids and their linked table.",
+)
+@click.option("--dataset-id", default=None, help="Exact chip serial, inferred when unique.")
 @click.option(
     "--bin-sizes",
     multiple=True,
     default=(),
     callback=_bin_sizes,
-    help="Repeat stored sizes to read, or pass all alone. Omitted selects no square counts.",
+    help="Repeat stored sizes to read, or pass all alone. Required for bins.",
 )
 @click.option(
-    "--cell-bins",
-    type=click.Choice(["none", "unadjusted", "adjusted", "both"]),
-    default="none",
-    show_default=True,
-    help="Select independent raw cell populations.",
+    "--square-counts-file",
+    type=Path,
+    default=None,
+    help="Square GEF override for bins.",
+)
+@click.option(
+    "--cell-counts-file",
+    type=Path,
+    default=None,
+    help="Unadjusted cell GEF source override.",
+)
+@click.option(
+    "--adjusted-cell-counts-file",
+    type=Path,
+    default=None,
+    help="Adjusted cell GEF source override.",
+)
+@click.option(
+    "--analysis-files",
+    type=Path,
+    multiple=True,
+    default=(),
+    help="Repeat exact native H5AD paths, relative to the input root or absolute.",
 )
 @click.option(
     "--cell-geometry",
-    type=click.Choice(["centroids", "polygons"]),
-    default="centroids",
+    type=click.Choice(["centroid", "polygon"]),
+    default="centroid",
     show_default=True,
-    help="Stored centers or literal contours; polygons are never repaired.",
+    help="Choose stored centers or original contours.",
 )
 @click.option(
     "--invalid-geometries",
@@ -88,59 +125,26 @@ def _bin_sizes(
     show_default=True,
     help="Keep invalid contours, drop affected raw cells, or fail.",
 )
-@click.option(
-    "--square-counts-file",
-    type=click.Path(path_type=Path, dir_okay=False),
-    default=None,
-    help="Square GEF source override; requires --bin-sizes.",
-)
-@click.option(
-    "--cell-counts-file",
-    type=click.Path(path_type=Path, dir_okay=False),
-    default=None,
-    help="Unadjusted cell GEF source override.",
-)
-@click.option(
-    "--adjusted-cell-counts-file",
-    type=click.Path(path_type=Path, dir_okay=False),
-    default=None,
-    help="Adjusted cell GEF source override.",
-)
-@click.option(
-    "--analysis-files",
-    type=click.Path(path_type=Path, dir_okay=False),
-    multiple=True,
-    default=(),
-    help="Repeat exact native H5AD paths, relative to the input root or absolute.",
-)
-@click.option(
-    "--image-roles",
-    type=click.Choice(["registered", "mask", "tissue_cut", "distance_mask", "expression"]),
-    multiple=True,
-    default=(),
-    help="Repeat roles; all matching stains are loaded lazily.",
-)
 @scale_factors_option
 @chunks_option
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
 def stereoseq_command(input_path: Path, output_path: Path, **options: Unpack[_StereoseqOptions]) -> None:
-    """Select products explicitly, read them, and write the resulting SpatialData."""
+    """Read one Stereo-seq chip and write a SpatialData Zarr store."""
     from spatialdata_io.readers.stereoseq import stereoseq  # noqa: PLC0415, RUF100 - Keep command help lightweight.
 
     result = stereoseq(
         input_path,
-        sample_id=options["sample_id"],
-        bin_sizes=options["bin_sizes"],
-        cell_bins=options["cell_bins"],
-        cell_geometry=options["cell_geometry"],
-        invalid_geometries=options["invalid_geometries"],
+        elements=options["elements"] or None,
+        dataset_id=options["dataset_id"],
+        bin_sizes=options["bin_sizes"] or None,
         square_counts_file=options["square_counts_file"],
         cell_counts_file=options["cell_counts_file"],
         adjusted_cell_counts_file=options["adjusted_cell_counts_file"],
-        analysis_files=options["analysis_files"],
-        image_roles=options["image_roles"],
+        analysis_files=options["analysis_files"] or None,
+        cell_geometry=options["cell_geometry"],
+        invalid_geometries=options["invalid_geometries"],
         scale_factors=options["scale_factors"],
         chunks=options["chunks"],
         path_policy=options["path_policy"],

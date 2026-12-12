@@ -165,8 +165,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `exclude_cycles` to skip inputs.
   [MCMICRO](docs/readers/mcmicro.md), [CosMx](docs/readers/cosmx.md),
   [MACSima](docs/readers/macsima.md)
-- **Stereo-seq.** Select products explicitly with `bin_sizes`, `cell_bins`,
-  `analysis_files` and `image_roles`. Mask image roles now return labels.
+- **Stereo-seq.** A plain read requires original cells and returns `cell_table`
+  linked to `cell_centroids`. Choose products with `elements` or repeated
+  `--elements`. Bins require stored sizes and analyses require explicit paths.
+  Use `dataset_id` for the chip serial. Output keys identify the population
+  and target, and expression masks are independent of stain masks.
   [Stereo-seq](docs/readers/stereoseq.md)
 - **Visium HD.** Choose products with `elements` or repeated `--elements`.
   Bin tables link to lazy labels by default. Choose `bin_geometry="squares"`

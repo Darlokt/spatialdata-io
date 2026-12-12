@@ -30,8 +30,10 @@ class TestStereoseq:
         path = write_square_gef(tmp_path / f"{sample}.{qualifier}.gef", bins=(1,))
         with h5py.File(path, "a") as handle:
             handle.attrs["sn"] = sample
-        result = stereoseq(tmp_path, sample_id=sample, bin_sizes=(1,), square_counts_file=path.name)
-        table = result.tables["bin1_table"]
+        result = stereoseq(
+            tmp_path, elements=("bins",), dataset_id=sample, bin_sizes=(1,), square_counts_file=path.name
+        )
+        table = result.tables["bin_1_table"]
         assert isinstance(table.X, csr_array)
         assert_array_equal(table.X.data, [6, 3])
         assert table.var_names.tolist() == ["z", "a"]
@@ -41,8 +43,8 @@ class TestStereoseq:
         path = write_square_gef(tmp_path / "sample.HE.gef", bins=(1,))
         with h5py.File(path, "a") as handle:
             handle.attrs["sn"] = "other"
-        with pytest.raises(ReaderFormatError, match="inconsistent source sample"):
-            stereoseq(tmp_path, sample_id="sample", bin_sizes=(1,), square_counts_file=path)
+        with pytest.raises(ReaderFormatError, match="chip serial"):
+            stereoseq(tmp_path, elements=("bins",), dataset_id="sample", bin_sizes=(1,), square_counts_file=path)
 
 
 class TestStereoseqPathPolicy:
@@ -52,12 +54,12 @@ class TestStereoseqPathPolicy:
         self, tmp_path: Path, link_outside_root: Callable[[Path], Path]
     ) -> None:
         fixture = write_dataset(tmp_path, family="outs", products=("square", "cells"))
-        expected = stereoseq(fixture.root, bin_sizes=(1,), cell_bins="unadjusted")
+        expected = stereoseq(fixture.root, elements=("bins", "cells"), bin_sizes=(1,))
         link_outside_root(fixture.square)
         link_outside_root(fixture.cells)
 
         with pytest.raises(ReaderFormatError, match="path_policy='relaxed'"):
-            stereoseq(fixture.root, bin_sizes=(1,), cell_bins="unadjusted")
+            stereoseq(fixture.root, elements=("bins", "cells"), bin_sizes=(1,))
 
-        relaxed = stereoseq(fixture.root, bin_sizes=(1,), cell_bins="unadjusted", path_policy="relaxed")
+        relaxed = stereoseq(fixture.root, elements=("bins", "cells"), bin_sizes=(1,), path_policy="relaxed")
         assert_spatial_data_objects_are_identical(relaxed, expected)

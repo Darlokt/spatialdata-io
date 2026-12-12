@@ -220,7 +220,7 @@ placing a broken file in an unselected group and reading a selected group.
 Keep calibration dependencies explicit. For example, Visium HD needs the
 native 2 µm positions even for a 16 µm read. Stereo-seq can calibrate a
 registered image from a GEF only after establishing that they share a sample.
-[Visium HD](../readers/visium_hd.md) · [Stereo-seq](../readers/stereoseq.md#coordinates-and-geometry)
+[Visium HD](../readers/visium_hd.md) · [Stereo-seq](../readers/stereoseq.md#coordinates-and-transformations)
 
 Discovery resolves ambiguity before expensive reads and gives all products the
 same view of the dataset. A schema test can then validate a column role without

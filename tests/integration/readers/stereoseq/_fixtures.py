@@ -39,9 +39,6 @@ CELL_IDS = (200, 100)
 CELL_COORDINATES = ((10, 20), (30, 40))
 FEATURE_NAMES = ("z", "a")
 FEATURE_IDS = ("g_z", "g_a")
-CELL_COUNTS = ((11, 0), (0, 22))
-CELL_EXONS = ((5, 0), (0, 6))
-SQUARE_COORDINATES = ((5, 6), (1, 2))
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,10 +84,16 @@ def write_square_gef(
                     genes.append((b"g_empty", b"empty", 3, 0))
             group["gene"] = np.array(genes, dtype=fields)
             first, second = (200, 100) if overflow else (2, 4)
+            # Bin 50 must be distinguishable from bin 1 even if a reader
+            # assigns the expected key to the wrong HDF5 group.
+            coarse = size == 50 and not overflow
+            if coarse:
+                first, second = 7, 8
+            x, y = (50, 0) if coarse else (5, 6)
             dataset = group.create_dataset(
                 "expression",
                 data=np.array(
-                    [(5, 6, first), (5, 6, second), (1, 2, 3)], dtype=[("x", "i4"), ("y", "i4"), ("count", "u1")]
+                    [(x, y, first), (x, y, second), (1, 2, 3)], dtype=[("x", "i4"), ("y", "i4"), ("count", "u1")]
                 ),
                 chunks=(2,),
             )
@@ -99,7 +102,7 @@ def write_square_gef(
             dataset.attrs["minY"] = np.int32(0)
             dataset.attrs["maxX"] = np.int32(99)
             dataset.attrs["maxY"] = np.int32(99)
-            group["exon"] = np.array([1, 2, 1], dtype="u1")
+            group["exon"] = np.array([4, 3, 1] if coarse else [1, 2, 1], dtype="u1")
     return path
 
 
@@ -284,15 +287,13 @@ def write_dataset(  # noqa: PLR0913, RUF100 - explicit fixture variants.
     """Create only selected products in one documented structural family."""
     if family == "compact_numbered":
         square_dir, cell_dir, analysis_dir, image_dir = "04.tissuecut", "041.cellcut", "051.cellcluster", "03.register"
-        count_dir = "02.count"
     elif family == "numbered":
         square_dir, cell_dir, analysis_dir, image_dir = "05.tissuecut", "051.cellcut", "061.cellcluster", "04.register"
-        count_dir = "03.count"
     elif family == "outs":
         square_dir = cell_dir = "outs/feature_expression"
-        analysis_dir, image_dir, count_dir = "outs/analysis", "outs/image", "outs/feature_expression"
+        analysis_dir, image_dir = "outs/analysis", "outs/image"
     else:
-        square_dir = cell_dir = analysis_dir = image_dir = count_dir = "."
+        square_dir = cell_dir = analysis_dir = image_dir = "."
 
     modern = family == "outs"
     square_name = f"{sample_id}.gef" if family == "compact_numbered" else f"{sample_id}.tissue.gef"
@@ -309,10 +310,7 @@ def write_dataset(  # noqa: PLR0913, RUF100 - explicit fixture variants.
         image_directory=root / image_dir,
     )
 
-    # Empty legacy directories are needed by its unconditional scans, not by the new product contract.
-    for directory in (square_dir, cell_dir, analysis_dir, image_dir, count_dir):
-        (root / directory).mkdir(parents=True, exist_ok=True)
-
+    root.mkdir(exist_ok=True, parents=True)
     if "square" in products:
         write_square_gef(result.square, profile=profile, bins=bins, overflow=overflow)
     if "cells" in products:
@@ -346,6 +344,7 @@ def _write_images(fixture: DatasetFixture, products: tuple[Product, ...], *, fam
     }
     for product in products:
         if product in suffixes:
+            fixture.image_directory.mkdir(exist_ok=True, parents=True)
             pixels = np.arange(16 * 24, dtype=np.uint16).reshape(16, 24)
             if product in ("mask", "expression_tissue_cut"):
                 pixels = (pixels % 3 == 0).astype(np.uint8)

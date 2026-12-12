@@ -37,6 +37,13 @@ size are bin-1 grid coordinates; ``resolution`` is the physical pitch of that
 grid in nanometres (typically 500 nm). Analysis H5AD contracts are
 described in ``_analysis``. Feature fields become ``var`` columns under their
 GEF names, cell fields ``obs`` columns; all are fixed, valid column names.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
 """
 
 from __future__ import annotations
@@ -48,7 +55,6 @@ from typing import TYPE_CHECKING, Literal, cast
 import h5py
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 from scipy.sparse import csc_array, csc_matrix, csr_array, csr_matrix
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
@@ -60,6 +66,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
+EXPRESSION_BUFFER_BYTES = 8 * 1024 * 1024
 EXPRESSION_LAYERS = ("exon", "counts", "log1p")
 
 
@@ -220,6 +227,23 @@ def cell_schema(dataset: h5py.Dataset, path: ArtifactFile) -> tuple[str, ...]:
     return columns
 
 
+def cell_type_names(group: h5py.Group, path: ArtifactFile) -> h5py.Dataset | None:
+    """Check optional category storage before decoding the cell matrix."""
+    if "cellTypeList" not in group:
+        return None
+    names = require_dataset(group, "cellTypeList", path)
+    if names.dtype.kind != "S":
+        raise schema_error(path, names.name, found=str(names.dtype), expected="fixed-width UTF-8 category text")
+    return names
+
+
+def border_schema(group: h5py.Group, count: int, path: ArtifactFile) -> None:
+    """Require 32 signed XY offsets per native cell contour."""
+    value = require_dataset(group, "cellBorder", path, ndim=3)
+    if value.shape != (count, 32, 2) or value.dtype != np.dtype(np.int16):
+        raise schema_error(path, "cellBorder", found=str(value), expected=f"int16 shape ({count}, 32, 2)")
+
+
 def validate_spans(
     offsets: npt.NDArray[np.generic],
     lengths: npt.NDArray[np.generic],
@@ -258,30 +282,6 @@ def decode_strings(values: npt.NDArray[np.bytes_], path: ArtifactFile, artifact:
         raise schema_error(path, artifact, found="invalid UTF-8", expected="UTF-8 feature or category text") from error
 
 
-def arrow_column(values: npt.NDArray[np.generic]) -> pd.api.extensions.ExtensionArray:
-    """Create explicit Arrow-backed storage for owned primitive annotations."""
-    # HDF5 may expose non-native endianness; Arrow requires native buffers.
-    native = values.astype(values.dtype.newbyteorder("="), copy=False)
-    return pd.arrays.ArrowExtensionArray(pa.array(native, type=pa.from_numpy_dtype(native.dtype)))
-
-
-def feature_annotations(records: npt.NDArray[np.void], schema: FeatureSchema, path: ArtifactFile) -> pd.DataFrame:
-    """Normalize feature identity while preserving source order and metadata."""
-    identities = decode_strings(records[schema.identity], path, "feature identities")
-    if any(not value for value in identities) or len(set(identities)) != len(identities):
-        raise schema_error(
-            path, "feature identities", found=repr(identities[:5]), expected="nonempty unique source identities"
-        )
-
-    frame = pd.DataFrame(index=pd.Index(identities))
-    frame[schema.identity] = pd.array(identities, dtype="string[pyarrow]")
-    if schema.name is not None:
-        frame[schema.name] = pd.array(decode_strings(records[schema.name], path, "geneName"), dtype="string[pyarrow]")
-    for name in schema.columns:
-        frame[name] = arrow_column(records[name])
-    return frame
-
-
 def integer_attribute(
     attributes: h5py.AttributeManager, name: str, path: ArtifactFile, artifact: str, *, positive: bool = False
 ) -> int:
@@ -303,7 +303,7 @@ def format_version(attributes: h5py.AttributeManager, path: ArtifactFile) -> str
     return f"gef-{integer_attribute(attributes, 'version', path, 'GEF version', positive=True)}"
 
 
-def _text_attribute(attributes: h5py.AttributeManager, name: str, path: ArtifactFile) -> str:
+def text_attribute(attributes: h5py.AttributeManager, name: str, path: ArtifactFile) -> str:
     """Decode one text attribute stored as a scalar or as a one-element vector."""
     value = attributes[name]
     # Stereo-CITE writes ``omics`` as a one-element vector; other producers write scalars.
@@ -317,7 +317,7 @@ def validate_transcriptomics(attributes: h5py.AttributeManager, path: ArtifactFi
     if "omics" not in attributes:
         return
 
-    modality = _text_attribute(attributes, "omics", path)
+    modality = text_attribute(attributes, "omics", path)
     if modality != "Transcriptomics":
         raise schema_error(
             path,
@@ -329,7 +329,7 @@ def validate_transcriptomics(attributes: h5py.AttributeManager, path: ArtifactFi
 
 def sample_id(handle: h5py.File, path: ArtifactFile) -> str | None:
     """Read the optional producer sample identifier ``sn``."""
-    return _text_attribute(handle.attrs, "sn", path) if "sn" in handle.attrs else None
+    return text_attribute(handle.attrs, "sn", path) if "sn" in handle.attrs else None
 
 
 def optional_counts(group: h5py.Group, name: str, size: int, path: ArtifactFile) -> h5py.Dataset | None:
@@ -350,7 +350,7 @@ def _analysis_integer(value: object, path: ArtifactFile, name: str) -> int:
     return int(value)
 
 
-def validate_analysis_table(table: AnnData, path: ArtifactFile) -> AnalysisSchema:
+def validate_analysis_table(table: AnnData, path: ArtifactFile, *, cell: bool) -> AnalysisSchema:
     """Validate native Stereopy annotations without changing the owned table."""
     # The reader owns an eager read_h5ad result; AnnData also types backed frames.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
@@ -379,7 +379,9 @@ def validate_analysis_table(table: AnnData, path: ArtifactFile) -> AnalysisSchem
     coordinates = _analysis_coordinates(table, obs, path)
     bin_type, bin_size, resolution = _analysis_metadata(table, path)
     sample = _analysis_sample(table, path)
-    cell_ids = _analysis_identities(obs, coordinates, path)
+    if (cell or bin_type == "cell_bins") and bin_size not in (None, 1):
+        raise schema_error(path, "uns/bin_size", found=str(bin_size), expected="1 for native cell bins")
+    cell_ids = _analysis_identities(obs, coordinates, path, cell=cell)
     return AnalysisSchema(coordinates, bin_type, bin_size, resolution, sample, cell_ids)
 
 
@@ -398,10 +400,11 @@ def _analysis_coordinates(table: AnnData, obs: pd.DataFrame, path: ArtifactFile)
             found=f"shape {spatial.shape}, dtype {spatial.dtype}",
             expected="a numerical (n_obs, 2) array",
         )
+    # 2**32 is exact in float32. An inclusive uint32 maximum would round up.
     if (
         not np.isfinite(spatial).all()
         or np.any(spatial < 0)
-        or np.any(spatial > np.iinfo(np.uint32).max)
+        or np.any(spatial >= 2**32)
         or np.any(spatial != np.floor(spatial))
     ):
         raise schema_error(
@@ -438,9 +441,6 @@ def _analysis_metadata(
         normalized_type = "cell_bins"
 
     bin_size = _analysis_integer(metadata["bin_size"], path, "uns/bin_size") if "bin_size" in metadata else None
-    if normalized_type == "cell_bins" and bin_size is not None and bin_size != 1:
-        raise schema_error(path, "uns/bin_size", found=str(bin_size), expected="1 for native cell bins")
-
     resolution = _analysis_integer(metadata["resolution"], path, "uns/resolution") if "resolution" in metadata else None
     return normalized_type, bin_size, resolution
 
@@ -462,7 +462,7 @@ def _analysis_sample(table: AnnData, path: ArtifactFile) -> str | None:
 
 
 def _analysis_identities(
-    obs: pd.DataFrame, coordinates: npt.NDArray[np.int64], path: ArtifactFile
+    obs: pd.DataFrame, coordinates: npt.NDArray[np.int64], path: ArtifactFile, *, cell: bool
 ) -> tuple[str, ...] | None:
     """Validate packed or explicitly reindexed observations and optional semantic IDs.
 
@@ -490,7 +490,7 @@ def _analysis_identities(
             )
 
     cell_ids: tuple[str, ...] | None = None
-    if "id" in obs:
+    if cell and "id" in obs:
         ids = obs["id"].to_numpy()
         if ids.dtype.kind not in "iu" or np.any(ids < 0):
             raise schema_error(path, "obs/id", found=str(ids.dtype), expected="nonnegative exact integer cell IDs")

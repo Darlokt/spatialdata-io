@@ -99,6 +99,12 @@ class TestCliAlignment:
                 marks=pytest.mark.mcmicro,
             ),
             pytest.param(
+                "stereoseq",
+                "test_defaults",
+                "test_cli.py::TestStereoseqCommand::test_cells_to_zarr",
+                marks=pytest.mark.stereoseq,
+            ),
+            pytest.param(
                 "visium_hd",
                 "test_defaults",
                 "test_cli.py::TestVisiumHDCommand::test_staged_bins_to_zarr",

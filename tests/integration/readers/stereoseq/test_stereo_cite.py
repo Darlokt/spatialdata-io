@@ -40,6 +40,9 @@ class TestStereoCiteProtein:
             expression.attrs["resolution"] = np.array([500], dtype=np.uint32)
 
         reads = mocker.patch.object(h5py.Dataset, "__getitem__", side_effect=AssertionError("Unexpected dataset read"))
+        with pytest.raises(ReaderFormatError, match="transcriptomic"):
+            stereoseq(tmp_path, elements=("bins",), bin_sizes=(1,), square_counts_file=source.name)
+        source = source.rename(tmp_path / "A03994E6.tissue.gef")
         with pytest.raises(ReaderFormatError, match=r"omics.*Proteomics"):
-            stereoseq(tmp_path, bin_sizes=(1,), square_counts_file=source.name)
+            stereoseq(tmp_path, elements=("bins",), bin_sizes=(1,), square_counts_file=source.name)
         reads.assert_not_called()

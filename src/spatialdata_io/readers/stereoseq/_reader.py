@@ -1,53 +1,51 @@
-"""Public Stereo-seq reader: select products, read them, put them in one frame and link tables."""
+"""Read one chip's SAW products into a calibrated SpatialData object.
+
+A plain read selects the original cell population. Each raw population
+and each independent H5AD has one linked target. Validate all analysis
+memberships before filtering any original or expanded cell contours.
+TIFFs remain lazy and contribute no table identities.
+
+References
+----------
+- `SAW 8.2 count outputs
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/analysis/outputs/count-outputs>`_
+- `STOmics gene expression format
+  <https://stereotoolss-organization.gitbook.io/saw-user-manual-v8.2/advanced/expression-matrix-format>`_
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
-import geopandas as gpd
 import pandas as pd
 from spatialdata import SpatialData
-from spatialdata.transformations import Identity, Scale, Translation
-from spatialdata.transformations import Sequence as TransformSequence
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
-from spatialdata_io.readers.stereoseq._analysis import read_analyses
+from spatialdata_io.readers.stereoseq._analysis import population_stem, read_analyses
 from spatialdata_io.readers.stereoseq._cells import read_cells
 from spatialdata_io.readers.stereoseq._geometry import make_points, make_polygons
-from spatialdata_io.readers.stereoseq._layout import discover_layout
-from spatialdata_io.readers.stereoseq._metadata import read_image_pitch
+from spatialdata_io.readers.stereoseq._layout import Element, discover_layout
 from spatialdata_io.readers.stereoseq._rasters import read_image, read_mask
-from spatialdata_io.readers.stereoseq._schemas import EXPRESSION_LAYERS
-from spatialdata_io.readers.stereoseq._square import read_square
-from spatialdata_io.readers.stereoseq._tables import finalize_positions, link_table, select_cells
+from spatialdata_io.readers.stereoseq._square import SquareCounts, read_square
+from spatialdata_io.readers.stereoseq._tables import analysis_table, finalize_positions, link_table, select_cells
+from spatialdata_io.readers.stereoseq._transforms import transformations
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     import anndata as ad
     import dask.dataframe as dd
+    import geopandas as gpd
     from spatialdata.transformations import BaseTransformation
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
-    from spatialdata_io.readers.stereoseq._analysis import AnalysisResult
     from spatialdata_io.readers.stereoseq._cells import CellCounts
-    from spatialdata_io.readers.stereoseq._layout import AnalysisSource, CellSource, ImageRole
-    from spatialdata_io.readers.stereoseq._square import SquareCounts
-
-_CELL_BINS: tuple[Literal["none", "unadjusted", "adjusted", "both"], ...] = ("none", "unadjusted", "adjusted", "both")
-_CELL_GEOMETRIES: tuple[Literal["centroids", "polygons"], ...] = ("centroids", "polygons")
-_IMAGE_ROLES: tuple[ImageRole, ...] = ("registered", "mask", "tissue_cut", "distance_mask", "expression")
-# Images without a GEF or H5AD pitch keep their pixel grid, never `global`.
-IMAGE_PIXELS = "image_pixels"
+    from spatialdata_io.readers.stereoseq._layout import CountRole, Population
 
 
 def _choice[T: str](value: T, name: str, choices: tuple[T, ...]) -> T:
@@ -69,21 +67,28 @@ def _sequence[T](values: Sequence[T], name: str) -> tuple[T, ...]:
     return tuple(values)
 
 
-def _sample_id(value: str | None) -> str | None:
+def _dataset_id(value: str | None) -> str | None:
     """Validate a sample selector; it selects files and never names elements."""
     if value is None:
         return None
     if not isinstance(value, str):
-        message = f"sample_id must be a string; found {type(value).__name__}."
+        message = f"dataset_id must be a string; found {type(value).__name__}."
         raise TypeError(message)
     if not value or value in {".", ".."} or any(character in value for character in "/\\\0"):
-        message = "sample_id must be a nonempty sample filename component."
+        message = "dataset_id must be a nonempty sample filename component."
         raise ValueError(message)
     return value
 
 
-def _bin_selection(values: Sequence[int] | Literal["all"]) -> tuple[int, ...] | Literal["all"]:
+def _bin_selection(
+    values: Sequence[int] | Literal["all"] | None, *, selected: bool
+) -> tuple[int, ...] | Literal["all"]:
     """Normalize the requested bins to sorted distinct positive sizes or the all-bins selector."""
+    if selected != (values is not None):
+        message = "Select bins and supply bin_sizes together."
+        raise ValueError(message)
+    if values is None:
+        return ()
     if isinstance(values, str) and values == "all":
         return "all"
 
@@ -92,7 +97,7 @@ def _bin_selection(values: Sequence[int] | Literal["all"]) -> tuple[int, ...] | 
         message = "bin_sizes must contain positive integers, or be the scalar 'all'."
         raise TypeError(message)
 
-    if any(size <= 0 for size in bins) or len(set(bins)) != len(bins):
+    if not bins or any(size <= 0 for size in bins) or len(set(bins)) != len(bins):
         message = "bin_sizes must contain distinct positive integers."
         raise ValueError(message)
     return tuple(sorted(bins))
@@ -106,451 +111,269 @@ def _path(value: str | Path, name: str) -> str | Path:
     return value
 
 
-def _image_roles(values: Sequence[ImageRole]) -> tuple[ImageRole, ...]:
-    """Validate image role names and preserve the caller's selection order."""
-    roles = tuple(_choice(role, "image_roles", _IMAGE_ROLES) for role in _sequence(values, "image_roles"))
-    if len(set(roles)) != len(roles):
-        message = f"image_roles must be distinct; found {list(roles)}."
+def _elements(values: Sequence[Element] | None) -> frozenset[Element]:
+    """Normalize required products independently of caller order."""
+    if values is None:
+        return frozenset({"cells"})
+    names = _sequence(values, "elements")
+    for value in names:
+        _choice(value, "elements", get_args(Element))
+    if not names or len(set(names)) != len(names):
+        message = "elements must contain distinct names and cannot be empty."
         raise ValueError(message)
-    return roles
+    return frozenset(names)
 
 
-def _transformations(pitch_nm: int | None, *, raster: bool = False) -> dict[str, BaseTransformation]:
-    """Map DNB indices or registered raster centres to micrometres."""
-    if pitch_nm is None:
-        return {IMAGE_PIXELS: Identity()}
-    scale = Scale([pitch_nm / 1000, pitch_nm / 1000], axes=("x", "y"))
-    if raster:
-        # A registered TIFF pixel at array index (y, x) corresponds to DNB site (x, y).
-        return {"global": TransformSequence([Translation([-0.5, -0.5], axes=("x", "y")), scale])}
-    return {"global": scale}
-
-
-def _require_products(
-    bins: tuple[int, ...] | Literal["all"],
-    cell_bins: Literal["none", "unadjusted", "adjusted", "both"],
-    roles: tuple[ImageRole, ...],
-    analyses: tuple[str | Path, ...],
-    overrides: tuple[str | Path | None, ...],
-) -> None:
-    """Require at least one product and a selected product for every count override."""
-    if not bins and cell_bins == "none" and not roles and not analyses:
-        message = "Select products, e.g. stereoseq(path, bin_sizes=(50,)) or stereoseq(path, cell_bins='unadjusted')."
-        raise ValueError(message)
-    square, cells, adjusted = (override is not None for override in overrides)
+def _paths(
+    elements: frozenset[Element],
+    square: str | Path | None,
+    cells: str | Path | None,
+    adjusted: str | Path | None,
+    analyses: Sequence[str | Path] | None,
+) -> tuple[dict[CountRole, Path], tuple[Path, ...]]:
+    """Validate path syntax and product dependencies without consulting the working directory."""
+    overrides: dict[CountRole, Path] = {}
+    options: tuple[tuple[CountRole, str, str | Path | None], ...] = (
+        ("bins", "square_counts_file", square),
+        ("cells", "cell_counts_file", cells),
+        ("adjusted_cells", "adjusted_cell_counts_file", adjusted),
+    )
+    for role, option, file in options:
+        if file is not None:
+            if role not in elements:
+                message = f"{option} requires {role}."
+                raise ValueError(message)
+            overrides[role] = Path(_path(file, option))
+    files = (
+        ()
+        if analyses is None
+        else tuple(Path(_path(f, "analysis_files")) for f in _sequence(analyses, "analysis_files"))
+    )
     if (
-        (square and not bins)
-        or (cells and cell_bins not in ("unadjusted", "both"))
-        or (adjusted and cell_bins not in ("adjusted", "both"))
+        ("analyses" in elements) != (analyses is not None)
+        or (analyses is not None and not files)
+        or len(set(files)) != len(files)
     ):
-        message = "Count-source overrides require selection of their corresponding product."
+        message = "Select analyses and supply distinct, nonempty analysis_files together."
         raise ValueError(message)
+    return overrides, files
 
 
-def _population(source: CellSource) -> Literal["cells", "adjusted_cells"]:
-    """Name the target population for a raw cell-bin source."""
-    return "cells" if source.kind == "unadjusted" else "adjusted_cells"
-
-
-def _square_products(
-    square: SquareCounts, transformations: Mapping[str, BaseTransformation]
-) -> tuple[dd.DataFrame, ad.AnnData]:
-    """Build square points and their linked table; the IDs are the row positions."""
-    name = f"bin{square.bin_size}"
-    # Keep the exact signed row IDs used by the target's RangeIndex.
-    index = pd.RangeIndex(len(square.coordinates))
-    context = ReaderErrorContext("stereoseq", "square counts", square.format_version)
-    finalize_positions(
-        square.table,
-        square.resolution,
-        "source_bin_reference_position",
-        calibration=f"GEF geneExp/{name}/expression@resolution = {square.resolution} nm per grid unit",
-        context=context,
-        path=square.file,
-    )
-    points = make_points(square.coordinates, index, transformations=transformations)
-    return points, link_table(square.table, f"{name}_genes", index, context=context, path=square.file)
-
-
-def _cell_products(
-    source: CellSource,
-    cells: CellCounts,
-    target: str,
-    *,
-    policy: InvalidGeometryPolicy,
-    transformations: Mapping[str, BaseTransformation],
-) -> tuple[dd.DataFrame | gpd.GeoDataFrame, ad.AnnData]:
-    """Build one cell population's centroids or polygons and its linked table."""
-    context = ReaderErrorContext("stereoseq", f"{source.kind} cell counts", cells.format_version)
-    index = pd.Index(cells.cell_ids)
-    element: dd.DataFrame | gpd.GeoDataFrame
-    if cells.borders is None:
-        element = make_points(cells.coordinates, index, transformations=transformations)
-    else:
-        element = make_polygons(
-            cells.coordinates, cells.borders, index, path=source.file, policy=policy, transformations=transformations
-        )
-        # Dropped contours remove their rows; analyses still match the full population.
-        index = element.index
-    table = select_cells(cells.table, index, context=context, path=source.file)
-    finalize_positions(
-        table,
-        cells.resolution,
-        "vendor_cell_center",
-        calibration=f"GEF root@resolution = {cells.resolution} nm per grid unit",
-        context=context,
-        path=source.file,
-    )
-    return element, link_table(table, target, index, context=context, path=source.file)
-
-
-def _analysis_products(
-    source: AnalysisSource,
-    analysis: AnalysisResult,
-    *,
-    from_gef: bool,
-    transformations: Mapping[str, BaseTransformation],
-    duplicate_sums: list[SparseDuplicateSummary],
-) -> tuple[dd.DataFrame, ad.AnnData]:
-    """Build one analysis product's own points and linked table, in H5AD row order."""
-    context = ReaderErrorContext("stereoseq", "analysis table")
-    population = analysis.population
-    finalize_positions(
-        analysis.table,
-        analysis.resolution,
-        "vendor_cell_center" if population in ("cells", "adjusted_cells") else "source_bin_reference_position",
-        calibration=(
-            f"Matching raw GEF {population} resolution = {analysis.resolution} nm per grid unit"
-            if from_gef
-            else f"H5AD uns/resolution = {analysis.resolution} nm per grid unit"
-        ),
-        context=context,
-        path=source.file,
-    )
-    points = make_points(analysis.coordinates, analysis.instance_ids, transformations=transformations)
-    normalize_owned_anndata(
-        analysis.table,
-        expression_layers=tuple(name for name in EXPRESSION_LAYERS if name in analysis.table.layers),
-        duplicate_sums=duplicate_sums,
-        context=context,
-        path=source.file,
-    )
-    table = link_table(
-        analysis.table,
-        f"{analysis.name}_points",
-        analysis.instance_ids,
-        context=context,
-        path=source.file,
-    )
-    return points, table
-
-
-def _format_version(sources: Mapping[ArtifactFile, str | None]) -> str | None:
-    """Return the GEF schema version shared by every read GEF, or ``None``.
-
-    A file without a ``version`` attribute leaves the version unknown. Known
-    versions that disagree are reported, because no single one describes the
-    result.
-    """
-    versions = set(sources.values())
-    if len(versions - {None}) > 1:
-        found = ", ".join(f"{file.name}: {version or 'no version'}" for file, version in sources.items())
-        warn_user(f"stereoseq: the read GEFs have different schema versions ({found}); no format version is recorded.")
-        return None
-    return versions.pop() if len(versions) == 1 else None
-
-
-def _validate_frames(
-    products: Sequence[SquareCounts | CellCounts], sample: str | None, path: Path, format_version: str | None
-) -> None:
-    """Reject incompatible grids instead of inventing a crop/registration transform."""
-    if not products:
-        return
-
-    first = products[0]
-    if any(
-        product.origin != first.origin
-        or product.resolution != first.resolution
-        or (product.sample_id is not None and product.sample_id != sample)
-        for product in products
-    ):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("stereoseq", "coordinate frame", format_version),
-            path=path,
-            found="inconsistent source sample, origin or physical pitch",
-            expected="matching normalized grids; separately recentered sources require an established transform",
-        )
-
-
-def stereoseq(  # noqa: PLR0913 - every product selection is an explicit public option.
+def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     path: str | Path,
     *,
-    sample_id: str | None = None,
-    bin_sizes: Sequence[int] | Literal["all"] = (),
-    cell_bins: Literal["none", "unadjusted", "adjusted", "both"] = "none",
-    cell_geometry: Literal["centroids", "polygons"] = "centroids",
-    invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
+    elements: Sequence[Element] | None = None,
+    dataset_id: str | None = None,
+    bin_sizes: Sequence[int] | Literal["all"] | None = None,
     square_counts_file: str | Path | None = None,
     cell_counts_file: str | Path | None = None,
     adjusted_cell_counts_file: str | Path | None = None,
-    analysis_files: Sequence[str | Path] = (),
-    image_roles: Sequence[Literal["registered", "mask", "tissue_cut", "distance_mask", "expression"]] = (),
+    analysis_files: Sequence[str | Path] | None = None,
+    cell_geometry: Literal["centroid", "polygon"] = "centroid",
+    invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
-    """Read selected Stereo-seq (SAW) count, analysis and image products.
+    """Read transcriptomic Stereo-seq counts, clustering results and registered images.
 
-    Supported inputs are the compact numbered workflow, the SAW 7.0/7.1
-    numbered layouts, the SAW 8.0/8.1/8.2 ``outs`` layouts (task root or
-    ``outs`` itself) and flat directories of exported files. The Stereo-seq
-    format guide shows the directory trees.
-
-    Provenance records no SAW release: the directory family does not identify
-    one and the read artifacts do not store one. It records the GEF schema
-    version as ``gef-<n>`` (the root ``version`` attribute, for example
-    ``gef-4``) when every read square or cell GEF reports the same version.
-    It records none when a GEF has no ``version``, when the versions differ,
-    or when no count GEF is read (analysis or image products alone, even
-    when a GEF supplies the image pitch).
-
-    Nothing is read by default: select at least one product (square bins, cell
-    bins, analysis files or image roles). Products are independent; for
-    example, cells need no square counts, analysis or images.
+    Supported layouts include compact numbered outputs, SAW 7.0 and 7.1
+    numbered runs, SAW 8.0 through 8.2 task or ``outs`` directories and flat
+    exports. The Stereo-seq reader guide lists the file trees. Each selected
+    raw population needs its own GEF. A flat export needs explicit count paths.
 
     Parameters
     ----------
     path
-        Dataset root, task root containing ``outs``, or ``outs`` itself.
-    sample_id
-        Chip serial for the selected source files, inferred when unique
-        among candidates for the selected count populations and explicit
-        sources. Requested raster names supply the sample when count and
-        analysis names are unavailable. For unnamed expression images
-        alone, a unique compatible GEF sample can identify the sample.
-        Dots are kept.
+        Dataset root. Relative caller paths resolve under this directory.
+    elements
+        Default to ``("cells",)``, requiring the original cell table and
+        centroids. An explicit nonempty sequence replaces the default.
+        Select ``bins``, ``cells``, ``adjusted_cells``, ``analyses``,
+        ``registered_images``, ``cell_masks``, ``tissue_masks``, ``distance_masks``,
+        ``expression_image`` or ``expression_tissue_mask``. Require every product.
+    dataset_id
+        Exact chip serial. Inferred when unique. Never renames output keys.
     bin_sizes
-        Stored square bin sizes to read, or ``"all"``. Empty reads no square
-        counts. Missing bins fail; none are derived from finer bins.
-    cell_bins
-        Read no cells, the unadjusted cells, the adjusted cells, or both.
-    cell_geometry
-        ``"centroids"`` returns the stored cell centres as points and never
-        reads contours; ``"polygons"`` returns the stored contours as shapes.
-    invalid_geometries
-        For polygons: keep invalid contours, drop them together with their
-        table rows, or raise. Malformed contour padding always fails. Analysis
-        tables are matched against the full raw population and are not
-        filtered.
+        Required for bins only. Distinct positive stored side lengths in DNA
+        nanoball grid units or ``"all"``. Output order is numeric.
     square_counts_file
-        Square GEF to read instead of the default unique ``tissue`` or full
-        GEF; whole-chip ``raw`` counts need this override.
-    cell_counts_file, adjusted_cell_counts_file
-        Cell GEFs to read instead of the discovered ones. Flat directories
-        need these overrides. An override does not select its product.
+        Square GEF override. Whole-chip raw GEFs require this option.
+    cell_counts_file
+        Original ``*.cellbin.gef`` override.
+    adjusted_cell_counts_file
+        Expanded ``*.adjusted.cellbin.gef`` override.
     analysis_files
-        Analysis H5ADs to read. Relative paths resolve against ``path``;
-        absolute paths may point anywhere.
-    image_roles
-        Image products to read, every matching stain included:
-        ``"registered"`` microscopy, ``"mask"``, ``"tissue_cut"``,
-        ``"distance_mask"`` (expanded cell masks) and ``"expression"``
-        (``bin1_img.tif``).
+        Distinct native clustering H5AD paths, required only for analyses.
+        Absolute caller paths can be outside the dataset.
+    cell_geometry
+        Represent raw cells as centroid points or literal polygon contours.
+    invalid_geometries
+        Keep invalid polygons, raise, or drop each affected raw cell and
+        its linked row. Analyses, other populations and masks are independent.
     scale_factors
-        Integer factors of at least two, one per generated pyramid level;
-        empty for a single scale. They apply to every image and mask.
-        The default ``"auto"`` sizes the pyramid from the output chunks.
+        Pyramid factors for images and labels. Use ``"auto"`` for chunk-based
+        levels, an empty sequence for one scale or integer factors of at least two.
     chunks
-        One positive size for every axis or three ``c, y, x`` sizes. Masks use
-        the ``y, x`` sizes.
+        Positive scalar or C, Y, X chunk sizes. Labels use the spatial sizes.
     path_policy
-        How symlinks inside the dataset directory are treated. ``"strict"``
-        requires every discovered artifact and relative file option to resolve
-        inside the directory. ``"relaxed"`` also accepts symlinks to targets
-        stored elsewhere, as in git-annex or DVC datasets. Relative paths may
-        not leave the directory with ``..`` in either mode, and absolute file
-        options may point anywhere. File options keep the name the caller
-        gave, and relaxed reads keep each artifact's own name rather than that
-        of its link target.
+        Strict discovery confines relative paths to the root. Relaxed discovery
+        permits staged symlinks with external targets.
 
     Returns
     -------
     SpatialData
-        The selected products, each with its own target element and table.
+        Each ``bin_<N>_table`` links to ``bin_<N>_points`` by zero-based int64
+        row in first-occurrence order. ``cell_table`` links by uint64 source
+        ID to ``cell_centroids`` or ``cell_boundaries``. Expanded cells use
+        the ``adjusted_`` prefix. Each ``<population>_analysis[_r<resolution>]``
+        has its own ``_table`` and ``_points`` linked by H5AD observation name.
+        Registered stains yield ``<stain>_registered_image`` and selected
+        ``_cell_mask``, ``_tissue_mask`` or ``_distance_mask_<distance>`` labels.
+        Unstained files omit the prefix. Expression rasters use their selectors.
 
-        Count products:
-
-        - square bin ``N``: points ``bin<N>_genes`` and table ``bin<N>_table``.
-          Rows are the distinct stored positions in order of first occurrence,
-          with IDs ``0, 1, ...``: a ``RangeIndex`` on the points and uint64
-          ``instance_id`` in the table.
-          Records with the same position and feature are summed. Features keep
-          the GEF order, including features without counts.
-        - cells: points ``cells_centroids`` or shapes ``cells_polygons`` and
-          table ``cells_table``, in source cell order with the source integer
-          cell IDs; ``adjusted_cells_*`` for adjusted cells.
-        - ``X`` and the optional ``layers["exon"]`` are canonical CSR sparse
-          arrays, float32 through 2**24, otherwise float64 through 2**53;
-          larger integer counts raise. Source summaries and
-          ``uns["stereoseq"]`` (origin, pitch, cell-type names) are kept.
-
-        Analysis products: points ``<population>_analysis[_r<resolution>]_points``
-        and table ``..._table``, where ``<population>`` is ``bin<N>``, ``cells``
-        or ``adjusted_cells`` and ``<resolution>`` the clustering resolution
-        as spelled in the filename, with ``.`` replaced by ``_``, ``+`` dropped
-        and ``E`` lowercased (``10.0`` gives ``r10_0``). The H5AD keeps its
-        values, row and feature order, annotations, embeddings and ``raw``;
-        ``X`` and the ``counts``, ``log1p`` and ``exon`` layers become CSR
-        sparse arrays and duplicate sparse entries are summed. ``obs`` and
-        ``var`` column names and top-level ``uns`` keys that SpatialData does
-        not accept are sanitized; ``uns`` values and nested keys are kept.
-
-        Images (``c, y, x``, source dtype and channel order) and mask labels
-        (``y, x``, source values) are named ``<stain>_<role>`` (distance masks
-        ``<stain>_distance_mask_<distance>``), or the role alone without a
-        stain; ``bin1_img_tissue_cut.tif`` becomes ``expression_tissue_cut``.
-        Channels are ``r, g, b(, a)`` only when the TIFF declares an RGB colour
-        model, otherwise positional. Pixels stay lazy.
-
-        Coordinate systems: points and shapes store native DNB-grid
-        coordinates. ``global`` maps them to micrometres with
-        ``Scale(pitch_nm / 1000)``, using the common pitch of the selected
-        GEFs and H5ADs. Registered rasters translate SpatialData pixel centres
-        by -0.5 pixels along X and Y before applying this scale, so pixel
-        centres align with the corresponding DNB indices. Image-only reads
-        use the pitch from the sample's GEFs in the dataset when available.
-        Images without any pitch use the ``image_pixels`` frame instead.
-        Every table holds float64
-        micrometres in ``obsm["spatial"]`` and the exact grid coordinates in
-        ``obsm["spatial_grid"]``, described in
-        ``uns["spatialdata_io_positions"]``. Chip origins are recorded, not
-        applied. Tables link to their target through ``obs["region"]`` and
-        ``obs["instance_id"]``.
-
-    Warns
+    Notes
     -----
-    UserWarning
-        Once per analysis file whose sparse duplicate entries were summed.
-        When an image name from a file name, an analysis ``obs``/``var``
-        column name or a top-level analysis ``uns`` key is not valid in
-        SpatialData; it is sanitized.
-        Once when the read GEFs report different schema versions; no format
-        version is recorded.
+    Counts are eager canonical CSR sparse arrays with source feature order.
+    Native X and exons use float32 through 2²⁴ and float64 through 2⁵³.
+    Square repeats sum exactly. Native cell duplicates fail. H5AD rows,
+    feature order, unrelated layers and embeddings remain independent.
+    Analysis expression layers ``counts``, ``exon`` and ``log1p`` become CSR.
+
+    Points and polygons store native XY. Their ``global`` transform uses
+    micrometres per grid site. Tables retain source ``obsm["spatial_grid"]``
+    and float64 micrometre ``obsm["spatial"]``. Pixel centres align to grid
+    sites. Uncalibrated standalone rasters use ``image_pixels``.
+    Images are lazy CYX in source order and dtype. Masks are lazy boolean
+    or integer YX labels. Keep inputs accessible for deferred tile or strip reads.
+    Caller-owned sequences are unchanged. Only owned tables are mutated.
 
     Raises
     ------
     TypeError, ValueError
-        If an option has the wrong type or value, no product is selected, or
-        a count override is given without its product.
+        For invalid options, incompatible selections or invalid analysis expression.
     FileNotFoundError, NotADirectoryError, IsADirectoryError
-        If a selected artifact is missing or has the wrong kind.
-    ValueError
-        A contextual ``ReaderFormatError`` for an ambiguous layout, a missing
-        bin or image role, malformed GEF, H5AD or TIFF content, inconsistent
-        samples, origins or pitches, analysis rows or features absent from the
-        matching GEF, or invalid polygons under ``"raise"``. Malformed analysis
-        expression raises ``ValueError`` during expression normalization.
+        For missing inputs or artifacts of the wrong kind.
+    ReaderFormatError
+        For malformed, ambiguous or inconsistent inputs or rejected polygons.
+
+    Warns
+    -----
+    UserWarning
+        For repaired annotation or stain names, duplicate analysis sparse
+        entries and inconsistent declared GEF versions.
+
+    Examples
+    --------
+    >>> from spatialdata_io import stereoseq
+    >>> slide = stereoseq("task", elements=("bins",), bin_sizes=(50,))  # doctest: +SKIP
     """
-    sample_id = _sample_id(sample_id)
-    bins = _bin_selection(bin_sizes)
-    cell_bins = _choice(cell_bins, "cell_bins", _CELL_BINS)
-    cell_geometry = _choice(cell_geometry, "cell_geometry", _CELL_GEOMETRIES)
+    selected = _elements(elements)
+    serial = _dataset_id(dataset_id)
+    bins = _bin_selection(bin_sizes, selected="bins" in selected)
+    overrides, files = _paths(selected, square_counts_file, cell_counts_file, adjusted_cell_counts_file, analysis_files)
+    _choice(cell_geometry, "cell_geometry", ("centroid", "polygon"))
     policy = validate_invalid_geometry_policy(invalid_geometries)
-    overrides = tuple(
-        None if value is None else _path(value, name)
-        for value, name in (
-            (square_counts_file, "square_counts_file"),
-            (cell_counts_file, "cell_counts_file"),
-            (adjusted_cell_counts_file, "adjusted_cell_counts_file"),
-        )
-    )
-    analyses = tuple(_path(file, "analysis_files") for file in _sequence(analysis_files, "analysis_files"))
-    roles = _image_roles(image_roles)
+    if cell_geometry == "polygon" and selected.isdisjoint({"cells", "adjusted_cells"}):
+        message = "Polygon cell_geometry requires cells or adjusted_cells."
+        raise ValueError(message)
+    if cell_geometry != "polygon" and policy != "keep":
+        message = "invalid_geometries requires polygon cell_geometry."
+        raise ValueError(message)
     raster = make_raster_options(scale_factors, chunks)
-    _require_products(bins, cell_bins, roles, analyses, overrides)
+    if selected.issubset({"bins", "cells", "adjusted_cells", "analyses"}) and (
+        raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
+    ):
+        message = "Non-default scale_factors and chunks require a raster product."
+        raise ValueError(message)
 
     layout = discover_layout(
         path,
-        sample_id=sample_id,
+        elements=selected,
+        dataset_id=serial,
         bins=bins,
-        cell_bins=cell_bins,
-        square_counts_file=overrides[0],
-        cell_counts_file=overrides[1],
-        adjusted_cell_counts_file=overrides[2],
-        analysis_files=analyses,
-        image_roles=roles,
+        overrides=overrides,
+        analysis_files=files,
+        borders=cell_geometry == "polygon",
         path_policy=path_policy,
     )
+    squares = read_square(layout.square) if layout.square is not None else ()
+    cells = tuple(read_cells(source) for source in layout.cells)
+    populations: dict[Population, SquareCounts | CellCounts] = {s.bin_size: s for s in squares}
+    populations.update((c.source.population, c) for c in cells)
+    analyses, pitch = read_analyses(layout.analyses, counts=populations, resolution=layout.pitch)
+    frame = transformations(pitch)
+    points, shapes, tables = _raw_elements(populations, frame, policy)
+    duplicates: list[tuple[Path, list[SparseDuplicateSummary]]] = []
+    for analysis in analyses:
+        target = analysis.name + "_points"
+        index = analysis.table.obs_names
+        points[target] = make_points(analysis.coordinates, index, transformations=frame)
+        sums: list[SparseDuplicateSummary] = []
+        tables[analysis.name + "_table"] = analysis_table(
+            analysis, target, from_gef=analysis.population in populations, duplicate_sums=sums
+        )
+        if sums:
+            duplicates.append((analysis.source.file, sums))
+    image_frame = transformations(pitch, raster=True)
+    images = {}
+    labels = {}
+    for image in layout.images:
+        if image.kind == "image":
+            images[image.name] = read_image(image, raster=raster, transformations=image_frame)
+        else:
+            labels[image.name] = read_mask(image, raster=raster, transformations=image_frame)
+    result = SpatialData(images=images, labels=labels, points=points, shapes=shapes, tables=tables)
+    if layout.dataset_id is not None:
+        result.attrs["stereoseq"] = {"dataset_id": layout.dataset_id}
+    set_reader_provenance(result.attrs, reader="stereoseq", format_version=layout.version)
+    for file, sums in duplicates:
+        warn_user(f"stereoseq {file.name}: " + "; ".join(map(str, sums)))
+    return result
 
-    square_counts = read_square(layout.square) if layout.square is not None else ()
-    cell_counts = tuple(read_cells(source, read_borders=cell_geometry == "polygons") for source in layout.cells)
-    products: tuple[SquareCounts | CellCounts, ...] = (*square_counts, *cell_counts)
-    format_version = _format_version(
-        {square.file: square.format_version for square in square_counts}
-        | {source.file: cells.format_version for source, cells in zip(layout.cells, cell_counts, strict=True)}
-    )
-    _validate_frames(products, layout.sample_id, layout.root.path, format_version)
 
-    # Raw populations are the independent targets that analyses are matched
-    # against; no analysis row order determines a raw identity.
-    populations: dict[str, SquareCounts | CellCounts] = {f"bin{square.bin_size}": square for square in square_counts}
-    populations.update((_population(source), cells) for source, cells in zip(layout.cells, cell_counts, strict=True))
-    analysis_results, pitch = read_analyses(
-        layout.analyses, counts=populations, resolution=products[0].resolution if products else None
-    )
-    if pitch is None:
-        pitch = read_image_pitch(layout.calibration, sample_id=layout.sample_id)
-
-    transformations = _transformations(pitch)
-    raster_transformations = _transformations(pitch, raster=True)
-
+def _raw_elements(
+    populations: dict[Population, SquareCounts | CellCounts],
+    frame: dict[str, BaseTransformation],
+    policy: InvalidGeometryPolicy,
+) -> tuple[dict[str, dd.DataFrame], dict[str, gpd.GeoDataFrame], dict[str, ad.AnnData]]:
+    """Build raw targets in native order after analysis membership is established."""
     points: dict[str, dd.DataFrame] = {}
     shapes: dict[str, gpd.GeoDataFrame] = {}
     tables: dict[str, ad.AnnData] = {}
-
-    for square in square_counts:
-        name = f"bin{square.bin_size}"
-        points[f"{name}_genes"], tables[f"{name}_table"] = _square_products(square, transformations)
-
-    for source, cells in zip(layout.cells, cell_counts, strict=True):
-        name = _population(source)
-        element, tables[f"{name}_table"] = _cell_products(
-            source, cells, f"{name}_{cell_geometry}", policy=policy, transformations=transformations
-        )
-        if isinstance(element, gpd.GeoDataFrame):
-            shapes[f"{name}_{cell_geometry}"] = element
+    for population, product in populations.items():
+        name = population_stem(population)
+        source = product.source
+        context = ReaderErrorContext("stereoseq", f"{name} counts", source.version)
+        table = product.table
+        table.obsm["spatial"] = product.coordinates
+        if isinstance(product, SquareCounts):
+            target = name + "_points"
+            index = pd.RangeIndex(table.n_obs)
+            points[target] = make_points(product.coordinates, index, transformations=frame)
+            position = "source_bin_reference_position"
         else:
-            points[f"{name}_{cell_geometry}"] = element
-
-    duplicates: list[tuple[Path, list[SparseDuplicateSummary]]] = []
-    for source, analysis in zip(layout.analyses, analysis_results, strict=True):
-        sums: list[SparseDuplicateSummary] = []
-        points[f"{analysis.name}_points"], tables[f"{analysis.name}_table"] = _analysis_products(
-            source,
-            analysis,
-            from_gef=analysis.population in populations,
-            transformations=transformations,
-            duplicate_sums=sums,
+            index = pd.Index(product.cell_ids)
+            position = "vendor_cell_center"
+            if product.borders is None:
+                target = name + "_centroids"
+                points[target] = make_points(product.coordinates, index, transformations=frame)
+            else:
+                target = name + "_boundaries"
+                geometry = make_polygons(
+                    product.coordinates, product.borders, index, path=source.file, policy=policy, transformations=frame
+                )
+                shapes[target] = geometry
+                index = geometry.index
+                table = select_cells(table, index, context=context, path=source.file)
+        finalize_positions(
+            table,
+            source.grid.resolution,
+            position,
+            calibration=f"GEF resolution = {source.grid.resolution} nm per grid unit",
+            context=context,
+            path=source.file,
         )
-        duplicates.append((source.file, sums))
+        tables[name + "_table"] = link_table(table, target, index, context=context, path=source.file)
 
-    result = SpatialData(
-        images={
-            image.name: read_image(image, raster=raster, transformations=raster_transformations)
-            for image in layout.images
-            if image.kind == "image"
-        },
-        labels={
-            image.name: read_mask(image, raster=raster, transformations=raster_transformations)
-            for image in layout.images
-            if image.kind == "labels"
-        },
-        points=points,
-        shapes=shapes,
-        tables=tables,
-    )
-    set_reader_provenance(result.attrs, reader="stereoseq", format_version=format_version)
-    for file, sums in duplicates:
-        if sums:
-            warn_user(f"stereoseq {file.name}: " + "; ".join(map(str, sums)))
-    return result
+    return points, shapes, tables
