@@ -1,8 +1,9 @@
-"""Describe the channels of one MACSima stack in a metadata-only table.
+"""Build independent, unlinked AnnData variable annotations in image channel order.
 
-The table has no observations and ``X=None``; each ``var`` row describes one
-image channel, indexed by its channel name, with the columns and dtypes of
-the channel metadata schema. It annotates no element.
+Each eager var row describes the corresponding CYX channel. Marker text
+stays separate from its display label. Preserve unsigned IDs through
+storage normalization and encode missing exposure in milliseconds as NaN.
+The zero-observation table has no spatial target or expression matrix.
 """
 
 from __future__ import annotations
@@ -10,23 +11,29 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pandas as pd
+import pyarrow as pa
 from anndata import AnnData
 from spatialdata.models import TableModel
 
-from spatialdata_io.readers.macsima._schemas import channel_var_columns
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers.macsima._schemas import CHANNEL_SCHEMA
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from spatialdata_io.readers.macsima._channels import PlannedChannel
+    from spatialdata_io.readers.macsima._schemas import ChannelMetadata
 
 
-def make_channel_table(channels: Sequence[PlannedChannel]) -> AnnData:
-    """Return ``AnnData(X=None)`` with zero observations and one ``var`` row per channel.
-
-    ``var_names`` are the image channel names. The table annotates no element
-    and therefore has no region or instance keys.
-    """
-    index = pd.Index([channel.name for channel in channels])
-    var = pd.DataFrame(channel_var_columns([channel.source.metadata for channel in channels]), index=index)
+def make_channel_table(names: Sequence[str], rows: Sequence[ChannelMetadata]) -> AnnData:
+    """Construct owned var columns with exact IDs, zero observations and no X."""
+    # Keep ROI nullable even if all rows in this selection happen to have an ID.
+    columns = {
+        field.name: pd.array([row.roi_id for row in rows], dtype="UInt64")
+        if field.name == "roi_id"
+        else pd.arrays.ArrowExtensionArray(pa.array([getattr(row, field.name) for row in rows], type=field.type))
+        for field in CHANNEL_SCHEMA
+    }
+    var = pd.DataFrame(columns, index=pd.Index(names))
+    prepare_anndata_dataframe(var, context=ReaderErrorContext("macsima", "channel table"), allow_float_nulls=True)
     return TableModel.parse(AnnData(var=var))

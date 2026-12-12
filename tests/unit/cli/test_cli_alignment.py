@@ -105,6 +105,12 @@ class TestCliAlignment:
                 marks=pytest.mark.cosmx,
             ),
             pytest.param(
+                "macsima",
+                "test_defaults_match_the_reader",
+                "test_reader.py::test_staged_selection_matches_python",
+                marks=pytest.mark.macsima,
+            ),
+            pytest.param(
                 "mcmicro",
                 "test_default_options",
                 "test_reader.py::TestMcmicro::test_cli_converts_a_run",

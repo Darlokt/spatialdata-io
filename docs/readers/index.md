@@ -20,7 +20,7 @@ Use the instrument or pipeline that produced your files to choose a reader.
 | [CosMx](cosmx.md) | Cell metadata plus the selected matrix, event or raster files | 2021 SMI and AtoMx flat-file layouts |
 | [Curio Seeker](curio.md) | Primary pipeline H5AD with cluster, metric and feature files | Unversioned Primary Analysis Pipeline export |
 | [DBiT-seq](dbit.md) | H5AD and two-axis barcode map | Unversioned barcode-grid export |
-| [MACSima](macsima.md) | MACS iQ View processed channel TIFFs | OME annotations with `MICS cycle type` or `ScanType`, tested on 0.15.3 and 1.1.1 exports |
+| [MACSima](macsima.md) | Registered MACS iQ View channel TIFFs and metadata tables | OME annotations with `MICS cycle type` or `ScanType`, tested on 0.15.3 and 1.1.1 exports |
 | [MCMICRO](mcmicro.md) | MCQuant tables and `qc/params.yml` | Whole-slide and Coreograph tissue-microarray layouts |
 | [MERSCOPE](merscope.md) | Vizgen region directory, optionally with a VPT analysis | Instrument output and VPT Cellpose, Cellpose2 and Watershed layouts |
 | [PhenoCycler](phenocycler.md) | Whole-slide QPTIFF or component TIFF | Fusion 1.0.5 and 2.3.1, CODEX Instrument Manager, Vectra Polaris 1.1, PhenoImager HT 2.2 and inForm 2.2.1 |

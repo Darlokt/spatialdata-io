@@ -1,25 +1,31 @@
-"""Construct lazy, padded MACSima channel stacks as SpatialData images.
+"""Stack registered MACSima planes lazily on one local micrometre grid.
 
-Each channel TIFF is one ``(y, x)`` plane read lazily through the shared TIFF
-reader, zero-padded onto the stack canvas and stacked as ``(c, y, x)`` in
-channel order. The image maps pixels to micrometres with the stack's square
-OME pixel size, ``Scale([size, size])``, into the stack's coordinate system.
-Channels are named by the plan; MACSima planes are never RGB.
+An OME stage position does not identify a corner of a processed image.
+Require equal extents and consistent declarations before building graphs.
+Keep the native grid and pixel dtype. A second image selects stains along
+C in the same graph. SpatialData owns chunking and generated pyramids.
+
+References
+----------
+- `Miltenyi Biotec, registration in MACS iQ View
+  <https://static.miltenyibiotec.com/asset/150655405641/document_pqr9fnu8q962n9lcl510jc9j7u/MACS_iQ_View_Analysis_Software_MACSima_Imaging_Platform_appnote#page=1>`_
+- `OME Plane positions <https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2016-06/ome_xsd.html>`_
 """
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING
 
 import dask.array as da
+from ome_types.model import UnitsLength
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
-from spatialdata_io.readers._utils.image.tiff.selection import select_level
-from spatialdata_io.readers.macsima._channels import NO_PADDING
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -27,43 +33,121 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers.macsima._channels import PlannedChannel
-
-_IMAGE_AXES = ("c", "y", "x")
-
-
-def _channel_array(channel: PlannedChannel) -> da.Array:
-    """Read one channel lazily and zero-pad it onto the stack canvas."""
-    context = ReaderErrorContext("macsima", "channel image", detected_version=channel.source.format_version)
-    raster = read_tiff(select_level(channel.source.tiff, 0, 0, context=context), context=context)
-    plane = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
-    if channel.padding == NO_PADDING:
-        return plane
-    return da.pad(plane, channel.padding, mode="constant", constant_values=0)
+    from spatialdata_io.readers.macsima._channels import Channel
+    from spatialdata_io.readers.macsima._layout import Element, Region
+    from spatialdata_io.readers.macsima._metadata import Header
 
 
-def make_image(
-    channels: Sequence[PlannedChannel],
-    *,
-    frame: str,
-    pixel_size_um: float,
-    raster: RasterOptions,
-) -> DataArray | DataTree:
-    """Stack planned channels as a lazy CYX image in the stack's coordinate system.
-
-    ``frame`` is in micrometers through the validated isotropic OME scale. Building the image reads no
-    pixels; channels shared with another stack reuse the same graph keys.
-    """
-    stack = da.stack([_channel_array(channel) for channel in channels])
-    scale_factors = raster.image_scale_factors(stack, element=f"MACSima stack {frame!r}")
-
-    transformation = Scale([pixel_size_um, pixel_size_um], axes=("x", "y"))
-    return Image2DModel.parse(
-        stack,
-        dims=_IMAGE_AXES,
-        c_coords=[channel.name for channel in channels],
-        rgb=False,
-        chunks=raster.image_chunks(),
-        scale_factors=scale_factors,
-        transformations={frame: transformation},
+def _grid(source: Header) -> tuple[float, tuple[float, float] | None]:
+    metadata = source.level.metadata
+    if metadata.ome is None:
+        raise ReaderFormatError(
+            context=source.context, path=source.path, found="missing OME", expected="a calibrated plane"
+        )
+    pixels = metadata.ome.images[0].pixels
+    x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=source.context)
+    units = (pixels.physical_size_x_unit, pixels.physical_size_y_unit)
+    if x is None or y is None or not set(units) <= {UnitsLength.MICROMETER, UnitsLength.NANOMETER}:
+        raise ReaderFormatError(
+            context=source.context,
+            path=source.path,
+            found=f"physical sizes {(x, y)} units {units}",
+            expected="physical pixel sizes in µm or nm",
+        )
+    require_matching_pixel_sizes(
+        (y,), (x,), axes="y", context=source.context, path=source.path, expected="square pixels"
     )
+    if not pixels.planes:
+        return x, None
+    plane = pixels.planes[0]
+    px, py = plane.position_x, plane.position_y
+    if px is None and py is None:
+        return x, None
+    if (
+        px is None
+        or py is None
+        or not px.is_integer()
+        or not py.is_integer()
+        or (plane.position_x_unit, plane.position_y_unit) != (UnitsLength.PIXEL,) * 2
+    ):
+        raise ReaderFormatError(
+            context=source.context,
+            path=source.path,
+            found=f"position {(px, py)}",
+            expected="integral PositionX and PositionY in pixel units",
+        )
+    return x, (px, py)
+
+
+def _scale(channels: Sequence[Channel]) -> float:
+    first = channels[0].source
+    storage = first.level.storage
+    scale, position = _grid(first)
+    for length in storage.shape:
+        extent = scale * length
+        last = scale * (length - 0.5)
+        if not (isfinite(extent) and 0 < scale * 0.5 <= last < extent and last > scale * (length - 1.5)):
+            raise ReaderFormatError(
+                context=first.context,
+                path=first.path,
+                found=f"spacing {scale} over {length} pixels",
+                expected="finite extent with distinct pixel centres",
+            )
+    for channel in channels[1:]:
+        source = channel.source
+        other = source.level.storage
+        size, origin = _grid(source)
+        if (storage.shape, storage.dtype, position) != (other.shape, other.dtype, origin):
+            raise ReaderFormatError(
+                context=source.context,
+                path=source.path,
+                found=f"shape {other.shape}, dtype {other.dtype}, XY {origin}",
+                expected=f"registered grid of {first.path} with {storage.shape}, {storage.dtype}, XY {position}",
+            )
+        require_matching_pixel_sizes(
+            (size,),
+            (scale,),
+            axes="x",
+            context=source.context,
+            path=source.path,
+            expected=f"pixel size of {first.path}",
+        )
+    return scale
+
+
+def _plane(channel: Channel) -> da.Array:
+    raster = read_tiff(channel.source.level, context=channel.source.context)
+    return normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
+
+
+def make_images(
+    region: Region, products: tuple[Element, ...], raster: RasterOptions
+) -> dict[str, DataArray | DataTree]:
+    """Build only participating planes and preserve singleton channel axes."""
+    full = "fullres_image" in products
+    nuclear = "nuclei_image" in products
+    if not (full or nuclear):
+        return {}
+    channels = region.channels if full else tuple(region.channels[i] for i in region.indices("nuclei_image"))
+    scale = _scale(channels)
+    stack = da.stack([_plane(c) for c in channels])
+    factors = raster.image_scale_factors(stack, element=f"MACSima region {region.name!r}")
+
+    def image(data: da.Array, names: list[str]) -> DataArray | DataTree:
+        return Image2DModel.parse(
+            data,
+            dims=("c", "y", "x"),
+            c_coords=names,
+            rgb=False,
+            chunks=raster.image_chunks(),
+            scale_factors=factors,
+            transformations={region.frame: Scale([scale, scale], axes=("x", "y"))},
+        )
+
+    images = {}
+    if full:
+        images[region.key("fullres_image")] = image(stack, [c.name for c in channels])
+    if nuclear:
+        subset = stack[list(region.nuclear), :, :] if full else stack
+        images[region.key("nuclei_image")] = image(subset, [region.channels[i].name for i in region.nuclear])
+    return images

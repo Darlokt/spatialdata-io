@@ -178,13 +178,15 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `region` column. Positive transcript assignments must match metadata.
   Native raster rows are preserved. The transform carries the reflection and
   optional `pixel_size_um` calibration. [CosMx guide](docs/readers/cosmx.md)
-- **MCMICRO and MACSima.** MCMICRO returns one linked table and keeps
-  independent core and tissue-mask frames. It reads pipeline results and omits raw
-  acquisition and illumination-correction images. MACSima
-  applies calibrated transforms automatically. Use `exclude_folder_names` and
-  `exclude_cycles` to skip inputs.
-  [MCMICRO](docs/readers/mcmicro.md),
-  [MACSima](docs/readers/macsima.md)
+- **MCMICRO.** MCMICRO returns one linked table and keeps independent core
+  and tissue-mask frames. It reads pipeline results and omits raw acquisition
+  and illumination-correction images. [MCMICRO](docs/readers/mcmicro.md)
+- **MACSima.** Select products with `elements`, regions with `layout` and
+  `regions`, and acquisition cycles with `cycles`. The defaults are
+  `fullres_image` and `channel_table`. Request `nuclei_image` and
+  `nuclei_channel_table` independently. All stains remain in the full
+  products. Multiple regions have ordinal key prefixes and independent
+  micrometre frames. [MACSima guide](docs/readers/macsima.md)
 - **Stereo-seq.** A plain read requires original cells and returns `cell_table`
   linked to `cell_centroids`. Choose products with `elements` or repeated
   `--elements`. Bins require stored sizes and analyses require explicit paths.
@@ -294,8 +296,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   Valid empty slices represent zero occupancy. Cells with occupied slices retain
   their footprints and table linkage.
   [#256](https://github.com/scverse/spatialdata-io/issues/256), [#208](https://github.com/scverse/spatialdata-io/issues/208)
-- MACSima places planes at the integral pixel offsets declared by the source.
-  Fractional positions or unsupported units raise a format error. [#419](https://github.com/scverse/spatialdata-io/issues/419)
+- MACSima binds markers to their OME owners and requires self-contained,
+  registered planes. Inconsistent grids, ambiguous references and damaged
+  OME channels fail before conversion. [#419](https://github.com/scverse/spatialdata-io/issues/419)
 - Xenium can read cell polygons and counts from supported single-polygon-set
   segmentation imports when unavailable labels and nucleus boundaries are
   disabled. For multinucleate cells in polygon-set bundles, the reader checks

@@ -1,26 +1,34 @@
 """MACSiQView annotation vocabularies, units, and the channel-table contract.
 
-MACSiQView writes one OME-TIFF per channel and describes the acquisition in
-OME map annotations. This module declares the supported vocabularies and
-units, and the column types of the metadata-only channel table. Key
-selection and fallback order belong to ``_metadata.py``.
+The Image discriminator selects the MICS or ScanType vocabulary.
+Keep padded decimal cycle and ROI identifiers exact through uint64.
+ExposureTime and Exposure time denote milliseconds in the examples.
+The reader assumes milliseconds when no unit is present and represents
+missing values separately from zero. The Arrow schema fixes the column
+order, types and optional fields of each eager channel table.
+
+References
+----------
+- `OMAP-10 MICS measurements <https://doi.org/10.5281/zenodo.18196366>`_
+- `OMAP-23 ScanType measurements <https://doi.org/10.5281/zenodo.18196452>`_
 """
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
-import pandas as pd
+import pyarrow as pa
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
     from pathlib import Path
 
-    from pandas.api.extensions import ExtensionArray
 
 type ImageType = Literal["stain", "bleach", "autofluorescence"]
 type AcquisitionProfile = Literal["MICS cycle type", "ScanType"]
@@ -39,35 +47,63 @@ EXPOSURE_UNIT = "ms"
 
 @dataclass(frozen=True, slots=True)
 class ChannelMetadata:
-    """Acquisition annotations of one channel, normalized across schema versions.
+    """Acquisition annotations of one channel, normalized across profiles.
 
-    ``name`` includes the ``_background`` suffix for bleach images. Cycles and ROI
+    ``marker`` retains the unsuffixed biological name. Cycles and ROI
     identifiers are nonnegative uint64 values and ``exposure_ms`` is in milliseconds.
     """
 
-    name: str
+    marker: str
     cycle: int
     image_type: ImageType
     well: str | None
-    roi: int | None
+    roi_id: int | None
     fluorophore: str | None
     clone: str | None
     exposure_ms: float | None
 
 
-def channel_var_columns(rows: Sequence[ChannelMetadata]) -> dict[str, ExtensionArray]:
-    """Construct the channel-table columns in output order without dtype inference."""
-    return {
-        "name": pd.array([row.name for row in rows], dtype="string"),
-        "cycle": pd.array([row.cycle for row in rows], dtype="uint64"),
-        "imagetype": pd.array([row.image_type for row in rows], dtype="string"),
-        "well": pd.array([row.well for row in rows], dtype="string"),
-        # Nullable integers keep wide ROI IDs exact in the presence of missing values.
-        "ROI": pd.array([row.roi for row in rows], dtype="UInt64"),
-        "fluorophore": pd.array([row.fluorophore for row in rows], dtype="string"),
-        "clone": pd.array([row.clone for row in rows], dtype="string"),
-        "exposure": pd.array([row.exposure_ms for row in rows], dtype="float64"),
-    }
+CHANNEL_SCHEMA = pa.schema(
+    [
+        pa.field("marker", pa.string(), nullable=False),
+        pa.field("cycle", pa.uint64(), nullable=False),
+        pa.field("image_type", pa.string(), nullable=False),
+        pa.field("well", pa.string()),
+        pa.field("roi_id", pa.uint64()),
+        pa.field("fluorophore", pa.string()),
+        pa.field("clone", pa.string()),
+        pa.field("exposure_ms", pa.float64()),
+    ]
+)
+MAX_ID = 2**64 - 1
+_MAX_DECIMAL_DIGITS = 4300
+
+
+def identifier(text: str, field: str, *, context: ReaderErrorContext, path: Path) -> int:
+    """Parse a padded decimal identifier before any floating-point inference."""
+    token = text.strip()
+    if len(token) <= _MAX_DECIMAL_DIGITS and token.isascii() and token.isdecimal():
+        digits = token.lstrip("0") or "0"
+        if len(digits) <= len(str(MAX_ID)) and (value := int(digits)) <= MAX_ID:
+            return value
+    raise ReaderFormatError(
+        context=context, path=path, found=f"{field} {text!r}", expected=f"a decimal {field} in uint64 range"
+    )
+
+
+def exposure_ms(text: str | None, unit: str | None, *, context: ReaderErrorContext, path: Path) -> float | None:
+    """Read optional decimal milliseconds, rounded once to binary64."""
+    if text is None:
+        return None
+    if unit not in (None, EXPOSURE_UNIT):
+        raise ReaderFormatError(context=context, path=path, found=f"exposure unit {unit!r}", expected="ms")
+    if re.fullmatch(r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", text.strip()):
+        value = float(text)
+        if math.isfinite(value) and value >= 0:
+            return value
+    raise ReaderFormatError(
+        context=context, path=path, found=f"exposure {text!r}", expected="finite nonnegative decimal milliseconds"
+    )
 
 
 def normalize_image_type(

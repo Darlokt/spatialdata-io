@@ -1,123 +1,139 @@
 # MACSima
 
-{func}`spatialdata_io.macsima` reads processed MACSima exports written by MACS iQ View (MACSiQView): one single-plane OME-TIFF per channel. It returns one lazy channel stack and one metadata-only channel table per processed folder, plus an optional separate stack of nuclear-stain channels. Raw instrument data is not supported.
-
 ## Input
 
-Pass a processed MACS iQ View folder with one single-plane OME-TIFF per
-channel. Use `parsing_style="processed_multiple_folders"` when the parent
-directory contains one folder per stack. See [Folder layouts](#folder-layouts).
+{func}`spatialdata_io.macsima` reads processed MACS iQ View exports. Supply one self-contained OME-TIFF per measurement. Each region must already be registered. The reader does not process raw fields or experiment backups.
 
 ```python
 from spatialdata_io import macsima
 
-sdata = macsima("run", scale_factors=())
-channels = sdata.tables["run_table"].var
-first_channel = sdata.images["run_image"].isel(c=0)
+sdata = macsima("run")
 ```
+
+The default reads one region recursively and returns the complete image and its channel table. All stain, bleach and autofluorescence measurements in the selected cycles are retained.
 
 ## Output
 
-| Element | Contract |
-| --- | --- |
-| `images["<stack>_image"]` | Lazy `(c, y, x)` channel stack in source dtype. |
-| `tables["<stack>_table"]` | Metadata of the channels of `<stack>_image`. |
-| `images["<stack>_nuclei_image"]` | Separate nuclear-stain stack when the selected channels exceed `split_threshold_nuclei_channel` (two DAPI channels by default). |
-| `tables["<stack>_nuclei_table"]` | Channel metadata, returned with the separate nuclei stack. |
+| Product | Contents | Default |
+| --- | --- | --- |
+| `fullres_image` | Lazy CYX image in the original pixel dtype | Required |
+| `channel_table` | Channel metadata in image order | Required |
+| `nuclei_image` | Lazy CYX subset of matching nuclear stains, including repeats | Explicit |
+| `nuclei_channel_table` | Channel metadata in nuclear image order | Explicit |
 
-Channels are ordered by cycle, then by the `name` column (the marker, with `_background` for bleach images), then by the discovered file path. A symlink contributes its own path to that order under either path policy. `exclude_cycles` removes cycles first. A channel is named after its marker, or `R<cycle> <marker>` with `include_cycle_in_channel_names=True`. Repeated names are numbered in channel order, for example `DAPI (1)` and `DAPI (2)`; names are assigned once per stack, so a channel has the same name in both images, and generated names that collide with a real marker fail.
-
-When a stack contains more stain channels named exactly `nuclei_channel_name` than `split_threshold_nuclei_channel`, all of them form the nuclei stack and the main stack keeps only the first and the last of them: the registration reference and the end-of-run image. `split_threshold_nuclei_channel=None` never splits. Bleach images such as `DAPI_background` are never nuclear channels.
-
-The selected channels of a stack must share one dtype, one pixel size, one acquisition profile, and one well and ROI where these are recorded. Different stacks can use different profiles. Each channel is placed on a common pixel grid by its OME plane position, which must be an integral number of pixels; absent positions mean the origin. Position integrality is checked on the decoded OME float64 values; original XML precision beyond float64 is not recovered. The canvas starts at the smallest plane position and spans every channel; uncovered pixels are zero, and padding emits a warning. A position shared by all channels is therefore not represented in the transformation.
-
-Every stack is calibrated in micrometres through its square OME pixel size (declared in micrometres or nanometres). Converted sizes must stay finite and positive and agree within a relative tolerance of `1e-12` across axes and channels. The X size of the first selected channel in stack order supplies the scale. One selected stack uses `global`. Multiple stacks are not registered to each other, so each keeps its own micrometre coordinate system named `<stack>`. A split nuclei stack shares its parent frame. Excluding folders can leave one stack, which then uses `global`.
+For one region the product names are the element keys. With `layout="multiple_regions"`, prefix each key with the one-based directory ordinal, for example `region_002_fullres_image`. Lexical ordering includes empty visible directories and precedes selection. Selecting B alone from A and B therefore retains `region_002_`. Adding or removing directories can change these ordinals.
 
 ### AnnData tables
 
-Each table has no observations, `X=None` and one `var` row per image channel, with `var_names` equal to the channel names. It annotates no element.
+Each table has zero observations, `X=None` and no spatial link. The variable index holds the unique display labels in C order. A table can be read independently. The columns in order are
 
-| Column | Type | Content |
-| --- | --- | --- |
-| `name` | string | Marker name; bleach images end in `_background`. |
-| `cycle` | uint64 | Acquisition cycle from 0 through the uint64 maximum. |
-| `imagetype` | string | `stain`, `bleach` or `autofluorescence`. |
-| `well` | string | Plate well, or missing. |
-| `ROI` | nullable UInt64 | Exact ROI number from 0 through the uint64 maximum, or missing; integers retain precision alongside missing values. |
-| `fluorophore` | string | Fluorophore, or missing. |
-| `clone` | string | Antibody clone, or missing. |
-| `exposure` | float64 | Exposure time in milliseconds, or NaN. |
+| Column | Type and meaning |
+| --- | --- |
+| `marker` | Biological marker text without display suffixes or cycle prefix |
+| `cycle` | Acquisition cycle, uint64 |
+| `image_type` | `stain`, `bleach` or `autofluorescence` |
+| `well` | External well identifier as text |
+| `roi_id` | Region of interest identifier, nullable UInt64 |
+| `fluorophore` | Optical label from the reagent's `Fluorochrome` |
+| `clone` | Antibody clone as text |
+| `exposure_ms` | Exposure time in milliseconds, float64 |
 
-`sdata.attrs["macsima"]["stacks"][stack_name]` contains the distinct declared `software_versions` and `format_versions`, each as a sorted list. Releases come from `SoftwareVersion` or `Software version`, and preserve the declared spelling. If both keys occur, their values must describe the same release. A leading `v` on a numeric release is equivalent for this comparison. The `SoftwareVersion` spelling supplies the returned text when both keys occur.
+Missing optional text and ROI values use pandas missing values. Missing exposure is NaN. Cycles and ROI IDs accept unsigned ASCII decimal text with optional surrounding whitespace and leading zeros, up to 4,300 digits and 2⁶⁴ − 1. Exposure accepts finite nonnegative decimal numbers, including a decimal point or exponent, rounded to float64. A missing unit means milliseconds by reader policy. Other explicit units fail.
 
-Format versions come from `MetadataVersion`. `sdata.attrs["spatialdata_io_format_version"]` is available when every returned channel declares the same metadata version. For example, the OMAP-23 export records metadata `v1.1` and software `1.1.1`. OMAP-10 declares software `v0.15.3` and leaves `MetadataVersion` unset. [OMAP-10 export](https://doi.org/10.5281/zenodo.18196366) · [OMAP-23 export](https://doi.org/10.5281/zenodo.18196452)
+## Supported layouts
 
-## Folder layouts
-
-With `parsing_style="processed_single_folder"` (the default), every TIFF below the folder forms one stack:
+### Single region
 
 ```text
 run/
-├── <channel>.tif
-└── <subfolder>/<channel>.ome.tif
+├── CD3.ome.tif
+└── stains/
+    └── DAPI.tiff
 ```
 
-With `parsing_style="processed_multiple_folders"`, every immediate subfolder forms one stack; TIFFs directly in the root are not read:
+### Multiple regions
 
 ```text
 experiment/
-├── <stack_a>/<channel>.tif
-└── <stack_b>/<channel>.tiff
+├── A/
+│   └── CD3.tif
+└── B/
+    ├── CD3.tif
+    ├── DAPI.tif
+    └── DAPI_bleach.tif
 ```
 
-Discovery follows these rules:
+Each immediate directory is a separate region. Files at the root are ignored. Both layouts accept case-insensitive `.tif` and `.tiff` suffixes. Filenames carry no scientific meaning. Discovery ignores dot-prefixed entries and `__MACOSX` directories and skips nested directory links. The default strict policy confines resolved files and selected region directories to the input root. Use `path_policy="relaxed"` for externally staged links.
 
-- TIFFs are found recursively by a case-insensitive `.tif` or `.tiff` suffix and ordered by path. Directories with such a suffix are ignored; any other match must be a regular file, so a dangling symlink fails with `FileNotFoundError` instead of silently dropping a channel.
-- Paths beginning with `.` and `__MACOSX` are ignored, so macOS archive metadata is never read. Hidden folders are not even entered, so an unreadable one (a cache, for example) does not fail the read.
-- A TIFF without OME-XML is not a channel, and a subfolder without TIFFs is not a stack; both are skipped with a warning.
-- `exclude_folder_names` omits subfolders by their exact names, each of which must exist; it is invalid in single-folder mode.
-- File names are never interpreted, and renamed files remain readable: an OME `TiffData` UUID equal to the file's own UUID refers to the file itself.
+Two observed profiles share these layouts. The discriminator belongs to an OME Image map. Software versions identify producers and do not select a parser.
 
-Each stack is named after its folder. A folder name that is not a valid SpatialData element name is repaired with a warning (`my run` becomes `my_run`); rename the folder to choose the name. Folder names that collide after this repair, ignoring case, fail before any TIFF is read.
-
-The public example exports keep one ROI per folder, with file names such as `C-001_S-000_S_APC_R-01_W-D01_ROI-01_A-CD3_C-REA1151.tif` that spell the cycle, acquisition type, fluorochrome, well, ROI, antigen and clone. The reader takes all of these from the OME metadata instead.
-
-## Channel metadata
-
-Every channel file must contain exactly one OME image with one plane (`SizeC`, `SizeZ` and `SizeT` of one), whose TIFF shape matches the OME `SizeY` and `SizeX`. Exactly one of the `MICS cycle type` and `ScanType` annotations must be populated. That key selects the acquisition profile. A newer software release can be read when its export follows one of these profiles. [OMAP-10 export](https://doi.org/10.5281/zenodo.18196366) · [OMAP-23 export](https://doi.org/10.5281/zenodo.18196452)
-
-| Field | `MICS cycle type` profile | `ScanType` profile |
+| Profile | Example producer | Measurement identity |
 | --- | --- | --- |
-| Marker name | screen reagent name before `__` | `Biomarker`, else `Dye` |
-| Clone | screen reagent name after `__` | `Clone` |
-| Fluorophore | `Fluorochrome` | `Fluorochrome`, else `Dye` |
-| Cycle | `Cycle`, else `MICS cycle ID` | `Cycle` |
-| Acquisition type | `MICS cycle type`: `AntigenCycle`, `BleachCycle` | `ScanType`: `S`, `B`, `AF` |
-| ROI | `ROI ID` | `RoiId` |
-| Exposure | `Exposure time`, `Exposure time unit` | `ExposureTime`, `ExposureTimeUnit` |
+| `MICS cycle type` | OMAP-10, v0.15.3 | Image `MICS cycle ID`, `ROI ID` and Channel `Cycle`. Split the screen reagent name once at `__` for marker and optional clone. |
+| `ScanType` | OMAP-23, 1.1.1 | Image `Cycle`, `RoiId` and Channel `Cycle`. Prefer reagent `Biomarker` and fall back to Channel `Dye`. Reagent and Channel `Clone` must agree when used. |
 
-The well comes from the OME plate's external well identifier. A file may record at most one well. The `MICS cycle type` profile reads at most one screen reagent, and the `ScanType` profile uses the map annotations for the marker and clone. Acquisition types become `stain`, `bleach` or `autofluorescence`. Bleach images append `_background` to the marker name. The marker name, cycle and acquisition type are required. Cycles and ROI IDs are non-negative decimal integers from 0 through 18,446,744,073,709,551,615 (the uint64 maximum). For example, `001` represents ROI 1. Exposure times are finite, non-negative milliseconds, parsed as float64 (`1e-400` becomes zero).
+## Selecting elements
 
-Blank annotation values count as absent. Used keys must agree across annotation groups. Unused keys and fields outside the selected profile are ignored. Missing or competing acquisition type keys and unsupported codes, units or values raise `ReaderFormatError` with the reader, artifact, file path and `MetadataVersion` when present.
-
-## Options and execution
-
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): images default to `(1, 1024, 1024)` chunks. Vendor-written pyramid levels are not used.
-
-Pixels remain lazy. Computing a small region can require adjacent TIFF tiles or strips, and a whole-plane strip can require the whole plane. Keep source files available until computation or writing finishes.
-
-## Python and command line
+An explicit nonempty `elements` sequence replaces the defaults. Every product and selected cycle is required in every requested region. Use exact immediate directory names in `regions` and nonnegative integer IDs in `cycles`. Duplicate selections fail. Omission includes all eligible regions and cycles. The following example reads only cycle 1 of B at native resolution.
 
 ```python
 from spatialdata_io import macsima
 
-sdata = macsima("experiment", parsing_style="processed_multiple_folders", scale_factors=(2, 2, 2))
-sdata.write("experiment.zarr")
+sdata = macsima(
+    "experiment",
+    elements=("fullres_image", "channel_table"),
+    layout="multiple_regions",
+    regions=("B",),
+    cycles=(1,),
+    channel_names="cycle_marker",
+    scale_factors=(),
+)
 ```
 
-The CLI mirrors the reader. Repeat list options, and pass `none` to never split nuclei channels:
+With the illustrated directory order and cycle 1 stains CD3 and DAPI, the keys are `region_002_fullres_image` and `region_002_channel_table`. Both have labels `R1 CD3`, `R1 DAPI`.
+
+For nuclear products, `nuclei_marker` defaults to the exact marker `DAPI`. At least one matching stain must remain in each region. A nuclear series stays on C even for a single stain. Requesting this subset leaves the full products unchanged. To keep only the first and last repeated stains for analysis, select those positions downstream on the nuclear C axis.
+
+Image-only reads ignore optional table annotations such as exposure. Table-only reads need a valid plane mapping but can omit pixel spacing. They accept only default raster options. Shared inspection can still reject malformed OME declarations before selection.
+
+## Coordinates and transformations
+
+Single-region images use `global` in micrometres. Multiple regions use independent local frames such as `region_002`, even when only one region is selected. Full and nuclear images share their region's frame.
+
+The origin is the upper left pixel edge. Scale maps X and Y pixel coordinates into micrometres. At 0.17 µm per pixel, the centre of row 2, column 4 maps to (0.765, 0.425) µm. Physical sizes must be positive, square and consistent across participating planes. The reader accepts µm (the OME default) and nm and rejects unrepresentable extents or centres.
+
+Participating planes must agree in shape and dtype and use default orientation. XY positions must be absent throughout or declare the same integral pair in pixel units throughout. A common position has no effect on the local origin. OME stage coordinates alone cannot establish the corner of a registered image. The reader rejects incompatible grids without translating, padding or resampling. Agreement alone cannot prove registration.
+
+## Format-specific behavior
+
+- Each file must contain one OME Image, one single-sample Channel, one YX plane and one top-level IFD. One local `TiffData` block must address IFD 0. OME defaults are accepted. A declared block UUID must match the document UUID, including for renamed files. A Plane record, when present, must declare zero C, Z and T indices. Reduced SubIFDs may be present.
+- The reader follows direct `AnnotationRef` links on the relevant Image, Channel, Reagent and Instrument. Unreferenced maps cannot supply fields. Missing, ambiguous or dangling required references fail. Ordinary non-OME previews and automatically discovered empty directories produce warnings. Recognizable damaged OME documents, explicitly requested empty directories and regions without measurements fail.
+- Known experiment, plate and well UUIDs, well coordinates, external well identifier, numeric ROI and profile must agree within a region before cycle selection. Duplicate files and document UUIDs fail. Repeated cycle declarations must agree numerically.
+- `AntigenCycle` and `S` denote stains, `BleachCycle` and `B` denote bleach, and `AF` denotes autofluorescence. The two example releases contain stains and the ScanType bleach example. Synthetic fixtures cover `BleachCycle` and `AF`.
+- Sort by numeric cycle, marker with the `_background` bleach suffix and lexical relative path. Ties imply no chronology. The optional cycle prefix is applied before numbering repeated labels, including the first, as `DAPI (1)`, `DAPI (2)` and so on. Selecting different cycles can change numbering. A collision with a real marker fails.
+- `sdata.attrs["macsima"]["regions"]["region_001"]` holds the logical folder basename, profile, sorted producer and format versions, preprocessor names and versions, and the frame and unit for images. Under `products`, every emitted key has an ordered `channels` list with `name` and `file_uuid` (null if absent). The shared format version is set only when all emitted measurements declare the same `MetadataVersion`. Unknown annotation fields and private paths are omitted.
+
+## Performance and memory
+
+The reader inspects each candidate header once in the selected regions. Table annotations are eager. Image data stay lazy until computed or written. Keep the files available until then. Shared TIFF tasks open their own sources, read native tiles or strip bands, and close them. An encoded strip spanning a whole plane requires decoding that plane even for a small crop.
+
+The reader uses the native base level. SpatialData generates pyramids according to `scale_factors` and `chunks`. Rechunking may read neighboring tiles or bands. See [raster options](../user/rasters.md).
+
+## CLI examples
+
+This command matches the Python selection above. Repeat `--elements`, `--regions` and `--cycles` for additional values.
 
 ```bash
-python -m spatialdata_io macsima --input experiment --output experiment.zarr \
-    --parsing-style processed_multiple_folders --exclude-cycles 15 --split-threshold-nuclei-channel none
+python -m spatialdata_io macsima -i experiment -o selected.zarr \
+    --elements fullres_image --elements channel_table \
+    --layout multiple_regions --regions B --cycles 1 \
+    --channel-names cycle_marker --scale-factors none
 ```
+
+## References
+
+Miltenyi Biotec describes the [raw acquisition files in section 3.1.3 of the software manual](https://static.miltenyibiotec.com/asset/150655405641/document_1himiastl16uff4a1hnierro6n?content-disposition=inline#page=26) and [registration in MACS iQ View](https://static.miltenyibiotec.com/asset/150655405641/document_pqr9fnu8q962n9lcl510jc9j7u/MACS_iQ_View_Analysis_Software_MACSima_Imaging_Platform_appnote#page=1).
+
+The [OME-TIFF specification](https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html#the-tiffdata-element) defines plane mappings. The [OME schema](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2016-06/ome_xsd.html) defines Plane positions.
+
+The supported annotation profiles reflect observations on [OMAP-10](https://doi.org/10.5281/zenodo.7875938) and [OMAP-23](https://doi.org/10.5281/zenodo.14008816). The downloaded-data tests use their [OMAP-10](https://doi.org/10.5281/zenodo.18196366) and [OMAP-23](https://doi.org/10.5281/zenodo.18196452) small derivatives.

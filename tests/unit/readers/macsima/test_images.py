@@ -1,8 +1,7 @@
-"""Lazy padded channel stacks, transformations, pyramids, and chunks."""
+"""Lazy registered channel stacks, transformations, pyramids, and chunks."""
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from typing import TYPE_CHECKING, Literal
 
 import cloudpickle
@@ -12,21 +11,22 @@ import tifffile
 from dask.callbacks import Callback
 from spatialdata.models import get_channel_names
 from spatialdata.transformations import Scale, get_transformation
-from xarray import DataArray, DataTree
+from xarray import DataTree
 
 import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
-from spatialdata_io.readers._utils.image.options import make_raster_options
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
-from spatialdata_io.readers.macsima._channels import ChannelOptions, StackPlan, plan_stack
-from spatialdata_io.readers.macsima._images import make_image
-from spatialdata_io.readers.macsima._layout import StackFiles
-from spatialdata_io.readers.macsima._metadata import read_channel
+from spatialdata_io import macsima
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.readers.macsima._fixtures import (
+    SCAN_CHANNELS,
     ChannelSpec,
     channel_ome_xml,
     channel_pixels,
     default_file_name,
     full_resolution,
+    scan_xml,
+    write_channel,
+    write_stack,
+    write_xml,
 )
 
 if TYPE_CHECKING:
@@ -37,44 +37,27 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image.tiff.read import _TiffArray
 
-_DEFAULT = make_raster_options()
 
-
-def _plan(
+def _write_planes(
     directory: Path,
     specs: tuple[ChannelSpec, ...],
     *,
-    padded: bool = False,
     storage: Literal["rows", "strip", "tiles"] = "rows",
-) -> tuple[StackPlan, list[NDArray[np.uint16]]]:
+) -> tuple[Path, list[NDArray[np.uint16]]]:
     pixels = [channel_pixels(spec, index) for index, spec in enumerate(specs)]
     for index, (spec, plane) in enumerate(zip(specs, pixels, strict=True)):
         file_name = default_file_name(spec)
         tifffile.imwrite(
             directory / file_name,
             plane,
-            description=channel_ome_xml(spec, version=1, file_name=file_name, index=index).encode(),
+            description=channel_ome_xml(spec, file_name=file_name, index=index).encode(),
             metadata=None,
             photometric="minisblack",
             compression=None if storage == "rows" else "deflate",
             rowsperstrip=None if storage == "tiles" else spec.shape[0] if storage == "strip" else 1,
             tile=(16, 16) if storage == "tiles" else None,
         )
-    sources = []
-    for path in sorted(directory.iterdir()):
-        source = read_channel(ArtifactFile(path.resolve()))
-        assert source is not None
-        sources.append(source)
-    options = ChannelOptions(
-        exclude_cycles=frozenset(),
-        include_cycle_in_channel_names=False,
-        nuclei_channel_name="DAPI",
-        split_threshold_nuclei_channel=2,
-    )
-    stack = StackFiles(name="run", directory=ArtifactDirectory(directory.resolve()), files=())
-    with pytest.warns(UserWarning, match="zero-padding") if padded else nullcontext():
-        plan = plan_stack(stack, sources, options)
-    return plan, pixels
+    return directory / default_file_name(specs[1]), pixels
 
 
 def _record_selections(mocker: MockerFixture) -> list[tuple[Path, tuple[slice, ...], int]]:
@@ -93,85 +76,12 @@ def _record_selections(mocker: MockerFixture) -> list[tuple[Path, tuple[slice, .
 class TestMakeImage:
     """Build one lazy CYX image without executing pixel tasks."""
 
-    def test_stacks_exact_pixels_lazily_in_micrometers(self, tmp_path: Path) -> None:
-        plan, pixels = _plan(tmp_path, (ChannelSpec("CD3", 1, "APC"), ChannelSpec("CD4", 2, "PE")))
-        executed: list[object] = []
-
-        with Callback(posttask=lambda *args: executed.append(args)):
-            element = make_image(plan.channels, frame="run", pixel_size_um=0.17, raster=_DEFAULT)
-
-        assert not executed
-        assert isinstance(element, DataArray)
-        assert element.dims == ("c", "y", "x")
-        assert element.dtype == np.dtype(np.uint16)
-        assert get_channel_names(element) == ["CD3", "CD4"]
-        transformation = get_transformation(element, to_coordinate_system="run")
-        assert isinstance(transformation, Scale)
-        np.testing.assert_array_equal(transformation.scale, [0.17, 0.17])
-        np.testing.assert_array_equal(element.data.compute(), np.stack(pixels))
-
-    def test_pads_unequal_shapes_and_offsets_with_zeros(self, tmp_path: Path) -> None:
-        specs = (
-            ChannelSpec("CD3", 1, "APC", shape=(6, 8), offset=(2, 0)),
-            ChannelSpec("CD4", 2, "PE", shape=(7, 6), offset=(0, 3)),
-        )
-        plan, pixels = _plan(tmp_path, specs, padded=True)
-
-        element = make_image(plan.channels, frame="run", pixel_size_um=0.17, raster=_DEFAULT)
-
-        expected = np.zeros((2, 8, 9), dtype=np.uint16)
-        expected[0, 2:8, 0:8] = pixels[0]
-        expected[1, 0:7, 3:9] = pixels[1]
-        np.testing.assert_array_equal(full_resolution(element).data.compute(), expected)
-
-    def test_explicit_frame_retains_physical_scale(self, tmp_path: Path) -> None:
-        plan, _ = _plan(tmp_path, (ChannelSpec("CD3", 1, "APC"),))
-
-        element = make_image(
-            plan.channels,
-            frame="run",
-            pixel_size_um=0.17,
-            raster=make_raster_options(chunks=1),
-        )
-
-        frames = get_transformation(element, get_all=True)
-        assert isinstance(frames, dict)
-        assert list(frames) == ["run"]
-        assert isinstance(frames["run"], Scale)
-
-    def test_chunks_and_pyramid(self, tmp_path: Path) -> None:
-        plan, _ = _plan(
-            tmp_path, (ChannelSpec("CD3", 1, "APC", shape=(16, 20)), ChannelSpec("CD4", 2, "PE", shape=(16, 20)))
-        )
-
-        element = make_image(
-            plan.channels,
-            frame="run",
-            pixel_size_um=0.17,
-            raster=make_raster_options((2, 2), (2, 8, 8)),
-        )
-
-        assert isinstance(element, DataTree)
-        assert list(element.children) == ["scale0", "scale1", "scale2"]
-        assert full_resolution(element).data.chunks == ((2,), (8, 8), (8, 8, 4))
-
-    def test_rejects_factors_beyond_the_extent(self, tmp_path: Path) -> None:
-        plan, _ = _plan(tmp_path, (ChannelSpec("CD3", 1, "APC", shape=(6, 8)),))
-
-        with pytest.raises(ValueError, match=r"exceed the spatial extent of MACSima stack 'run'"):
-            make_image(
-                plan.channels,
-                frame="run",
-                pixel_size_um=0.17,
-                raster=make_raster_options((2, 4), 1),
-            )
-
     def test_default_rechunking_reads_neighboring_bands_of_selected_channel(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         # Three 600-row source bands straddle the default 1024-row output boundary.
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 600 * 17 * 2)
-        plan, pixels = _plan(
+        path, pixels = _write_planes(
             tmp_path,
             (ChannelSpec("CD3", 1, "APC", shape=(1800, 17)), ChannelSpec("CD4", 2, "PE", shape=(1800, 17))),
         )
@@ -179,7 +89,7 @@ class TestMakeImage:
         executed: list[object] = []
 
         with Callback(posttask=lambda *args: executed.append(args)):
-            element = make_image(plan.channels, frame="run", pixel_size_um=0.17, raster=_DEFAULT)
+            element = macsima(tmp_path).images["fullres_image"]
             restored = cloudpickle.loads(cloudpickle.dumps(full_resolution(element).data))
 
         assert not executed
@@ -190,7 +100,6 @@ class TestMakeImage:
             restored[1, 1100:1106, 2:5].compute(scheduler="synchronous"), pixels[1][1100:1106, 2:5]
         )
 
-        path = plan.channels[1].source.tiff.path
         assert sorted(reads, key=lambda read: read[1][0].start) == [
             (path, (slice(600, 1200), slice(0, 17)), 600 * 17 * 2),
             (path, (slice(1200, 1800), slice(0, 17)), 600 * 17 * 2),
@@ -214,7 +123,7 @@ class TestMakeImage:
     ) -> None:
         # A 3072-byte native strip remains indivisible above the 1024-byte target.
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 1024)
-        plan, pixels = _plan(
+        path, pixels = _write_planes(
             tmp_path,
             (ChannelSpec("CD3", 1, "APC", shape=(48, 32)), ChannelSpec("CD4", 2, "PE", shape=(48, 32))),
             storage=storage,
@@ -223,9 +132,7 @@ class TestMakeImage:
         executed: list[object] = []
 
         with Callback(posttask=lambda *args: executed.append(args)):
-            element = make_image(
-                plan.channels, frame="run", pixel_size_um=0.17, raster=make_raster_options(chunks=(1, 16, 16))
-            )
+            element = macsima(tmp_path, chunks=(1, 16, 16), scale_factors=()).images["fullres_image"]
             restored = cloudpickle.loads(cloudpickle.dumps(full_resolution(element).data))
 
         assert not executed
@@ -235,4 +142,77 @@ class TestMakeImage:
             restored[1, 18:20, 18:21].compute(scheduler="synchronous"), pixels[1][18:20, 18:21]
         )
 
-        assert reads == [(plan.channels[1].source.tiff.path, expected_selection, decoded_bytes)]
+        assert reads == [(path, expected_selection, decoded_bytes)]
+
+
+def test_native_grid_with_pyramid(tmp_path: Path) -> None:
+    pixels = write_stack(
+        tmp_path, [ChannelSpec("A", 1, "PE", shape=(16, 20)), ChannelSpec("B", 1, "APC", shape=(16, 20))]
+    )
+    image = macsima(tmp_path, scale_factors=(2, 2), chunks=(2, 8, 8)).images["fullres_image"]
+    assert isinstance(image, DataTree)
+    assert list(image.children) == ["scale0", "scale1", "scale2"]
+    assert full_resolution(image).data.chunks == ((2,), (8, 8), (8, 8, 4))
+    np.testing.assert_array_equal(full_resolution(image).data.compute(), np.stack(pixels))
+    with pytest.raises(ValueError, match="extent"):
+        macsima(tmp_path, scale_factors=(2, 16))
+
+
+@pytest.mark.parametrize(
+    ("size", "unit", "reason"),
+    [("1e308", "µm", "finite extent"), ("5e-324", "µm", "finite extent"), ("0.17", "mm", "µm or nm")],
+)
+def test_invalid_calibration(tmp_path: Path, size: str, unit: str, reason: str) -> None:
+    write_channel(tmp_path, SCAN_CHANNELS[0], index=0, physical_size=(size, unit))
+    with pytest.raises(ReaderFormatError, match=reason):
+        macsima(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        ('PhysicalSizeY="0.17"', 'PhysicalSizeY="0.2"', "square"),
+        ('TheC="0"', 'TheC="0" PositionX="0" PositionXUnit="pixel"', "PositionX"),
+        ('TheC="0"', 'TheC="0" PositionX="0" PositionY="0"', "pixel units"),
+        ('TheC="0"', 'TheC="0" PositionX="1.5" PositionY="0" PositionXUnit="pixel" PositionYUnit="pixel"', "integral"),
+    ],
+)
+def test_invalid_plane_geometry(tmp_path: Path, old: str, new: str, field: str) -> None:
+    write_xml(tmp_path / "0.tif", scan_xml().replace(old, new))
+    with pytest.raises(ReaderFormatError, match=field):
+        macsima(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ChannelSpec("CD3", 1, "PE", offset=(0, 0)),
+        ChannelSpec("CD3", 1, "PE"),
+        ChannelSpec("CD3", 1, "PE", offset=(0, 2), shape=(12, 16)),
+    ],
+)
+def test_grid_mismatch_precedes_graph(tmp_path: Path, other: ChannelSpec, mocker: MockerFixture) -> None:
+    write_stack(tmp_path, [other, ChannelSpec("DAPI", 1, "DAPI", offset=(0, 2))])
+    read = mocker.spy(tiff_dask, "_read_tiff_selection")
+    build = mocker.patch("spatialdata_io.readers.macsima._images.read_tiff", wraps=tiff_dask.read_tiff)
+    with pytest.raises(ReaderFormatError, match="registered grid"):
+        macsima(tmp_path)
+    build.assert_not_called()
+    result = macsima(tmp_path, elements=["nuclei_image"])
+    build.assert_called_once()
+    read.assert_not_called()
+    assert full_resolution(result.images["nuclei_image"]).shape == (1, 12, 15)
+
+
+def test_common_position_and_equivalent_units(tmp_path: Path) -> None:
+    write_channel(tmp_path, ChannelSpec("CD3", 1, "APC", offset=(-4, 2)), index=0, physical_size=("170", "nm"))
+    spec = ChannelSpec("DAPI", 1, "DAPI", offset=(-4, 2))
+    write_channel(tmp_path, spec, index=1)
+    image = full_resolution(macsima(tmp_path).images["fullres_image"])
+    scale = get_transformation(image, to_coordinate_system="global")
+    assert isinstance(scale, Scale)
+    np.testing.assert_allclose(scale.scale, [0.17, 0.17])
+    np.testing.assert_array_equal(image.x.to_numpy(), np.arange(15) + 0.5)
+    write_channel(tmp_path, spec, index=1, physical_size=("175", "nm"))
+    with pytest.raises(ReaderFormatError, match="pixel size"):
+        macsima(tmp_path)

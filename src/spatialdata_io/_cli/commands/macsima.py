@@ -16,67 +16,67 @@ from spatialdata_io._cli._common import (
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Literal, Unpack
+    from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions
+    from spatialdata_io.readers.macsima._layout import Element
 
     class _MacsimaOptions(RasterWriteOptions):
         """Describe the values normalized by Click."""
 
-        parsing_style: Literal["processed_single_folder", "processed_multiple_folders"]
-        exclude_folder_names: tuple[str, ...]
-        exclude_cycles: tuple[int, ...]
-        include_cycle_in_channel_names: bool
-        nuclei_channel_name: str
-        split_threshold_nuclei_channel: int | None
+        elements: tuple[Element, ...]
+        layout: Literal["single_region", "multiple_regions"]
+        regions: tuple[str, ...]
+        cycles: tuple[int, ...]
+        nuclei_marker: str | None
+        channel_names: Literal["marker", "cycle_marker"]
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
 
 
-def _split_threshold(_context: click.Context, _parameter: click.Parameter, value: str) -> int | None:
-    """Parse a non-negative nuclei-channel count, or ``none`` to never split."""
-    text = value.strip()
-    if text.lower() == "none":
-        return None
-    if not text.isdecimal():
-        message = f"{value!r} is neither a non-negative integer nor 'none'."
-        raise click.BadParameter(message)
-    return int(text)
-
-
 @click.command(name="macsima")
 @dataset_io_options
 @click.option(
-    "--parsing-style",
-    type=click.Choice(["processed_single_folder", "processed_multiple_folders"]),
-    default="processed_single_folder",
+    "--elements",
+    type=click.Choice(["fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"]),
+    multiple=True,
+    default=(),
+    help="Repeat for each required product. Defaults to fullres_image and channel_table.",
+)
+@click.option(
+    "--layout",
+    type=click.Choice(["single_region", "multiple_regions"]),
+    default="single_region",
     show_default=True,
-    help="One stack for the folder, or one stack per immediate subfolder.",
+    help="Read one region recursively or one per immediate directory.",
 )
 @click.option(
-    "--exclude-folder-names", type=str, multiple=True, default=(), help="Repeat exact subfolder names to omit."
-)
-@click.option(
-    "--exclude-cycles", type=click.IntRange(min=0), multiple=True, default=(), help="Repeat acquisition cycles to omit."
-)
-@click.option(
-    "--include-cycle-in-channel-names/--no-include-cycle-in-channel-names",
-    default=False,
-    show_default=True,
-    help="Prefix channel names with their cycle.",
-)
-@click.option(
-    "--nuclei-channel-name", type=str, default="DAPI", show_default=True, help="Exact marker name of the nuclear stain."
-)
-@click.option(
-    "--split-threshold-nuclei-channel",
+    "--regions",
     type=str,
-    default="2",
-    metavar="COUNT|none",
-    callback=_split_threshold,
+    multiple=True,
+    default=(),
+    help="Repeat exact directory names in multiple_regions mode. Defaults to all regions.",
+)
+@click.option(
+    "--cycles",
+    type=int,
+    multiple=True,
+    default=(),
+    help="Repeat acquisition cycles required in every region. Defaults to all cycles.",
+)
+@click.option(
+    "--nuclei-marker",
+    type=str,
+    default=None,
+    help="Exact stain marker for nuclear products. Defaults to DAPI when requested.",
+)
+@click.option(
+    "--channel-names",
+    type=click.Choice(["marker", "cycle_marker"]),
+    default="marker",
     show_default=True,
-    help="Split nuclei channels into their own stack above this count; 'none' never splits.",
+    help="Label channels by marker or prefix the cycle number.",
 )
 @scale_factors_option
 @chunks_option
@@ -88,12 +88,12 @@ def macsima_command(input_path: Path, output_path: Path, **options: Unpack[_Macs
 
     result = macsima(
         input_path,
-        parsing_style=options["parsing_style"],
-        exclude_folder_names=options["exclude_folder_names"],
-        exclude_cycles=options["exclude_cycles"],
-        include_cycle_in_channel_names=options["include_cycle_in_channel_names"],
-        nuclei_channel_name=options["nuclei_channel_name"],
-        split_threshold_nuclei_channel=options["split_threshold_nuclei_channel"],
+        elements=options["elements"] or None,
+        layout=options["layout"],
+        regions=options["regions"] or None,
+        cycles=options["cycles"] or None,
+        nuclei_marker=options["nuclei_marker"],
+        channel_names=options["channel_names"],
         scale_factors=options["scale_factors"],
         chunks=options["chunks"],
         path_policy=options["path_policy"],

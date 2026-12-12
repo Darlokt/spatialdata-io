@@ -12,9 +12,9 @@ class TestPackage:
 
     def test_only_reader_is_exported(self) -> None:
         package = importlib.import_module("spatialdata_io.readers.macsima")
-        implementation = importlib.import_module("spatialdata_io.readers.macsima._reader")
+        root = importlib.import_module("spatialdata_io")
         assert package.__all__ == ["macsima"]
-        assert package.macsima is implementation.macsima
+        assert package.macsima is root.macsima
 
     def test_root_import_defers_reader_until_access(self) -> None:
         code = """

@@ -1,283 +1,310 @@
-"""Assemble processed MACSima channel exports into lazy images and channel tables.
+"""Read co-registered MACSima measurements from processed MACS iQ View exports.
 
-The public function only orchestrates: validate the options in signature
-order, discover the stacks, inspect every candidate TIFF once, plan each
-stack's channels, then build one image and one metadata table per stack (and
-per split nuclei stack) and record provenance.
+Each selected region contributes independently requested images and unlinked
+channel tables. Inspection and annotation handling are eager. Image data
+remain lazy. Product provenance follows the emitted C axis or table index,
+including positions where the source lacks a document UUID.
+
+References
+----------
+- `Miltenyi Biotec, MACS iQ View processing and registration
+  <https://static.miltenyibiotec.com/asset/150655405641/document_pqr9fnu8q962n9lcl510jc9j7u/MACS_iQ_View_Analysis_Software_MACSima_Imaging_Platform_appnote#page=1>`_
 """
 
 from __future__ import annotations
 
-from itertools import chain
-from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import colliding_element_names
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.macsima._channels import make_channel_options, plan_stack
-from spatialdata_io.readers.macsima._images import make_image
-from spatialdata_io.readers.macsima._layout import discover_layout, validate_layout_options
-from spatialdata_io.readers.macsima._metadata import ChannelSource, read_channel
+from spatialdata_io.readers.macsima._images import make_images
+from spatialdata_io.readers.macsima._layout import Element, discover_layout
+from spatialdata_io.readers.macsima._schemas import MAX_ID
 from spatialdata_io.readers.macsima._tables import make_channel_table
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from pathlib import Path
 
     from anndata import AnnData
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers.macsima._channels import PlannedChannel, StackPlan
-    from spatialdata_io.readers.macsima._layout import ParsingStyle, StackFiles
+    from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers.macsima._layout import MacsimaLayout, Region
 
 
-_STACK_CONTEXT = ReaderErrorContext("macsima", "channel stack")
-_LAYOUT_CONTEXT = ReaderErrorContext("macsima", "dataset layout")
+def _selection[T: (str, int)](name: str, items: Sequence[T] | None, kind: type[T]) -> frozenset[T] | None:
+    if items is None:
+        return None
+    if (
+        isinstance(items, str | bytes)
+        or not isinstance(items, Sequence)
+        or any(isinstance(i, bool) or not isinstance(i, kind) for i in items)
+    ):
+        message = f"{name} must be a sequence of {kind.__name__} values."
+        raise TypeError(message)
+    values = frozenset(items)
+    if not values or len(values) != len(items):
+        message = f"{name} must be nonempty and contain distinct values."
+        raise ValueError(message)
+    return values
 
 
-def _read_sources(stack: StackFiles) -> list[ChannelSource]:
-    """Inspect every candidate once; TIFFs without OME-XML are not channels."""
-    sources: list[ChannelSource] = []
-    skipped: list[str] = []
-    for path in stack.files:
-        source = read_channel(path)
-        if source is None:
-            skipped.append(path.name)
-        else:
-            sources.append(source)
+def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
+    if not isinstance(value, str):
+        message = f"{name} must be a string."
+        raise TypeError(message)
+    if value not in choices:
+        message = f"{name} must be one of {choices}, found {value!r}."
+        raise ValueError(message)
 
-    if skipped:
-        warn_user(f"macsima: skipping TIFF files without OME metadata in stack {stack.name!r}: {skipped}.")
-    if not sources:
-        raise ReaderFormatError(
-            context=_STACK_CONTEXT,
-            path=stack.directory,
-            found=f"stack {stack.name!r} without OME-TIFF channels",
-            expected="at least one MACSima OME-TIFF channel",
+
+def _products(elements: Sequence[Element] | None, marker: str | None) -> tuple[Element, ...]:
+    selected = _selection("elements", elements, str)
+    if selected is None:
+        selected = frozenset(("fullres_image", "channel_table"))
+    if unknown := selected.difference(get_args(Element)):
+        message = f"Unknown MACSima elements {sorted(unknown)}."
+        raise ValueError(message)
+    if marker is not None:
+        if not isinstance(marker, str):
+            message = "nuclei_marker must be a string."
+            raise TypeError(message)
+        if not marker.strip() or selected.isdisjoint(("nuclei_image", "nuclei_channel_table")):
+            message = "nuclei_marker requires a nonblank marker and a nuclear product."
+            raise ValueError(message)
+    return tuple(e for e in get_args(Element) if e in selected)
+
+
+def _region_names(layout: str, regions: Sequence[str] | None) -> frozenset[str] | None:
+    _choice("layout", layout, ("single_region", "multiple_regions"))
+    names = _selection("regions", regions, str)
+    if names and (
+        layout != "multiple_regions"
+        or any(not name or name.startswith(".") or name == "__MACOSX" or "/" in name or "\\" in name for name in names)
+    ):
+        message = "regions requires visible immediate folder names in layout='multiple_regions'."
+        raise ValueError(message)
+    return names
+
+
+def _tables(region: Region, products: tuple[Element, ...]) -> dict[str, AnnData]:
+    rows = {}
+    tables = {}
+    for product in products:
+        if product not in ("channel_table", "nuclei_channel_table"):
+            continue
+        indices = region.indices(product)
+        for i in indices:
+            if i not in rows:
+                channel = region.channels[i]
+                rows[i] = channel.source.table_row(channel.marker, channel.image_type)
+        tables[region.key(product)] = make_channel_table(
+            [region.channels[i].name for i in indices], [rows[i] for i in indices]
         )
-    return sources
+    return tables
 
 
-def _stack_versions(plan: StackPlan) -> tuple[set[str | None], dict[str, list[str]]]:
-    """Collect channel versions for stack metadata and dataset-wide provenance."""
-    software_versions: set[str] = set()
-    format_versions: set[str | None] = set()
-    for channel in chain(plan.channels, plan.nuclei or ()):
-        source = channel.source
-        format_versions.add(source.format_version)
-        if source.software_version is not None:
-            software_versions.add(source.software_version)
-
-    return format_versions, {
-        "software_versions": sorted(software_versions),
-        "format_versions": sorted(version for version in format_versions if version is not None),
+def _provenance(region: Region, products: tuple[Element, ...], versions: set[str | None]) -> dict[str, object]:
+    emitted: set[int] = set()
+    by_product = {}
+    for product in products:
+        indices = region.indices(product)
+        emitted.update(indices)
+        by_product[region.key(product)] = {
+            "channels": [
+                {"name": region.channels[i].name, "file_uuid": region.channels[i].source.file_uuid} for i in indices
+            ]
+        }
+    sources = [region.channels[i].source for i in emitted]
+    formats = {s.context.detected_version for s in sources}
+    versions.update(formats)
+    record: dict[str, object] = {
+        "folder": region.name,
+        "profile": region.channels[0].source.acquisition.profile,
+        "software_versions": sorted({s.software for s in sources if s.software}),
+        "format_versions": sorted(v for v in formats if v),
+        "preprocessors": sorted({s.preprocessor for s in sources if s.preprocessor}),
+        "preprocessor_versions": sorted({s.preprocessor_version for s in sources if s.preprocessor_version}),
+        "products": by_product,
     }
+    if "fullres_image" in products or "nuclei_image" in products:
+        record.update(frame=region.frame, unit="µm")
+    return record
 
 
-def macsima(  # noqa: PLR0913, RUF100 - Keyword-only options mirror the documented CLI.
+def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: RasterOptions) -> SpatialData:
+    duplicates = colliding_element_names(r.key(e) for r in layout.regions for e in products)
+    if duplicates:
+        raise ReaderFormatError(
+            context=ReaderErrorContext("macsima", "element keys"),
+            path=layout.root.path,
+            found=f"collisions {duplicates}",
+            expected="distinct product keys",
+        )
+    images: dict[str, DataArray | DataTree] = {}
+    tables: dict[str, AnnData] = {}
+    versions: set[str | None] = set()
+    regions = {}
+    for region in layout.regions:
+        tables.update(_tables(region, products))
+        images.update(make_images(region, products, raster))
+        regions[region.region_id] = _provenance(region, products, versions)
+    result = SpatialData(images=images, tables=tables)
+    set_reader_provenance(result.attrs, reader="macsima", format_version=versions.pop() if len(versions) == 1 else None)
+    result.attrs["macsima"] = {"regions": regions}
+    return result
+
+
+def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     path: str | Path,
     *,
-    parsing_style: ParsingStyle = "processed_single_folder",
-    exclude_folder_names: Sequence[str] = (),
-    exclude_cycles: Sequence[int] = (),
-    include_cycle_in_channel_names: bool = False,
-    nuclei_channel_name: str = "DAPI",
-    split_threshold_nuclei_channel: int | None = 2,
+    elements: Sequence[Element] | None = None,
+    layout: Literal["single_region", "multiple_regions"] = "single_region",
+    regions: Sequence[str] | None = None,
+    cycles: Sequence[int] | None = None,
+    nuclei_marker: str | None = None,
+    channel_names: Literal["marker", "cycle_marker"] = "marker",
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
 ) -> SpatialData:
-    """Read processed MACSima (MACS iQ View) single-channel OME-TIFF exports.
+    """Read processed, co-registered MACSima OME-TIFFs from MACS iQ View.
 
-    Supported layouts; file names are never interpreted::
-
-        run/                              experiment/
-        ├── <channel>.tif                 ├── <stack_a>/<channel>.tif
-        └── <subfolder>/<channel>.tif     └── <stack_b>/<channel>.tiff
-
-    - ``"processed_single_folder"`` stacks every TIFF below ``path``;
-      ``"processed_multiple_folders"`` makes one stack per immediate
-      subfolder and ignores files in ``path`` itself.
-    - TIFFs have a case-insensitive ``.tif`` or ``.tiff`` suffix. Paths
-      starting with ``.`` and ``__MACOSX`` are ignored, TIFFs without
-      OME-XML are skipped with a warning, and a dangling symlink fails.
-    - Every channel file holds one plane. The marker, cycle, acquisition
-      type, ROI, fluorophore, clone and exposure follow the OME map
-      annotation profile identified by ``MICS cycle type`` or ``ScanType``.
-      The first profile reads marker and clone from the screen reagent.
-      The well comes from the OME plate.
-    - Each stack is named after its folder. A folder name that is not a
-      valid SpatialData element name is repaired with a warning (``my run``
-      becomes ``my_run``); folders whose names then agree ignoring case fail.
+    Supply one self-contained, single-plane TIFF per measurement. The
+    supported profiles use the Image annotations ``MICS cycle type``
+    (observed in OMAP-10) or ``ScanType`` (OMAP-23). Raw acquisitions
+    and experiment backups are outside this contract.
 
     Parameters
     ----------
     path
-        Processed MACSima folder.
-    parsing_style
-        ``"processed_single_folder"`` returns one stack;
-        ``"processed_multiple_folders"`` returns one stack per subfolder.
-        Subfolders without TIFFs are skipped with a warning.
-    exclude_folder_names
-        Exact subfolder names omitted in multiple-folder mode. Each name must
-        exist; the option is invalid in single-folder mode.
-    exclude_cycles
-        Non-negative acquisition cycles to omit, as recorded in the metadata.
-    include_cycle_in_channel_names
-        Name channels ``"R<cycle> <name>"`` instead of ``"<name>"``.
-    nuclei_channel_name
-        Exact marker name of the nuclear stain, for example ``"DAPI"``.
-    split_threshold_nuclei_channel
-        When a stack has more stain channels named ``nuclei_channel_name``
-        than this number, all of them also form the separate nuclei stack and
-        the main stack keeps only the first and the last (the registration
-        reference and the end-of-run image). None never splits.
+        Directory containing processed regions or channel files.
+    elements
+        By default require both ``fullres_image`` and ``channel_table``.
+        A nonempty sequence replaces the defaults. Each product is
+        independent and required in every selected region. Request
+        ``nuclei_image`` or ``nuclei_channel_table`` for nuclear stains.
+    layout
+        ``"single_region"`` reads one region recursively. With
+        ``"multiple_regions"`` each visible immediate subdirectory
+        represents a separate region. Files at the root are ignored.
+    regions
+        Exact immediate directory names in multiple-region mode.
+        Omit to include all regions with TIFFs.
+    cycles
+        Nonnegative integer cycle IDs, required in every selected region.
+        Omit to include all cycles. Nuclear selection follows this filter.
+    nuclei_marker
+        Exact marker of nuclear stains, defaulting to ``"DAPI"`` for
+        nuclear products. Requires a nuclear product. Bleach and
+        autofluorescence measurements remain in the full products only.
+    channel_names
+        ``"marker"`` uses marker names. ``"cycle_marker"`` prefixes
+        ``R<cycle>`` and a space. Bleach adds ``_background``. Repeats receive
+        suffixes ``(1)``, ``(2)``, and so on before deriving nuclear products.
     scale_factors
-        Integer factors of at least two, one per generated pyramid level of the
-        images; empty for a single scale.
-        The default ``"auto"`` sizes the pyramid from the output chunks.
+        ``"auto"`` generates levels according to image and chunk size.
+        Supply successive integer factors of at least two or ``()`` for
+        native resolution only. Table-only requests use the default.
     chunks
-        One positive size for every axis or three ``c, y, x`` sizes of the
-        images. By default one channel per chunk and square 1024-pixel tiles.
+        One positive size or a ``(c, y, x)`` tuple, by default
+        ``(1, 1024, 1024)``. Table-only requests use the default.
     path_policy
-        How symlinks inside the dataset directory are treated. ``"strict"``
-        requires every discovered artifact and relative file option to resolve
-        inside the directory. ``"relaxed"`` also accepts symlinks to targets
-        stored elsewhere, as in git-annex or DVC datasets. Relative paths may
-        not leave the directory with ``..`` in either mode, and absolute file
-        options may point anywhere. File options keep the name the caller
-        gave, and relaxed reads keep each artifact's own name rather than that
-        of its link target.
+        ``"strict"`` keeps resolved sources inside the dataset root.
+        ``"relaxed"`` permits staged links to external sources.
 
     Returns
     -------
-    spatialdata.SpatialData
-        Per stack, with ``<stack>`` its (repaired) folder name:
-
-        - ``images["<stack>_image"]``: lazy ``(c, y, x)`` image in the source
-          dtype. Channels are ordered by cycle, then name, then discovered file path, and
-          named after the marker (bleach images add ``_background``),
-          optionally prefixed with the cycle. Repeated names are numbered in
-          that order, for example ``DAPI (1)`` and ``DAPI (2)``.
-        - ``tables["<stack>_table"]``: ``AnnData`` with ``X=None``, no
-          observations and one ``var`` row per image channel; ``var_names``
-          are the channel names and the table annotates no element. Columns:
-          ``name`` (the marker, with ``_background`` for bleach images) and
-          ``imagetype`` (``stain``, ``bleach`` or ``autofluorescence``)
-          strings; ``cycle`` uint64; ``well``, ``fluorophore`` and ``clone``
-          strings and ``ROI`` nullable UInt64, NA when absent; ``exposure``
-          float64 milliseconds, NaN when absent. Cycles and ROI IDs range
-          from zero through ``2**64 - 1`` and retain exact values in H5AD
-          and Zarr storage.
-        - ``images["<stack>_nuclei_image"]`` and
-          ``tables["<stack>_nuclei_table"]`` when the nuclei stack is split
-          off. A channel has the same name in both images.
-
-        ``attrs`` record the reader and package version. When all returned
-        channels declare the same ``MetadataVersion``, it is recorded as
-        the format version. ``attrs["macsima"]["stacks"]`` contains the
-        declared format versions and software releases for each source stack.
+    SpatialData
+        Each requested key names a lazy CYX image in the original dtype or
+        an independent unlinked AnnData with zero observations, no X and one
+        var row per channel. Multiple regions prefix keys with
+        ``region_001_``, ``region_002_``, etc., in lexical directory order
+        before filtering. The corresponding records under
+        ``attrs["macsima"]["regions"]`` give per-product labels and source
+        UUIDs in output order. A single region uses record ``region_001``.
 
     Raises
     ------
     TypeError
-        If an option has the wrong type.
+        An option has the wrong type.
     ValueError
-        If an option has an invalid value, including ``exclude_folder_names``
-        that match no folder, ``exclude_cycles`` removing every channel of a
-        stack and ``scale_factors`` exceeding the image.
-    FileNotFoundError, NotADirectoryError
-        If ``path`` is missing or not a directory, or a TIFF is a dangling
-        symlink.
-    ValueError
-        A contextual ``ReaderFormatError`` naming the reader, artifact, path
-        and, when declared, the metadata version if no channel TIFF is found,
-        element names collide, or OME content violates the metadata contract.
-        This includes missing markers, cycles or acquisition types, conflicting
-        annotations, unsupported units, positions or values, and more than one
-        plane. The channels of each stack must agree on dtype, pixel size,
-        acquisition profile, well and ROI where recorded. A malformed TIFF or
-        OME-XML raises ``RasterFormatError``.
+        A selection is empty, repeated, incompatible or unavailable.
+        Malformed TIFF or OME metadata can also raise the shared
+        ``RasterFormatError`` subclass during inspection.
+    ReaderFormatError
+        Measurements, annotations, local plane mappings or grids disagree.
+    OSError
+        A required file or directory cannot be accessed.
 
     Warns
     -----
     UserWarning
-        When a folder name is repaired into an element name, TIFFs without
-        OME-XML or subfolders without TIFFs are skipped, or channels are
-        zero-padded onto a common canvas.
+        An ordinary non-OME preview or automatically discovered empty
+        region was skipped.
 
     Notes
     -----
-    Coordinates: every stack is calibrated in micrometres by its square OME
-    pixel size, declared in µm or nm. Sizes must be positive and agree
-    across axes and channels within a relative tolerance of ``1e-12``.
-    The first selected channel's X size supplies the scale. One stack uses
-    ``global``. Several stacks are
-    not registered to each other, so each keeps its own micrometre frame
-    named ``<stack>``; a nuclei stack shares its parent's frame. Channels are
-    placed on one pixel canvas by their integral OME plane positions in
-    pixels (absent positions are the origin). The canvas starts at the
-    smallest position and spans every channel; uncovered pixels are zero.
-    A position shared by all channels is not represented in the
-    transformation.
+    The reader inspects headers eagerly and orders measurements by cycle,
+    marker with bleach suffix and logical path. Images require matching
+    registered grids and square physical sizes in µm or nm. The local
+    pixel edge is the origin. Scale maps pixel centres to micrometres in
+    ``global`` or the independent region frame, such as ``region_002``.
+    No stage translation or padding is applied. Table-only reads need
+    no physical calibration. Table columns are ``marker``, ``cycle`` (uint64),
+    ``image_type``, ``well``, ``roi_id`` (nullable UInt64), ``fluorophore``,
+    ``clone`` and ``exposure_ms`` (float64). Keep TIFFs available until
+    lazy reads or writes finish. A compressed strip may span a whole plane.
 
-    Laziness: each TIFF is inspected once and construction executes no pixel
-    tasks. Source chunks follow native tiles or whole-row bands of about
-    16 MiB of decoded pixels. Contiguous uncompressed rows can be read in
-    bands within a strip. An encoded strip must be decoded in full, even
-    when it spans an entire plane. Rechunking to ``chunks`` can
-    make a small crop read neighbouring tiles or bands. Keep the files
-    available until the pixels are computed or written. Vendor-written
-    pyramid levels are not used.
+    References
+    ----------
+    - `Miltenyi Biotec, processing and registration in MACS iQ View
+      <https://static.miltenyibiotec.com/asset/150655405641/document_pqr9fnu8q962n9lcl510jc9j7u/MACS_iQ_View_Analysis_Software_MACSima_Imaging_Platform_appnote#page=1>`_
+    - `Miltenyi Biotec, MACSima Imaging System software manual, section 3.1.3
+      <https://static.miltenyibiotec.com/asset/150655405641/document_1himiastl16uff4a1hnierro6n?content-disposition=inline#page=26>`_
+    - `OMAP-10 <https://doi.org/10.5281/zenodo.18196366>`_ and
+      `OMAP-23 <https://doi.org/10.5281/zenodo.18196452>`_ processed exports.
+
+    Examples
+    --------
+    >>> from spatialdata_io import macsima
+    >>> sdata = macsima(
+    ...     "experiment",
+    ...     elements=("fullres_image", "channel_table"),
+    ...     layout="multiple_regions",
+    ...     regions=("B",),
+    ...     cycles=(1,),
+    ...     channel_names="cycle_marker",
+    ...     scale_factors=(),
+    ... )
     """
-    excluded_folders = validate_layout_options(parsing_style, exclude_folder_names)
-    channel_options = make_channel_options(
-        exclude_cycles=exclude_cycles,
-        include_cycle_in_channel_names=include_cycle_in_channel_names,
-        nuclei_channel_name=nuclei_channel_name,
-        split_threshold_nuclei_channel=split_threshold_nuclei_channel,
-    )
+    products = _products(elements, nuclei_marker)
+    folders = _region_names(layout, regions)
+    selected = _selection("cycles", cycles, int)
+    if selected and any(i < 0 or i > MAX_ID for i in selected):
+        message = "cycles must be in uint64 range."
+        raise ValueError(message)
+    _choice("channel_names", channel_names, ("marker", "cycle_marker"))
     raster = make_raster_options(scale_factors, chunks)
-    # Discovery validates path_policy before touching the filesystem.
-    layout = discover_layout(
-        path, parsing_style=parsing_style, exclude_folder_names=excluded_folders, path_policy=path_policy
+    if not any(e.endswith("_image") for e in products) and (
+        raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
+    ):
+        message = "Nondefault scale_factors or chunks require an image."
+        raise ValueError(message)
+    nuclear = any(e.startswith("nuclei_") for e in products)
+    discovered = discover_layout(
+        path,
+        layout=layout,
+        regions=folders,
+        cycles=selected,
+        channel_names=channel_names,
+        nuclei_marker=(nuclei_marker or "DAPI") if nuclear else None,
+        path_policy=path_policy,
     )
-
-    selections: list[tuple[str, str, tuple[PlannedChannel, ...], float]] = []
-    stack_versions: dict[str, dict[str, list[str]]] = {}
-    format_versions: set[str | None] = set()
-    for stack in layout.stacks:
-        plan = plan_stack(stack, _read_sources(stack), channel_options)
-        versions, stack_versions[plan.name] = _stack_versions(plan)
-        format_versions.update(versions)
-        # Stacks are calibrated in micrometres; unregistered stacks keep separate frames.
-        frame = "global" if len(layout.stacks) == 1 else plan.name
-        selections.append((plan.name, frame, plan.channels, plan.pixel_size_um))
-        if plan.nuclei is not None:
-            selections.append((f"{plan.name}_nuclei", frame, plan.nuclei, plan.pixel_size_um))
-
-    # A split stack's name can coincide with an ordinary folder name.
-    duplicates = colliding_element_names(f"{name}_image" for name, _, _, _ in selections)
-    if duplicates:
-        raise ReaderFormatError(
-            context=_LAYOUT_CONTEXT,
-            path=Path(path).expanduser(),
-            found=f"generated element names {duplicates!r} that collide ignoring case",
-            expected="folder names whose image and table names do not collide",
-        )
-
-    images: dict[str, DataArray | DataTree] = {}
-    tables: dict[str, AnnData] = {}
-    for name, frame, channels, pixel_size_um in selections:
-        images[f"{name}_image"] = make_image(channels, frame=frame, pixel_size_um=pixel_size_um, raster=raster)
-        tables[f"{name}_table"] = make_channel_table(channels)
-
-    result = SpatialData(images=images, tables=tables)
-    format_version = next(iter(format_versions)) if len(format_versions) == 1 else None
-    set_reader_provenance(result.attrs, reader="macsima", format_version=format_version)
-    result.attrs["macsima"] = {"stacks": stack_versions}
-    return result
+    return _assemble(discovered, products, raster)
