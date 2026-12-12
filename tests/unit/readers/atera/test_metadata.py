@@ -10,7 +10,7 @@ import pytest
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.atera._metadata import read_manifest
-from tests.integration.readers.atera.image_fixture import IMAGE_ENTRY, write_manifest
+from tests.integration.readers.atera._fixtures import IMAGE_ENTRY, write_manifest
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -19,6 +19,13 @@ if TYPE_CHECKING:
 
 
 class TestReadManifest:
+    @pytest.mark.parametrize("release", ["/private/run", "atera --key secret", " 1.0", True])
+    def test_release_must_be_a_token(self, tmp_path: Path, release: object) -> None:
+        path = write_manifest(tmp_path)
+        path.write_text(json.dumps({**json.loads(path.read_text()), "analysis_sw_version": release}))
+        with pytest.raises(ReaderFormatError, match="release token"):
+            read_manifest(ArtifactFile(path))
+
     def test_literal_release_and_unfamiliar_format_version(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
         data = json.loads(path.read_text())

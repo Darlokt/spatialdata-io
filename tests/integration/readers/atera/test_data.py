@@ -24,14 +24,11 @@ class TestTinyAtera:
         self, require_test_dataset: Callable[[str], Path]
     ) -> None:
         source = require_test_dataset("atera_tiny")
-        full = atera(source, include_cell_boundaries=True, morphology_level=None).shapes["cell_boundaries"]
+        full = atera(source, elements=["cell_boundaries", "cell_labels"]).shapes["cell_boundaries"]
         for level in range(5):
-            detail = atera(
-                source,
-                include_cell_boundaries=True,
-                cell_boundary_level=level,
-                morphology_level=None,
-            ).shapes["cell_boundaries"]
+            detail = atera(source, elements=["cell_boundaries", "cell_labels"], cell_boundary_level=level).shapes[
+                "cell_boundaries"
+            ]
             assert detail.index.equals(full.index)
             assert detail["label_id"].tolist() == full["label_id"].tolist()
             assert detail["segmentation_method"].tolist() == full["segmentation_method"].tolist()
@@ -41,7 +38,9 @@ class TestTinyAtera:
         self, require_test_dataset: Callable[[str], Path]
     ) -> None:
         data = atera(
-            require_test_dataset("atera_tiny"), include_table=True, feature_types="all", include_transcripts=True
+            require_test_dataset("atera_tiny"),
+            elements=["table", "transcripts", "cell_labels", "morphology_focus"],
+            feature_types="all",
         )
         table = data.tables["table"]
         points = data.points["transcripts"].compute()
@@ -55,16 +54,21 @@ class TestTinyAtera:
         assert isinstance(table.X, csr_array)
         assert table.X.shape == (13, 132)
         assert table.X.nnz == 315
+        assert table.X.sum() == 674
+        projected = atera(
+            require_test_dataset("atera_tiny"), elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",)
+        ).tables["table"]
+        assert projected.shape == (13, 1)
+        assert isinstance(projected.X, csr_array)
+        assert projected.X.nnz == 6
+        assert projected.X.sum() == 16
+        np.testing.assert_array_equal(projected.X.toarray(), table.X[:, table.var_names == "ENSG00000103460"].toarray())
         np.testing.assert_array_equal(reconstructed.toarray(), table.X.toarray())
 
     def test_source_geometry_registration_and_query(self, require_test_dataset: Callable[[str], Path]) -> None:
         data = atera(
             require_test_dataset("atera_tiny"),
-            include_table=True,
-            include_cell_boundaries=True,
-            include_nucleus_boundaries=True,
-            include_nucleus_labels=True,
-            morphology_level=None,
+            elements=["table", "cell_boundaries", "nucleus_boundaries", "nucleus_labels", "cell_labels"],
         )
         table = data.tables["table"]
         for kind in ("cell", "nucleus"):

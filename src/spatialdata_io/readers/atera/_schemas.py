@@ -1,104 +1,45 @@
 """Define Atera's native Zarr node, array and identifier contracts.
 
-Eager reads and delayed tasks own their read-only Zarr v2 ZIP while decoding
-the required members. Check array codecs before decoding, accepting lossless
-byte compression and the native variable-length UTF-8 filter. AnnData slot
-attributes describe wire encodings such as ``encoding-type='csr_matrix'``
-and ``encoding-version='0.1.0'``. The transcript schema declares native
-numeric arrays and the Arrow types of returned annotations.
+Validate physical box arrays and AnnData headers while the caller owns the
+ZIP. Require the declared index and column order to identify each annotation
+uniquely. Check categorical child encodings before decoding. The transcript
+schema pairs native array widths and dtypes with the Arrow types used for
+returned annotations.
 
-Cells and molecule assignments store ``(prefix, suffix)`` uint32 pairs.
-Pack the prefix in the low word and the suffix in the high word to match
-the table's signed int64 IDs. For example, ``(5, 1)`` becomes ``4294967301``.
-The pair of all-ones words is the unassigned-molecule sentinel.
+Cells and molecule assignments store ``(prefix, suffix)`` uint32 pairs. In the
+observed native layout, pack the prefix in the low word and the suffix in the
+high word to match the table's signed int64 IDs. For example, ``(5, 1)``
+becomes ``4294967301``. The pair of all-ones words is the unassigned-molecule
+sentinel.
+
+References
+----------
+- `10x Genomics, Cell segmentation Zarr output
+  <https://www.10xgenomics.com/support/jp/software/atera-onboard-analysis/latest/analysis/output-zarr-cell>`_
+- `10x Genomics, Transcript Zarr output
+  <https://www.10xgenomics.com/support/cn/software/atera-onboard-analysis/latest/analysis/output-zarr-tx>`_
+- `10x Genomics, Cell-feature matrix Zarr output
+  <https://www.10xgenomics.com/support/jp/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix>`_
 """
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from zipfile import BadZipFile
 
 import numpy as np
-import zarr
-from zarr.core.metadata.v2 import ArrayV2Metadata
-from zarr.core.sync import sync
-from zarr.errors import GroupNotFoundError
-from zarr.storage import ZipStore
+import pandas as pd
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers.atera._archive import array, group_at, matrix_error
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-
     import pyarrow as pa
+    import zarr
     from numpy.typing import NDArray
     from zarr.core.metadata import ArrayMetadata
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-
-
-# Restrict decoding to lossless byte compressors and the native string filter.
-# A codec registered in the environment can deserialize arbitrary Python objects.
-_BYTE_COMPRESSORS = frozenset({"blosc", "bz2", "gzip", "lz4", "lzma", "zlib", "zstd"})
-
-
-@contextmanager
-def open_group(artifact: ArtifactFile, *, path: str | None = None) -> Generator[zarr.Group]:
-    """Own one read-only ZIP and open its root or a named group directly."""
-    context = ReaderErrorContext("atera", artifact.name)
-    try:
-        # Zarr 3.2 cannot close a ZIP whose initial open failed.
-        with sync(ZipStore.open(artifact, mode="r")) as store:
-            root = zarr.open_group(store, mode="r", path=path, zarr_format=2, use_consolidated=False)
-            yield root
-    except (BadZipFile, GroupNotFoundError) as error:
-        raise ReaderFormatError(
-            context=context, path=artifact, expected="a ZIP containing a native Zarr v2 group", found=str(error)
-        ) from error
-    except (ValueError, KeyError, OSError) as error:
-        add_reader_context(error, context=context, path=artifact)
-        raise
-
-
-def validate_codecs(node: zarr.Array[ArrayMetadata]) -> None:
-    """Accept numerical and UTF-8 array codecs used by the native v2 stores."""
-    metadata = node.metadata
-    if isinstance(metadata, ArrayV2Metadata):
-        compressor = metadata.compressor
-        filters = tuple(codec.codec_id for codec in metadata.filters or ())
-        if (compressor is None or compressor.codec_id in _BYTE_COMPRESSORS) and filters in ((), ("vlen-utf8",)):
-            return
-    raise ReaderFormatError(
-        context=ReaderErrorContext("atera", node.path),
-        expected="a Zarr v2 numeric or vlen-utf8 array with supported lossless byte compression",
-        found="unsupported array encoding",
-    )
-
-
-def array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
-    """Resolve a required array and its storage encoding before decoding values."""
-    node = group.get(name)
-    if not isinstance(node, zarr.Array):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("atera", f"{group.path}/{name}"),
-            expected="a native array",
-            found=type(node).__name__,
-        )
-    validate_codecs(node)
-    return node
-
-
-def group_at(group: zarr.Group, name: str) -> zarr.Group:
-    """Resolve a required native subgroup."""
-    node = group.get(name)
-    if not isinstance(node, zarr.Group):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("atera", f"{group.path}/{name}"),
-            expected="a native group",
-            found=type(node).__name__,
-        )
-    return node
 
 
 def cell_boxes(
@@ -176,3 +117,77 @@ CSC_ENCODING = ("csc_matrix", "0.1.0")
 def anndata_encoding(node: zarr.Array[ArrayMetadata] | zarr.Group) -> tuple[object, object]:
     """Return the declared AnnData encoding kind and wire version."""
     return node.attrs.get("encoding-type"), node.attrs.get("encoding-version")
+
+
+@dataclass(frozen=True, slots=True)
+class FrameSource:
+    """Declared order and index for one frame borrowed from an open matrix ZIP."""
+
+    artifact: ArtifactFile
+    group: zarr.Group
+    identifier: str
+    columns: tuple[str, ...]
+
+
+def frame_source(root: zarr.Group, artifact: ArtifactFile, name: str, required: tuple[str, ...]) -> FrameSource:
+    """Validate the annotation frame header and retain its declared column order."""
+    group = group_at(root, name)
+    header = group.attrs.get("column-order")
+    encoding = anndata_encoding(group)
+    if encoding != DATAFRAME_ENCODING or group.attrs.get("_index") != required[0]:
+        raise matrix_error(
+            artifact,
+            found=f"{name} encoding {encoding!r}, index {group.attrs.get('_index')!r}",
+            expected=f"AnnData encoding {DATAFRAME_ENCODING!r} and index {required[0]!r}",
+        )
+    if not isinstance(header, list) or not all(isinstance(item, str) and item for item in header):
+        raise matrix_error(artifact, found=f"invalid {name} column-order", expected="a list of nonempty column names")
+
+    columns = tuple(item for item in header if isinstance(item, str))
+    if not set(required).issubset(columns) or len(set(columns)) != len(columns):
+        raise matrix_error(
+            artifact, found=f"missing or repeated {name} columns", expected=f"distinct columns including {required!r}"
+        )
+    return FrameSource(artifact, group, required[0], columns)
+
+
+def validate_strings(values: pd.Index, artifact: ArtifactFile, name: str, *, unique: bool = True) -> None:
+    """Require nonempty literal strings, optionally with unique values."""
+    if not all(isinstance(value, str) and value for value in values) or (unique and values.has_duplicates):
+        raise matrix_error(
+            artifact, found=f"invalid {name} values", expected=f"{'unique ' if unique else ''}nonempty literal strings"
+        )
+
+
+def cell_index(values: pd.Series, artifact: ArtifactFile) -> pd.Index:
+    """Check packed matrix cell identifiers for dtype, uniqueness and the reserved sentinel."""
+    ids = pd.Index(values)
+    if ids.dtype != np.dtype(np.int64) or ids.has_duplicates or -1 in ids:
+        raise matrix_error(
+            artifact, found="invalid obs cell_id", expected="unique packed int64 cell IDs without sentinel"
+        )
+
+    return ids
+
+
+def category_arrays(
+    node: zarr.Group, artifact: ArtifactFile
+) -> tuple[zarr.Array[ArrayMetadata], zarr.Array[ArrayMetadata], bool]:
+    """Require the native AnnData encoding on categorical children."""
+    codes = array(node, "codes")
+    categories = array(node, "categories")
+    order = node.attrs.get("ordered")
+    if (
+        codes.ndim != 1
+        or codes.dtype.kind not in "iu"
+        or categories.ndim != 1
+        or type(order) is not bool
+        or anndata_encoding(codes) != ARRAY_ENCODING
+        or anndata_encoding(categories) not in (STRING_ARRAY_ENCODING, ARRAY_ENCODING)
+    ):
+        raise matrix_error(
+            artifact,
+            found=f"invalid categorical encoding in {node.path}/codes or categories",
+            expected="integer array codes, categories and order",
+        )
+    return codes, categories, order

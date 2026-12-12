@@ -187,7 +187,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         coordinates (Xenium Ranger imports) cannot be represented and require
         ``"drop"``. Labels and transcripts are never modified.
     he_alignment
-        ``"auto"`` uses the H&E matrix when present and fits a general affine when only
+        ``"auto"`` uses the H&E matrix when present and fits a similarity when only
         keypoints are available. For ``<sample>_he_image.ome.tif``, the reader accepts
         ``<sample>_he_imagealignment.csv`` as a matrix or a named keypoint table,
         ``<sample>_he_alignment.csv`` as a matrix, and ``<sample>_keypoints.csv``

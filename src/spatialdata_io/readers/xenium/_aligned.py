@@ -2,10 +2,17 @@
 
 The caller supplies a 10x Explorer matrix or keypoints, or confirms that the
 image is already on the full-resolution DAPI grid. The grid's pixel size
-converts that registration to micrometres. The `Explorer alignment guide
-<https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment>`_
-describes how to export the matrix and paired landmarks. See also the `10x coordinate conversion guide
-<https://kb.10xgenomics.com/hc/en-us/articles/35386990499853-How-can-I-convert-coordinates-between-H-E-image-and-Xenium-data>`_.
+converts that registration to micrometres. When only landmarks are supplied,
+use Explorer's similarity model unless the caller selects affine. Read
+registration data eagerly and leave the TIFF pixels to shared path-backed
+tasks.
+
+References
+----------
+- `10x Genomics, Image alignment in 10x Explorer
+  <https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment>`_
+- `10x Genomics, H&E and Xenium coordinate conversion
+  <https://kb.10xgenomics.com/hc/en-us/articles/35386990499853-How-can-I-convert-coordinates-between-H-E-image-and-Xenium-data>`_
 """
 
 from __future__ import annotations
@@ -71,10 +78,10 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         pairs must constrain an invertible map. The alignment coordinates are
         image pixels and the fixed coordinates are full-resolution DAPI pixels.
     keypoint_model
-        Least-squares model for ``keypoints_file``. ``None`` uses a general
-        affine fit, which allows unequal scales and shear. Choose ``"similarity"``
-        for the 10x Explorer model with one scale, rotation or reflection, and
-        translation. An explicit model requires ``keypoints_file``.
+        With ``keypoints_file``, ``None`` uses the 10x Explorer similarity model
+        with one scale, rotation or reflection, and translation. Choose
+        ``"affine"`` to allow unequal scales and shear. An explicit model
+        requires ``keypoints_file``.
     data_axes
         Axes of the stored array as one string, one distinct letter per
         dimension in any letter case including ``X`` and ``Y``, overriding the
@@ -152,7 +159,11 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     alignment: ArtifactFile | AlignmentKeypoints | None = None
     if keypoints_file is not None:
         keypoints = require_file(Path(keypoints_file).expanduser(), context=_CONTEXT)
-        alignment = AlignmentKeypoints(keypoints, model=keypoint_model or "affine")
+        alignment = (
+            AlignmentKeypoints(keypoints)
+            if keypoint_model is None
+            else AlignmentKeypoints(keypoints, model=keypoint_model)
+        )
     elif alignment_file is not None:
         alignment = require_file(Path(alignment_file).expanduser(), context=_CONTEXT)
     transformation: BaseTransformation = (

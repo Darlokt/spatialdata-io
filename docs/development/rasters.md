@@ -64,7 +64,7 @@ Each product supplies its own channels, stored levels and calibration.
 Document which axes change between levels and what omitting a product means.
 Test an unfamiliar set of channel names, a changed order and distinct pixel
 values in each channel. A label-only check cannot detect a swapped pixel
-plane. [Atera morphology](../readers/atera.md#images-masks-and-coordinates)
+plane. [Atera morphology](../readers/atera.md#coordinates-and-transformations)
 
 ## Choose TIFF pages and physical coordinates
 

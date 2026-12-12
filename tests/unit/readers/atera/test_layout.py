@@ -3,36 +3,18 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.image.options import make_raster_options
-from spatialdata_io.readers.atera._layout import discover_layout
-from spatialdata_io.readers.atera._options import Products
-from tests.integration.readers.atera.image_fixture import write_manifest
+from spatialdata_io.readers.atera._layout import GriddedCellSelection, TableQuery, discover_layout
+from tests.integration.readers.atera._fixtures import write_manifest
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-_TABLE = Products(
-    table=True,
-    target=None,
-    types=None,
-    ids=("A",),
-    cell_labels=False,
-    nucleus_labels=False,
-    cell_boundaries=False,
-    nucleus_boundaries=False,
-    invalid="keep",
-    transcripts=False,
-    transcript_features=None,
-    morphology=None,
-    volume=None,
-    raster=make_raster_options(),
-)
+    from spatialdata_io.readers.atera._layout import TableTarget
 
 
 class TestDiscoverLayout:
@@ -44,10 +26,10 @@ class TestDiscoverLayout:
         if with_he:
             (tmp_path / "sample_he_image.ome.tif").touch()
             (tmp_path / "sample_he_imagealignment.csv").touch()
-        message = "no matching H&E keypoints" if with_he else "no H&E image"
+        message = "no matching H&E keypoints" if with_he else "exactly one"
 
         with pytest.raises(ReaderFormatError, match=message):
-            discover_layout(tmp_path, replace(_TABLE, table=False, aligned_images="similarity"), path_policy="strict")
+            discover_layout(tmp_path, frozenset({"he_image"}), he_alignment="similarity", path_policy="strict")
 
     def test_only_selected_products_resolve_references_and_spacing(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
@@ -58,7 +40,9 @@ class TestDiscoverLayout:
         data["explorer_files"]["cell_feature_zarr_filepath"] = "counts.zip"
         path.write_text(json.dumps(data))
         (tmp_path / "counts.zip").touch()
-        layout = discover_layout(tmp_path, _TABLE, path_policy="strict")
+        layout = discover_layout(
+            tmp_path, frozenset({"table"}), table=TableQuery(None, feature_ids=("ENSG_A",)), path_policy="strict"
+        )
         assert layout.counts is not None
         assert layout.counts.csr == tmp_path / "counts.zip"
         assert layout.counts.csc is None
@@ -73,18 +57,21 @@ class TestDiscoverLayout:
         image = tmp_path / data["images"]["morphology_2d_filepath"]
         image.parent.mkdir()
         image.touch()
-        layout = discover_layout(tmp_path, replace(_TABLE, table=False, morphology=0), path_policy="strict")
+        layout = discover_layout(tmp_path, frozenset({"morphology_focus"}), path_policy="strict")
         assert layout.morphology is not None
         assert layout.morphology.path == image
         assert layout.morphology.pixel_size == 0.25
-        assert layout.morphology.z_step is None
 
     def test_xenium_preview(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
-            discover_layout(tmp_path, _TABLE, path_policy="strict")
+            discover_layout(
+                tmp_path, frozenset({"table"}), table=TableQuery(None, feature_ids=("ENSG_A",)), path_policy="strict"
+            )
         (tmp_path / "experiment.xenium").touch()
         with pytest.raises(ReaderFormatError, match="Xenium-format"):
-            discover_layout(tmp_path, _TABLE, path_policy="strict")
+            discover_layout(
+                tmp_path, frozenset({"table"}), table=TableQuery(None, feature_ids=("ENSG_A",)), path_policy="strict"
+            )
 
     def test_uncontained_selected_reference(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
@@ -92,7 +79,9 @@ class TestDiscoverLayout:
         data["explorer_files"]["cell_feature_zarr_filepath"] = "../outside.zip"
         path.write_text(json.dumps(data))
         with pytest.raises(ReaderFormatError, match="lexically outside the dataset root"):
-            discover_layout(tmp_path, _TABLE, path_policy="strict")
+            discover_layout(
+                tmp_path, frozenset({"table"}), table=TableQuery(None, feature_ids=("ENSG_A",)), path_policy="strict"
+            )
 
     def test_symlink_resolution_uses_path_policy(self, tmp_path: Path) -> None:
         root = tmp_path / "roi"
@@ -103,50 +92,58 @@ class TestDiscoverLayout:
         link = root / "cell_feature_matrix.zarr.zip"
         link.symlink_to(outside)
         with pytest.raises(ReaderFormatError, match="resolving outside the dataset root"):
-            discover_layout(root, _TABLE, path_policy="strict")
-        layout = discover_layout(root, _TABLE, path_policy="relaxed")
+            discover_layout(
+                root, frozenset({"table"}), table=TableQuery(None, feature_ids=("ENSG_A",)), path_policy="strict"
+            )
+        layout = discover_layout(
+            root, frozenset({"table"}), table=TableQuery(None, feature_ids=("ENSG_A",)), path_policy="relaxed"
+        )
         assert layout.counts is not None
         assert layout.counts.csr == link
 
     @pytest.mark.parametrize(
-        "products",
+        "query",
         [
-            _TABLE,
-            replace(_TABLE, ids=None, types=("Negative Control Probe",)),
-            replace(
-                _TABLE,
-                ids=None,
-                types=("Deprecated Codeword", "Genomic Control", "Negative Control Codeword", "Unassigned Codeword"),
+            TableQuery(None, feature_ids=("ENSG_A",)),
+            TableQuery(None, feature_types=("Negative Control Probe",)),
+            TableQuery(
+                None,
+                feature_types=(
+                    "Deprecated Codeword",
+                    "Genomic Control",
+                    "Negative Control Codeword",
+                    "Unassigned Codeword",
+                ),
             ),
         ],
         ids=["feature-ids", "one-control-type", "multiple-control-types"],
     )
-    def test_csc_reference_for_all_cell_feature_projections(self, tmp_path: Path, products: Products) -> None:
+    def test_csc_reference_for_all_cell_feature_projections(self, tmp_path: Path, query: TableQuery) -> None:
         write_manifest(tmp_path)
         (tmp_path / "cell_feature_matrix.zarr.zip").touch()
         csc = tmp_path / "csc_cell_feature_matrix.zarr.zip"
         csc.touch()
 
-        layout = discover_layout(tmp_path, products, path_policy="strict")
+        layout = discover_layout(tmp_path, frozenset({"table"}), table=query, path_policy="strict")
 
         assert layout.counts is not None
         assert layout.counts.csc == csc
 
     @pytest.mark.parametrize(
-        "products",
+        "query",
         [
-            replace(_TABLE, ids=None),
-            replace(_TABLE, ids=None, types="all"),
-            replace(_TABLE, ids=None, types=("Gene Expression",)),
-            replace(_TABLE, ids=None, types=("Gene Expression", "Negative Control Probe")),
-            replace(_TABLE, ids=None, types=("Negative Control Probe", "unknown")),
-            replace(_TABLE, ids=None, types=("Negative Control Probe",), table_cell_ids=(1,)),
-            replace(_TABLE, ids=None, types=("Negative Control Probe",), table_bbox=(0, 0, 1, 1)),
-            replace(_TABLE, table_cell_ids=(1,)),
+            TableQuery(None),
+            TableQuery(None, feature_types="all"),
+            TableQuery(None, feature_types=("Gene Expression",)),
+            TableQuery(None, feature_types=("Gene Expression", "Negative Control Probe")),
+            TableQuery(None, feature_types=("Negative Control Probe", "unknown")),
+            TableQuery(None, feature_types=("Negative Control Probe",), cell_ids=(1,)),
+            TableQuery(None, feature_types=("Negative Control Probe",), bbox=(0, 0, 1, 1)),
+            TableQuery(None, feature_ids=("ENSG_A",), cell_ids=(1,)),
         ],
         ids=["default", "all", "genes", "mixed", "unknown", "cell-ids", "bounding-box", "feature-and-cell-ids"],
     )
-    def test_csr_projections_ignore_the_csc_reference(self, tmp_path: Path, products: Products) -> None:
+    def test_csr_projections_ignore_the_csc_reference(self, tmp_path: Path, query: TableQuery) -> None:
         path = write_manifest(tmp_path)
         (tmp_path / "cell_feature_matrix.zarr.zip").touch()
         (tmp_path / "cells.zarr.zip").touch()
@@ -154,7 +151,31 @@ class TestDiscoverLayout:
         data["explorer_files"]["cell_feature_viz_zarr_filepath"] = 42
         path.write_text(json.dumps(data))
 
-        layout = discover_layout(tmp_path, products, path_policy="strict")
+        layout = discover_layout(tmp_path, frozenset({"table"}), table=query, path_policy="strict")
 
         assert layout.counts is not None
         assert layout.counts.csc is None
+
+    def test_competing_landmarks(self, tmp_path: Path) -> None:
+        write_manifest(tmp_path)
+        for file in ("sample_he_image.ome.tif", "sample_keypoints.csv", "sample_he_image_keypoints.csv"):
+            (tmp_path / file).touch()
+        with pytest.raises(ReaderFormatError, match=r"sample_he_image_keypoints.csv.*sample_keypoints.csv"):
+            discover_layout(tmp_path, frozenset({"he_image"}))
+
+    @pytest.mark.parametrize("target", ["cell_boundaries", "cell_labels", None])
+    def test_boundary_window_only_restricts_boundary_linked_counts(
+        self, tmp_path: Path, target: TableTarget | None
+    ) -> None:
+        write_manifest(tmp_path)
+        for file in ("cell_feature_matrix.zarr.zip", "cells.zarr.zip", "csc_cell_feature_matrix.zarr.zip"):
+            (tmp_path / file).touch()
+        selection = TableQuery(target, feature_ids=("ENSG_A",))
+        layout = discover_layout(
+            tmp_path,
+            frozenset({"cell_labels", "cell_boundaries", "table"}),
+            table=selection,
+            grid=GriddedCellSelection(0, (0, 0, 1, 1)),
+        )
+        assert layout.counts is not None
+        assert (layout.counts.csc is None) == (target == "cell_boundaries")

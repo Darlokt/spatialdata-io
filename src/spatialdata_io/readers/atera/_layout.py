@@ -1,18 +1,26 @@
 """Resolve the native Atera artifacts needed for one extracted ROI.
 
-``experiment.spatial`` names the cell and transcript ZIPs, the primary
-matrix, its optional CSC index, and the 2D and 3D OME entry files. Resolve
-only selected manifest references, with paths contained in the ROI under
-the strict policy. A selected native morphology grid uses the declared
-XY spacing and the volume also uses its Z step. A feature-only projection
-can select the CSC; cell queries use the primary CSR spans.
+``experiment.spatial`` names the cell and transcript ZIPs, the primary matrix,
+its optional CSC index, and the 2D and 3D OME entry files. Resolve only
+selected manifest references, with paths contained in the ROI under the strict
+policy. A selected native morphology grid uses the declared XY spacing and the
+volume also uses its Z step. A feature-only projection can select the CSC.
+Cell queries use the primary CSR spans.
 
-Optional post-run stains live beside the manifest. An alignment matrix
-shares its TIFF's stem through ``he_image`` or ``if_image``. H&E keypoints
-can use the same sample stem. The manifest's full-resolution
-XY spacing applies regardless of which morphology levels are requested.
-The immutable layout holds paths and calibration only. Archive metadata
-and pixel payloads are owned by their element readers.
+Require one sibling TIFF per selected post-run stain. An alignment matrix
+shares its TIFF's stem through ``he_image`` or ``if_image``. H&E keypoints can
+use the image stem or the sample stem. Reject competing landmark files. In
+auto mode an exported matrix takes precedence over a fit. The manifest's
+full-resolution XY spacing applies regardless of which morphology levels are
+requested. The immutable layout holds paths and calibration only. Archive
+metadata and pixel payloads are owned by their element readers.
+
+References
+----------
+- `10x Genomics, Atera output bundle
+  <https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-understanding-outputs>`_
+- `10x Genomics, Atera experiment file metadata and versions
+  <https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/advanced/experiment-file>`_
 """
 
 from __future__ import annotations
@@ -35,7 +43,56 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._explorer.alignment import HeAlignment, ImageAlignment
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
     from spatialdata_io.readers.atera._metadata import Manifest, ManifestSection
-    from spatialdata_io.readers.atera._options import Products
+
+
+Element = Literal[
+    "table",
+    "cell_labels",
+    "nucleus_labels",
+    "cell_boundaries",
+    "nucleus_boundaries",
+    "transcripts",
+    "morphology_focus",
+    "morphology_3d",
+    "he_image",
+    "if_image",
+]
+type TableTarget = Literal["cell_labels", "cell_boundaries"]
+type Box = tuple[float, float, float, float]
+DEFAULT_ELEMENTS: frozenset[Element] = frozenset(("morphology_focus", "cell_labels"))
+BOUNDARIES = frozenset(("cell_boundaries", "nucleus_boundaries"))
+MASKS = frozenset(("cell_labels", "nucleus_labels"))
+RASTERS = MASKS | {"morphology_focus", "morphology_3d", "he_image", "if_image"}
+
+
+@dataclass(frozen=True, slots=True)
+class GriddedCellSelection:
+    """Native detail level and optional physical window for cell outlines."""
+
+    level: int
+    bbox: Box | None
+
+
+@dataclass(frozen=True, slots=True)
+class TableQuery:
+    """Validated row and feature projections and the target that can restrict rows."""
+
+    target: TableTarget | None
+    cell_ids: tuple[int, ...] | None = None
+    bbox: Box | None = None
+    feature_types: tuple[str, ...] | Literal["all"] | None = None
+    feature_ids: tuple[str, ...] | None = None
+
+    def use_csc(self, grid: GriddedCellSelection | None) -> bool:
+        """Only all-row ID and control-type projections use a column index."""
+        if self.cell_ids is not None or self.bbox is not None:
+            return False
+        if self.target == "cell_boundaries" and grid is not None and grid.bbox is not None:
+            return False
+        return self.feature_ids is not None or (
+            isinstance(self.feature_types, tuple) and CONTROL_FEATURE_TYPES.issuperset(self.feature_types)
+        )
+
 
 _ALIGNED_SUFFIXES: tuple[tuple[str, Literal["he", "if"]], ...] = (
     ("he_image.ome.tif", "he"),
@@ -50,14 +107,26 @@ class Morphology:
     path: ArtifactFile
     level: int
     pixel_size: float
-    z_step: float | None
 
 
 @dataclass(frozen=True, slots=True)
-class Segmentation:
-    """Cells archive and the independent manifest calibration for its mask grid."""
+class Volume(Morphology):
+    """Native stain stack retaining all Z planes at the declared interval."""
+
+    z_step: float
+
+
+@dataclass(frozen=True, slots=True)
+class CellIndex:
+    """Identity and physical boxes only, independent of raster calibration."""
 
     path: ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class Segmentation(CellIndex):
+    """Cells archive and the independent manifest calibration for its mask grid."""
+
     pixel_size: float
 
 
@@ -67,13 +136,14 @@ class CountSource:
 
     csr: ArtifactFile
     csc: ArtifactFile | None
+    query: TableQuery
 
 
 @dataclass(frozen=True, slots=True)
-class PostRunImages:
-    """Discovered H&E/IF files and the full-resolution fixed DAPI pixel size."""
+class RegisteredStain:
+    """Post-run image with the source of its registration and the fixed DAPI pitch."""
 
-    images: tuple[AlignedImage, ...]
+    image: AlignedImage
     pixel_size: float
 
 
@@ -85,11 +155,11 @@ class AteraLayout:
     version: str
     analysis_version: str | None
     counts: CountSource | None
-    cells: Segmentation | None
+    cells: CellIndex | None
     transcripts: ArtifactFile | None
     morphology: Morphology | None
-    volume: Morphology | None
-    aligned: PostRunImages | None = None
+    volume: Volume | None
+    aligned: tuple[AlignedImage | RegisteredStain, ...]
 
 
 def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSection, key: str) -> ArtifactFile:
@@ -112,8 +182,16 @@ def _registration(
     full_name = stem + "_keypoints.csv"
     points = root.optional_file(full_name, context=keypoint_context)
     sample_name = image_name.removesuffix(suffix) + "keypoints.csv"
-    if points is None and is_he:
-        points = root.optional_file(sample_name, context=keypoint_context)
+    if is_he:
+        sample = root.optional_file(sample_name, context=keypoint_context)
+        if points is not None and sample is not None:
+            raise ReaderFormatError(
+                context=keypoint_context,
+                path=root.path,
+                expected="one H&E keypoint file",
+                found=f"{full_name} and {sample_name}",
+            )
+        points = points or sample
     if mode != "auto":
         if points is None:
             raise ReaderFormatError(
@@ -127,42 +205,49 @@ def _registration(
         return matrix
     if matrix is not None:
         return AlignmentPair(matrix, points)
-    return AlignmentKeypoints(points, model="affine" if is_he else "similarity")
+    return AlignmentKeypoints(points)
 
 
-def _post_run_images(root: DatasetRoot, manifest: Manifest, he_alignment: HeAlignment) -> PostRunImages | None:
-    """Resolve at most one TIFF per stain and retain the reference DAPI spacing."""
+def _post_run_images(
+    root: DatasetRoot, manifest: Manifest, selected: frozenset[Element], mode: HeAlignment
+) -> tuple[AlignedImage | RegisteredStain, ...]:
+    """Pair only requested stains in the logical ROI directory."""
+    if selected.isdisjoint(("he_image", "if_image")):
+        return ()
     context = ReaderErrorContext("atera", "post-Atera images", manifest.version)
     entries = list_directory(root.path, context=context)
-    images: list[AlignedImage] = []
+    images: list[AlignedImage | RegisteredStain] = []
     for suffix, kind in _ALIGNED_SUFFIXES:
+        if f"{kind}_image" not in selected:
+            continue
         matches = [path for path in entries if path.name.endswith(suffix)]
-        if len(matches) > 1:
+        if len(matches) != 1:
             raise ReaderFormatError(
                 context=context,
                 path=root.path,
+                expected=f"exactly one *{suffix}",
                 found=repr([p.name for p in matches]),
-                expected=f"at most one *{suffix}",
             )
-        if not matches and kind == "he" and he_alignment != "auto":
-            raise ReaderFormatError(
-                context=context,
-                path=root.path,
-                found="no H&E image",
-                expected=f"one *{suffix} for he_alignment={he_alignment!r}",
-            )
-        if matches:
-            match = matches[0]
-            image = root.file(match, context=context)
-            alignment = _registration(
-                root, match.name, suffix, mode=he_alignment if kind == "he" else "auto", context=context
-            )
-            images.append(AlignedImage(image, kind, alignment))
-    return PostRunImages(tuple(images), manifest.spacing("pixel_size")) if images else None
+        path = matches[0]
+        file = root.file(path, context=context)
+        alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
+        image = AlignedImage(file, kind, alignment)
+        images.append(image if alignment is None else RegisteredStain(image, manifest.spacing("pixel_size")))
+    return tuple(images)
 
 
-def discover_layout(path: str | Path, products: Products, *, path_policy: PathPolicy) -> AteraLayout:
-    """Read the manifest once and resolve only the requested products."""
+def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifact.
+    path: str | Path,
+    selected: frozenset[Element],
+    *,
+    table: TableQuery | None = None,
+    grid: GriddedCellSelection | None = None,
+    he_alignment: HeAlignment = "auto",
+    focus_level: int = 0,
+    volume_level: int = 0,
+    path_policy: PathPolicy = "strict",
+) -> AteraLayout:
+    """Resolve the selected files, identity dependencies and applicable calibration once."""
     context = ReaderErrorContext("atera", "experiment.spatial")
     root = DatasetRoot.open(path, context=context, path_policy=path_policy)
     try:
@@ -179,46 +264,46 @@ def discover_layout(path: str | Path, products: Products, *, path_policy: PathPo
     manifest = read_manifest(file)
 
     counts = None
-    if products.table:
+    if table is not None:
         csr = _require_file(root, manifest, "explorer_files", "cell_feature_zarr_filepath")
         csc = None
-        # Control-only projections use few columns; gene expression typically spans every column chunk.
-        selects_controls = isinstance(products.types, tuple) and CONTROL_FEATURE_TYPES.issuperset(products.types)
-        if (
-            (products.ids is not None or selects_controls)
-            and products.table_cell_ids is None
-            and products.table_bbox is None
-            and (optional := manifest.csc_reference()) is not None
-        ):
-            reference, reference_context = optional
-            csc = root.optional_file(reference, context=reference_context)
-        counts = CountSource(csr, csc)
+        if table.use_csc(grid) and (ref := manifest.csc_reference()) is not None:
+            csc = root.optional_file(ref[0], context=ref[1])
+        counts = CountSource(csr, csc, table)
 
-    cells = image = volume = None
-    if products.cells or products.morphology is not None or products.volume is not None:
-        xy = manifest.spacing("pixel_size")
-        if products.cells:
-            cells = Segmentation(_require_file(root, manifest, "explorer_files", "cells_zarr_filepath"), xy)
-        if products.morphology is not None:
-            image = Morphology(
-                _require_file(root, manifest, "images", "morphology_2d_filepath"), products.morphology, xy, None
-            )
-        if products.volume is not None:
-            volume = Morphology(
-                _require_file(root, manifest, "images", "morphology_3d_filepath"),
-                products.volume,
-                xy,
-                manifest.spacing("z_step_size"),
-            )
+    cells: CellIndex | None = None
+    if not selected.isdisjoint(MASKS | BOUNDARIES):
+        cells = Segmentation(
+            _require_file(root, manifest, "explorer_files", "cells_zarr_filepath"), manifest.spacing("pixel_size")
+        )
+    elif table is not None and table.bbox is not None:
+        cells = CellIndex(_require_file(root, manifest, "explorer_files", "cells_zarr_filepath"))
 
+    focus = None
+    if "morphology_focus" in selected:
+        focus = Morphology(
+            _require_file(root, manifest, "images", "morphology_2d_filepath"),
+            focus_level,
+            manifest.spacing("pixel_size"),
+        )
+    volume = None
+    if "morphology_3d" in selected:
+        volume = Volume(
+            _require_file(root, manifest, "images", "morphology_3d_filepath"),
+            volume_level,
+            manifest.spacing("pixel_size"),
+            manifest.spacing("z_step_size"),
+        )
     return AteraLayout(
         root,
         manifest.version,
         manifest.analysis_version,
         counts,
         cells,
-        _require_file(root, manifest, "explorer_files", "transcripts_zarr_filepath") if products.transcripts else None,
-        image,
+        _require_file(root, manifest, "explorer_files", "transcripts_zarr_filepath")
+        if "transcripts" in selected
+        else None,
+        focus,
         volume,
-        _post_run_images(root, manifest, products.aligned_images) if products.aligned_images is not None else None,
+        _post_run_images(root, manifest, selected, he_alignment),
     )

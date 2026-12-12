@@ -4,250 +4,94 @@ In ``cell_feature_matrix.zarr.zip``, ``obs/barcode`` indexes observations,
 ``obs/cell_id`` stores packed signed IDs and ``var/feature_id`` indexes
 features. ``var/feature_name`` is a display annotation and may repeat.
 Embeddings and category colours come from the primary archive. The optional
-CSC supplies projected counts only after its barcode and feature-ID axes
-match the primary axes in order. A cell selection resolves packed IDs to
-primary row positions and reads the corresponding CSR spans. The selected
-embeddings use these same positions. Producer clustering and annotation
-descriptors are stored as JSON strings in ``uns["atera"]``.
+CSC supplies counts after the count reader verifies both ordered axes. A cell
+selection resolves packed IDs to primary row positions and reads the
+corresponding CSR spans. The selected embeddings use these same positions.
+Selected clustering and annotation descriptors are stored as JSON strings in
+``uns["atera"]``.
 
-When present, ``obs/centroid_column`` and ``obs/centroid_row`` give X and Y
-in global micrometres for ``obsm["spatial"]``. Linkage aligns ``obs/cell_id``
-to the independent segmentation population. A projected mask table uses the
+When present, ``obs/centroid_column`` and ``obs/centroid_row`` give X and Y in
+global micrometres for ``obsm["spatial"]``. Linkage aligns ``obs/cell_id`` to
+the independent segmentation population. A projected mask table uses the
 original one-based cell ordinals. The shape target uses packed IDs and models
 only cells with retained outlines, including after zero-vertex omissions.
+
+Intersect boundary targets with the requested rows before gathering
+annotations, embeddings and sparse expression. Construct one AnnData and
+validate its linkage against the independent target index.
+
+References
+----------
+- `10x Genomics, Cell-feature matrix Zarr output
+  <https://www.10xgenomics.com/support/jp/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix>`_
+- `10x Genomics, Cell segmentation Zarr output
+  <https://www.10xgenomics.com/support/jp/software/atera-onboard-analysis/latest/analysis/output-zarr-cell>`_
 """
 
 from __future__ import annotations
 
-import json
-from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-import zarr
 from anndata import AnnData
-from zarr.core.metadata.v2 import ArrayV2Metadata
-from zarr.core.sync import sync
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
-from spatialdata_io.readers.atera._matrix import matrix_error, read_expression, read_matrix_source
+from spatialdata_io.readers.atera._archive import array, group_at, matrix_error
+from spatialdata_io.readers.atera._counts import project_counts, read_column
+from spatialdata_io.readers.atera._metadata import analysis_descriptors
 from spatialdata_io.readers.atera._schemas import (
-    ANNDATA_ENCODING,
     ARRAY_ENCODING,
-    CATEGORICAL_ENCODING,
-    DATAFRAME_ENCODING,
     MAPPING_ENCODING,
-    STRING_ARRAY_ENCODING,
     TABLE_CENTROIDS,
     TABLE_OBS_REQUIRED,
     TABLE_OBS_RESERVED,
     TABLE_VAR_REQUIRED,
     anndata_encoding,
-    array,
-    group_at,
-    open_group,
-    validate_codecs,
 )
-from spatialdata_io.readers.atera._version import native_version
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-    from typing import Literal
-
+    import zarr
     from numpy.typing import NDArray
-    from scipy.sparse import csr_array
-    from zarr.abc.numcodec import Numcodec
-    from zarr.core.metadata import ArrayMetadata
 
     from spatialdata_io._positions import PositionsMetadata
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.atera._cells import Cells
+    from spatialdata_io.readers.atera._counts import Axis, Counts
+    from spatialdata_io.readers.atera._schemas import FrameSource
 
-_GENE = "Gene Expression"
-_CONTEXT = ReaderErrorContext("atera", "cell feature matrix")
 _EMBEDDING_DIMENSIONS = 2
 
 
-@dataclass(frozen=True, slots=True)
-class _FrameSource:
-    artifact: ArtifactFile
-    group: zarr.Group
-    identifier: str
-    columns: tuple[str, ...]
-
-
-def _read_version(root: zarr.Group, artifact: ArtifactFile) -> str:
-    """Validate the native version mapping of one count archive."""
-    version = root.attrs.get("version")
-    if not isinstance(version, dict):
-        raise matrix_error(
-            artifact,
-            found=f"matrix version {version!r}",
-            expected="matrix version mapping with major and minor",
+def match_cells(counts: Counts, cell_ids: pd.Index, path: ArtifactFile) -> NDArray[np.intp]:
+    """Reconcile complete populations before cell selection or geometry filtering."""
+    positions = cell_ids.get_indexer(counts.cells)
+    if len(positions) != len(cell_ids) or (positions < 0).any():
+        missing = counts.cells[positions < 0][:5].tolist()
+        extra = cell_ids.difference(counts.cells, sort=False)[:5].tolist()
+        raise ReaderFormatError(
+            context=counts.context,
+            path=counts.csr.artifact,
+            expected=f"same complete cell_id population as {path}",
+            found=f"missing in segmentation {missing!r}, extra {extra!r}",
         )
-    return native_version(version.get("major"), version.get("minor"), artifact=artifact)
+    return positions
 
 
-@contextmanager
-def _open_matrix(artifact: ArtifactFile) -> Generator[zarr.Group]:
-    """Own the matrix ZIP while checking AnnData encoding and adding artifact context."""
-    with open_group(artifact) as root:
-        version = _read_version(root, artifact)
-        context = ReaderErrorContext("atera", artifact.name, version)
-        encoding = anndata_encoding(root)
-        if encoding != ANNDATA_ENCODING:
-            raise ReaderFormatError(
-                context=context,
-                path=artifact,
-                found=f"matrix encoding {encoding!r}",
-                expected=f"AnnData encoding {ANNDATA_ENCODING!r}",
-            )
-        try:
-            yield root
-        except (ValueError, KeyError, OSError) as error:
-            add_reader_context(error, context=context, path=artifact)
-            raise
-
-
-def _frame_source(root: zarr.Group, artifact: ArtifactFile, name: str, required: tuple[str, ...]) -> _FrameSource:
-    """Validate the annotation frame header and retain its declared column order."""
-    group = group_at(root, name)
-    header = group.attrs.get("column-order")
-    encoding = anndata_encoding(group)
-    if encoding != DATAFRAME_ENCODING or group.attrs.get("_index") != required[0]:
-        raise matrix_error(
-            artifact,
-            found=f"{name} encoding {encoding!r}, index {group.attrs.get('_index')!r}",
-            expected=f"AnnData encoding {DATAFRAME_ENCODING!r} and index {required[0]!r}",
-        )
-    if not isinstance(header, list) or not all(isinstance(item, str) and item for item in header):
-        raise matrix_error(artifact, found=f"invalid {name} column-order", expected="a list of nonempty column names")
-
-    columns = tuple(item for item in header if isinstance(item, str))
-    if not set(required).issubset(columns) or len(set(columns)) != len(columns):
-        raise matrix_error(
-            artifact, found=f"missing or repeated {name} columns", expected=f"distinct columns including {required!r}"
-        )
-    return _FrameSource(artifact, group, required[0], columns)
-
-
-def _read_utf8(node: zarr.Array[ArrayMetadata], metadata: ArrayV2Metadata, utf8: Numcodec) -> NDArray[np.generic]:
-    """Read variable-length text, including the shortened final chunk written by early exports."""
-    size, chunk = node.shape[0], node.chunks[0]
-    edge = size % chunk
-    if not edge:
-        return np.asarray(node[:])
-
-    # Older Atera stores write only the actual items in the last vlen-UTF8
-    # chunk. Zarr reshapes the decoded chunk to its nominal size. Handle the
-    # one physical edge directly, without patching the codec or reopening ZIP.
-    tail_index = size // chunk
-    chunk_path = node.store_path / metadata.encode_chunk_key((tail_index,))
-    encoded = sync(chunk_path.get())
-    if encoded is None:
-        return np.asarray(node[:])
-
-    raw = encoded.to_bytes()
-    codec = metadata.compressor
-    data = np.asarray(utf8.decode(codec.decode(raw) if codec is not None else raw))
-    if data.shape not in {(edge,), (chunk,)}:
-        message = f"{node.path} trailing chunk has {data.shape} items; expected {(edge,)} or {(chunk,)}."
-        raise ValueError(message)
-
-    tail = data[:edge]
-    if tail_index == 0:
-        return tail
-    return np.concatenate((np.asarray(node[: tail_index * chunk]).astype(object), tail))
-
-
-def _array_values(node: zarr.Array[ArrayMetadata], artifact: ArtifactFile) -> NDArray[np.generic]:
-    """Decode a native annotation array with contextual errors and vlen-UTF8 edge support."""
-    try:
-        metadata = node.metadata
-        if isinstance(metadata, ArrayV2Metadata) and node.ndim == 1:
-            filters = metadata.filters or ()
-            if len(filters) == 1 and filters[0].codec_id == "vlen-utf8":
-                return _read_utf8(node, metadata, filters[0])
-        return np.asarray(node[:])
-    except (RuntimeError, ValueError) as error:
-        raise matrix_error(
-            artifact, found=f"{node.path}: {error}", expected="decodable native annotation chunks"
-        ) from error
-
-
-def _category(node: zarr.Group, artifact: ArtifactFile) -> pd.Categorical:
-    """Decode native category values and checked integer codes in source order."""
-    codes = array(node, "codes")
-    categories = array(node, "categories")
-    order = node.attrs.get("ordered")
-    if codes.ndim != 1 or codes.dtype.kind not in "iu" or categories.ndim != 1 or type(order) is not bool:
-        raise matrix_error(
-            artifact,
-            found=f"invalid categorical encoding in {node.path}",
-            expected="integer codes, categories and order",
-        )
-
-    # The validated Zarr metadata establishes the integer scalar family.
-    raw_codes = cast("NDArray[np.integer]", _array_values(codes, artifact))
-    values = _array_values(categories, artifact)
-    try:
-        return pd.Categorical.from_codes(raw_codes, categories=pd.Index(values), ordered=order)
-    except ValueError as error:
-        raise matrix_error(
-            artifact, found=f"{node.path}: {error}", expected="valid categorical codes and unique categories"
-        ) from error
-
-
-def _column(source: _FrameSource, name: str) -> NDArray[np.generic] | pd.Categorical:
-    """Read a supported one-dimensional AnnData annotation or categorical."""
-    node = source.group.get(name)
-    if (
-        isinstance(node, zarr.Array)
-        and node.ndim == 1
-        and anndata_encoding(node) in (ARRAY_ENCODING, STRING_ARRAY_ENCODING)
-    ):
-        validate_codecs(node)
-        return _array_values(node, source.artifact)
-    if isinstance(node, zarr.Group) and anndata_encoding(node) == CATEGORICAL_ENCODING:
-        return _category(node, source.artifact)
-    raise matrix_error(
-        source.artifact,
-        found=f"missing or unsupported annotation {source.group.path}/{name}",
-        expected="a native one-dimensional AnnData annotation array or categorical",
-    )
-
-
-def _strings(values: pd.Index, artifact: ArtifactFile, name: str, *, unique: bool = True) -> None:
-    """Require nonempty literal strings, optionally with unique values."""
-    if not all(isinstance(value, str) and value for value in values) or (unique and values.has_duplicates):
-        raise matrix_error(
-            artifact, found=f"invalid {name} values", expected=f"{'unique ' if unique else ''}nonempty literal strings"
-        )
-
-
-def _index(source: _FrameSource) -> pd.Index:
-    """Build the frame index from its declared annotation and require unique identifiers."""
-    values = _column(source, source.identifier)
-    index = pd.Index(values)
-    _strings(index, source.artifact, source.identifier)
-    return index
-
-
-def _frame(source: _FrameSource) -> tuple[pd.DataFrame, dict[str, list[str]]]:
-    """Assemble aligned annotations with safe output names and their category colors."""
-    index = _index(source)
-    data = {name: index.array if name == source.identifier else _column(source, name) for name in source.columns}
-    if any(len(values) != len(index) for values in data.values()):
-        raise matrix_error(
-            source.artifact, found=f"unequal lengths in {source.group.path}", expected=f"{len(index)} rows per column"
-        )
-
+def _frame(axis: Axis, selected: NDArray[np.intp] | None) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    """Gather final rows and preserve all native categories, including unused ones."""
+    source = axis.source
+    full = axis.required
+    chosen = full if selected is None else full.iloc[selected]
+    data = {
+        name: chosen[name].array if name in full else read_column(source, name, size=len(full), selected=selected)
+        for name in source.columns
+    }
     if source.identifier == "barcode":
         conflicts = [name for name in TABLE_OBS_RESERVED if contains_element_name(source.columns, name)]
         if conflicts:
@@ -259,11 +103,11 @@ def _frame(source: _FrameSource) -> tuple[pd.DataFrame, dict[str, list[str]]]:
     names = sanitize_column_names(source.columns, source=f"atera: {source.group.path} annotations", reserved=reserved)
     columns = dict(zip(names, data.values(), strict=True))
     colors = _colors(source, data, names)
-    return pd.DataFrame(columns, index=index), colors
+    return pd.DataFrame(columns, index=chosen.index), colors
 
 
 def _colors(
-    source: _FrameSource,
+    source: FrameSource,
     data: dict[str, NDArray[np.generic] | pd.Categorical | pd.api.extensions.ExtensionArray],
     names: list[str],
 ) -> dict[str, list[str]]:
@@ -276,8 +120,10 @@ def _colors(
         group = group_at(source.group, original)
         if "color" in group:
             color = array(group, "color")
-            if color.dtype.newbyteorder("=") not in {np.dtype(np.int32), np.dtype(np.uint32)} or color.shape != (
-                len(values.categories),
+            if (
+                anndata_encoding(color) != ARRAY_ENCODING
+                or color.dtype.newbyteorder("=") not in {np.dtype(np.int32), np.dtype(np.uint32)}
+                or color.shape != (len(values.categories),)
             ):
                 raise matrix_error(
                     source.artifact,
@@ -318,38 +164,8 @@ def _embeddings(
             raise matrix_error(
                 artifact, found=f"invalid embedding {node.path}", expected=f"a numeric 2D array with {axis_size} rows"
             )
-        result[output] = np.asarray(
-            node[:] if selected is None or len(selected) == axis_size else node.oindex[selected, :]
-        )
+        result[output] = np.asarray(node[:] if selected is None else node.oindex[selected, :])
     return result
-
-
-def _select_features(
-    var: pd.DataFrame, *, feature_types: tuple[str, ...] | Literal["all"] | None, feature_ids: tuple[str, ...] | None
-) -> NDArray[np.intp]:
-    """Resolve the feature selection to positions in the original matrix order."""
-    if feature_types == "all":
-        return np.arange(len(var), dtype=np.intp)
-    values, requested, option = (
-        (var.index, feature_ids, "feature_ids")
-        if feature_ids is not None
-        else (var["feature_type"], (_GENE,) if feature_types is None else feature_types, "feature_types")
-    )
-    present = set(values)
-    missing = tuple(value for value in requested if value not in present)
-    if missing:
-        message = f"Unknown Atera {option}: {missing!r}."
-        raise ValueError(message)
-    return np.flatnonzero(values.isin(requested))
-
-
-def _validate_cells(obs: pd.DataFrame, artifact: ArtifactFile) -> None:
-    """Check packed matrix cell identifiers for dtype, uniqueness and the reserved sentinel."""
-    ids = pd.Index(obs["cell_id"])
-    if ids.dtype != np.dtype(np.int64) or ids.has_duplicates or -1 in ids:
-        raise matrix_error(
-            artifact, found="invalid obs cell_id", expected="unique packed int64 cell IDs without sentinel"
-        )
 
 
 def _centroids(obs: pd.DataFrame, artifact: ArtifactFile) -> NDArray[np.float64] | None:
@@ -382,175 +198,89 @@ def _add_centroids(table: AnnData, coords: NDArray[np.float64]) -> None:
     table.uns[POSITIONS_KEY] = positions
 
 
-def _read_csc(
-    artifact: ArtifactFile,
-    obs: pd.DataFrame,
-    var: pd.DataFrame,
-    selected: NDArray[np.intp],
-    *,
-    dtype: np.dtype[np.integer],
-) -> csr_array:
-    """Verify the secondary archive against the primary axes and dtype before column projection."""
-    with _open_matrix(artifact) as root:
-        obs_source = _frame_source(root, artifact, "obs", ("barcode",))
-        var_source = _frame_source(root, artifact, "var", ("feature_id",))
-        for source, expected in ((obs_source, obs.index), (var_source, var.index)):
-            if not _index(source).equals(expected):
-                raise matrix_error(
-                    artifact, found=f"CSC {source.identifier} axis differs from CSR", expected="identical IDs and order"
-                )
-
-        source = read_matrix_source(root, artifact, (len(obs), len(var)), axis="feature")
-        if source.dtype != dtype:
-            raise matrix_error(
-                artifact, found=f"CSC count dtype {source.dtype}", expected=f"the CSR count dtype {dtype}"
-            )
-        return read_expression(source, selected)
-
-
-def _analysis_descriptors(root: zarr.Group, artifact: ArtifactFile) -> dict[str, str]:
-    """Serialize supported analysis descriptors as portable JSON strings."""
-    descriptors: dict[str, str] = {}
-    for key in ("clusterings", "cell_annotations"):
-        value = root.attrs.get(key)
-        if value is None:
-            continue
-        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
-            raise matrix_error(artifact, found=f"invalid {key} metadata", expected="a list of descriptor objects")
-        try:
-            descriptors[key] = json.dumps(value, ensure_ascii=False, allow_nan=False)
-        except ValueError as error:
-            raise matrix_error(
-                artifact, found=f"nonfinite {key} metadata", expected="finite JSON descriptors"
-            ) from error
-    return descriptors
-
-
-def _select_rows(obs: pd.DataFrame, selected_cells: pd.Index | None) -> NDArray[np.intp] | None:
+def _select_rows(ids: pd.Index, selected_cells: pd.Index | None) -> NDArray[np.intp] | None:
     """Resolve requested cells to native row order and report unknown IDs."""
     if selected_cells is None:
         return None
-    positions = pd.Index(obs["cell_id"]).get_indexer(selected_cells)
+    positions = ids.get_indexer(selected_cells)
     if (positions < 0).any():
         missing = selected_cells[positions < 0][:5].tolist()
         message = f"Atera cell IDs absent from the count matrix: {missing!r}."
         raise ValueError(message)
-    return np.sort(positions)
+    return None if len(positions) == len(ids) else np.sort(positions)
 
 
-def read_table(
-    csr: ArtifactFile,
-    csc: ArtifactFile | None,
-    *,
-    feature_types: tuple[str, ...] | Literal["all"] | None,
-    feature_ids: tuple[str, ...] | None,
-    selected_cells: pd.Index | None = None,
-) -> AnnData:
-    """Return an owned Atera table with count projection and authoritative annotations."""
-    with _open_matrix(csr) as root:
-        obs, obs_colors = _frame(_frame_source(root, csr, "obs", TABLE_OBS_REQUIRED))
-        var, var_colors = _frame(_frame_source(root, csr, "var", TABLE_VAR_REQUIRED))
+def _table_rows(counts: Counts, cells: Cells | None) -> tuple[NDArray[np.intp] | None, pd.Index | None]:
+    """Resolve the final matrix order and independently derive link targets."""
+    target = counts.query.target
+    requested = (
+        pd.Index(counts.query.cell_ids, dtype="int64")
+        if counts.query.cell_ids is not None
+        else (cells.selected_ids if cells is not None else None)
+    )
+    rows = _select_rows(counts.cells, requested)
+    expected: pd.Index | None = None
+    if target is not None:
+        if cells is None or cells.cell_ids is None or cells.positions is None:
+            msg = "Linked Atera table requires reconciled cell populations."
+            raise RuntimeError(msg)
+        if target == "cell_boundaries":
+            index = cells.shapes[target].index
+            expected = index if requested is None else index[index.isin(requested)]
+            rows = _select_rows(counts.cells, expected)
+        else:
+            expected = (
+                pd.RangeIndex(1, len(cells.cell_ids) + 1)
+                if requested is None
+                else pd.Index(cells.cell_ids.get_indexer(requested) + 1)
+            )
+        if expected.empty:
+            raise ReaderFormatError(
+                context=counts.context,
+                path=counts.csr.artifact,
+                found=f"empty linked {target}",
+                expected="at least one linked cell",
+            )
 
-        _validate_cells(obs, csr)
-        _strings(pd.Index(var["feature_name"]), csr, "feature_name", unique=False)
-        _strings(pd.Index(var["feature_type"]), csr, "feature_type", unique=False)
-        if colliding_element_names((*obs_colors, *var_colors)):
-            raise matrix_error(csr, found="conflicting obs and var color keys", expected="unique table color keys")
+    return rows, expected
 
-        selected = _select_features(var, feature_types=feature_types, feature_ids=feature_ids)
-        rows = _select_rows(obs, selected_cells)
 
-        source = read_matrix_source(root, csr, (len(obs), len(var)), axis="cell")
-        obsm = _embeddings(root, csr, "obsm", len(obs), rows)
-        varm = _embeddings(root, csr, "varm", len(var), selected)
-        descriptors = _analysis_descriptors(root, csr)
-
-        # A feature-only query can use the secondary index without reading CSR values.
-        x = (
-            _read_csc(csc, obs, var, selected, dtype=source.dtype)
-            if csc is not None and rows is None and len(selected) < len(var)
-            else read_expression(source, selected, rows=rows)
-        )
-
-    if rows is not None:
-        obs = obs.iloc[rows]
+def read_table(counts: Counts, cells: Cells | None) -> AnnData:
+    """Gather all final slots in primary order and link the finished table once."""
+    target = counts.query.target
+    rows, expected = _table_rows(counts, cells)
+    root, csr = counts.root, counts.csr.artifact
+    obs, obs_colors = _frame(counts.obs, rows)
+    var, var_colors = _frame(counts.var, counts.columns)
+    if colliding_element_names((*obs_colors, *var_colors)):
+        raise matrix_error(csr, found="conflicting obs and var color keys", expected="unique table color keys")
     coords = _centroids(obs, csr)
+    obsm = _embeddings(root, csr, "obsm", len(counts.cells), rows)
+    varm = _embeddings(root, csr, "varm", counts.csr.shape[1], counts.columns)
+    descriptors = analysis_descriptors(root, csr, counts.context)
+    instance = "cell_id"
+    if target is not None:
+        if target == "cell_labels" and cells is not None and cells.positions is not None:
+            positions = cells.positions if rows is None else cells.positions[rows]
+            obs["label_id"] = (positions + 1).astype(np.uint32)
+            instance = "label_id"
+        obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([str(target)]))
 
-    result = AnnData(X=x, obs=obs, var=var.iloc[selected], uns={**obs_colors, **var_colors})
+    prepare_anndata_dataframe(obs, context=counts.context)
+    prepare_anndata_dataframe(var, context=counts.context)
+    table = AnnData(X=project_counts(counts, rows), obs=obs, var=var, uns={**obs_colors, **var_colors})
+    table.obsm.update(obsm)
+    table.varm.update(varm)
     if descriptors:
-        result.uns["atera"] = descriptors
-    result.obsm.update(obsm)
-    result.varm.update(varm)
+        table.uns["atera"] = descriptors
     if coords is not None:
-        _add_centroids(result, coords)
-    return result
-
-
-def finalize_table(
-    table: AnnData,
-    *,
-    target: Literal["cell_labels", "cell_boundaries"] | None,
-    cell_ids: pd.Index | None,
-    boundary_ids: pd.Index | None,
-    selected_cells: pd.Index | None = None,
-) -> AnnData:
-    """Filter an owned table against its final target and validate linkage once."""
-    if target is None:
-        _prepare_table_frames(table)
+        _add_centroids(table, coords)
+    if target is None or expected is None:
         return table
-
-    table_ids = pd.Index(table.obs["cell_id"])
-    expected_cells = "the same unique cells-store and matrix cell IDs"
-    # read_cells owns validation of individual IDs. This boundary joins the
-    # independently validated populations without changing matrix row order.
-    if cell_ids is None or (selected_cells is None and len(cell_ids) != len(table_ids)):
-        raise ReaderFormatError(context=_CONTEXT, found="different cell_id populations", expected=expected_cells)
-    positions = cell_ids.get_indexer(table_ids)
-    if (positions < 0).any():
-        raise ReaderFormatError(context=_CONTEXT, found="different cell_id populations", expected=expected_cells)
-    if table.n_obs == 0:
-        raise ReaderFormatError(context=_CONTEXT, found=f"empty linked {target}", expected="at least one linked cell")
-
-    if target == "cell_labels":
-        if len(cell_ids) > np.iinfo(np.uint32).max:
-            raise ReaderFormatError(
-                context=_CONTEXT, found="too many cell labels", expected="one positive uint32 ordinal per cell"
-            )
-        table.obs["label_id"] = (positions + 1).astype(np.uint32)
-        expected = (
-            pd.RangeIndex(1, len(cell_ids) + 1)
-            if selected_cells is None
-            else pd.Index(cell_ids.get_indexer(selected_cells) + 1)
-        )
-        instance = "label_id"
-    else:
-        if boundary_ids is None or boundary_ids.empty:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                found="empty cell_boundaries target",
-                expected="a nonempty set of retained cell IDs",
-            )
-        expected = boundary_ids if selected_cells is None else boundary_ids[boundary_ids.isin(selected_cells)]
-        retained = table_ids.isin(expected)
-        if not retained.all():
-            table = table[retained].copy()
-        if not table.n_obs:
-            raise ReaderFormatError(
-                context=_CONTEXT, found="empty selected cell_boundaries target", expected="at least one linked cell"
-            )
-        instance = "cell_id"
-
-    table.obs["region"] = pd.Categorical.from_codes(
-        np.zeros(table.n_obs, dtype=np.int8), categories=pd.Index([str(target)])
-    )
-    _prepare_table_frames(table)
     return parse_linked_table(
-        table, TableLinkage((target,), "region", instance), context=_CONTEXT, expected_instance_ids={target: expected}
+        table,
+        TableLinkage((target,), "region", instance),
+        context=counts.context,
+        path=csr,
+        expected_instance_ids={target: expected},
     )
-
-
-def _prepare_table_frames(table: AnnData) -> None:
-    """Prepare the owned observation and feature annotations for AnnData serialization."""
-    # The table is freshly created by read_table from Pandas dataframes.
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.obs), context=_CONTEXT)
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=_CONTEXT)

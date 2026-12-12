@@ -757,7 +757,7 @@ class TestXenium:
         matrix = tmp_path / "synthetic_he_imagealignment.csv"
         uses_matrix = with_matrix and mode == "auto"
         if uses_matrix:
-            matrix.write_text("0,-0.5,30\n0.5,0,2\n0,0,1\n")
+            matrix.write_text("0.25,-0.5,30\n0.5,0,2\n0,0,1\n")
         else:
             matrix.unlink()
             if with_matrix:
@@ -777,8 +777,8 @@ class TestXenium:
         transform = _transform(result.images["he_image"])
         assert isinstance(transform, Affine)
         if uses_matrix:
-            expected = [[0, -0.5, 30], [0.5, 0, 2], [0, 0, 1]]
-        elif mode == "similarity":
+            expected = [[0.25, -0.5, 30], [0.5, 0, 2], [0, 0, 1]]
+        elif mode != "affine":
             expected = [[3, 0, 9], [0, 3, 21], [0, 0, 1]]
         else:
             expected = [[2, 0, 10], [0, 4, 20], [0, 0, 1]]
@@ -801,10 +801,10 @@ class TestXenium:
 
     @pytest.mark.parametrize(
         ("mode", "expected"),
-        [("auto", [[2, 0, 10], [0, 4, 20], [0, 0, 1]]), ("similarity", [[3, 0, 9], [0, 3, 21], [0, 0, 1]])],
+        [("affine", [[2, 0, 10], [0, 4, 20], [0, 0, 1]]), ("auto", [[3, 0, 9], [0, 3, 21], [0, 0, 1]])],
     )
     def test_he_imagealignment_csv_can_contain_keypoints(
-        self, tmp_path: Path, mode: Literal["auto", "similarity"], expected: list[list[float]]
+        self, tmp_path: Path, mode: Literal["auto", "affine"], expected: list[list[float]]
     ) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
         (tmp_path / "synthetic_he_imagealignment.csv").write_bytes(

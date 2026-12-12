@@ -322,7 +322,7 @@ def _he_registration(
         if matrix is not None:
             return AlignmentPair(matrix, points) if points is not None else matrix
     if points is not None:
-        return AlignmentKeypoints(points, model="affine" if mode == "auto" else mode)
+        return AlignmentKeypoints(points) if mode == "auto" else AlignmentKeypoints(points, model=mode)
     if mode == "auto":
         return None
     raise ReaderFormatError(

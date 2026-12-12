@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -53,6 +54,23 @@ class TestContainedLocalStore:
 
 
 class TestReadZarr:
+    @pytest.mark.parametrize("fill", [None, 0])
+    def test_omitted_v2_chunk_respects_fill_on_access(self, tmp_path: Path, fill: int | None) -> None:
+        path = ArtifactDirectory(tmp_path / "labels.zarr")
+        with LocalStore(path) as output:
+            array = zarr.create_array(store=output, shape=(3, 5), chunks=(2, 4), dtype=np.uint32, zarr_format=2)
+            array[:2, :4] = np.ones((2, 4), np.uint32)
+        header = path / ".zarray"
+        header.write_text(json.dumps({**json.loads(header.read_text()), "fill_value": fill}))
+        source = ZarrArraySource(DatasetRoot(path, "strict"), "", 2, (3, 5), (2, 4), np.dtype(np.uint32))
+        pixels = read_zarr(source, context=CONTEXT)
+        assert pixels[0, 0].compute() == 1
+        if fill is None:
+            with pytest.raises(ReaderFormatError, match=r"(?s)v1.*chunk '1.1'"):
+                pixels[2, 4].compute()
+        else:
+            assert pixels[2, 4].compute() == 0
+
     def test_closes_zip_when_decoding_fails(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactFile(tmp_path / "raster.zip")
         with ZipStore(path, mode="w") as store:

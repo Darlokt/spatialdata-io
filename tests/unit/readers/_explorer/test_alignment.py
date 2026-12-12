@@ -10,11 +10,11 @@ import pytest
 
 from spatialdata_io.readers._explorer import alignment
 from spatialdata_io.readers._explorer.alignment import (
+    AlignmentKeypoints,
     AlignmentPair,
     read_alignment,
     read_global_transformation,
     read_keypoint_alignment,
-    select_he_alignment,
 )
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -94,6 +94,11 @@ class TestReadKeypointAlignment:
         # The points use x/y scales of 2 with an extra x residual of ±1.
         # Isotropic least squares projects the residual out of the similarity.
         np.testing.assert_allclose(matrix, [[0, -2, 2], [2, 0, -1], [0, 0, 1]], atol=1e-14)
+
+    def test_default_fit_has_one_scale(self, tmp_path: Path) -> None:
+        points = _csv(tmp_path / "points.csv", KEYPOINT_HEADER + "10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n")
+        transform = read_global_transformation(AlignmentKeypoints(points), pixel_size=1, context=CONTEXT)
+        np.testing.assert_allclose(transform.matrix, [[3, 0, 9], [0, 3, 21], [0, 0, 1]], atol=1e-14)
 
     def test_affine_least_squares_fit(self, tmp_path: Path) -> None:
         path = _csv(
@@ -207,19 +212,3 @@ class TestReadGlobalTransformation:
 
         with pytest.raises(ReaderFormatError, match="invertible matrix"):
             read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
-
-
-class TestSelectHeAlignment:
-    @pytest.mark.parametrize("mode", ["auto", "similarity", "affine"])
-    def test_selects_he_alignment(self, mode: str) -> None:
-        assert select_he_alignment(mode, include_aligned_images=True) == mode
-
-    def test_deselected_images(self) -> None:
-        assert select_he_alignment("auto", include_aligned_images=False) is None
-        with pytest.raises(ValueError, match="requires include_aligned_images=True"):
-            select_he_alignment("affine", include_aligned_images=False)
-
-    @pytest.mark.parametrize(("mode", "error"), [(None, TypeError), ("other", ValueError)])
-    def test_rejects_invalid_modes(self, mode: object, error: type[Exception]) -> None:
-        with pytest.raises(error, match="he_alignment must be"):
-            select_he_alignment(mode, include_aligned_images=True)

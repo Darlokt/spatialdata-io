@@ -10,6 +10,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    feature_types_callback,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -21,48 +22,50 @@ if TYPE_CHECKING:
     from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io.readers.atera._layout import Box, Element, TableTarget
 
     class _AteraOptions(RasterWriteOptions, ShapesWriteOptions):
-        include_table: bool
-        include_cell_labels: bool
-        include_nucleus_labels: bool
-        include_cell_boundaries: bool
-        include_nucleus_boundaries: bool
-        include_transcripts: bool
-        include_aligned_images: bool
+        """Values normalized by Click."""
+
+        elements: tuple[Element, ...]
+        table_cell_ids: tuple[int, ...]
+        table_bbox: Box | None
+        cell_boundary_bbox: Box | None
         he_alignment: Literal["auto", "similarity", "affine"]
+        feature_types: tuple[str, ...] | Literal["all"] | None
+        feature_ids: tuple[str, ...]
+        transcript_feature_names: tuple[str, ...]
+        table_target: TableTarget | Literal["none"]
+        cell_boundary_level: int | None
         invalid_geometries: Literal["keep", "drop", "raise"]
+        morphology_focus_level: int
+        morphology_3d_level: int
+        scale_factors: tuple[int, ...] | Literal["auto"]
+        chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None
         path_policy: Literal["strict", "relaxed"]
-
-
-def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | None:
-    if value == "none":
-        return None
-    try:
-        index = int(value)
-    except ValueError as error:
-        message = "use a nonnegative integer or 'none'"
-        raise click.BadParameter(message, ctx=_ctx, param=param) from error
-    return click.IntRange(min=0).convert(index, param, _ctx)
 
 
 @click.command(name="atera")
 @dataset_io_options
 @click.option(
-    "--include-table/--no-include-table", default=False, show_default=True, help="Materialize sparse cell counts."
-)
-@click.option(
-    "--table-target",
-    type=click.Choice(["cell_labels", "cell_boundaries", "none"]),
-    default="cell_labels",
-    show_default=True,
-    help="Target of table rows, or none for an unlinked table.",
-)
-@click.option(
-    "--feature-types", multiple=True, default=(), help="Feature type to include. Repeat for more types, or pass all."
-)
-@click.option(
-    "--feature-ids", multiple=True, default=(), help="Stable matrix feature ID to include. Repeat for more IDs."
+    "--elements",
+    multiple=True,
+    default=(),
+    type=click.Choice(
+        [
+            "table",
+            "cell_labels",
+            "nucleus_labels",
+            "cell_boundaries",
+            "nucleus_boundaries",
+            "transcripts",
+            "morphology_focus",
+            "morphology_3d",
+            "he_image",
+            "if_image",
+        ]
+    ),
+    help="Repeat for each required output. Defaults to morphology_focus and cell_labels.",
 )
 @click.option(
     "--table-cell-ids", multiple=True, type=int, default=(), help="Packed cell ID to include. Repeat for more IDs."
@@ -75,24 +78,6 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     help="XY window in µm for selecting table rows.",
 )
 @click.option(
-    "--include-cell-labels/--no-include-cell-labels", default=True, show_default=True, help="Include the cell mask."
-)
-@click.option(
-    "--include-nucleus-labels/--no-include-nucleus-labels",
-    default=False,
-    show_default=True,
-    help="Include the nucleus mask.",
-)
-@click.option(
-    "--include-cell-boundaries/--no-include-cell-boundaries",
-    default=False,
-    show_default=True,
-    help="Include cell polygons.",
-)
-@click.option(
-    "--cell-boundary-level", type=click.IntRange(min=0), default=None, help="Stored gridded cell outline detail level."
-)
-@click.option(
     "--cell-boundary-bbox",
     type=(float, float, float, float),
     default=None,
@@ -100,10 +85,41 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     help="XY window in µm for selecting gridded cell outlines.",
 )
 @click.option(
-    "--include-nucleus-boundaries/--no-include-nucleus-boundaries",
-    default=False,
+    "--he-alignment",
+    type=click.Choice(("auto", "similarity", "affine")),
+    default="auto",
     show_default=True,
-    help="Include nucleus polygons.",
+    help="Use the H&E matrix or fall back to similarity in auto mode. Explicit fits use matching keypoints "
+    "and require --elements he_image.",
+)
+@click.option(
+    "--feature-types",
+    callback=feature_types_callback,
+    multiple=True,
+    default=(),
+    help="Feature type to include. Repeat for more types, or pass all. Defaults to Gene Expression.",
+)
+@click.option(
+    "--feature-ids", multiple=True, default=(), help="Stable matrix feature ID to include. Repeat for more IDs."
+)
+@click.option(
+    "--transcript-feature-names",
+    multiple=True,
+    default=(),
+    help="Transcript feature name to include. Repeat for more names.",
+)
+@click.option(
+    "--table-target",
+    type=click.Choice(["cell_labels", "cell_boundaries", "none"]),
+    default="cell_labels",
+    show_default=True,
+    help="Target of table rows, or none for an unlinked table.",
+)
+@click.option(
+    "--cell-boundary-level",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Gridded outline detail, finest first. Defaults to full-resolution polygons.",
 )
 @click.option(
     "--invalid-geometries",
@@ -113,93 +129,46 @@ def _level(_ctx: click.Context, param: click.Parameter, value: str) -> int | Non
     help="How to handle invalid polygons.",
 )
 @click.option(
-    "--include-transcripts/--no-include-transcripts", default=False, show_default=True, help="Include raw transcripts."
-)
-@click.option(
-    "--transcript-features",
-    multiple=True,
-    default=(),
-    help="Transcript feature name to include. Repeat for more names.",
-)
-@click.option(
-    "--morphology-level",
-    callback=_level,
-    default="0",
-    metavar="N|none",
+    "--morphology-focus-level",
+    type=click.IntRange(min=0),
+    default=0,
     show_default=True,
-    help="XY resolution of the 2D focus image, finest first. Use none to omit it.",
+    help="Stored focus XY resolution, finest first.",
 )
 @click.option(
     "--morphology-3d-level",
-    callback=_level,
-    default="none",
-    metavar="N|none",
+    type=click.IntRange(min=0),
+    default=0,
     show_default=True,
-    help="XY resolution of the 3D stack, finest first. Keeps all Z planes. Use none to omit it.",
-)
-@click.option(
-    "--include-aligned-images/--no-include-aligned-images",
-    default=False,
-    show_default=True,
-    help="Include post-run H&E and IF images.",
-)
-@click.option(
-    "--he-alignment",
-    type=click.Choice(("auto", "similarity", "affine")),
-    default="auto",
-    show_default=True,
-    help="Use the H&E matrix or fall back to affine in auto mode. Explicit fits use matching keypoints "
-    "and require --include-aligned-images.",
+    help="Stored volume XY resolution, finest first. Keeps all Z planes.",
 )
 @scale_factors_option
 @partial(chunks_option, allow_volume=True)
 @raster_compressor_option
 @shapes_geometry_encoding_option
 @path_policy_option
-def atera_command(  # noqa: PLR0913
-    input_path: Path,
-    output_path: Path,
-    *,
-    table_target: Literal["cell_labels", "cell_boundaries", "none"],
-    feature_types: tuple[str, ...],
-    feature_ids: tuple[str, ...],
-    table_cell_ids: tuple[int, ...],
-    table_bbox: tuple[float, float, float, float] | None,
-    cell_boundary_level: int | None,
-    cell_boundary_bbox: tuple[float, float, float, float] | None,
-    transcript_features: tuple[str, ...],
-    morphology_level: int | None,
-    morphology_3d_level: int | None,
-    scale_factors: tuple[int, ...] | Literal["auto"],
-    chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
-    **options: Unpack[_AteraOptions],
-) -> None:
+def atera_command(input_path: Path, output_path: Path, **options: Unpack[_AteraOptions]) -> None:
     """Read one 10x Genomics Atera ROI and write a SpatialData store."""
     from spatialdata_io.readers.atera import atera  # noqa: PLC0415
 
+    target = options["table_target"]
     atera(
         input_path,
-        table_target=None if table_target == "none" else table_target,
-        feature_types="all" if feature_types == ("all",) else feature_types or None,
-        feature_ids=feature_ids or None,
-        table_cell_ids=table_cell_ids or None,
-        table_bbox=table_bbox,
-        cell_boundary_level=cell_boundary_level,
-        cell_boundary_bbox=cell_boundary_bbox,
-        transcript_features=transcript_features or None,
-        morphology_level=morphology_level,
-        morphology_3d_level=morphology_3d_level,
-        scale_factors=scale_factors,
-        chunks=chunks,
-        include_table=options["include_table"],
-        include_cell_labels=options["include_cell_labels"],
-        include_nucleus_labels=options["include_nucleus_labels"],
-        include_cell_boundaries=options["include_cell_boundaries"],
-        include_nucleus_boundaries=options["include_nucleus_boundaries"],
-        include_transcripts=options["include_transcripts"],
-        include_aligned_images=options["include_aligned_images"],
+        elements=options["elements"] or None,
+        table_cell_ids=options["table_cell_ids"] or None,
+        table_bbox=options["table_bbox"],
+        cell_boundary_bbox=options["cell_boundary_bbox"],
         he_alignment=options["he_alignment"],
+        feature_types=options["feature_types"],
+        feature_ids=options["feature_ids"] or None,
+        transcript_feature_names=options["transcript_feature_names"] or None,
+        table_target=None if target == "none" else target,
+        cell_boundary_level=options["cell_boundary_level"],
         invalid_geometries=options["invalid_geometries"],
+        morphology_focus_level=options["morphology_focus_level"],
+        morphology_3d_level=options["morphology_3d_level"],
+        scale_factors=options["scale_factors"],
+        chunks=options["chunks"],
         path_policy=options["path_policy"],
     ).write(
         output_path,

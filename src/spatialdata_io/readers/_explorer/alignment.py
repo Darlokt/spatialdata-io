@@ -1,20 +1,26 @@
 """Read 10x Explorer registration files and reconcile paired H&E landmarks.
 
-The `10x Explorer alignment guide
-<https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment>`_
-describes the CSV exports.
 A row-major matrix takes post-run image pixels into full-resolution DAPI
 pixels. Its last row is ``[0, 0, 1]``. Landmarks instead pair points observed
 on the two pixel grids. Matrix parsing reads bounded Arrow batches and keeps
-three rows. Fitting requires all landmark pairs and reads them eagerly.
-No TIFF pixels are needed for either operation.
+three rows. Fitting requires all landmark pairs and reads them eagerly. No
+TIFF pixels are needed for either operation.
 
-The following choices belong to the readers. When discovery selects a
-matrix together with landmarks, keep the supplied transform and use the
-landmarks to check it. Warn if the median distance exceeds ten morphology
-pixels or if the optional check fails. An explicitly requested fit requires
-usable landmarks and propagates failures. Perform the residual check before
-converting to micrometres so the threshold is independent of calibration.
+The following choices belong to the readers. When discovery selects a matrix
+together with landmarks, keep the supplied transform and use the landmarks to
+check it. Warn if the median distance exceeds ten morphology pixels or if the
+optional check fails. An explicitly requested fit requires usable landmarks
+and propagates failures. Perform the residual check before converting to
+micrometres so the threshold is independent of calibration.
+
+With landmarks alone, default to the similarity used by Explorer. Its uniform
+scale, rotation or reflection and translation preserve shape. Only an explicit
+affine fit allows shear and directional scaling.
+
+References
+----------
+- `10x Genomics, Image alignment in 10x Explorer
+  <https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment>`_
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ class AlignmentKeypoints:
     """10x Explorer keypoints and their registration model."""
 
     file: ArtifactFile
-    model: Literal["similarity", "affine"]
+    model: Literal["similarity", "affine"] = "similarity"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,20 +68,6 @@ class AlignmentPair:
 
 type ImageAlignment = ArtifactFile | AlignmentKeypoints | AlignmentPair
 type HeAlignment = Literal["auto", "similarity", "affine"]
-
-
-def select_he_alignment(value: object, *, include_aligned_images: bool) -> HeAlignment | None:
-    """Normalize the H&E registration mode for a bundle's aligned image selection."""
-    if not isinstance(value, str):
-        message = "he_alignment must be a string."
-        raise TypeError(message)
-    if value not in ("auto", "similarity", "affine"):
-        message = "he_alignment must be 'auto', 'similarity' or 'affine'."
-        raise ValueError(message)
-    if not include_aligned_images and value != "auto":
-        message = "An explicit he_alignment requires include_aligned_images=True."
-        raise ValueError(message)
-    return value if include_aligned_images else None
 
 
 @dataclass(frozen=True, slots=True)

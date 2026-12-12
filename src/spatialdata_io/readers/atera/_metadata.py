@@ -1,4 +1,4 @@
-"""Decode the native Atera ``experiment.spatial`` manifest for one ROI.
+"""Read the Atera manifest and publish selected matrix analysis metadata.
 
 The manifest declares its format version, Atera chemistry, and optional
 analysis software release. Its ``explorer_files`` and ``images`` objects
@@ -6,12 +6,24 @@ contain text references. The XY pixel spacing and the Z step are in
 micrometres. Artifact discovery requests these fields for selected products
 and resolves the references against the ROI directory.
 
-See the `10x experiment file metadata
-<https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/advanced/experiment-file>`_.
+Read ``experiment.spatial`` as a bounded UTF-8 object and keep the release
+only if it is a single identifier. From the open primary matrix, project known
+fields of ``clusterings`` and ``cell_annotations``. Parse the embedded
+``hyperparameters`` JSON separately. Drop unfamiliar fields at every depth
+before serializing descriptors for ``uns["atera"]``.
+
+References
+----------
+- `10x Genomics, Atera experiment file metadata and versions
+  <https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/advanced/experiment-file>`_
+- `10x Genomics, Cell-feature matrix Zarr output
+  <https://www.10xgenomics.com/support/jp/software/atera-onboard-analysis/latest/analysis/output-zarr-cfmatrix>`_
 """
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -21,6 +33,9 @@ from spatialdata_io.readers.atera._version import native_version
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from zarr import Group
+    from zarr.core.common import JSON
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -100,10 +115,115 @@ def read_manifest(path: ArtifactFile) -> Manifest:
     if not isinstance(chemistry, str) or chemistry.split(maxsplit=1)[:1] != ["Atera"]:
         raise ReaderFormatError(context=context, path=path, expected="native Atera chemistry", found=repr(chemistry))
     analysis = fields.get("analysis_sw_version")
-    if analysis is not None and (not isinstance(analysis, str) or not analysis.strip()):
+    if analysis is not None and (
+        not isinstance(analysis, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]*", analysis)
+    ):
         raise ReaderFormatError(
-            context=context, path=path, expected="nonempty analysis_sw_version", found=repr(analysis)
+            context=context, path=path, expected="nonempty analysis_sw_version release token", found=repr(analysis)
         )
 
     selected_fields = {key: fields.get(key) for key in ("explorer_files", "images", "pixel_size", "z_step_size")}
     return Manifest(path, version, analysis, selected_fields)
+
+
+def _valid_field(key: str, value: JSON) -> bool:
+    """Check a scalar or ordered name list from the descriptor allowlist."""
+    if key == "num_clusters":
+        return type(value) is int and value >= 0
+    if key.endswith(("_names", "_prefixes")):
+        return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
+    return isinstance(value, str) and bool(value)
+
+
+def _hyperparameters(item: JSON, artifact: ArtifactFile, context: ReaderErrorContext) -> str:
+    """Retain the typed resolution from the producer's embedded JSON object."""
+    if not isinstance(item, str):
+        raise ReaderFormatError(
+            context=context, path=artifact, expected="JSON text in hyperparameters", found=type(item).__name__
+        )
+    params = parse_json_object(item, context=context, path=artifact)
+    if "resolution" in params and type(params["resolution"]) not in (int, float):
+        raise ReaderFormatError(
+            context=context,
+            path=artifact,
+            expected="numeric clustering resolution",
+            found="invalid hyperparameters",
+        )
+    return json.dumps({k: v for k, v in params.items() if k == "resolution"})
+
+
+def _descriptor(
+    value: JSON, *, fields: tuple[str, ...], artifact: ArtifactFile, context: ReaderErrorContext
+) -> dict[str, object]:
+    """Project only known scientific fields, including inside embedded parameter JSON."""
+    if not isinstance(value, dict):
+        raise ReaderFormatError(
+            context=context, path=artifact, expected="a descriptor object", found=type(value).__name__
+        )
+    result: dict[str, object] = {}
+    for key in fields:
+        if key not in value:
+            continue
+        item = value[key]
+        if key == "cell_annotation_levels":
+            if not isinstance(item, list):
+                raise ReaderFormatError(
+                    context=context,
+                    path=artifact,
+                    expected="a list of cell_annotation_levels",
+                    found=type(item).__name__,
+                )
+            result[key] = [
+                _descriptor(
+                    level,
+                    fields=("level_name", "level_prefix", "cell_type_names", "cell_type_prefixes", "diffexp"),
+                    artifact=artifact,
+                    context=context,
+                )
+                for level in item
+            ]
+        elif key == "diffexp":
+            result[key] = _descriptor(item, fields=("method",), artifact=artifact, context=context)
+        elif key == "hyperparameters":
+            result[key] = _hyperparameters(item, artifact, context)
+        elif _valid_field(key, item):
+            result[key] = item
+        else:
+            raise ReaderFormatError(
+                context=context, path=artifact, expected=f"valid descriptor field {key}", found=type(item).__name__
+            )
+    return result
+
+
+def analysis_descriptors(root: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> dict[str, str]:
+    """Publish recognized analysis descriptors as portable JSON strings."""
+    result: dict[str, str] = {}
+    for key, fields in (
+        (
+            "clusterings",
+            (
+                "name",
+                "key_prefix",
+                "clustering_method",
+                "num_clusters",
+                "cluster_names",
+                "cluster_prefixes",
+                "diffexp",
+                "hyperparameters",
+            ),
+        ),
+        ("cell_annotations", ("annotation_method", "cell_annotation_levels")),
+    ):
+        value = root.attrs.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, list):
+            raise ReaderFormatError(
+                context=context, path=artifact, expected="a descriptor list", found=f"invalid {key} metadata"
+            )
+        result[key] = json.dumps(
+            [_descriptor(d, fields=fields, artifact=artifact, context=context) for d in value],
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    return result

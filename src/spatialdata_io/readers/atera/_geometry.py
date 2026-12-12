@@ -7,18 +7,21 @@ zero-based owning ``cell_index`` and a ``method`` code indexing the root
 ``segmentation_methods``. Native rows are read in batches. Zero vertices
 indicate an absent outline and leave other row ordinals intact.
 
-A cell shape is indexed by the packed ID at ``cell_index`` and its mask
-label is ``cell_index + 1``. A nucleus shape uses its own row ordinal plus
-one and carries its parent cell ID. Cell boundary linkage requires one
-source record per cell, including zero-vertex placeholders.
+A cell shape is indexed by the packed ID at ``cell_index`` and its mask label
+is ``cell_index + 1``. A nucleus shape uses its own row ordinal plus one and
+carries its parent cell ID. The native cell set has one source record per
+cell, including zero-vertex placeholders.
 
-The vertices trace mask pixel centres in the producer's pixel-index frame.
-A positive half-mask-pixel translation along X and Y registers the stored
-coordinates to SpatialData's mask frame. The outlines represent a simplified
-segmentation for visualization. The masks retain the original pixel labels.
+On the native 6.3 example, the nonclosing vertices land on their own mask
+labels after a positive half-pixel translation in X and Y. Apply that
+empirical registration as a transform and preserve the source XY. The outlines
+represent a simplified segmentation for visualization. The masks retain the
+original pixel labels.
 
-See the `10x cells and segmentation schema
-<https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cell>`_.
+References
+----------
+- `10x Genomics, Cell segmentation Zarr output
+  <https://www.10xgenomics.com/support/jp/software/atera-onboard-analysis/latest/analysis/output-zarr-cell>`_
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from spatialdata.transformations import Translation
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
-from spatialdata_io.readers.atera._schemas import array, group_at
+from spatialdata_io.readers.atera._archive import array, group_at
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -163,30 +166,39 @@ def _polygon_arrays(polygons: Group, source: BoundarySource, context: ReaderErro
     return _PolygonArrays(vertices, counts, owners, methods)
 
 
-def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two independent policies.
-    group: Group,
-    source: BoundarySource,
-    *,
-    kind: Literal["cell", "nucleus"],
-    cell_ids: pd.Index,
-    policy: Literal["keep", "drop", "raise"],
-    require_complete: bool = False,
-) -> GeoDataFrame:
-    """Build the selected shapes from bounded batches of full-resolution rings."""
-    context = ReaderErrorContext("atera", f"{kind} boundaries", source.version)
+def _polygon_set(group: Group, source: BoundarySource, kind: str, context: ReaderErrorContext) -> Group:
     try:
         set_index = source.names.index(kind)
     except ValueError as error:
         raise ReaderFormatError(
             context=context, path=source.path, expected=f"a {kind!r} polygon set", found=repr(source.names)
         ) from error
-    polygons = group_at(group, f"polygon_sets/{set_index}")
+    return group_at(group, f"polygon_sets/{set_index}")
+
+
+def read_boundaries(
+    group: Group,
+    source: BoundarySource,
+    *,
+    kind: Literal["cell", "nucleus"],
+    cell_ids: pd.Index,
+    policy: Literal["keep", "drop", "raise"],
+) -> GeoDataFrame:
+    """Build the selected shapes from bounded batches of full-resolution rings."""
+    context = ReaderErrorContext("atera", f"{kind} boundaries", source.version)
+    polygons = _polygon_set(group, source, kind, context)
     arrays = _polygon_arrays(polygons, source, context)
     rows, width = arrays.vertices.shape
 
+    if kind == "cell" and rows != len(cell_ids):
+        raise ReaderFormatError(
+            context=context,
+            path=source.path,
+            expected="a source polygon record for every cell",
+            found=f"{rows} records for {len(cell_ids)} cells",
+        )
     geometry = np.empty(rows, dtype=np.object_)
     owner_rows = np.empty(rows, dtype=np.uint32)
-    source_owners = np.empty(rows, dtype=np.uint32) if require_complete else None
     codes = np.empty(rows, dtype=np.uint32)
     labels = np.empty(rows, dtype=np.uint32) if kind == "nucleus" else None
     # Align to native vertex row chunks where the coordinate batch budget permits.
@@ -198,15 +210,15 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
         stop = min(start + batch_rows, rows)
         batch_counts = np.asarray(arrays.counts[start:stop], dtype=np.int32)
         batch_owners = np.asarray(arrays.owners[start:stop], dtype=np.uint32)
-        if (batch_owners >= len(cell_ids)).any():
+        if kind == "cell":
+            check_cell_order(batch_owners, start, source, context)
+        elif (batch_owners >= len(cell_ids)).any():
             raise ReaderFormatError(
                 context=context,
                 path=source.path,
                 expected=f"cell_index to refer to one of {len(cell_ids)} cells",
                 found=f"an out-of-range owner in the batch starting at row {start}",
             )
-        if source_owners is not None:
-            source_owners[start:stop] = batch_owners
 
         # A zero count marks an absent outline but still occupies a source ordinal.
         present = batch_counts != 0
@@ -239,50 +251,60 @@ def read_boundaries(  # noqa: PLR0913 - Source, kind, identities and two indepen
             labels[target] = np.arange(start + 1, stop + 1, dtype=np.uint32)[present]
         size = target.stop
 
-    cell_index = cell_ids.take(owner_rows[:size])
-    if kind == "cell":
-        _check_cell_outlines(
-            cell_index if source_owners is None else pd.Index(source_owners),
-            len(cell_ids),
-            require_complete=require_complete,
-            path=source.path,
+    if labels is None:
+        return cell_shapes(
+            owner_rows[:size],
+            codes[:size],
+            geometry[:size],
+            cell_ids=cell_ids,
+            source=source,
             context=context,
+            policy=policy,
         )
-
-    ids = cell_index if labels is None else pd.Index(labels[:size], name="label_id")
-    annotations = {"label_id": owner_rows[:size] + np.uint32(1)} if kind == "cell" else {"cell_id": cell_index}
-    active_geometry = geometry[:size]
     frame = GeoDataFrame(
         {
-            **annotations,
+            "cell_id": cell_ids.take(owner_rows[:size]),
             "segmentation_method": pd.Categorical.from_codes(codes[:size], pd.Index(source.methods), ordered=True),
         },
-        index=ids,
-        geometry=active_geometry,
+        index=pd.Index(labels[:size], name="label_id"),
+        geometry=geometry[:size],
     )
     return register_boundaries(frame, source=source, context=context, policy=policy)
 
 
-def _check_cell_outlines(
-    index: pd.Index,
-    cell_count: int,
-    *,
-    require_complete: bool,
-    path: ArtifactFile,
-    context: ReaderErrorContext,
+def check_cell_order(
+    owners: NDArray[np.uint32], start: int, source: BoundarySource, context: ReaderErrorContext
 ) -> None:
-    """Check cell owner uniqueness and require every source record when linking a table."""
-    if not index.is_unique:
-        raise ReaderFormatError(
-            context=context, path=path, expected="at most one outline per cell", found="duplicate cell owners"
-        )
-    if require_complete and len(index) != cell_count:
+    """Full cell records, including empty outlines, occupy their native label ordinal."""
+    if not np.array_equal(owners, np.arange(start, start + len(owners), dtype=np.uint32)):
         raise ReaderFormatError(
             context=context,
-            path=path,
-            expected="a source polygon record for every cell of a boundary-linked table",
-            found=f"{cell_count - len(index)} missing source records",
+            path=source.path,
+            expected="one polygon record per cell in mask order",
+            found=f"reordered or duplicate cell owners starting at {start}",
         )
+
+
+def cell_shapes(  # noqa: PLR0913 - Both native encodings share the same model and registration.
+    owners: NDArray[np.uint32],
+    codes: NDArray[np.uint32],
+    geometry: NDArray[np.object_],
+    *,
+    cell_ids: pd.Index,
+    source: BoundarySource,
+    context: ReaderErrorContext,
+    policy: Literal["keep", "drop", "raise"],
+) -> GeoDataFrame:
+    """Give native and gridded cells the same identity, method and mask registration."""
+    frame = GeoDataFrame(
+        {
+            "label_id": owners + np.uint32(1),
+            "segmentation_method": pd.Categorical.from_codes(codes, pd.Index(source.methods), ordered=True),
+        },
+        index=cell_ids.take(owners),
+        geometry=geometry,
+    )
+    return register_boundaries(frame, source=source, context=context, policy=policy)
 
 
 def box_overlap(boxes: NDArray[np.float64], bbox: tuple[float, float, float, float]) -> NDArray[np.bool_]:

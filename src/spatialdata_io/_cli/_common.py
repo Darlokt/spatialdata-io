@@ -171,3 +171,15 @@ def shapes_geometry_encoding_option[**P](function: Callable[P, None]) -> Callabl
         default=None,
         help="Encode shapes as WKB or GeoArrow in GeoParquet. Omit to use the SpatialData writer default (WKB).",
     )(function)
+
+
+def feature_types_callback(
+    _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
+) -> tuple[str, ...] | Literal["all"] | None:
+    """Accept exact matrix types or the sole all-types selector."""
+    if values == ("all",):
+        return "all"
+    if "all" in values:
+        message = "Pass exact feature types, or --feature-types all alone."
+        raise click.BadParameter(message)
+    return values or None

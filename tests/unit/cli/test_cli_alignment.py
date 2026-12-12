@@ -93,6 +93,12 @@ class TestCliAlignment:
         ("reader", "command_test", "workflow_test"),
         [
             pytest.param(
+                "atera",
+                "test_defaults_match_the_reader",
+                "test_reader.py::test_cli_staged_linked_selection",
+                marks=pytest.mark.atera,
+            ),
+            pytest.param(
                 "mcmicro",
                 "test_default_options",
                 "test_reader.py::TestMcmicro::test_cli_converts_a_run",

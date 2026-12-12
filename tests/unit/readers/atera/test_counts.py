@@ -1,3 +1,5 @@
+"""Verify sparse Atera headers, bounded reads and projections in native axis order."""
+
 from __future__ import annotations
 
 import json
@@ -10,10 +12,11 @@ from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
-from spatialdata_io.readers.atera import _matrix
-from spatialdata_io.readers.atera._matrix import read_expression, read_matrix_source
-from spatialdata_io.readers.atera._schemas import open_group
-from tests.integration.readers.atera.matrix_fixture import COUNTS, rewrite_member, write_matrices
+from spatialdata_io.readers.atera import _counts
+from spatialdata_io.readers.atera._archive import open_group
+from spatialdata_io.readers.atera._counts import read_expression, read_matrix_source
+from spatialdata_io.readers.atera._version import matrix_version
+from tests.integration.readers.atera._fixtures import COUNTS, rewrite_member, write_matrices
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,7 +51,7 @@ class TestReadMatrixSource:
             source_attrs = json.loads(archive.read(member))
         rewrite_member(csr, member, json.dumps(source_attrs | attrs))
         artifact = require_file(csr, context=_CONTEXT)
-        with open_group(artifact) as root, pytest.raises(ReaderFormatError, match=message):
+        with open_group(artifact, version=matrix_version) as (root, _), pytest.raises(ReaderFormatError, match=message):
             read_matrix_source(root, artifact, shape, axis="cell")
 
     @pytest.mark.parametrize(
@@ -69,7 +72,7 @@ class TestReadMatrixSource:
             tmp_path, include_csc=False, csr_overrides={name: values}, include_optional_annotations=False
         )
         artifact = require_file(csr, context=_CONTEXT)
-        with open_group(artifact) as root, pytest.raises(ReaderFormatError, match=message):
+        with open_group(artifact, version=matrix_version) as (root, _), pytest.raises(ReaderFormatError, match=message):
             read_matrix_source(root, artifact, _SHAPE, axis="cell")
 
 
@@ -89,7 +92,7 @@ class TestReadExpression:
             tmp_path, include_csc=False, csr_overrides={name: values}, include_optional_annotations=False
         )
         artifact = require_file(csr, context=_CONTEXT)
-        with open_group(artifact) as root:
+        with open_group(artifact, version=matrix_version) as (root, _):
             source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
             with pytest.raises(ReaderFormatError, match=message):
                 read_expression(source, np.asarray(columns, dtype=np.intp))
@@ -108,7 +111,7 @@ class TestReadExpression:
             },
         )
         artifact = require_file(csr, context=_CONTEXT)
-        with open_group(artifact) as root:
+        with open_group(artifact, version=matrix_version) as (root, _):
             source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
             with pytest.raises(ReaderFormatError, match="duplicate X coordinates"):
                 read_expression(source, np.asarray(columns, dtype=np.intp))
@@ -127,10 +130,10 @@ class TestReadExpression:
                 "data": np.asarray([1, 3, max_count, 13, 5, 7, 19, 17], np.uint32),
             },
         )
-        monkeypatch.setattr(_matrix, "_NNZ_BATCH", 3)
-        monkeypatch.setattr(_matrix, "_ROW_BATCH", 2)
+        monkeypatch.setattr(_counts, "_NNZ_BATCH", 3)
+        monkeypatch.setattr(_counts, "_ROW_BATCH", 2)
         artifact = require_file(csr, context=_CONTEXT)
-        with open_group(artifact) as root:
+        with open_group(artifact, version=matrix_version) as (root, _):
             source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
             counts = read_expression(source, np.asarray(columns, dtype=np.intp))
         expected = np.asarray(COUNTS, np.uint32)
@@ -139,3 +142,40 @@ class TestReadExpression:
         assert counts.has_canonical_format
         assert counts.dtype == np.dtype(np.uint32)
         np.testing.assert_array_equal(counts.toarray(), expected[:, columns])
+
+    @pytest.mark.parametrize("columns", [None, (0, 3)])
+    def test_scattered_rows_preserve_explicit_zeros(self, tmp_path: Path, columns: tuple[int, ...] | None) -> None:
+        path, _ = write_matrices(
+            tmp_path, include_csc=False, csr_overrides={"data": np.array([11, 3, 1, 5, 13, 0, 19, 7], np.int32)}
+        )
+        artifact = require_file(path, context=_CONTEXT)
+        with open_group(artifact, version=matrix_version) as (root, _):
+            source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
+            result = read_expression(
+                source,
+                None if columns is None else np.array(columns, dtype=np.intp),
+                rows=np.array([0, 2], dtype=np.intp),
+            )
+        assert isinstance(result, csr_array)
+        np.testing.assert_array_equal(result.data, [11, 3, 1, 0, 19, 7] if columns is None else [11, 1, 0, 7])
+        np.testing.assert_array_equal(result.indptr, [0, 3, 6] if columns is None else [0, 2, 4])
+
+    def test_sparse_read_with_a_wide_logical_axis(self, tmp_path: Path) -> None:
+        path, _ = write_matrices(tmp_path, include_csc=False, include_optional_annotations=False)
+        width = 2**31 + 2
+        with ZipFile(path) as source:
+            root_attrs = json.loads(source.read(".zattrs"))
+            x_attrs = json.loads(source.read("X/.zattrs"))
+        root_attrs["matrix_properties"]["num_features"] = width
+        x_attrs["shape"] = [3, width]
+        rewrite_member(path, ".zattrs", json.dumps(root_attrs))
+        rewrite_member(path, "X/.zattrs", json.dumps(x_attrs))
+        artifact = require_file(path, context=_CONTEXT)
+        with open_group(artifact, version=matrix_version) as (root, _):
+            matrix = read_matrix_source(root, artifact, (3, width), axis="cell")
+            result = read_expression(matrix, None)
+        assert isinstance(result, csr_array)
+        assert result.shape == (3, width)
+        assert result.indices.dtype == np.int64
+        assert result.nnz == 8
+        np.testing.assert_array_equal(result.data, [11, 3, 1, 5, 13, 17, 19, 7])

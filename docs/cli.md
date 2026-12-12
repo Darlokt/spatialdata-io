@@ -9,7 +9,7 @@ python -m spatialdata_io xenium --help
 ```
 
 Dataset commands take an input directory and write a SpatialData Zarr store.
-The `atera` command opens the 2D focus image and cell labels by default. Use `--include-table` for sparse counts and `--morphology-3d-level 0` for the 3D stack at its finest XY resolution. [Atera reader guide](readers/atera.md)
+The `atera` command opens the 2D focus image and cell labels by default. Use `--elements table --elements cell_labels` for linked sparse counts or `--elements morphology_3d` for the 3D stack at its finest XY resolution. [Atera reader guide](readers/atera.md)
 
 For `merscope`, repeat `--elements` to replace the default products. Pair
 `--elements cell_boundary_slices` with `--boundary-z-layers` for source

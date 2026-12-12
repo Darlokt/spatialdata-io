@@ -113,9 +113,9 @@ class TestXeniumAlignedImage:
         tasks: list[object] = []
 
         with Callback(pretask=lambda *args: tasks.append(args)):
-            affine = xenium_aligned_image(path, pixel_size=PIXEL_SIZE, keypoints_file=landmarks)
-            similarity = xenium_aligned_image(
-                path, pixel_size=PIXEL_SIZE, keypoints_file=landmarks, keypoint_model="similarity"
+            similarity = xenium_aligned_image(path, pixel_size=PIXEL_SIZE, keypoints_file=landmarks)
+            affine = xenium_aligned_image(
+                path, pixel_size=PIXEL_SIZE, keypoints_file=landmarks, keypoint_model="affine"
             )
 
         assert not tasks

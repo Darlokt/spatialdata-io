@@ -1,21 +1,27 @@
 """Decode the native Atera detail levels for display of cell outlines.
 
-``gridded_polygon_sets/{cell_set}/{level}/{tile}`` stores cell owners,
-vertex counts and flat uint8 XY pairs. Coordinates are relative to the
-owner's physical ``bboxes`` record. Dequantize into that box and close
-rings explicitly. Cell mask ordinals remain ``cell_index + 1``. Methods
+``gridded_polygon_sets/{cell_set}/{level}/{tile}`` stores cell owners, vertex
+counts and flat uint8 XY pairs. Coordinates are relative to the owner's
+physical ``bboxes`` record. At level zero of the 6.3 example, scaling by 255
+matches full-resolution vertices within quantization error. Restore the
+omitted closing vertex. Cell mask ordinals remain ``cell_index + 1``. Methods
 are joined by owner from the full-resolution polygon set. Gridded nucleus
-records identify only their parent cell, which is insufficient to recover
-a unique nucleus ordinal for every outline.
+records identify only their parent cell, which is insufficient to recover a
+unique nucleus ordinal for every outline.
 
-A window uses the boxes to find candidates and scans each tile's owner
-index for them. A cell can reach a window from an adjacent tile. Only
-tiles with candidate owners are asked for vertices, and the vertex reads
-are projected when a tile contains other owners. Geometry is eager and
-registered to the mask using the same transform as full-resolution rings.
+Validate the selected level against ``number_levels``, ``grid_keys`` and
+``grid_number_objects``. Reject missing or extra tiles, wrong cardinalities
+and duplicate owners even outside the window. A window uses the boxes to find
+candidates and scans each tile's owner index for them. A cell can reach a
+window from an adjacent tile. Only tiles with candidate owners are asked for
+vertices, and the vertex reads are projected when a tile contains other
+owners. Geometry is eager and registered to the mask using the same transform
+as full-resolution rings.
 
-See the `10x gridded polygon arrays
-<https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-zarr-cell>`_.
+References
+----------
+- `10x Genomics, Cell segmentation Zarr output
+  <https://www.10xgenomics.com/support/jp/software/atera-onboard-analysis/latest/analysis/output-zarr-cell>`_
 """
 
 from __future__ import annotations
@@ -23,70 +29,103 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-import pandas as pd
 import shapely
-from geopandas import GeoDataFrame
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers.atera._geometry import box_overlap, register_boundaries
-from spatialdata_io.readers.atera._schemas import array, cell_boxes, group_at
+from spatialdata_io.readers.atera._archive import array, group_at
+from spatialdata_io.readers.atera._geometry import box_overlap, cell_shapes, check_cell_order
 
 if TYPE_CHECKING:
+    import pandas as pd
+    from geopandas import GeoDataFrame
     from numpy.typing import NDArray
     from zarr import Array, Group
     from zarr.core.metadata import ArrayMetadata
 
     from spatialdata_io.readers.atera._geometry import BoundarySource
-    from spatialdata_io.readers.atera._options import GriddedCellSelection
+    from spatialdata_io.readers.atera._layout import GriddedCellSelection
 
 _MIN_VERTICES = 3
+_XY_DIMENSIONS = 2
 
 
-def _methods(group: Group, n_cells: int) -> NDArray[np.int64]:
-    """Map cell ordinals to full-resolution method codes, with -1 for missing owners."""
-    owner_source = array(group, "cell_index")
-    method_source = array(group, "method")
-    context = ReaderErrorContext("atera", group.path)
+def _tile_directory(group: Group, level: int, source: BoundarySource, context: ReaderErrorContext) -> dict[str, int]:
+    """Validate the selected level's signed XY keys and owner cardinalities."""
+    attrs = group.attrs
+    count, keys, sizes = attrs.get("number_levels"), attrs.get("grid_keys"), attrs.get("grid_number_objects")
     if (
-        owner_source.ndim != 1
-        or owner_source.dtype != np.uint32
-        or (method_source.shape != owner_source.shape or method_source.dtype != np.uint32)
+        type(count) is not int
+        or not 0 <= level < count
+        or not isinstance(keys, list)
+        or not isinstance(sizes, list)
+        or len(keys) != count
+        or len(sizes) != count
     ):
         raise ReaderFormatError(
-            context=context, expected="aligned uint32 cell_index and method", found="incompatible arrays"
+            context=context,
+            path=source.path,
+            expected=f"number_levels, grid_keys and grid_number_objects covering level {level}",
+            found=f"{count!r} levels or inconsistent directory",
         )
-    owners = np.asarray(owner_source[:], dtype=np.uint32)
-    methods = np.asarray(method_source[:], dtype=np.uint32)
-    if (owners >= n_cells).any() or len(np.unique(owners)) != len(owners):
+    tiles, counts = keys[level], sizes[level]
+    if not isinstance(tiles, list) or not isinstance(counts, list) or len(tiles) != len(counts):
         raise ReaderFormatError(
             context=context,
-            expected="unique valid cell owners",
-            found="invalid cell indexes",
+            path=source.path,
+            expected=f"paired tile keys and counts at level {level}",
+            found="inconsistent grid directory",
         )
-    values = np.full(n_cells, -1, dtype=np.int64)
-    values[owners] = methods
-    return values
+    result: dict[str, int] = {}
+    for key, size in zip(tiles, counts, strict=True):
+        if (
+            not isinstance(key, list)
+            or len(key) != _XY_DIMENSIONS
+            or not all(type(v) is int for v in key)
+            or type(size) is not int
+            or size < 0
+        ):
+            raise ReaderFormatError(
+                context=context,
+                path=source.path,
+                expected="integer XY keys and nonnegative owner counts",
+                found=f"{key!r}, {size!r}",
+            )
+        name = f"{key[0]},{key[1]}"
+        if name in result:
+            raise ReaderFormatError(
+                context=context, path=source.path, expected="unique grid keys", found=f"duplicate tile {name}"
+            )
+        result[name] = size
+    return result
 
 
-def _decode_tile(
+def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state.
     group: Group,
     candidates: NDArray[np.bool_],
     boxes: NDArray[np.float64],
     seen: NDArray[np.bool_],
     *,
     policy: Literal["keep", "drop", "raise"],
+    count: int,
+    source: BoundarySource,
 ) -> tuple[NDArray[np.uint32], NDArray[np.object_]] | None:
     """Validate tile ownership and decode the selected nonempty quantized rings."""
-    context = ReaderErrorContext("atera", group.path)
+    context = ReaderErrorContext("atera", group.path, source.version)
     owner_source = array(group, "cell_index")
-    if owner_source.ndim != 1 or owner_source.dtype != np.uint32:
+    if owner_source.shape != (count,) or owner_source.dtype != np.uint32:
         raise ReaderFormatError(
-            context=context, expected="one-dimensional uint32 cell_index", found="incompatible owner array"
+            context=context,
+            path=source.path,
+            expected=f"{count} owners in uint32 cell_index",
+            found=f"{owner_source.shape} {owner_source.dtype}",
         )
     owners = np.asarray(owner_source[:], dtype=np.uint32)
     if (owners >= len(boxes)).any() or (seen[owners]).any() or len(np.unique(owners)) != len(owners):
         raise ReaderFormatError(
-            context=context, expected="unique valid cell owners across tiles", found="duplicate or invalid owner"
+            context=context,
+            path=source.path,
+            expected="unique valid cell owners across tiles",
+            found="duplicate or invalid owner",
         )
     seen[owners] = True
     selected = candidates[owners]
@@ -102,7 +141,10 @@ def _decode_tile(
         or vertices.dtype != np.uint8
     ):
         raise ReaderFormatError(
-            context=context, expected="int32 counts and flat uint8 XY pairs", found="incompatible vertex arrays"
+            context=context,
+            path=source.path,
+            expected="int32 counts and flat uint8 XY pairs",
+            found="incompatible vertex arrays",
         )
 
     counts = np.asarray(count_source[:], dtype=np.int32)
@@ -110,6 +152,7 @@ def _decode_tile(
     if (counts < 0).any() or offsets[-1] != vertices.size:
         raise ReaderFormatError(
             context=context,
+            path=source.path,
             expected="counts partitioning the complete vertex array into XY pairs",
             found="invalid counts",
         )
@@ -118,7 +161,10 @@ def _decode_tile(
     short = active & (counts < _MIN_VERTICES)
     if short.any() and policy != "drop":
         raise ReaderFormatError(
-            context=context, expected="at least three vertices in each nonempty ring", found="unbuildable cell polygon"
+            context=context,
+            path=source.path,
+            expected="at least three vertices in each nonempty ring",
+            found="unbuildable cell polygon",
         )
     rows = np.flatnonzero(active & ~short)
     if not len(rows):
@@ -138,8 +184,15 @@ def _rings(
     if len(rows) == len(counts):
         raw = np.asarray(vertices[:], dtype=np.uint8)
     else:
-        selected = np.concatenate([np.arange(offsets[i], offsets[i + 1], dtype=np.int64) for i in rows])
-        raw = np.asarray(vertices.oindex[selected], dtype=np.uint8)
+        # Coalesce consecutive owner records instead of indexing each individual byte.
+        starts = np.r_[0, np.flatnonzero(np.diff(rows) != 1) + 1]
+        ends = np.r_[starts[1:] - 1, len(rows) - 1]
+        raw = np.concatenate(
+            [
+                np.asarray(vertices[int(lo) : int(hi)])
+                for lo, hi in zip(offsets[rows[starts]], offsets[rows[ends] + 1], strict=True)
+            ]
+        )
 
     counts = counts[rows]
     relative = raw.reshape(-1, 2).astype(np.float64) / 255.0
@@ -154,11 +207,12 @@ def _rings(
     return shapely.from_ragged_array(shapely.GeometryType.POLYGON, closed, (ring_offsets, polygon_offsets))
 
 
-def read_gridded_cells(
+def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are independent inputs.
     group: Group,
     source: BoundarySource,
     *,
     cell_ids: pd.Index,
+    boxes: NDArray[np.float64],
     selection: GriddedCellSelection,
     policy: Literal["keep", "drop", "raise"],
 ) -> GeoDataFrame:
@@ -169,22 +223,45 @@ def read_gridded_cells(
             context=context, path=source.path, expected="a cell polygon set", found=repr(source.names)
         )
     index = source.names.index("cell")
-    detail = group_at(group, f"gridded_polygon_sets/{index}/{selection.level}")
-    boxes = np.asarray(
-        cell_boxes(group, len(cell_ids), artifact=source.path, context=context)[:], dtype=np.float64
-    ).reshape(-1, 4)
-    if not np.isfinite(boxes).all() or (boxes[:, :2] > boxes[:, 2:]).any():
+    levels = group_at(group, f"gridded_polygon_sets/{index}")
+    directory = _tile_directory(levels, selection.level, source, context)
+    detail = group_at(levels, str(selection.level))
+    present = set(detail.group_keys())
+    missing = directory.keys() - present
+    extra = present - directory.keys()
+    if missing or extra:
         raise ReaderFormatError(
-            context=context, path=source.path, expected="finite ordered cell boxes", found="invalid bboxes"
+            context=context,
+            path=source.path,
+            expected=f"declared tiles at level {selection.level}",
+            found=f"missing {sorted(missing)[:5]}, unexpected {sorted(extra)[:5]}",
         )
-
+    full = group_at(group, f"polygon_sets/{index}")
+    owners_node = array(full, "cell_index")
+    methods_node = array(full, "method")
+    for node in (owners_node, methods_node):
+        if node.shape != (len(cell_ids),) or node.dtype != np.uint32:
+            raise ReaderFormatError(
+                context=context,
+                path=source.path,
+                expected="aligned uint32 cell_index and method",
+                found=f"{node.path} {node.shape} {node.dtype}",
+            )
+    check_cell_order(np.asarray(owners_node[:]), 0, source, context)
+    methods = np.asarray(methods_node[:])
+    if (methods >= len(source.methods)).any():
+        raise ReaderFormatError(
+            context=context, path=source.path, expected="valid segmentation methods", found="out-of-range method code"
+        )
     candidates = np.ones(len(cell_ids), dtype=bool) if selection.bbox is None else box_overlap(boxes, selection.bbox)
     seen = np.zeros(len(cell_ids), dtype=bool)
-    tiles = [
-        decoded
-        for key in sorted(detail.group_keys())
-        if (decoded := _decode_tile(group_at(detail, key), candidates, boxes, seen, policy=policy)) is not None
-    ]
+    tiles = []
+    for key, count in directory.items():
+        decoded = _decode_tile(
+            group_at(detail, key), candidates, boxes, seen, policy=policy, count=count, source=source
+        )
+        if decoded is not None:
+            tiles.append(decoded)
     if not tiles:
         raise ReaderFormatError(
             context=context,
@@ -197,21 +274,6 @@ def read_gridded_cells(
     geometries = np.concatenate([polygons for _, polygons in tiles])
     order = np.argsort(owners)
     owners = owners[order]
-    methods = _methods(group_at(group, f"polygon_sets/{index}"), len(cell_ids))[owners]
-    if (methods < 0).any() or (methods >= len(source.methods)).any():
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
-            expected="full-resolution segmentation methods for each selected cell",
-            found="missing or invalid method indexes",
-        )
-
-    frame = GeoDataFrame(
-        {
-            "label_id": owners + np.uint32(1),
-            "segmentation_method": pd.Categorical.from_codes(methods, pd.Index(source.methods), ordered=True),
-        },
-        index=cell_ids.take(owners),
-        geometry=geometries[order],
+    return cell_shapes(
+        owners, methods[owners], geometries[order], cell_ids=cell_ids, source=source, context=context, policy=policy
     )
-    return register_boundaries(frame, source=source, context=context, policy=policy)

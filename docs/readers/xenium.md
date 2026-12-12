@@ -277,7 +277,7 @@ The alignment matrix `M` maps image pixels to morphology pixels. For `<sample>_h
 | `<sample>_keypoints.csv` | A keypoint CSV with named landmark columns. |
 
 With `he_alignment="auto"`, the reader uses the supplied matrix when present
-and fits a general affine when only keypoints are available. Competing matrices
+and fits an Explorer-style similarity when only keypoints are available. Competing matrices
 or competing keypoint files raise a `ReaderFormatError`. The float64 landmark
 columns `alignmentX`, `alignmentY`, `fixedX` and `fixedY` may appear in any order.
 At least three finite, noncollinear pairs must constrain an invertible fit.
@@ -297,15 +297,15 @@ The alignment and morphology pixel size together must give a finite, invertible 
 
 To fit your own registration from landmarks, pass `keypoints_file` to the
 standalone reader, including for a landmark CSV named `*_he_imagealignment.csv`.
-The default fits a general affine, and
-`keypoint_model="similarity"` selects the 10x Explorer model. The fit becomes
+The default fits a 10x Explorer-style similarity.
+Use `keypoint_model="affine"` for unequal scales and shear. The fit becomes
 the image's `global` transform and the pixels stay on their original grid.
 
 ```python
 sdata["he_image"] = xenium_aligned_image(
     "Xenium_V1_he_image.ome.tif",
     keypoints_file="Xenium_V1_keypoints.csv",
-    keypoint_model="similarity",
+    keypoint_model="affine",
     pixel_size=sdata.attrs["xenium"]["experiment"]["pixel_size"],
 )
 ```

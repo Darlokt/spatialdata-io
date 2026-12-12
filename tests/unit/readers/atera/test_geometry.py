@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -15,10 +14,9 @@ from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+from spatialdata_io.readers.atera._archive import open_group
 from spatialdata_io.readers.atera._geometry import BoundarySource, read_boundaries
-from spatialdata_io.readers.atera._schemas import open_group
-from spatialdata_io.readers.atera._version import store_version
-from tests.integration.readers.atera import cells_fixture as fx
+from tests.integration.readers.atera import _fixtures as fx
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,43 +31,15 @@ def _read(
     *,
     kind: Literal["cell", "nucleus"] = "cell",
     policy: Literal["keep", "drop", "raise"] = "keep",
-    require_complete: bool = False,
 ) -> GeoDataFrame:
     artifact = ArtifactFile(path)
-    with open_group(artifact) as group:
-        version = store_version(group, artifact)
+    with open_group(artifact) as (group, version):
         source = BoundarySource.from_group(group, artifact=artifact, version=version, pixel_sizes=(0.25, 0.25))
         ids = pd.Index(fx.CELL_IDS, dtype=np.int64, name="cell_id")
-        return read_boundaries(group, source, kind=kind, cell_ids=ids, policy=policy, require_complete=require_complete)
+        return read_boundaries(group, source, kind=kind, cell_ids=ids, policy=policy)
 
 
 class TestReadBoundaries:
-    @pytest.mark.parametrize("invalid_cell", [False, True])
-    def test_native_fixture_pins_closed_rings_and_mask_landmarks(self, tmp_path: Path, *, invalid_cell: bool) -> None:
-        path = tmp_path / "cells.zarr.zip"
-        fx.write_cells(path, invalid_cell=invalid_cell)
-        with ZipStore(path, mode="r") as store:
-            open_array = partial(zarr.open_array, store, mode="r")
-            np.testing.assert_array_equal(open_array(path="polygon_sets/1/num_vertices")[:], [5, 5, 5])
-            np.testing.assert_array_equal(open_array(path="polygon_sets/0/num_vertices")[:], [5, 5, 0, 5])
-            np.testing.assert_array_equal(open_array(path="polygon_sets/0/cell_index")[:], [0, 0, 1, 1])
-            np.testing.assert_array_equal(open_array(path="polygon_sets/1/method")[:], [0, 1, 0])
-            np.testing.assert_array_equal(open_array(path="polygon_sets/0/method")[:], [2, 2, 2, 2])
-
-            vertices = np.asarray(open_array(path="polygon_sets/1/vertices")[:]).reshape(3, 6, 2)
-            assert vertices.dtype == np.float32
-            np.testing.assert_array_equal(vertices[:, 0], vertices[:, 4])
-            np.testing.assert_array_equal(vertices[:, 0], vertices[:, 5])
-            assert Polygon(vertices[2, :5]).is_valid is not invalid_cell
-            cell_mask = open_array(path="masks/1")
-            nucleus_mask = open_array(path="masks/0")
-            # The first rings start on an edge. A +half-pixel shift on shapes
-            # places both sampled vertices inside the corresponding label.
-            np.testing.assert_array_equal(vertices[0, 0], [0.1875, 0.4375])
-            np.testing.assert_array_equal(open_array(path="polygon_sets/0/vertices")[0, :2], [0.1875, 0.1875])
-            assert np.asarray(cell_mask[1, 0]) == np.asarray(nucleus_mask[0, 0]) == 0
-            assert np.asarray(cell_mask[2, 1]) == np.asarray(nucleus_mask[1, 1]) == 1
-
     @pytest.mark.parametrize(
         ("kind", "first_vertex", "first_pixel"),
         [("cell", (0.1875, 0.4375), (1, 2)), ("nucleus", (0.1875, 0.1875), (1, 1))],
@@ -127,11 +97,11 @@ class TestReadBoundaries:
     def test_linkable_invalid_outline_can_be_preserved_or_dropped(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"
         fx.write_cells(path, invalid_cell=True)
-        result = _read(path, require_complete=True)
+        result = _read(path)
         assert tuple(result.index) == fx.CELL_IDS
         assert result.geometry.is_valid.tolist() == [True, True, False]
 
-        result = _read(path, policy="drop", require_complete=True)
+        result = _read(path, policy="drop")
         assert tuple(result.index) == fx.CELL_IDS[:2]
         assert result["label_id"].tolist() == [1, 2]
         with pytest.raises(ReaderFormatError, match=r"invalid geometries.*8589934600"):
@@ -143,7 +113,7 @@ class TestReadBoundaries:
         result = _read(path, policy="raise")
         assert tuple(result.index) == (fx.CELL_IDS[0], fx.CELL_IDS[2])
         assert result["label_id"].tolist() == [1, 3]
-        linked = _read(path, policy="drop", require_complete=True)
+        linked = _read(path, policy="drop")
         assert linked.index.equals(result.index)
 
     def test_no_outlines_reports_the_empty_shape_product(self, tmp_path: Path) -> None:
@@ -179,7 +149,7 @@ class TestReadBoundaries:
             ("num_vertices", np.zeros(3, dtype=np.uint32), "num_vertices.*dtype"),
             ("num_vertices", np.array([2, 5, 5], dtype=np.int32), "unrepresentable ring"),
             ("num_vertices", np.array([7, 5, 5], dtype=np.int32), "unrepresentable ring"),
-            ("cell_index", np.array([0, 3, 2], dtype=np.uint32), "out-of-range owner"),
+            ("cell_index", np.array([0, 3, 2], dtype=np.uint32), "mask order"),
             ("cell_index", np.array([0, 0, 2], dtype=np.uint32), "duplicate cell owners"),
             ("method", np.array([0, 3, 0], dtype=np.uint32), "out-of-range code"),
         ],

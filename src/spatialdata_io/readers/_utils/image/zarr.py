@@ -7,10 +7,15 @@ read-only, requests its storage-order slice, checks the returned shape and
 dtype, and closes the store before returning the NumPy chunk.
 
 Directory reads apply path containment when a metadata, chunk or shard key
-is requested. Absent chunks retain the array's Zarr fill semantics. ZIP
-tasks reopen the central directory and can read byte ranges within stored
-members. The calling reader owns the axes, coordinate transforms and choice
+is requested. Absent chunks retain the declared Zarr fill value. A
+missing v2 chunk with null fill has undefined contents and fails only when
+its selection is read. ZIP tasks reopen the central directory and can read
+byte ranges within stored members. The calling reader owns the axes, coordinate transforms and choice
 of SpatialData model.
+
+References
+----------
+- `Zarr v2 chunks <https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#chunks>`_
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ import dask.array as da
 import numpy as np
 import zarr
 from dask.base import tokenize
+from zarr.core.metadata.v2 import ArrayV2Metadata
+from zarr.errors import ChunkNotFoundError
 from zarr.storage import LocalStore, ZipStore
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError, add_reader_context
@@ -186,7 +193,13 @@ def _read_selection(
         )
         with store:
             array = zarr.open_array(store=store, path=source.key, mode="r", zarr_format=source.zarr_format)
+            if isinstance(array.metadata, ArrayV2Metadata) and array.metadata.fill_value is None:
+                array = array.with_config({"read_missing_chunks": False})
             result = np.asarray(array[selection])
+    except ChunkNotFoundError as error:
+        raise ReaderFormatError(
+            context=context, path=path, expected=f"stored chunks for {source.key!r} at {selection}", found=str(error)
+        ) from error
     except Exception as error:
         error.add_note(f"Zarr array {source.key!r}, selection {selection}.")
         add_reader_context(error, context=context, path=path)

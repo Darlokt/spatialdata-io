@@ -22,11 +22,11 @@ For [Pyxa](../readers/pyxa.md), select `mosaic_image` or `cell_labels` with
 image selection. The image keeps the selected level's voxel spacing and origin.
 Use `label_level` to derive cell labels on an independently selected native grid.
 
-Atera selects stored XY resolutions independently for the 2D focus image
-(`morphology_level`) and the 3D stain stack (`morphology_3d_level`). Each
-accepts zero for its finest level or `None` to omit that product. The stack
+For Atera, select `morphology_focus` or `morphology_3d` with `elements`.
+Use `morphology_focus_level` and `morphology_3d_level` to select their
+stored XY resolutions independently, starting at zero. The stack
 retains every Z plane at each stored level.
-[Atera image selections](../readers/atera.md#images-masks-and-coordinates)
+[Atera image selections](../readers/atera.md#coordinates-and-transformations)
 
 For either Atera or Pyxa, add `scale_factors=(2, 2)` to return a pyramid for
 each selected image and mask. On the CLI use `--scale-factors 2 --scale-factors 2`.

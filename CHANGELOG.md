@@ -12,9 +12,9 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 - Atera and Xenium support explicit H&E keypoint fits via `he_alignment` in
   Python and `--he-alignment` in the CLI. Automatic alignment uses a supplied
-  matrix first and a general affine fit when only keypoints are available. The
-  standalone `xenium_aligned_image` also accepts keypoint files and can fit a
-  general affine or 10x Explorer-style similarity. [Aligned image guide](docs/readers/xenium.md#aligned-images-and-selections)
+  matrix first. With only keypoints, both readers and the standalone
+  `xenium_aligned_image` now fit a 10x Explorer-style similarity. Request
+  `he_alignment="affine"` or standalone `keypoint_model="affine"` for unequal scales and shear. [Aligned image guide](docs/readers/xenium.md#aligned-images-and-selections)
 
 - MERSCOPE returns source outlines with `elements=("cell_boundary_slices",)`
   and `boundary_z_layers`. The table links only to all-plane footprints.
@@ -82,6 +82,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   download it and run its integration test locally. [Test datasets](docs/development/datasets.md)
 
 ### Changed
+
+- Atera now uses `elements` in Python and repeatable `--elements` on the CLI.
+  The default requires `morphology_focus` and `cell_labels`. Select H&E and IF
+  independently and include the target of a linked `table`. Use
+  `morphology_focus_level` and `transcript_feature_names` for focus resolution
+  and molecule selection. [Atera selection](docs/readers/atera.md#selecting-elements)
 
 - [PhenoCycler](docs/readers/phenocycler.md#selecting-elements) selects
   `fullres_image`, `companion_image` and `instance_labels` through `elements`.

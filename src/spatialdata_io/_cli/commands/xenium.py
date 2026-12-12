@@ -9,6 +9,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    feature_types_callback,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -34,18 +35,6 @@ if TYPE_CHECKING:
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
         path_policy: Literal["strict", "relaxed"]
-
-
-def _feature_types(
-    _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
-) -> tuple[str, ...] | Literal["all"] | None:
-    """Accept exact matrix types or the sole all-types selector."""
-    if values == ("all",):
-        return "all"
-    if "all" in values:
-        message = "Pass exact feature types, or --feature-types all alone."
-        raise click.BadParameter(message)
-    return values or None
 
 
 @click.command(name="xenium")
@@ -76,7 +65,7 @@ def _feature_types(
     "--feature-types",
     multiple=True,
     default=(),
-    callback=_feature_types,
+    callback=feature_types_callback,
     help="Repeat exact feature types for X, or pass 'all' alone. Defaults to gene and protein expression.",
 )
 @click.option(
@@ -98,7 +87,7 @@ def _feature_types(
     type=click.Choice(["auto", "similarity", "affine"]),
     default="auto",
     show_default=True,
-    help="Use the H&E matrix or fall back to affine in auto mode. Explicit fits require H&E keypoints.",
+    help="Use the H&E matrix or fit a similarity from keypoints in auto mode. Explicit fits require H&E keypoints.",
 )
 @click.option(
     "--analysis", is_flag=True, show_default="off", help="Add 10x clusterings and projections to the selected table."

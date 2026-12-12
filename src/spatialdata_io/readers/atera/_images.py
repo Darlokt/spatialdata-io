@@ -1,26 +1,34 @@
 """Read one stored level of each selected Atera morphology image lazily.
 
 The 2D focus series can link channel peers such as
-``morphology_2d/ch0000_dapi.ome.tif`` and ``ch0001_18s.ome.tif``. The
-separate volume can start at ``morphology_3d/ch0000_dapi_3d.ome.tif``.
-OME channel records and plane mappings determine names and order. The
-reader returns uint16 CYX or CZYX, with every declared
-channel. Native volume levels retain all Z planes.
+``morphology_2d/ch0000_dapi.ome.tif`` and ``ch0001_18s.ome.tif``. The separate
+volume can start at ``morphology_3d/ch0000_dapi_3d.ome.tif``. OME channel
+records and plane mappings determine names and order. The reader returns
+uint16 CYX or CZYX, with every declared channel. Native volume levels retain
+all Z planes.
 
 OME and manifest metadata calibrate the base grid. At each coarser native
 level the stored dimensions must identify one common integer XY reduction,
 allowing floor rounding at odd edges. The focus image uses global ROI
 micrometres. The volume uses ``morphology_3d_um`` because its Z spacing is
 known and its first-plane offset relative to transcript Z is undetermined.
-Generated pyramid levels start from the selected native grid.
+Compare a selected mask to the full-resolution focus YX dimensions even for a
+coarse focus selection. Shared TIFF tasks own the files they reopen. Generated
+pyramid levels start from the selected native grid.
 
-Post-run H&E and IF are independent TIFFs. The 10x Explorer sidecar maps
-their pixels to the full-resolution focus grid. Its pixel size converts the
-result to ROI micrometres regardless of the requested morphology level.
-Images without registrations use independent pixel coordinate systems.
+Post-run H&E and IF are independent TIFFs. The 10x Explorer sidecar maps their
+pixels to the full-resolution focus grid. Its pixel size converts the result
+to ROI micrometres regardless of the requested morphology level. Images
+without registrations use independent pixel coordinate systems.
 
-See the `10x morphology output description
-<https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-understanding-outputs>`_.
+References
+----------
+- `10x Genomics, Atera output bundle
+  <https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/analysis/output-understanding-outputs>`_
+- `10x Genomics, Generating the 3D morphology image
+  <https://www.10xgenomics.com/support/software/atera-onboard-analysis/latest/algorithms-overview/algo1_3d-image>`_
+- `10x Genomics, Image alignment in 10x Explorer
+  <https://www.10xgenomics.com/support/software/tenx-explorer/latest/tutorials/image-alignment>`_
 """
 
 from __future__ import annotations
@@ -40,14 +48,16 @@ from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
+from spatialdata_io.readers.atera._layout import RegisteredStain, Volume
 
 if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
+    from spatialdata_io.readers._explorer.alignment import AlignedImage
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.atera._layout import Morphology, PostRunImages
+    from spatialdata_io.readers.atera._layout import Morphology
 
 
 def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErrorContext, path: ArtifactFile) -> int:
@@ -75,15 +85,16 @@ def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErro
 
 
 def read_aligned_images(
-    source: PostRunImages, *, version: str, raster: RasterOptions
+    sources: tuple[AlignedImage | RegisteredStain, ...], *, version: str, raster: RasterOptions
 ) -> dict[str, DataArray | DataTree]:
     """Return lazy post-run TIFFs with the available registrations."""
     images: dict[str, DataArray | DataTree] = {}
-    for image in source.images:
+    for source in sources:
+        image = source.image if isinstance(source, RegisteredStain) else source
         context = ReaderErrorContext("atera", f"post-Atera {image.kind.upper()} image", version)
         transformations: dict[str, BaseTransformation] = (
             {f"{image.name}_pixels": Identity()}
-            if image.alignment is None
+            if not isinstance(source, RegisteredStain) or image.alignment is None
             else {"global": read_global_transformation(image.alignment, pixel_size=source.pixel_size, context=context)}
         )
         images[image.name] = read_post_run_image(
@@ -92,9 +103,16 @@ def read_aligned_images(
     return images
 
 
-def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) -> DataArray | DataTree:
+def read_morphology(
+    source: Morphology,
+    *,
+    version: str,
+    raster: RasterOptions,
+    mask_grid: tuple[ArtifactFile, tuple[int, ...]] | None = None,
+) -> DataArray | DataTree:
     """Open one linked series and map a stored XY level to its source grid."""
-    context = ReaderErrorContext("atera", "3D morphology" if source.z_step is not None else "2D morphology", version)
+    z_step = source.z_step if isinstance(source, Volume) else None
+    context = ReaderErrorContext("atera", "3D morphology" if z_step is not None else "2D morphology", version)
     metadata = inspect_tiff(source.path, context=context)
     try:
         selection = select_level(metadata, None, source.level, context=context)
@@ -112,10 +130,17 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
             context=context, path=source.path, expected="an OME morphology series", found="TIFF without OME metadata"
         )
     pixels = ome.images[selection.series].pixels
+    if mask_grid is not None and mask_grid[1] != (pixels.size_y, pixels.size_x):
+        raise ReaderFormatError(
+            context=context,
+            path=source.path,
+            expected=f"full-resolution focus YX matching {mask_grid[0]} mask {mask_grid[1]}",
+            found=f"focus YX {(pixels.size_y, pixels.size_x)}",
+        )
     axes = {"Y", "X"}
     if pixels.size_c > 1:
         axes.add("C")
-    if source.z_step is not None and pixels.size_z > 1:
+    if z_step is not None and pixels.size_z > 1:
         axes.add("Z")
     if (
         pixels.type.value != np.dtype(np.uint16).name
@@ -140,7 +165,7 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
     calibration = ome_pixel_sizes_um(metadata, series=selection.series, axes=("x", "y", "z"), context=context)
     require_matching_pixel_sizes(
         calibration,
-        (source.pixel_size, source.pixel_size, source.z_step),
+        (source.pixel_size, source.pixel_size, z_step),
         axes="xyz",
         context=context,
         path=source.path,
@@ -150,7 +175,7 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
     channels = ome_channel_names(metadata, series=selection.series, count=pixels.size_c, samples=False, context=context)
     decoded = read_tiff(selection, context=context)
     xy = source.pixel_size * factor
-    if source.z_step is None:
+    if z_step is None:
         dims = ("c", "y", "x")
         cyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims, add_missing={"c"})
         return Image2DModel.parse(
@@ -171,7 +196,7 @@ def read_morphology(source: Morphology, *, version: str, raster: RasterOptions) 
         dims=dims_3d,
         c_coords=channels,
         rgb=False,
-        transformations={"morphology_3d_um": Scale([xy, xy, source.z_step], axes=("x", "y", "z"))},
+        transformations={"morphology_3d_um": Scale([xy, xy, z_step], axes=("x", "y", "z"))},
         scale_factors=raster.image_scale_factors(czyx, element=context.artifact),
         chunks=raster.image_chunks(volume=True),
     )
