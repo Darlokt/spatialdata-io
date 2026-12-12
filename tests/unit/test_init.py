@@ -56,10 +56,14 @@ def test_lazy_root_import(tmp_path: Path) -> None:
     # Collection imports the readers, so this check needs a clean interpreter.
     code = """
 import sys
+
+before = set(sys.modules)
 import spatialdata_io as io
 
+loaded = set(sys.modules) - before
+assert "importlib.metadata" not in loaded
+assert {name for name in loaded if name.startswith("spatialdata_io.")} == {"spatialdata_io._version"}
 assert not set(io.__all__).intersection(vars(io))
-assert not any(name.startswith("spatialdata_io.") for name in sys.modules)
 assert not {"numpy", "anndata", "spatialdata", "click"}.intersection(sys.modules)
 assert not hasattr(io, "visum")
 

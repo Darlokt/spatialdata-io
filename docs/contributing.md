@@ -75,6 +75,11 @@ Select `.venv` in your editor. On Windows, use `.venv\Scripts\activate` in Comma
 ::::
 :::::
 
+Hatch generates `src/spatialdata_io/_version.py` during installation and builds.
+After switching branches or tags, refresh an editable install with
+`uv sync --reinstall-package spatialdata-io --group dev --group test`.
+Include `--group doc` if you also build the documentation.
+
 [hatch environments]: https://hatch.pypa.io/latest/tutorials/environment/basic-usage/
 [hatch-code]: https://marketplace.visualstudio.com/items?itemName=PyPA.hatch
 [uv]: https://docs.astral.sh/uv/

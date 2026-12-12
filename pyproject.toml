@@ -99,7 +99,7 @@ doc = [
 
 [tool.hatch]
 version.source = "vcs"
-build.hooks.vcs.version-file = "_version.py"
+build.hooks.vcs.version-file = "src/spatialdata_io/_version.py"
 build.targets.wheel.packages = [ "src/spatialdata_io" ]
 envs.default.installer = "uv"
 envs.default.dependency-groups = [ "dev" ]

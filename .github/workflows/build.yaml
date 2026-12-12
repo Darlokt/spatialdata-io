@@ -28,3 +28,13 @@ jobs:
         run: uv build
       - name: Check package
         run: uvx twine check --strict dist/*.whl
+      - name: Verify the installed wheel version without reader dependencies
+        run: |
+          uv venv --python 3.12
+          uv pip install --no-deps dist/*.whl
+          .venv/bin/python -I - <<'PY'
+          from importlib.metadata import version
+          import spatialdata_io
+
+          assert spatialdata_io.__version__ == version("spatialdata-io")
+          PY

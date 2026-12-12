@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from importlib import import_module
-from importlib.metadata import version
 from typing import TYPE_CHECKING
 
-__version__ = version("spatialdata-io")
+from spatialdata_io._version import __version__ as __version__
 
 _LAZY_IMPORTS: dict[str, str] = {
     "atera": "spatialdata_io.readers.atera",
