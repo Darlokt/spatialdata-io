@@ -11,13 +11,15 @@ import xarray as xr
 from anndata import AnnData, read_h5ad
 from dask.callbacks import Callback
 from scipy import sparse
+from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata
 from spatialdata_io.converters.legacy_anndata._schemas import (
     coordinate_array,
-    normalize_positions,
     observed_frames,
     parse_positions,
+    store_positions,
+    table_linkage,
     validate_in_memory,
 )
 
@@ -368,7 +370,7 @@ class TestParsePositions:
             parse_positions(table)
 
 
-class TestNormalizePositions:
+class TestStorePositions:
     def test_finite_extended_precision_coordinates_cannot_overflow_output(self) -> None:
         if np.finfo(np.longdouble).max <= np.finfo(np.float64).max:
             pytest.skip("Extended precision has the same range as float64.")
@@ -377,59 +379,22 @@ class TestNormalizePositions:
         table.obsm["spatial"] = physical
         metadata = parse_positions(table)
 
-        with pytest.raises(ValueError, match="overflows finite float64"):
-            normalize_positions(table, metadata)
+        with pytest.raises(ValueError, match="finite float64"):
+            store_positions(table, metadata)
 
         assert table.obsm["spatial"] is physical
 
-    def test_large_physical_integer_coordinates_round_to_float64(self) -> None:
+    def test_large_physical_integer_must_be_exact(self) -> None:
         table = _declared()
         table.obsm["spatial"] = np.full((2, 2), 2**53 + 1, dtype=np.int64)
+        with pytest.raises(ValueError, match="exactly"):
+            store_positions(table, parse_positions(table))
 
-        normalize_positions(table, parse_positions(table))
-
-        np.testing.assert_array_equal(table.obsm["spatial"], np.full((2, 2), float(2**53)))
-
-    def test_preserves_undeclared_arbitrary_source_without_claims(self) -> None:
-        table = _table()
-        source = np.array([[2**53 + 1, 2, 7], [3, 4, 9]], dtype=np.uint64)
-        table.obsm["spatial"] = source
-        metadata = normalize_positions(table, parse_positions(table))
-        assert "spatial" not in table.obsm
-        assert table.obsm["spatial_source"] is source
-        assert POSITIONS_KEY not in table.uns
-        assert metadata == {"schema_version": 1, "coordinates": {}}
-
-    @pytest.mark.parametrize(
-        ("units", "destination"), [("pixel", "spatial_pixels"), ("grid", "spatial_grid"), ("unknown", "spatial_source")]
-    )
-    def test_moves_complete_native_declaration(self, units: str, destination: str) -> None:
+    def test_rejects_masked_coordinates(self) -> None:
         table = _declared()
-        table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["units"] = units
-        source = np.array([[2**53 + 1, 2], [3, 4]], dtype=np.int64)
-        table.obsm["spatial"] = source
-        metadata = parse_positions(table)
-        description = metadata["coordinates"]["spatial"]
-
-        actual = normalize_positions(table, metadata)
-
-        assert table.obsm[destination] is source
-        assert "spatial" not in table.obsm
-        assert actual["coordinates"][destination] is description
-        assert "spatial" not in actual["coordinates"]
-        assert table.uns[POSITIONS_KEY] is actual
-
-    @pytest.mark.parametrize("declared", [False, True])
-    def test_rejects_occupied_preservation_key_without_partial_moves(self, *, declared: bool) -> None:
-        table = _declared() if declared else _table()
-        if declared:
-            table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["units"] = "unknown"
-        source = table.obsm["spatial"]
-        table.obsm["spatial_source"] = np.zeros((2, 3))
-        metadata = parse_positions(table)
-        with pytest.raises(ValueError, match="occupied"):
-            normalize_positions(table, metadata)
-        assert table.obsm["spatial"] is source
+        table.obsm["spatial"] = np.ma.array([[1.0, 2.0], [3.0, 4.0]], mask=[[True, False], [False, False]])
+        with pytest.raises(ValueError, match="masked"):
+            parse_positions(table)
 
     def test_normalizes_physical_arrays_and_preserves_native_values(self) -> None:
         table = _declared()
@@ -444,7 +409,8 @@ class TestNormalizePositions:
             "frame": "native",
         }
 
-        metadata = normalize_positions(table, parse_positions(table))
+        metadata = parse_positions(table)
+        store_positions(table, metadata)
 
         assert table.obsm["spatial"].dtype == np.float64
         np.testing.assert_array_equal(table.obsm["spatial"], physical)
@@ -456,7 +422,7 @@ class TestNormalizePositions:
         table.obsm["physical"] = table.obsm.pop("spatial")
         descriptions = table.uns[POSITIONS_KEY]["coordinates"]
         descriptions["physical"] = descriptions.pop("spatial")
-        normalize_positions(table, parse_positions(table))
+        store_positions(table, parse_positions(table))
         assert "spatial" not in table.obsm
         assert "physical" in table.obsm
 
@@ -464,12 +430,76 @@ class TestNormalizePositions:
         table = AnnData(shape=(0, 1))
         metadata: PositionsMetadata = {"schema_version": 1, "coordinates": {}}
         table.uns[POSITIONS_KEY] = metadata
-        normalize_positions(table, parse_positions(table))
+        store_positions(table, parse_positions(table))
         assert POSITIONS_KEY not in table.uns
 
     def test_borrows_float64_physical_array(self) -> None:
         table = _declared()
         physical = np.array([[0.25, 2.0], [3.5, 4.0]], dtype=np.float64)
         table.obsm["spatial"] = physical
-        normalize_positions(table, parse_positions(table))
+        store_positions(table, parse_positions(table))
         assert table.obsm["spatial"] is physical
+
+
+def _linked_table() -> AnnData:
+    table = _table()
+    table.obs["region"] = pd.Categorical(["cells", "cells"])
+    table.obs["instance"] = [11, 5]
+    table.uns["spatialdata_attrs"] = {"region": "cells", "region_key": "region", "instance_key": "instance"}
+    return table
+
+
+class TestTableLinkage:
+    @pytest.mark.parametrize("field", ["region_key", "instance_key"])
+    @pytest.mark.parametrize("value", [None, "", 1, "missing"])
+    def test_rejects_invalid_linkage_column_declarations(self, field: str, value: object) -> None:
+        table = _linked_table()
+        table.uns[TableModel.ATTRS_KEY][field] = value
+        with pytest.raises(ValueError, match=r"region|instance|column|spatialdata_attrs"):
+            table_linkage(table)
+
+    def test_rejects_same_region_and_instance_column(self) -> None:
+        table = _linked_table()
+        table.uns[TableModel.ATTRS_KEY]["instance_key"] = "region"
+        with pytest.raises(ValueError, match="distinct"):
+            table_linkage(table)
+
+    @pytest.mark.parametrize("regions", [1, [], [""], [1], np.array([["cells"]])])
+    def test_rejects_invalid_declared_regions(self, regions: object) -> None:
+        table = _linked_table()
+        table.uns[TableModel.ATTRS_KEY]["region"] = regions
+        with pytest.raises(ValueError, match=r"target|region|spatialdata_attrs"):
+            table_linkage(table)
+
+    @pytest.mark.parametrize("metadata", [None, [], {"region": "cells"}])
+    def test_rejects_malformed_linkage_metadata(self, metadata: object) -> None:
+        table = _linked_table()
+        table.uns[TableModel.ATTRS_KEY] = metadata
+        with pytest.raises(ValueError, match=r"spatialdata_attrs|linkage|table keys"):
+            table_linkage(table)
+
+    @pytest.mark.parametrize("field", ["region", "instance"])
+    def test_rejects_null_observed_identifiers(self, field: str) -> None:
+        table = _linked_table()
+        table.obs[field] = [None, 5] if field == "instance" else [None, "cells"]
+        with pytest.raises(ValueError, match="non-null"):
+            table_linkage(table)
+
+    @pytest.mark.parametrize("ids", [[1.0, 2.0], [True, False], [5, "eleven"]])
+    def test_rejects_ambiguous_instance_dtypes(self, ids: list[int | str | float | bool]) -> None:
+        table = _linked_table()
+        table.obs["instance"] = ids
+        with pytest.raises(ValueError, match="integer or string"):
+            table_linkage(table)
+
+    def test_rejects_undeclared_observed_region(self) -> None:
+        table = _linked_table()
+        table.uns[TableModel.ATTRS_KEY]["region"] = ["other"]
+        with pytest.raises(ValueError, match="declared non-null"):
+            table_linkage(table)
+
+    def test_rejects_duplicate_region_instance_pairs(self) -> None:
+        table = _linked_table()
+        table.obs["instance"] = [5, 5]
+        with pytest.raises(ValueError, match=r"unique.*region.*instance"):
+            table_linkage(table)

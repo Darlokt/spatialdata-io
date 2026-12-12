@@ -25,10 +25,11 @@ from spatialdata.transformations import (
     set_transformation,
 )
 
-from spatialdata_io import codex, curio
+from spatialdata_io import codex, cosmx, curio
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.converters.legacy_anndata import from_legacy_anndata, to_legacy_anndata
 from tests.integration.readers.codex._fixtures import write_csv
+from tests.integration.readers.cosmx._fixtures import write_cosmx_dataset
 from tests.integration.readers.curio._fixtures import write_curio
 
 if TYPE_CHECKING:
@@ -183,11 +184,9 @@ class TestToLegacyAnndata:
         assert_equal(source.tables["table"], original)
 
     @pytest.mark.parametrize(
-        ("units", "destination"), [("pixel", "spatial_pixels"), ("grid", "spatial_grid"), ("unknown", "spatial_source")]
+        ("units", "destination"), [("pixel", "spatial"), ("grid", "spatial_grid"), ("unknown", "spatial_source")]
     )
-    def test_nonphysical_canonical_positions_are_preserved_under_semantic_key(
-        self, units: str, destination: str
-    ) -> None:
+    def test_only_pixels_become_active_among_nonphysical_positions(self, units: str, destination: str) -> None:
         table = _table()
         del table.obsm["spatial_pixels"]
         xy = np.array([[2**53 + 1, 2], [3, 4], [5, 6]], dtype=np.int64)
@@ -196,7 +195,7 @@ class TestToLegacyAnndata:
 
         actual = to_legacy_anndata(SpatialData(tables={"table": table}))
 
-        assert "spatial" not in actual.obsm
+        assert ("spatial" in actual.obsm) == (units == "pixel")
         np.testing.assert_array_equal(actual.obsm[destination], xy)
         assert actual.obsm[destination].dtype == np.int64
         assert actual.uns[POSITIONS_KEY]["coordinates"][destination]["units"] == units
@@ -221,8 +220,9 @@ class TestToLegacyAnndata:
 
         actual = to_legacy_anndata(source, position_source="centroids", coordinate_system="global")
 
-        assert "spatial" not in actual.obsm
-        np.testing.assert_array_equal(actual.obsm["spatial_centroids"], [[26, 8], [14, 17], [20, 11]])
+        with pytest.raises(ValueError, match="spatial_pixels"):
+            from_legacy_anndata(actual)
+        np.testing.assert_array_equal(actual.obsm["spatial"], [[26, 8], [14, 17], [20, 11]])
         np.testing.assert_array_equal(actual.obsm["spatial_pixels"], table.obsm["spatial_pixels"])
 
     def test_centroids_combine_shapes_and_points_by_region_and_instance(self) -> None:
@@ -287,11 +287,12 @@ class TestToLegacyAnndata:
         )
 
         _assert_expression(actual, table)
-        assert "spatial" not in actual.obsm
-        np.testing.assert_array_equal(actual.obsm["spatial_centroids"], [[4, 3], [108, 34], [10, 9]])
+        destination = "spatial" if units == "pixel" else "spatial_centroids"
+        assert ("spatial" in actual.obsm) == (units == "pixel")
+        np.testing.assert_array_equal(actual.obsm[destination], [[4, 3], [108, 34], [10, 9]])
         np.testing.assert_array_equal(actual.obsm["spatial_source"], table.obsm["spatial"])
         np.testing.assert_array_equal(actual.obsm["spatial_pixels"], table.obsm["spatial_pixels"])
-        assert actual.uns[POSITIONS_KEY]["coordinates"]["spatial_centroids"] == {
+        assert actual.uns[POSITIONS_KEY]["coordinates"][destination] == {
             "axes": ["x", "y"],
             "frame": "integrated",
             "units": units,
@@ -324,11 +325,16 @@ class TestToLegacyAnndata:
             )
         assert tasks == []
 
-    def test_centroids_in_established_row_frame_select_its_original_population(self) -> None:
+    def test_centroids_in_established_row_frame_select_its_original_population(self, tmp_path: Path) -> None:
         source = _integrated()
 
         actual = to_legacy_anndata(source, position_source="centroids", coordinate_system="scan_b")
 
+        actual.write_h5ad(tmp_path / "scan.h5ad")
+        for table in (actual, read_h5ad(tmp_path / "scan.h5ad")):
+            TableModel.validate(table)
+            assert table.uns[TableModel.ATTRS_KEY]["region"] == "detections"
+            assert table.obs["instance_id"].tolist() == [9, 5]
         original = source.tables["table"][[0, 2]].copy()
         _assert_expression(actual, original)
         np.testing.assert_array_equal(actual.obsm["spatial"], [[42, 51], [45, 53]])
@@ -357,7 +363,8 @@ class TestToLegacyAnndata:
         table = source.tables["table"]
         if collision == "spatial_centroids":
             del table.obsm["spatial"]
-            _declare(table, "spatial_pixels", "pixel", "global")
+            _declare(table, "spatial_grid", "grid", "global")
+            table.obsm["spatial_grid"] = np.zeros((3, 2))
         table.obsm[collision] = np.ones((3, 2))
         with pytest.raises(ValueError, match=collision):
             to_legacy_anndata(source, position_source="centroids", coordinate_system="global")
@@ -385,7 +392,7 @@ class TestFromLegacyAnndata:
         mocker.patch.object(csr_array, "toarray", side_effect=AssertionError("Expression must remain sparse"))
         mocker.patch.object(csr_array, "todense", side_effect=AssertionError("Expression must remain sparse"))
 
-        imported = from_legacy_anndata(source)
+        imported = from_legacy_anndata(source, coordinate_system_units="pixel")
         exported = to_legacy_anndata(imported)
 
         for table in (imported.tables["table"], exported):
@@ -401,7 +408,7 @@ class TestFromLegacyAnndata:
         del source.uns[POSITIONS_KEY]
         original = source.copy()
 
-        result = from_legacy_anndata(source)
+        result = from_legacy_anndata(source, coordinate_system_units="pixel")
 
         assert list(result.points) == ["locations"]
         assert not result.shapes
@@ -448,8 +455,8 @@ class TestFromLegacyAnndata:
         table = result.tables["table"]
         assert table.obs_names.tolist() == ["cell9", "cell5"]
         assert table.obs["spatialdata_instance_id"].tolist() == [0, 2]
-        assert set(result.images) == {"b_hires"}
-        imported = result.images["b_hires"]
+        assert set(result.images) == {"hires_image"}
+        imported = result.images["hires_image"]
         np.testing.assert_array_equal(imported.data.compute(), (image + 1).transpose(2, 0, 1))
         frames = get_transformation(imported, get_all=True)
         assert isinstance(frames, dict)
@@ -465,6 +472,52 @@ class TestFromLegacyAnndata:
         np.testing.assert_array_equal(affine @ [0.5, 0.5, 1], [0, 0, 1])
         _assert_expression(table, original[["cell9", "cell5"]].copy())
         assert_equal(source, original)
+
+    def test_selected_view_copies_aligned_slots_and_skips_unused_library(self, mocker: MockerFixture) -> None:
+        source = _table()
+        source.obs["library"] = pd.Categorical(["b", "a", "b"])
+        source.uns["annotation_colors"] = np.array(["red", "blue"])
+        source.obsp["distance"] = np.arange(9).reshape(3, 3)
+        source.varp["similarity"] = np.arange(4).reshape(2, 2)
+        source.varm["loading"] = np.array([[11], [13]])
+        unused = mocker.MagicMock()
+        unused.__deepcopy__ = mocker.Mock(side_effect=AssertionError("Unselected pixel buffer was copied"))
+        source.uns["spatial"] = {"a": {"images": {"hires": unused}}, "b": {"metadata": {"value": [7]}}}
+
+        view = source[[2, 1, 0], :1]
+        selected = from_legacy_anndata(view, library_id="b", library_key="library").tables["table"]
+        assert selected.obs_names.tolist() == ["cell5", "cell9"]
+        assert selected.obs["spatialdata_instance_id"].tolist() == [0, 2]
+        assert selected.obs["annotation"].cat.categories.tolist() == ["a"]
+        np.testing.assert_array_equal(selected.uns["annotation_colors"], ["red"])
+        np.testing.assert_array_equal(selected.obsp["distance"], [[8, 6], [2, 0]])
+        np.testing.assert_array_equal(selected.varp["similarity"], [[0]])
+        np.testing.assert_array_equal(selected.varm["loading"], [[11]])
+        np.testing.assert_array_equal(selected.layers["dense_annotation"], [[4], [0]])
+        assert selected.raw is not None
+        assert isinstance(selected.raw.X, csr_array)
+        assert selected.raw.var_names.tolist() == ["GeneB", "GeneA"]
+        np.testing.assert_array_equal(selected.raw.X.data, [3, 4, 1])
+        selected.uns["spatial"]["b"]["metadata"]["value"][0] = 9
+        selected.raw.X.data[0] = 6
+        source.obsp["distance"][2, 2] = 0
+        assert source.uns["spatial"]["b"]["metadata"]["value"] == [7]
+        assert source.raw is not None
+        assert isinstance(source.raw.X, csr_array)
+        np.testing.assert_array_equal(source.raw.X.data, [1, 2, 3, 4])
+        assert selected.obsp["distance"][0, 0] == 8
+        assert view.is_view
+
+    def test_membership_only_selection_without_expression(self) -> None:
+        source = AnnData(shape=(3, 1))
+        source.obs["fov"] = ["3", "2", "3"]
+        source.obsm["spatial"] = np.array([[3, 4], [8, 9], [5, 6]])
+        result = from_legacy_anndata(source, library_id="3", library_key="fov", coordinate_system_units="pixel")
+        table = result.tables["table"]
+        assert table.X is None
+        assert "spatial" not in table.uns
+        assert table.obs["spatialdata_instance_id"].tolist() == [0, 2]
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[3, 4], [5, 6]])
 
     def test_no_positions_retains_an_owned_unlinked_table_and_none_expression(self) -> None:
         source = AnnData(obs=pd.DataFrame(index=["a", "b"]))
@@ -513,6 +566,27 @@ class TestFromLegacyAnndata:
 
 
 class TestDirectReaderTableUse:
+    def test_cosmx_pixel_frames_require_explicit_selection_after_storage(self, tmp_path: Path) -> None:
+        data = write_cosmx_dataset(tmp_path, rasters=False)
+        source = cosmx(data.root, elements=["table"], pixel_size_um=None)
+        path = tmp_path / "cosmx.zarr"
+        source.write(path)
+        h5ad = tmp_path / "cosmx.h5ad"
+        source.tables["table"].write_h5ad(h5ad)
+
+        for result in (source, read_zarr(path), SpatialData(tables={"table": read_h5ad(h5ad)})):
+            with pytest.raises(ValueError, match="coordinate_system"):
+                to_legacy_anndata(result)
+            local = to_legacy_anndata(result, coordinate_system="fov_2_pixels")
+            np.testing.assert_array_equal(local.obsm["spatial"], [[2, 5], [6, 2]])
+            exported = to_legacy_anndata(result, coordinate_system="global_pixels")
+            with pytest.raises(ValueError, match="spatial_pixels"):
+                from_legacy_anndata(exported)
+            np.testing.assert_array_equal(
+                exported.obsm["spatial"], [[1002, 5005.5], [1006, 5002.5], [3002.25, 7005], [3006.25, 7002]]
+            )
+            np.testing.assert_array_equal(exported.obsm["spatial_pixels"], [[2, 5], [6, 2], [2, 5], [6, 2]])
+
     @pytest.mark.parametrize("reader", ["curio", "calibrated_codex", "native_codex"])
     def test_table_access_copy_and_default_export_preserve_reader_output(self, tmp_path: Path, reader: str) -> None:
         if reader == "curio":
@@ -566,6 +640,13 @@ class TestDocumentationExamples:
             legacy = _table()
             del legacy.obsm["spatial_pixels"]
             del legacy.uns[POSITIONS_KEY]
+            if "from_legacy_anndata(adata)" in snippet:
+                legacy.uns["spatial"] = {
+                    "sample": {
+                        "images": {"hires": np.zeros((4, 5, 3), dtype=np.uint8)},
+                        "scalefactors": {"tissue_hires_scalef": 0.5, "spot_diameter_fullres": 6.0},
+                    }
+                }
             if 'library_id="sample_a"' in snippet:
                 legacy.obs["library_id"] = pd.Categorical(["sample_a", "sample_b", "sample_a"])
                 legacy.uns["spatial"] = {
@@ -589,3 +670,73 @@ class TestDocumentationExamples:
             # Repository-owned executable examples are trusted source text.
             exec(compile(snippet, str(guide), "exec"), namespace)  # noqa: S102
         assert (tmp_path / "table.h5ad").is_file()
+
+
+class TestLegacyCycles:
+    @pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "spatialdata_zarr"])
+    def test_selected_pixel_library_preserves_reordered_locations(self, tmp_path: Path, storage: str) -> None:
+        source = _table()
+        del source.obsm["spatial_pixels"]
+        del source.uns[POSITIONS_KEY]
+        source.obs["library"] = pd.Categorical(["b", "a", "b"])
+        image = np.arange(60, dtype=np.uint8).reshape(4, 5, 3)
+        source.uns["spatial"] = {
+            k: {
+                "images": {"hires": image + i},
+                "scalefactors": {"tissue_hires_scalef": 0.5, "spot_diameter_fullres": 6},
+            }
+            for i, k in enumerate(("a", "b"))
+        }
+        original = from_legacy_anndata(source, library_id="b", library_key="library")
+        path = tmp_path / storage
+        if storage == "spatialdata_zarr":
+            original.write(path)
+            original = read_zarr(path)
+        exported = to_legacy_anndata(original)[[1, 0]].copy()
+        assert list(exported.uns["spatial"]) == ["b"]
+        if storage == "h5ad":
+            exported.write_h5ad(path)
+            exported = read_h5ad(path)
+        elif storage == "anndata_zarr":
+            exported.write_zarr(path)
+            exported = read_anndata_zarr(path)
+        restored = from_legacy_anndata(exported)
+        table = restored.tables["table"]
+        TableModel.validate(table)
+        assert table.obs_names.tolist() == ["cell5", "cell9"]
+        assert table.obs["spatialdata_instance_id"].tolist() == [2, 0]
+        points = restored.points["locations"].compute()
+        expected = [[300, 301], [100, 101]]
+        np.testing.assert_array_equal(points.loc[[2, 0], ["x", "y"]].to_numpy(), expected)
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], expected)
+        np.testing.assert_array_equal(restored.images["hires_image"].values, (image + 1).transpose(2, 0, 1))
+        assert isinstance(table.X, csr_array)
+        np.testing.assert_array_equal(table.X.data, [3, 4, 1])
+
+    def test_vizgen_style_physical_cycle(self) -> None:
+        source = AnnData(csr_array([[5], [6], [7]]))
+        source.obs["sample"] = pd.Categorical(["a", "b", "a"])
+        source.obsm["spatial"] = np.array([[12.5, 31], [0, 1], [9.5, 22]])
+        matrix = np.array([[2, 0, 20], [0, 2, 10], [0, 0, 1]])
+        source.uns["spatial"] = {
+            "a": {"scalefactors": {"transformation_matrix": matrix}},
+            "b": {"metadata": {"sample": "other"}},
+        }
+
+        imported = from_legacy_anndata(
+            source, library_id="a", library_key="sample", coordinate_system_units="micrometer"
+        )
+        table = to_legacy_anndata(imported)[[1, 0]].copy()
+        declaration = table.uns[POSITIONS_KEY]["coordinates"]["spatial"]
+        assert declaration["units"] == "micrometer"
+        assert declaration["frame"] in declaration["calibration"]
+        np.testing.assert_array_equal(table.uns["spatial"]["a"]["scalefactors"]["transformation_matrix"], matrix)
+
+        restored = from_legacy_anndata(table)
+        points = restored.points["locations"].compute()
+        np.testing.assert_array_equal(points.loc[[2, 0], ["x", "y"]], [[9.5, 22], [12.5, 31]])
+        actual = restored.tables["table"]
+        assert actual.obs["spatialdata_instance_id"].tolist() == [2, 0]
+        assert isinstance(actual.X, csr_array)
+        np.testing.assert_array_equal(actual.X.data, [7, 5])
+        assert_equal(actual, imported.tables["table"][[1, 0]].copy())

@@ -252,8 +252,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `to_legacy_anndata()` keeps table positions by default. Choose
   `position_source="centroids"` to derive positions from linked elements in one named
   coordinate frame, including when several regions share the frame. [#318](https://github.com/scverse/spatialdata-io/issues/318)
-  `from_legacy_anndata()` creates linked points from legacy
-  image-pixel coordinates and requires explicit association for multiple libraries.
+  Standalone `obsm["spatial"]` now holds the selected pixel or physical XY.
+  `from_legacy_anndata()` requires `coordinate_system_units` for undeclared XY
+  without images. It preserves exported location IDs and names images
+  `<image>_image`. Rename direct image scales to `tissue_<image>_scalef`
+  after checking for conflicts. Multiple libraries require explicit row association.
   [AnnData access and legacy conversion](docs/user/legacy_anndata.md)
 - The CLI mirrors reader options in kebab case, including repeatable pyramid
   factors. Run `python -m spatialdata_io <reader> --help` for the available

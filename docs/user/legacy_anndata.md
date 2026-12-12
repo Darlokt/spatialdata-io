@@ -67,10 +67,32 @@ from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
 exported = to_legacy_anndata(sdata, table_name="table")
 ```
 
-The default keeps stored positions and works without reading spatial elements.
-An incoming `spatial` of unknown meaning moves to `spatial_source`. The
-exporter copies existing legacy image-library metadata with the table. Images
-held as SpatialData elements stay in SpatialData.
+The default uses the stored measurements without reading linked targets.
+It chooses the frame of the declared `spatial` array. Without that declaration,
+the table must have just one observed frame and one matching measurement, or
+you must select a frame explicitly. For example, use
+`coordinate_system="global_pixels"` to export all uncalibrated CosMx cells or
+`coordinate_system="fov_2_pixels"` for the local positions of FOV 2.
+Selecting a frame cannot resolve two competing measurements in that frame
+unless one is the declared `spatial` array.
+
+**Check the units before analysis.** In a standalone export,
+`obsm["spatial"]` holds the selected XY in **pixels or micrometres**.
+Its meaning travels with the array in
+`uns["spatialdata_io_positions"]["coordinates"]["spatial"]`.
+The exporter moves a displaced declared primary measurement to
+`spatial_original` and an unverified one to `spatial_source`.
+Occupied destinations raise an error. Grid positions stay under a native
+key such as `spatial_grid`. Grid and unknown units have no default plotting
+basis. Check any retained `X_spatial` before using tools that fall back to it.
+
+The export keeps images already embedded in the table. Separate SpatialData
+images stay in the dataset. For **coordinate-only** plots of a calibrated
+Visium export with scale metadata, use
+`sq.pl.spatial_scatter(exported, img=False, img_res_key=None)` with Squidpy
+imported as `sq`. Disabling the image alone can still scale the positions.
+
+### Recalculate positions after registration
 
 To calculate positions from the current transformations of linked shapes,
 labels or points, select a frame with known units.
@@ -84,10 +106,8 @@ centroids = to_legacy_anndata(
 )
 ```
 
-Centroids are matched by region and instance ID. In a physical frame they
-become `spatial`, with previous physical positions saved as `spatial_original`.
-In a native pixel or grid frame the result goes in `spatial_centroids`. An
-occupied preservation key raises an error.
+Centroids are matched by region and instance ID. Pixel and physical
+centroids become `spatial`. Grid centroids go in `spatial_centroids`.
 Vendor cell centres and geometry centroids can describe different positions.
 
 ```{note}
@@ -117,7 +137,9 @@ observation order, feature order and the original position snapshots.
 
 ## Import an older spatial AnnData
 
-Start with an in-memory AnnData object called `adata` containing a single library.
+Start with an in-memory AnnData called `adata`. For a single
+[Visium library](https://squidpy.scverse.org/en/stable/api/squidpy.read.visium.html)
+with embedded previews, the XY coordinates must index the full-resolution image.
 
 ```python
 from spatialdata_io.converters.legacy_anndata import from_legacy_anndata
@@ -125,31 +147,81 @@ from spatialdata_io.converters.legacy_anndata import from_legacy_anndata
 imported = from_legacy_anndata(adata)
 ```
 
-Plain legacy `obsm["spatial"]` is interpreted as full-resolution pixel-index
-XY and moves to `spatial_pixels`. The result links the `table` to `locations`
-points using new `spatialdata_region` and `spatialdata_instance_id` columns.
-Original observation names and identifiers survive. Empty or positionless
-tables remain unlinked. Both converters preserve feature order, layers and
-`raw` on the copy, with canonical sparse CSR `X` when expression is present.
+With **no embedded images**, declare the units of bare `obsm["spatial"]`.
+For example, for [Vizgen](https://squidpy.scverse.org/en/stable/api/squidpy.read.vizgen.html)
+cell centres in micrometres, use
 
-To select one of several libraries, supply its ID and the observation column
-that associates rows with libraries.
+```python
+imported = from_legacy_anndata(adata, coordinate_system_units="micrometer")
+```
+
+Use `"pixel"` for image-free pixel coordinates. To select one of several
+libraries, supply its ID and the observation column associating each row
+with a library. The column can supply the library names even without
+`uns["spatial"]`. For a NanoString table this may be the `fov` column.
 
 ```python
 imported = from_legacy_anndata(
     adata,
     library_id="sample_a",
     library_key="library_id",
+    coordinate_system_units="pixel",
 )
 ```
 
-The selected library's images keep their stored pixels and resolution. Input
-images are YX or YXC and become CYX. Pass `rgb=False` for three or four
-numerical channels that should be displayed independently. For an image named
-`hires`, the importer uses the direct `scalefactors["hires"]` entry when present,
-otherwise `scalefactors["tissue_hires_scalef"]`. With scale `s`, intrinsic raster
-centres map to full-resolution pixel indices as `(intrinsic_xy - 0.5) / s`.
-These factors register resolutions in pixels. Importing a table with declared
-physical positions is supported for one frame without legacy images. Legacy
-images alongside physical positions lack a physical image mapping and raise
-an error. See the [converter reference](../api.md#conversion-functions).
+An existing position declaration supplies the units and must agree with
+any explicit choice. Selected rows must share one frame. Pixel positions
+move to `spatial_pixels` in the imported table. Physical positions stay
+in `spatial` as float64. Conversion rejects coordinates that would lose
+precision. Separate embeddings such as `spatial_fov` are preserved.
+
+The result links `table` to `locations` points via `spatialdata_region` and
+`spatialdata_instance_id`. IDs are original zero-based row numbers, so a subset
+can have gaps. Complete location links from a previous export retain their IDs.
+Observation names and other identifiers survive. Empty tables and tables
+without active XY stay unlinked. Both converters return independent copies,
+preserve feature order, layers and `raw`, and store `X` as a CSR sparse array
+when present.
+
+### Register embedded images
+
+Images in the selected library keep their stored resolution and samples.
+A YX or YXC image named `hires` becomes a CYX image named `hires_image`.
+The original library entry keeps its name and pixels. Use `rgb=False` for
+three or four independent numerical channels. For segmentation masks, use
+the [CosMx reader](../readers/cosmx.md) with the original files.
+
+Each image requires a positive finite `tissue_<image>_scalef` in the library's
+`scalefactors`. For example, if you have only a direct `hires` scale, check
+for conflicting scale values and rename it to `tissue_hires_scalef` on a copy
+before import. Conflicting keys such as `extra_hires_scalef` can cause
+plotting tools to pick the wrong scale and are rejected.
+
+For a [Space Ranger preview](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs)
+with scale `s`, raster centres map to full-resolution pixel indices as
+`(intrinsic_xy - 0.5) / s`. These scales convey no physical calibration.
+Importing physical XY with embedded images raises an error. Without XY,
+images use a library-local pixel frame.
+
+For an automatic spot overlay use a standard `hires` or `lowres` preview
+with a positive `spot_diameter_fullres`. A missing diameter still permits
+image registration. Supply the plotting size yourself in that case.
+With both previews and the diameter, try
+`sq.pl.spatial_scatter(exported, img_res_key="hires")` on the exported table.
+
+### What survives a return trip?
+
+Import, default export and reimport preserve the selected rows, expression,
+location IDs, XY, units and frame for a nonempty library with one declared
+pixel measurement or an unambiguous physical primary measurement.
+An embedded overlay requires one library, a complete `locations` link
+and a single declared pixel measurement in `spatial_pixels` in the selected
+frame. Centroids must map into that same frame.
+
+Additional measurements can make the default choice ambiguous. Exporting
+global CosMx pixels or derived pixel centroids alongside retained native
+`spatial_pixels` is useful for analysis. Reimport would overwrite that
+measurement and raises an error. For shapes, label masks, external images
+and registration transforms, save the SpatialData store.
+
+See the [converter reference](../api.md#conversion-functions) for all options.

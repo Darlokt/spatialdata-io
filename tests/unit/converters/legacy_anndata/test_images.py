@@ -71,16 +71,41 @@ class TestSelectLibrary:
             select_library(table, library_id=None, library_key=None)
 
     @pytest.mark.parametrize("scale", [1, np.float32(0.25), np.int64(2)])
-    def test_direct_image_scale_takes_precedence(self, scale: float) -> None:
+    def test_accepts_matching_numeric_scale_values(self, scale: float) -> None:
         table = _table()
-        table.uns["spatial"]["sample"]["scalefactors"] = {"hires": scale, "tissue_hires_scalef": "unused"}
+        table.uns["spatial"]["sample"]["scalefactors"] = {"hires": scale, "tissue_hires_scalef": scale}
         library = select_library(table, library_id=None, library_key=None)
         assert library.images[0].scale == float(scale)
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [("hires", 0.125), ("extra_hires_scalef", 0.75), ("hires_other", np.nan), ("spot_diameter_fullres", 0)],
+    )
+    def test_rejects_conflicting_or_invalid_plot_metadata(self, key: str, value: float) -> None:
+        table = _table()
+        table.uns["spatial"]["sample"]["scalefactors"][key] = value
+        with pytest.raises(ValueError, match=key):
+            select_library(table, library_id=None, library_key=None)
+
+    def test_requires_standard_scale_key(self) -> None:
+        table = _table()
+        table.uns["spatial"]["sample"]["scalefactors"] = {"hires": 0.5}
+        with pytest.raises(TypeError, match="tissue_hires_scalef"):
+            select_library(table, library_id=None, library_key=None)
+
+    @pytest.mark.parametrize(("name", "error"), [("segmentation", "segmentation"), ("Hires", "collide")])
+    def test_rejects_unsupported_or_colliding_images(self, name: str, error: str) -> None:
+        table = _table()
+        library = table.uns["spatial"]["sample"]
+        library["images"][name] = np.ones((2, 3))
+        library["scalefactors"][f"tissue_{name}_scalef"] = 0.5
+        with pytest.raises(ValueError, match=error):
+            select_library(table, library_id=None, library_key=None)
 
     @pytest.mark.parametrize("scale", [None, True, False, "0.5", [], 1j, np.bool_(1)])
     def test_rejects_nonreal_scale_types(self, scale: object) -> None:
         table = _table()
-        table.uns["spatial"]["sample"]["scalefactors"]["hires"] = scale
+        table.uns["spatial"]["sample"]["scalefactors"]["tissue_hires_scalef"] = scale
         with pytest.raises(TypeError, match=r"sample.*hires.*scale factor"):
             select_library(table, library_id=None, library_key=None)
 
@@ -94,7 +119,7 @@ class TestSelectLibrary:
     def test_rejects_nonpositive_nonfinite_or_unrepresentable_scale(self, scale: float) -> None:
         table = _table()
         table.uns["spatial"]["sample"]["scalefactors"]["tissue_hires_scalef"] = scale
-        with pytest.raises(ValueError, match=r"sample.*hires.*invalid scale factor"):
+        with pytest.raises(ValueError, match=r"sample.*hires.*scale factor"):
             select_library(table, library_id=None, library_key=None)
 
     def test_selects_multilibrary_rows_in_source_order(self) -> None:
@@ -208,8 +233,8 @@ class TestReadImages:
         table.uns["spatial"]["sample"]["images"]["hires"] = source
         library = select_library(table, library_id=None, library_key=None)
         images = read_images(table, library, frame="pixel_frame", rgb=None)
-        assert set(images) == {"sample_hires"}
-        image = images["sample_hires"]
+        assert set(images) == {"hires_image"}
+        image = images["hires_image"]
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "y", "x")
         assert image.shape == (1, 2, 3)
@@ -233,7 +258,7 @@ class TestReadImages:
         source = np.arange(6 * channels, dtype=np.uint16).reshape(2, 3, channels)
         table.uns["spatial"]["sample"]["images"]["hires"] = source
         library = select_library(table, library_id=None, library_key=None)
-        image = read_images(table, library, frame="pixels", rgb=rgb)["sample_hires"]
+        image = read_images(table, library, frame="pixels", rgb=rgb)["hires_image"]
         assert isinstance(image, DataArray)
         assert image.shape == (channels, 2, 3)
         assert image.dtype == source.dtype
@@ -246,10 +271,10 @@ class TestReadImages:
         table.uns["spatial"]["sample"]["scalefactors"]["tissue_lowres_scalef"] = 0.25
         library = select_library(table, library_id=None, library_key=None)
         images = read_images(table, library, frame="fullres_pixels", rgb=False)
-        assert set(images) == {"sample_hires", "sample_lowres"}
+        assert set(images) == {"hires_image", "lowres_image"}
         # Analytic landmarks: index (2, 1) in hires is (4, 2) fullres;
         # index (1, 0) in lowres is (4, 0) fullres. Intrinsic centres add 0.5.
-        landmarks = [("sample_hires", [2.5, 1.5, 1], [4, 2, 1]), ("sample_lowres", [1.5, 0.5, 1], [4, 0, 1])]
+        landmarks = [("hires_image", [2.5, 1.5, 1], [4, 2, 1]), ("lowres_image", [1.5, 0.5, 1], [4, 0, 1])]
         for name, intrinsic, expected in landmarks:
             image = images[name]
             transform = get_transformation(image, "fullres_pixels")

@@ -147,6 +147,11 @@ exactly as `spatial_source` without inventing a declaration for it. Check for
 occupied destinations before writing. If any contributing sample lacks
 calibration, retain all rows and their native data and omit canonical `spatial`.
 
+At the [legacy AnnData boundary](../user/legacy_anndata.md), standalone
+`spatial` denotes the selected pixel or physical XY. Move the version 1
+declaration with its embedding. Restore pixels to `spatial_pixels` on import.
+Require explicit units for undeclared coordinates without embedded images.
+
 Choose the conversion that matches the source definition. For zero-based
 regionprops centroid indices, `centroids.scale_regionprops_centroids()` shifts
 to pixel centres and applies validated XY spacing on an owned float64 array.

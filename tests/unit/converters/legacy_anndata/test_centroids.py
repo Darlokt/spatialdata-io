@@ -14,6 +14,7 @@ from spatialdata.models import Labels2DModel, PointsModel, ShapesModel, TableMod
 from spatialdata.transformations import Affine, Identity, Scale, get_transformation, set_transformation
 
 from spatialdata_io.converters.legacy_anndata._centroids import centroid_coordinates, linked_targets
+from spatialdata_io.converters.legacy_anndata._schemas import table_linkage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -67,7 +68,7 @@ class TestLinkedTargets:
         sdata, table = _scene(kind)
         tasks: list[str] = []
         with Callback(pretask=lambda key, _graph, _state: tasks.append(str(key))):
-            targets = linked_targets(sdata, table)
+            targets = linked_targets(sdata, table, table_linkage(table))
         assert tasks == []
         assert len(targets) == 1
         assert targets[0].name == "cells"
@@ -86,7 +87,7 @@ class TestLinkedTargets:
             ),
         )
         table = TableModel.parse(table, region=["cells", "other"], region_key="region", instance_key="instance")
-        targets = linked_targets(sdata, table)
+        targets = linked_targets(sdata, table, table_linkage(table))
         assert tuple(target.name for target in targets) == ("other", "cells")
         np.testing.assert_array_equal(targets[0].rows, [0, 2])
         np.testing.assert_array_equal(targets[1].rows, [1, 3])
@@ -100,68 +101,14 @@ class TestLinkedTargets:
         table.write_h5ad(path)
         restored = read_h5ad(path)
         assert isinstance(restored.uns[TableModel.ATTRS_KEY]["region"], np.ndarray)
-        targets = linked_targets(sdata, restored)
+        targets = linked_targets(sdata, restored, table_linkage(restored))
         assert tuple(target.name for target in targets) == ("cells", "other")
-
-    @pytest.mark.parametrize("field", ["region_key", "instance_key"])
-    @pytest.mark.parametrize("value", [None, "", 1, "missing"])
-    def test_rejects_invalid_linkage_column_declarations(self, field: str, value: object) -> None:
-        sdata, table = _scene()
-        table.uns[TableModel.ATTRS_KEY][field] = value
-        with pytest.raises(ValueError, match=r"region|instance|column|spatialdata_attrs"):
-            linked_targets(sdata, table)
-
-    def test_rejects_same_region_and_instance_column(self) -> None:
-        sdata, table = _scene()
-        table.uns[TableModel.ATTRS_KEY]["instance_key"] = "region"
-        with pytest.raises(ValueError, match="distinct"):
-            linked_targets(sdata, table)
-
-    @pytest.mark.parametrize("regions", [1, [], [""], [1], np.array([["cells"]])])
-    def test_rejects_invalid_declared_regions(self, regions: object) -> None:
-        sdata, table = _scene()
-        table.uns[TableModel.ATTRS_KEY]["region"] = regions
-        with pytest.raises(ValueError, match=r"target|region|spatialdata_attrs"):
-            linked_targets(sdata, table)
-
-    @pytest.mark.parametrize("metadata", [None, [], {"region": "cells"}])
-    def test_rejects_malformed_linkage_metadata(self, metadata: object) -> None:
-        sdata, table = _scene()
-        table.uns[TableModel.ATTRS_KEY] = metadata
-        with pytest.raises(ValueError, match=r"spatialdata_attrs|linkage|table keys"):
-            linked_targets(sdata, table)
-
-    @pytest.mark.parametrize("field", ["region", "instance"])
-    def test_rejects_null_observed_identifiers(self, field: str) -> None:
-        sdata, table = _scene()
-        table.obs[field] = [None, 5] if field == "instance" else [None, "cells"]
-        with pytest.raises(ValueError, match="non-null"):
-            linked_targets(sdata, table)
-
-    @pytest.mark.parametrize("ids", [[1.0, 2.0], [True, False], [5, "eleven"]])
-    def test_rejects_ambiguous_instance_dtypes(self, ids: list[int | str | float | bool]) -> None:
-        sdata, table = _scene()
-        table.obs["instance"] = ids
-        with pytest.raises(ValueError, match="integer or string"):
-            linked_targets(sdata, table)
-
-    def test_rejects_undeclared_observed_region(self) -> None:
-        sdata, table = _scene()
-        table.uns[TableModel.ATTRS_KEY]["region"] = ["other"]
-        with pytest.raises(ValueError, match="declared non-null"):
-            linked_targets(sdata, table)
-
-    def test_rejects_duplicate_region_instance_pairs(self) -> None:
-        sdata, table = _scene()
-        table.obs["instance"] = [5, 5]
-        with pytest.raises(ValueError, match=r"unique.*region.*instance"):
-            linked_targets(sdata, table)
 
     def test_rejects_absent_target(self) -> None:
         sdata, table = _scene()
         del sdata.shapes["cells"]
         with pytest.raises(ValueError, match="available Shapes, Labels or Points"):
-            linked_targets(sdata, table)
+            linked_targets(sdata, table, table_linkage(table))
 
     @pytest.mark.parametrize(
         "index", [pd.Index([5, 5]), pd.Index([5, None]), pd.MultiIndex.from_tuples([(5, "a"), (11, "b")])]
@@ -170,19 +117,19 @@ class TestLinkedTargets:
         sdata, table = _scene()
         sdata.shapes["cells"].index = index
         with pytest.raises(ValueError, match="unique non-null"):
-            linked_targets(sdata, table)
+            linked_targets(sdata, table, table_linkage(table))
 
     def test_rejects_missing_referenced_shape(self) -> None:
         sdata, table = _scene()
         table.obs["instance"] = [99, 5]
         with pytest.raises(ValueError, match="missing referenced"):
-            linked_targets(sdata, table)
+            linked_targets(sdata, table, table_linkage(table))
 
     def test_accepts_exact_string_identifiers(self) -> None:
         sdata, table = _scene()
         sdata.shapes["cells"].index = pd.Index(["0005", "0011"])
         table.obs["instance"] = ["0011", "0005"]
-        targets = linked_targets(sdata, table)
+        targets = linked_targets(sdata, table, table_linkage(table))
         assert targets[0].instances.tolist() == ["0011", "0005"]
 
 
@@ -192,7 +139,7 @@ class TestCentroidCoordinates:
         self, kind: Literal["shapes", "points", "labels"]
     ) -> None:
         sdata, table = _scene(kind)
-        targets = linked_targets(sdata, table)
+        targets = linked_targets(sdata, table, table_linkage(table))
         original = get_transformation(targets[0].element, "analysis")
         coordinates = centroid_coordinates(targets, frame="analysis", n_obs=2)
         expected = [[17.5, 18.5], [15.0, 11.0]] if kind == "labels" else [[30.0, 8.0], [15.0, 17.0]]
@@ -213,7 +160,7 @@ class TestCentroidCoordinates:
             Callback(pretask=lambda key, _graph, _state: tasks.append(str(key))),
             pytest.raises(ValueError, match="no transformation"),
         ):
-            centroid_coordinates(linked_targets(sdata, table), frame="missing", n_obs=2)
+            centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="missing", n_obs=2)
         assert tasks == []
 
     def test_rejects_three_dimensional_targets_before_computing(self) -> None:
@@ -228,14 +175,14 @@ class TestCentroidCoordinates:
             Callback(pretask=lambda key, _graph, _state: tasks.append(str(key))),
             pytest.raises(ValueError, match="XY axes"),
         ):
-            centroid_coordinates(linked_targets(sdata, table), frame="analysis", n_obs=2)
+            centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="analysis", n_obs=2)
         assert tasks == []
 
     @pytest.mark.parametrize("kind", ["points", "labels"])
     def test_rejects_missing_lazy_target_identifiers(self, kind: Literal["points", "labels"]) -> None:
         sdata, table = _scene(kind)
         table.obs["instance"] = [99, 5]
-        targets = linked_targets(sdata, table)
+        targets = linked_targets(sdata, table, table_linkage(table))
         with pytest.raises(ValueError, match="missing referenced"):
             centroid_coordinates(targets, frame="analysis", n_obs=2)
 
@@ -246,7 +193,7 @@ class TestCentroidCoordinates:
             pd.DataFrame({"x": [2, 8], "y": [1, 4]}, index=index), transformations={"analysis": Identity()}
         )
         with pytest.raises(ValueError, match="unique non-null"):
-            centroid_coordinates(linked_targets(sdata, table), frame="analysis", n_obs=2)
+            centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="analysis", n_obs=2)
 
     def test_accepts_exactly_representable_large_integer_points(self) -> None:
         sdata, table = _scene("points")
@@ -254,7 +201,7 @@ class TestCentroidCoordinates:
             pd.DataFrame({"x": [2**53 + 2, 2], "y": [1, 4]}, index=pd.Index([5, 11])),
             transformations={"analysis": Identity()},
         )
-        actual = centroid_coordinates(linked_targets(sdata, table), frame="analysis", n_obs=2)
+        actual = centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="analysis", n_obs=2)
         np.testing.assert_array_equal(actual, [[2.0, 4.0], [float(2**53 + 2), 1.0]])
 
     @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
@@ -265,14 +212,14 @@ class TestCentroidCoordinates:
             transformations={"analysis": Identity()},
         )
         with pytest.raises(ValueError, match="finite real numerical"):
-            centroid_coordinates(linked_targets(sdata, table), frame="analysis", n_obs=2)
+            centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="analysis", n_obs=2)
 
     def test_rejects_empty_referenced_polygon_with_target_context(self) -> None:
         sdata, table = _scene()
         shapes = sdata.shapes["cells"]
         shapes["geometry"] = GeoSeries([Polygon(), shapes.geometry.iloc[1]], index=shapes.index)
         with pytest.raises(ValueError, match=r"Shape|Length|length") as error:
-            centroid_coordinates(linked_targets(sdata, table), frame="analysis", n_obs=2)
+            centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="analysis", n_obs=2)
         assert any("cells" in note and "analysis" in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("scale", [np.nan, np.inf, 0.0])
@@ -284,7 +231,7 @@ class TestCentroidCoordinates:
             Callback(pretask=lambda key, _graph, _state: tasks.append(str(key))),
             pytest.raises(ValueError, match=r"finite|invertible|singular"),
         ):
-            centroid_coordinates(linked_targets(sdata, table), frame="analysis", n_obs=2)
+            centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="analysis", n_obs=2)
         assert tasks == []
 
     def test_rejects_nonfinite_transformed_coordinates(self) -> None:
@@ -294,4 +241,4 @@ class TestCentroidCoordinates:
             transformations={"analysis": Scale([2.0, 1.0], axes=("x", "y"))},
         )
         with np.errstate(over="ignore", invalid="ignore"), pytest.raises(ValueError, match="finite"):
-            centroid_coordinates(linked_targets(sdata, table), frame="analysis", n_obs=2)
+            centroid_coordinates(linked_targets(sdata, table, table_linkage(table)), frame="analysis", n_obs=2)

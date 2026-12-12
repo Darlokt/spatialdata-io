@@ -66,6 +66,9 @@ such as `"007"` and `"7"` distinct. Numeric IDs can repeat in different regions.
 | `uns["spatialdata_attrs"]` | For a linked table, the target element names and the columns identifying each row's region and instance. |
 | `uns["spatial"]` | May hold legacy library metadata such as Visium scale factors. Use the position declaration to determine coordinate units. |
 
+A [standalone legacy export](legacy_anndata.md) can also use `spatial` for
+pixel XY. Check the position declaration before measuring distances.
+
 For example, a Xenium table stores vendor centroids in `obsm["spatial"]`.
 Classic Visium always stores spot centres in `obsm["spatial_pixels"]`. When
 the original image supplies isotropic OME spacing on the Space Ranger grid,

@@ -80,8 +80,9 @@ include lazy 3D cell labels. Import these functions from `spatialdata_io.experim
 
 Use [the AnnData converters](user/legacy_anndata.md) to import legacy library
 images or export a table with stored positions or recalculated centroids.
-The exporter returns one coordinate frame per call and leaves images in
-SpatialData. Use [Generic](readers/generic.md) to save an individual image
+Standalone `obsm["spatial"]` holds pixel or physical XY for one frame.
+Specify `coordinate_system_units` when importing undeclared XY without images.
+Embedded previews stay in the table. Separate images stay in SpatialData. Use [Generic](readers/generic.md) to save an individual image
 or polygon file to Zarr.
 
 ```{eval-rst}

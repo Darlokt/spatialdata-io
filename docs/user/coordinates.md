@@ -106,6 +106,9 @@ use the documented native coordinates. These may be `spatial_pixels`,
 `spatial_grid`, an original embedding under `spatial_source`, or columns in
 `obs`. Some products contain no positions.
 
+A [standalone legacy export](legacy_anndata.md) can also use `spatial` for
+pixel XY. Check the position declaration before measuring distances.
+
 For a table with declared positions, inspect `table.uns["spatialdata_io_positions"]`.
 Its `coordinates` mapping describes the axes, units and meaning of each declared
 embedding and the calibration for physical positions. A scalar `frame` identifies

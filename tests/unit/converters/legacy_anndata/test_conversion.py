@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from anndata import AnnData
 from anndata.tests.helpers import assert_equal
+from dask.callbacks import Callback
 from scipy.sparse import csr_array, csr_matrix
 from spatialdata import SpatialData
 from spatialdata.models import ShapesModel
@@ -116,8 +117,12 @@ class TestToLegacyAnndata:
             "frame": "capture",
             "position": "capture_grid",
         }
+        table.obsm["X_spatial"] = np.zeros((2, 2))
         exported = to_legacy_anndata(SpatialData(tables={"table": table}), coordinate_system="capture")
-        assert_equal(exported, table)
+        assert "spatial" not in exported.obsm
+        np.testing.assert_array_equal(exported.obsm["spatial_original"], table.obsm["spatial"])
+        for key in ("spatial_grid", "X_spatial"):
+            np.testing.assert_array_equal(exported.obsm[key], table.obsm[key])
 
     def test_requires_established_units_for_centroids(self) -> None:
         sdata = _linked(units="unknown")
@@ -131,10 +136,10 @@ class TestToLegacyAnndata:
             to_legacy_anndata(sdata, position_source="centroids")
 
     @pytest.mark.parametrize(
-        ("units", "destination"), [("micrometer", "spatial_original"), ("pixel", "spatial_centroids")]
+        ("units", "destination"), [("micrometer", "spatial_original"), ("grid", "spatial_centroids")]
     )
     def test_rejects_occupied_centroid_destinations(
-        self, units: Literal["micrometer", "pixel"], destination: str
+        self, units: Literal["micrometer", "grid"], destination: str
     ) -> None:
         sdata = _linked(units=units)
         sdata.tables["table"].obsm[destination] = np.zeros((2, 2))
@@ -143,7 +148,7 @@ class TestToLegacyAnndata:
             to_legacy_anndata(sdata, position_source="centroids")
         assert_equal(sdata.tables["table"], before)
 
-    def test_promotes_verified_alternative_physical_embedding_only_when_centroids_requested(self) -> None:
+    def test_centroids_preserve_separate_verified_physical_embedding(self) -> None:
         sdata = _linked()
         table = sdata.tables["table"]
         table.obsm["verified_centres"] = table.obsm.pop("spatial")
@@ -216,7 +221,10 @@ class TestFromLegacyAnndata:
         description["frame_key"] = "sample_frame"
         table.obs["sample_frame"] = pd.Categorical([], categories=["sample"])
         table.uns["spatial"] = {
-            "sample": {"images": {"hires": np.zeros((2, 3, 3), dtype=np.uint8)}, "scalefactors": {"hires": 1.0}}
+            "sample": {
+                "images": {"hires": np.zeros((2, 3, 3), dtype=np.uint8)},
+                "scalefactors": {"tissue_hires_scalef": 1.0},
+            }
         }
         with pytest.raises(ValueError, match="do not establish an image frame"):
             from_legacy_anndata(table)
@@ -238,6 +246,13 @@ class TestPackage:
         assert set(legacy_anndata.__all__) == {"from_legacy_anndata", "to_legacy_anndata"}
         assert legacy_anndata.from_legacy_anndata is from_legacy_anndata
         assert legacy_anndata.to_legacy_anndata is to_legacy_anndata
+        options = inspect.signature(from_legacy_anndata).parameters
+        assert tuple(options) == ("adata", "library_id", "library_key", "coordinate_system_units", "rgb")
+        assert all(
+            param.kind == inspect.Parameter.KEYWORD_ONLY and param.default is None
+            for name, param in options.items()
+            if name != "adata"
+        )
         signature = inspect.signature(to_legacy_anndata)
         assert tuple(signature.parameters) == (
             "sdata",
@@ -253,3 +268,160 @@ class TestPackage:
             for key, value in signature.parameters.items()
             if key != "sdata"
         )
+
+
+class TestLocationImport:
+    def test_requires_units_without_images_and_rejects_mismatches(self) -> None:
+        table = _table()
+        with pytest.raises(ValueError, match="conflict"):
+            from_legacy_anndata(table, coordinate_system_units="pixel")
+
+        del table.uns[POSITIONS_KEY]
+        with pytest.raises(ValueError, match="coordinate_system_units"):
+            from_legacy_anndata(table)
+        with pytest.raises(ValueError, match="coordinate_system_units"):
+            from_legacy_anndata(table, coordinate_system_units="grid")  # pyrefly: ignore[bad-argument-type] - Invalid user input.
+        del table.obsm["spatial"]
+        with pytest.raises(ValueError, match="spatial"):
+            from_legacy_anndata(table, coordinate_system_units="pixel")
+
+    @pytest.mark.parametrize("dtype", [np.uint16, np.int16, np.float16, np.uint64, np.int32, np.int64])
+    def test_native_precision_and_model_dtypes(self, dtype: type[np.generic]) -> None:
+        table = _table(units="pixel")
+        xy = np.array([[2**53 + 1 if dtype == np.int64 else 7, 2], [6, 8]], dtype=dtype)
+        table.obsm["spatial"] = xy
+        result = from_legacy_anndata(table)
+        native = result.tables["table"].obsm["spatial_pixels"]
+        assert native.dtype == dtype
+        np.testing.assert_array_equal(native, xy)
+        points = result.points["locations"].compute()
+        expected = np.float32 if dtype == np.float16 else np.int32 if dtype == np.int32 else np.int64
+        np.testing.assert_array_equal(points[["x", "y"]].to_numpy(), xy.astype(expected), strict=True)
+
+    def test_rejects_unrepresentable_point(self) -> None:
+        table = _table(units="pixel")
+        table.obsm["spatial"] = np.full((2, 2), 2**63, dtype=np.uint64)
+        with pytest.raises(ValueError, match="int64"):
+            from_legacy_anndata(table)
+
+    @pytest.mark.parametrize("ids", [[0, 0], [1, -1], [1, 2**63], ["1", "2"]])
+    def test_reimport_rejects_invalid_original_ids(self, ids: list[int] | list[str]) -> None:
+        table = from_legacy_anndata(_table()).tables["table"]
+        table.obs["spatialdata_instance_id"] = ids
+        with pytest.raises(ValueError, match=r"instance|ID"):
+            from_legacy_anndata(table)
+
+    def test_secondary_pixel_basis_is_ambiguous(self) -> None:
+        table = _table(units="pixel")
+        table.obsm["other"] = np.ones((2, 2))
+        coords = table.uns[POSITIONS_KEY]["coordinates"]
+        coords["other"] = dict(coords["spatial"])
+        sdata = from_legacy_anndata(table)
+        with pytest.raises(ValueError, match="other"):
+            to_legacy_anndata(sdata)
+        derived = to_legacy_anndata(sdata, position_source="centroids")
+        np.testing.assert_array_equal(derived.obsm["spatial"], table.obsm["spatial"])
+
+    def test_requires_agreement_on_population_and_calibration(self) -> None:
+        table = _table()
+        table.obsm["other"] = table.obsm["spatial"].copy()
+        coords = table.uns[POSITIONS_KEY]["coordinates"]
+        coords["other"] = dict(coords["spatial"], calibration={"sample": "different"})
+        sdata = SpatialData(tables={"table": table})
+        with pytest.raises(ValueError, match="calibration"):
+            to_legacy_anndata(sdata)
+
+        table.obs["field"] = pd.Categorical(["sample", "another"])
+        coords["other"].pop("frame")
+        coords["other"]["frame_key"] = "field"
+        coords["other"]["calibration"] = {"sample": "verified acquisition calibration", "another": "declared"}
+        with pytest.raises(ValueError, match="population"):
+            to_legacy_anndata(sdata)
+
+    def test_rejects_partial_or_unrelated_generated_link(self) -> None:
+        table = from_legacy_anndata(_table()).tables["table"]
+        table.uns["spatialdata_attrs"]["region"] = "cells"
+        table.obs["spatialdata_region"] = pd.Categorical(["cells", "cells"])
+        with pytest.raises(ValueError, match="unrelated"):
+            from_legacy_anndata(table)
+        assert isinstance(table.obs, pd.DataFrame)
+        del table.obs["spatialdata_region"]
+        del table.obs["spatialdata_instance_id"]
+        with pytest.raises(ValueError, match="existing"):
+            from_legacy_anndata(table)
+
+    def test_removes_generated_link_on_export_without_active_positions(self) -> None:
+        result = from_legacy_anndata(_table())
+        table = result.tables["table"]
+        del table.obsm["spatial"]
+        del table.uns[POSITIONS_KEY]
+        exported = to_legacy_anndata(result)
+        assert "spatialdata_attrs" not in exported.uns
+        assert exported.obs["spatialdata_instance_id"].tolist() == [0, 1]
+
+
+def _preview() -> AnnData:
+    table = _table(units="pixel")
+    table.uns["spatial"] = {
+        "library": {"images": {"hires": np.ones((4, 6), dtype=np.uint8)}, "scalefactors": {"tissue_hires_scalef": 0.5}}
+    }
+    return table
+
+
+class TestEmbeddedImages:
+    def test_image_only_and_empty_fixed_frame_survive_without_linkage(self) -> None:
+        table = _preview()
+        for source in (table[:0].copy(), AnnData(shape=(2, 0), uns={"spatial": table.uns["spatial"]})):
+            imported = from_legacy_anndata(source)
+            assert list(imported.images) == ["hires_image"]
+            assert not imported.points
+            exported = to_legacy_anndata(imported)
+            assert "spatialdata_attrs" not in exported.uns
+            assert set(exported.obsm) == set(source.obsm)
+            np.testing.assert_array_equal(exported.uns["spatial"]["library"]["images"]["hires"], np.ones((4, 6)))
+
+    def test_centroids_require_established_pixel_mapping(self) -> None:
+        result = from_legacy_anndata(_preview())
+        derived = to_legacy_anndata(result, position_source="centroids")
+        np.testing.assert_array_equal(derived.obsm["spatial"], [[10, 20], [30, 40]])
+        tasks: list[str] = []
+        with (
+            Callback(pretask=lambda key, _graph, _state: tasks.append(str(key))),
+            pytest.raises(ValueError, match="spatial_pixels"),
+        ):
+            to_legacy_anndata(
+                result, position_source="centroids", coordinate_system="another", coordinate_system_units="pixel"
+            )
+        assert tasks == []
+
+    def test_external_table_requires_complete_locations_link(self) -> None:
+        table = _preview()
+        table.obsm["spatial_pixels"] = table.obsm.pop("spatial")
+        coords = table.uns[POSITIONS_KEY]["coordinates"]
+        coords["spatial_pixels"] = coords.pop("spatial")
+        with pytest.raises(ValueError, match="linked locations"):
+            to_legacy_anndata(SpatialData(tables={"table": table}))
+
+    def test_secondary_basis_requires_explicit_selection_and_only_one_pixel_frame(self) -> None:
+        result = from_legacy_anndata(_preview())
+        table = result.tables["table"]
+        coords = table.uns[POSITIONS_KEY]["coordinates"]
+        table.obsm["other"] = np.ones((2, 2))
+        coords["other"] = dict(coords["spatial_pixels"], frame="another", units="grid")
+        with pytest.raises(ValueError, match="coordinate_system"):
+            to_legacy_anndata(result)
+        assert "spatial" in to_legacy_anndata(result, coordinate_system="sample").obsm
+        coords["other"]["units"] = "pixel"
+        with pytest.raises(ValueError, match="spatial_pixels"):
+            to_legacy_anndata(result, coordinate_system="sample")
+
+    def test_revalidates_exported_library_and_scales(self) -> None:
+        result = from_legacy_anndata(_preview())
+        libraries = result.tables["table"].uns["spatial"]
+        libraries["another"] = {}
+        with pytest.raises(ValueError, match="single associated library"):
+            to_legacy_anndata(result)
+        del libraries["another"]
+        libraries["library"]["scalefactors"]["extra_hires_scalef"] = 0.7
+        with pytest.raises(ValueError, match="extra_hires_scalef"):
+            to_legacy_anndata(result)
