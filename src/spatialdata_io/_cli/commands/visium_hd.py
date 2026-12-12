@@ -1,4 +1,9 @@
-"""Convert selected Visium HD products with explicit typed options."""
+"""Convert one Space Ranger HD output directory to a SpatialData Zarr store.
+
+Repeated ``--elements`` and ``--bin-sizes`` options preserve each supplied
+value for reader validation. The command normalizes CLI syntax and loads
+the scientific reader only after Click has parsed the request.
+"""
 
 from __future__ import annotations
 
@@ -20,21 +25,18 @@ if TYPE_CHECKING:
     from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
+    from spatialdata_io.readers.visium_hd._layout import Element
 
     class _VisiumHDOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values validated by Click and the reader's option boundary."""
 
+        elements: tuple[Element, ...]
         bin_sizes: tuple[int, ...] | Literal["all"]
         bin_geometry: Literal["squares", "labels"]
-        bin_counts_kind: Literal["filtered", "raw", "raw_probe"]
-        include_cell_boundaries: bool | None
-        include_nucleus_boundaries: bool | None
-        include_nucleus_table: bool
-        cell_counts_kind: Literal["filtered", "raw"]
+        bin_counts: Literal["filtered", "raw", "raw_probe"]
+        cell_counts: Literal["filtered", "raw"]
         make_var_names_unique: bool
         invalid_geometries: Literal["keep", "drop", "raise"]
-        include_images: bool
-        include_cytassist_image: bool
         fullres_image_file: Path | None
         data_axes: str | None
         tiff_series: int | None
@@ -46,62 +48,66 @@ if TYPE_CHECKING:
 def _bin_sizes(
     _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
 ) -> tuple[int, ...] | Literal["all"]:
-    """Parse repeated sizes, all, or none for a segmentation-only workflow."""
+    """Normalize CLI syntax and preserve the caller's order and duplicates."""
     if values == ("all",):
         return "all"
-    if values == ("none",):
-        return ()
-
-    if any(not value.isascii() or not value.isdecimal() or int(value) == 0 or int(value) % 2 for value in values):
-        message = "Pass positive even sizes, or all or none alone."
+    if any(not value.isascii() or not value.isdecimal() for value in values):
+        message = "Pass positive even sizes or all on its own."
         raise click.BadParameter(message)
-
-    sizes = tuple(int(value) for value in values)
-    if len(set(sizes)) != len(sizes):
-        message = "Bin sizes must be distinct."
-        raise click.BadParameter(message)
-
-    return tuple(sorted(sizes))
+    return tuple(int(value) for value in values)
 
 
 @click.command(name="visium-hd")
 @dataset_io_options
+@click.option(
+    "--elements",
+    multiple=True,
+    default=(),
+    type=click.Choice(
+        [
+            "bins",
+            "cell_table",
+            "nucleus_boundaries",
+            "nucleus_table",
+            "fullres_image",
+            "hires_image",
+            "lowres_image",
+            "cytassist_image",
+        ]
+    ),
+    help="Repeat for each required product. Defaults to bins, available cell tables and "
+    "boundaries, previews and a supplied original.",
+)
 @click.option(
     "--bin-sizes",
     multiple=True,
     default=("all",),
     show_default=True,
     callback=_bin_sizes,
-    help="Repeat sizes, or all/none alone.",
+    help="Repeat positive even sizes in micrometres, or use all on its own.",
+)
+@click.option(
+    "--fullres-image-file",
+    type=Path,
+    default=None,
+    help="Original image, relative to the input directory or absolute. Required for fullres_image.",
 )
 @click.option(
     "--bin-geometry",
     type=click.Choice(["squares", "labels"]),
-    default="squares",
+    default="labels",
     show_default=True,
     help="Represent nominal bins as exact squares or a grid of labels.",
 )
 @click.option(
-    "--bin-counts-kind",
+    "--bin-counts",
     type=click.Choice(["filtered", "raw", "raw_probe"]),
     default="filtered",
     show_default=True,
     help="Select bin feature counts or raw_probe counts with --bin-sizes 2.",
 )
 @click.option(
-    "--include-cell-boundaries/--no-include-cell-boundaries", default=None, help="Default: read when present."
-)
-@click.option(
-    "--include-nucleus-boundaries/--no-include-nucleus-boundaries", default=None, help="Default: read when present."
-)
-@click.option(
-    "--include-nucleus-table/--no-include-nucleus-table",
-    default=False,
-    show_default=True,
-    help="Aggregate raw 2 micrometre counts into nuclei.",
-)
-@click.option(
-    "--cell-counts-kind",
+    "--cell-counts",
     type=click.Choice(["filtered", "raw"]),
     default="filtered",
     show_default=True,
@@ -119,21 +125,6 @@ def _bin_sizes(
     default="keep",
     show_default=True,
     help="Policy for invalid source polygons.",
-)
-@click.option(
-    "--include-images/--no-include-images", default=True, show_default=True, help="Include available microscope images."
-)
-@click.option(
-    "--include-cytassist-image/--no-include-cytassist-image",
-    default=False,
-    show_default=True,
-    help="Include the lazily warped CytAssist image.",
-)
-@click.option(
-    "--fullres-image-file",
-    type=click.Path(path_type=Path, dir_okay=False),
-    default=None,
-    help="Full-resolution image override relative to input or absolute.",
 )
 @click.option(
     "--data-axes",
@@ -158,17 +149,13 @@ def visium_hd_command(input_path: Path, output_path: Path, **options: Unpack[_Vi
 
     result = visium_hd(
         input_path,
+        elements=options["elements"] or None,
         bin_sizes=options["bin_sizes"],
         bin_geometry=options["bin_geometry"],
-        bin_counts_kind=options["bin_counts_kind"],
-        include_cell_boundaries=options["include_cell_boundaries"],
-        include_nucleus_boundaries=options["include_nucleus_boundaries"],
-        include_nucleus_table=options["include_nucleus_table"],
-        cell_counts_kind=options["cell_counts_kind"],
+        bin_counts=options["bin_counts"],
+        cell_counts=options["cell_counts"],
         make_var_names_unique=options["make_var_names_unique"],
         invalid_geometries=options["invalid_geometries"],
-        include_images=options["include_images"],
-        include_cytassist_image=options["include_cytassist_image"],
         fullres_image_file=options["fullres_image_file"],
         data_axes=options["data_axes"],
         tiff_series=options["tiff_series"],

@@ -36,6 +36,14 @@ A vendor reader owns:
 - transformations, coordinate systems, and SpatialData model construction;
 - requested/model rechunking after the native read layer.
 
+## Validate a scaled preview
+
+`preview.validate_preview_grid()` compares the stored width and height with
+a reference grid multiplied by a declared scale. Supply an absolute tolerance
+in preview pixels and the preview artifact context. The reader chooses the
+reference and accounts for rounding on both grids. Each dimension must
+agree within that tolerance. No pixel data is read.
+
 ## Shared raster options
 
 Readers that offer generated pyramids and output rechunking expose

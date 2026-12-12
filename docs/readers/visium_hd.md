@@ -1,52 +1,40 @@
 # Visium HD
 
-{func}`spatialdata_io.visium_hd` reads binned and segmented Space Ranger HD outputs. All available
-bin sizes are selected by default. Cell and nucleus boundaries are included
-when present; nucleus counts are a separate opt-in. Expression remains sparse,
-and image pixels are decoded only when computed or written.
+{func}`spatialdata_io.visium_hd` reads one Space Ranger HD output directory.
+Use `elements` to choose the products for a workflow. Every returned element
+maps to the same `global` slide frame in micrometres.
 
 ## Input
 
-Pass a Space Ranger HD `outs/` directory. Selected bins use their count
-matrix, tissue positions and scale factors in `binned_outputs/`. Cell and
-nucleus products use `segmented_outputs/`; derived nucleus counts also need
-the raw 2 µm matrix and barcode mapping. See [Supported layouts](#supported-layouts)
-for the files each product needs.
+Pass the `outs/` directory. Every selection needs the native 2 µm positions
+and scale factors for calibration. Each requested bin size needs its own
+matrix, positions and scale factors. See [Supported layouts](#supported-layouts)
+for the additional inputs used by segmentation and imaging.
 
 ```python
 from spatialdata_io import visium_hd
 
-sdata = visium_hd("outs", bin_sizes=(8,), bin_geometry="labels")
+sdata = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))
 table = sdata.tables["square_008um_table"]
-in_tissue = table[table.obs["in_tissue"] == 1]
 ```
 
 ## Output
 
-| Selection | Element | AnnData |
+| `elements` entry | Spatial element | Linked table |
 | --- | --- | --- |
-| `bin_sizes="all"` (default) or selected sizes | `shapes["square_XXXum"]` by default, or `labels["square_XXXum"]` with `bin_geometry="labels"` | `tables["square_XXXum_table"]` |
-| `include_cell_boundaries=None` (when present) or `True` (required) | `shapes["cell_boundaries"]` | `tables["cell_table"]` |
-| `include_nucleus_boundaries=None` (when present) or `True` (required) | `shapes["nucleus_boundaries"]` | `tables["nucleus_table"]` only with `include_nucleus_table=True` |
-| `include_images=True` (default) | Available `images["full_image"]`, `images["hires_image"]`, `images["lowres_image"]` | — |
-| `include_cytassist_image=True` | `images["cytassist_image"]` | — |
+| `bins` | `labels["square_XXXum"]` or `shapes["square_XXXum"]` with `bin_geometry="squares"` | `tables["square_XXXum_table"]` |
+| `cell_table` | `shapes["cell_boundaries"]` | `tables["cell_table"]` |
+| `nucleus_boundaries` | `shapes["nucleus_boundaries"]` | — |
+| `nucleus_table` | `shapes["nucleus_boundaries"]` | `tables["nucleus_table"]` |
+| `fullres_image`, `hires_image`, `lowres_image`, `cytassist_image` | One entry in `images` with the requested name | — |
 
-Requesting a nucleus table also requires the nucleus boundaries.
-
-```{warning}
-All-bin squares can require several GiB. The default includes every available
-size, and a full 6.5 mm grid has 11.2 million 2 µm bins. Labels require about 45 MB
-for that uint32 grid, plus model, graph, table and serialization overhead. The
-11 mm grid has 30.5 million bins. The returned geometries are eager.
-```
-
-Set either boundary flag to `False` to skip that geometry. Missing explicitly
-requested products or selecting no available product raises. Empty selected
-populations cannot form a linked SpatialData table and raise a contextual error.
+Bin sizes are returned in ascending order. `XXX` is the size in micrometres,
+padded to at least three digits. For example, `square_008um_table` refers to
+`square_008um` whether the spatial element is a label grid or polygons.
 
 ### AnnData tables
 
-`X` contains sparse UMI counts. `bin_counts_kind` and `cell_counts_kind`
+`X` is a canonical SciPy CSR sparse array of UMI counts in float32 or float64. `bin_counts` and `cell_counts`
 default to `"filtered"` and can independently select `"raw"`. `obs_names`
 are the source barcodes in matrix order, including spatially unsorted filtered
 barcodes. `var_names` gives the feature names in source order. Duplicate names
@@ -55,7 +43,7 @@ are made unique unless `make_var_names_unique=False`. `var` retains `gene_ids`,
 
 Cell and nucleus polygon indexes and their linked table `instance_id` columns
 use uint32 IDs from 1 through 999999999. These equal the positive nine-digit
-ID in the canonical `cellid_<id:09d>-1` barcodes; source order is preserved.
+ID in the canonical `cellid_<id:09d>-1` barcodes. Linked shapes follow the matrix order. Standalone nuclei retain GeoJSON order.
 Zero, alternate barcode spellings, duplicate polygon IDs and IDs outside that
 range raise before conversion.
 
@@ -67,43 +55,13 @@ range raise before conversion.
 | Bin table `obs["pxl_row_in_fullres"]`, `obs["pxl_col_in_fullres"]` | Float64 position on the full-resolution image, in pixel row and column order. |
 | `obsm["spatial"]` | XY micrometres in `global`. Bin tables use nominal bin centres. Cell and nucleus tables use vendor centroids when available. |
 
-See [Physical coordinates](#physical-coordinates) for the positional
+See [Coordinates and transformations](#coordinates-and-transformations) for the positional
 conventions. Concatenation with tables using int64 instance identifiers
 retains an integer dtype.
 
-### Probe counts
-
-For a probe-based assay, `bin_counts_kind="raw_probe"` and `bin_sizes=(2,)`
-select `binned_outputs/square_002um/raw_probe_bc_matrix.h5`.
-`square_002um_table` contains one column per probe and one row per observed
-barcode in the matrix, including barcodes outside tissue. Its shapes or labels
-cover those same barcodes. Probe IDs are unique and index `var`. The table
-preserves `probe_ids`, `probe_name`, `gene_ids`, `gene_name`, `genome`,
-`probe_region` and the vendor's boolean `filtered_probes` annotations.
-`obs["filtered_barcodes"]` preserves the matrix's boolean barcode flags, while
-`in_tissue` comes from the positions file. Counts retain probes and barcodes
-with either flag value. Nucleus reconstruction still uses the raw 2 µm
-feature matrix. The nested target-set membership is available in the source file.
-[Space Ranger output guide](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/output-overview)
-
-### Derived nucleus counts
-
-10x supplies cell matrices but no nucleus matrix. The nucleus table sums **raw
-2 µm counts** over bins with `in_nucleus=True`, including bins outside the tissue
-mask, in the selected cell population's order. Returned counts follow the
-[completed-count dtype policy](../user/tables.md#raw-count-precision).
-The raw 2 µm matrix and its barcode annotations stay in memory until
-aggregation finishes.
-
-`invalid_geometries="keep"` preserves source topology. `"drop"` removes an invalid
-returned cell polygon with its cell table row and associated nucleus. An invalid
-nucleus removes only its nucleus polygon and nucleus table row. `"raise"` rejects
-invalid geometry. Missing or malformed geometries, holes, MultiPolygons, duplicate
-IDs and nonfinite coordinates raise in every mode. Returned geometries are eager.
-
 ## Supported layouts
 
-Space Ranger 3.x produces binned outputs:
+Space Ranger 3.0 and 3.1 produce binned outputs.
 
 ```text
 outs/
@@ -124,7 +82,7 @@ outs/
 └── spatial/                           # optional; each image takes precedence over its 2 µm copy
 ```
 
-Space Ranger 4.x adds segmentation:
+Space Ranger 4.0 and 4.1 also support segmentation.
 
 ```text
 outs/
@@ -141,20 +99,17 @@ outs/
 ```
 
 Stored custom even sizes such as `square_006um/` use the same bin structure.
-Loose downloads may prefix `feature_slice.h5`, `hd_feature_slice.h5`,
-`barcode_mappings.parquet`, and `tissue_image.{btf,tif,tiff}` with a dataset name.
-Discovery uses the root and documented directories, with no recursive fallback
-into neighbouring runs. Multiple candidates raise. Relative image overrides
-resolve against the dataset root; absolute overrides are allowed. Discovered
-files use the [dataset path policy](../user/paths.md).
+Loose downloads may prefix `feature_slice.h5`, `hd_feature_slice.h5` and
+`barcode_mappings.parquet` with a dataset name. Discovery checks the root
+and the indicated directories. Multiple candidates for a required file raise.
+See the [dataset path policy](../user/paths.md) for staging and symlinks.
 
 The 2 µm positions and scale factors calibrate every read, even if only larger
 bins or segmentations are returned. Grid dimensions come from feature-slice
 metadata when present, otherwise from the position columns, followed by exact
 coverage validation. An explicit `bin_sizes` selection validates those
 directories and the native 2 µm directory. With `bin_sizes="all"`, discovery
-validates every bin directory. Disabling both boundaries and nucleus counts
-skips the segmentation directory.
+validates every bin directory. A selection without cell or nucleus products skips the segmentation directory.
 
 Identity is reconciled during discovery, before calibration, from every
 distinct selected bin and cell matrix, the raw 2 µm matrix needed for nucleus
@@ -176,7 +131,7 @@ count matrices as `count_matrix_format_versions` and the feature slice's text
 declaration as `feature_slice_format_version`. Each key appears when its
 source declares a value. [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518), [10x feature-slice writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/hd_feature_slice/src/io.rs#L121-L137)
 
-With no count product selected, an identity-bearing feature slice is required,
+With no count product selected, a feature slice is required,
 including images-only and nucleus-boundary-only reads. Unselected raw or
 filtered matrices are never used as identity fallbacks. A selected count
 workflow can omit the feature slice unless CytAssist is requested.
@@ -192,32 +147,55 @@ requires the feature slice and its non-null CytAssist matrix pair. Analysis,
 molecule information and 4.1 cell-type annotations are outside this reader's
 contract.
 
-### Nucleus matrix validation
+## Selecting elements
 
-Both matrices must provide `gene_ids`, `genome`, and `feature_types` in their
-feature annotations. A missing column raises an error that identifies its
-matrix. The feature identity values must match in source order.
-Duplicate HDF5 entries for one barcode and feature fail. Counts must be
-finite, nonnegative and integer-valued.
-Nucleus reconstruction accumulates decoded bins without converting them to
-integers. Before addition, the precision bound (maximum decoded count times
-maximum contributing bins) selects float32 arithmetic when at most 2**24,
-otherwise float64 when at most 2**53. This keeps partial sums exact. Exceeding the bound raises a precision error
-even if the completed sums would fit.
-Completed nucleus values use float32 through 2²⁴ and float64 above that threshold.
-Linkage uses the returned shape indexes or derived grid-label IDs after filtering.
+Omit `elements` to read all stored bin sizes, the cell table when cell
+boundaries exist, available nucleus boundaries and PNG previews, and a
+supplied original. Use `bin_sizes` to narrow the bin selection. Present
+products must have their required inputs. Nucleus counts and CytAssist
+always require explicit selection.
 
-Every raw barcode must occur once in the mapping. Reordered mapping rows are
-matched by barcode. Missing cell assignments are allowed. Unassigned bins and
-bins assigned to cells outside the selected population contribute to no returned
-nucleus.
+An explicit sequence replaces the defaults. Every product listed is required.
+Use distinct names and at least one product. To skip bins, omit `"bins"` from
+the sequence. With bins selected, use `bin_sizes="all"` or a sequence of
+distinct positive even sizes. The reader uses stored resolutions only.
 
-## Physical coordinates
+```python
+# A native probe matrix with linked 2 µm labels.
+probes = visium_hd("outs", elements=("bins",), bin_sizes=(2,), bin_counts="raw_probe")
 
-Every element is placed only in `global`; there is no pixel coordinate system.
-The physical calibration is verifiable: it comes from the manufactured 2 µm
-barcode grid, whose position in the image every 2 µm position row fixes, not
-from Space Ranger's estimated `microns_per_pixel`.
+# Nucleus counts and polygons for the raw cell population.
+nuclei = visium_hd("outs", elements=("nucleus_table",), cell_counts="raw")
+
+# Read the native raw feature matrix once for both products.
+joint = visium_hd("outs", elements=("bins", "nucleus_table"), bin_sizes=(2,), bin_counts="raw")
+```
+
+`cell_counts` selects the population for both tables. A nucleus table requires
+the selected cell matrix, nucleus polygons, raw 2 µm feature counts and barcode
+mappings. Add `"cell_table"` to read cell polygons and return the cell table too.
+Selecting `"nucleus_boundaries"` alone reads the source polygons without a matrix.
+
+### Original microscope image
+
+Supply the exact image used for registration with `fullres_image_file`.
+Relative paths start at `outs/` even when the process runs from another
+directory. Absolute paths can identify a separately staged image. With
+explicit `elements`, include `"fullres_image"` and supply the file together.
+
+```python
+# Include a bundled original with the default products.
+slide = visium_hd("outs", fullres_image_file="tissue_image.tif")
+
+# Read only the original from a staged subdirectory.
+image = visium_hd(
+    "outs",
+    elements=("fullres_image",),
+    fullres_image_file="microscope_image/slide.tif",
+)
+```
+
+## Coordinates and transformations
 
 `global` uses micrometres on the manufactured 2 µm grid, rigidly oriented like
 the microscope image. Its origin is the fitted affine position of full-resolution pixel `(0, 0)`;
@@ -253,7 +231,9 @@ each chunk derives the instance IDs from its position in the grid.
 Segmentation vertices and vendor centroids are reprojected through the inverse
 microscope homography. The reader checks the declared or fitted homography
 against every native bin position at a maximum error of 1e-9 pixels.
-Pre-4.1 boundaries can lack vendor centroids.
+Pre-4.1 boundaries can lack vendor centroids. Calibration needs at least
+two rows and two columns. A projective horizon anywhere in the slide footprint,
+including the outer half-pitch, makes the registration invalid.
 
 Microscope pixels retain their source values and carry a least-squares affine
 into the physical frame. Projective registration makes this approximate:
@@ -270,7 +250,7 @@ Each final table describes float64 XY micrometres in `uns["spatialdata_io_positi
 
 ### Query bins with a QuPath annotation
 
-For polygons exported in full-resolution pixels of the same microscope image as `full_image`, apply that image's transform to the annotation. This example selects every returned 8 µm bin whose square intersects an annotation, including edge touches. Each selected bin contributes its complete expression row once, even where annotations overlap.
+For polygons exported in full-resolution pixels of the same microscope image as `fullres_image`, apply that image's transform to the annotation. This example selects every returned 8 µm bin whose square intersects an annotation, including edge touches. Each selected bin contributes its complete expression row once, even where annotations overlap.
 
 ```python
 from spatialdata import transform
@@ -278,9 +258,15 @@ from spatialdata.transformations import get_transformation, set_transformation
 
 from spatialdata_io import geojson, visium_hd
 
-sdata = visium_hd("outs", bin_sizes=(8,), include_cell_boundaries=False, include_nucleus_boundaries=False)
+sdata = visium_hd(
+    "outs",
+    elements=("bins", "fullres_image"),
+    bin_sizes=(8,),
+    bin_geometry="squares",
+    fullres_image_file="tissue_image.tif",
+)
 annotations = geojson("annotations.geojson", coordinate_system="microscope_pixels", invalid_geometries="raise")
-image_to_slide = get_transformation(sdata.images["full_image"], to_coordinate_system="global")
+image_to_slide = get_transformation(sdata.images["fullres_image"], to_coordinate_system="global")
 set_transformation(annotations, image_to_slide, to_coordinate_system="global")
 roi = transform(annotations, to_coordinate_system="global").geometry.union_all()
 
@@ -293,13 +279,76 @@ max_residual_um = sdata.attrs["visium_hd"]["image_affine_max_residual_um"]
 
 `selected.X` contains per-bin expression in the table's original row and feature order. For a hires or lowres annotation, use that image's transform. For a crop, include its offset and any change in pixel size. With projective registration, `max_residual_um` gives the maximum affine-fit error over the capture grid. Compare it with the precision you need near the annotation boundary.
 
-## Images and memory
+## Format-specific behavior
 
-Full-resolution images are discovered among root `tissue_image` TIFF names and
-supported files directly inside `microscope_image/`; more than one is ambiguous.
-`fullres_image_file` overrides this selection. A file whose first bytes are a
+### Bin identities
+
+Each position must have the canonical `s_002um_00000_00000-1` spelling for
+its size, row and column. The reader checks the entire positions grid, including
+sites absent from the matrix. Every selected matrix barcode must identify a
+unique site within that grid. Filtered feature matrices must contain only
+in-tissue bins. Raw matrices may include background. A raw matrix with only
+in-tissue entries cannot be distinguished from a filtered subset by this
+check alone. A matrix carrying probe IDs cannot serve as a feature matrix.
+
+### Probe counts
+
+For a probe-based assay, `bin_counts="raw_probe"` and `bin_sizes=(2,)`
+select `binned_outputs/square_002um/raw_probe_bc_matrix.h5`.
+`square_002um_table` contains one column per probe and one row per observed
+barcode in the matrix, including barcodes outside tissue. Its shapes or labels
+cover those same barcodes. Probe IDs are unique and index `var`. The table
+preserves `probe_ids`, `probe_name`, `gene_ids`, `gene_name`, `genome`,
+`probe_region` and the vendor's boolean `filtered_probes` annotations.
+`obs["filtered_barcodes"]` preserves the matrix's boolean barcode flags, while
+`in_tissue` comes from the positions file. Counts retain probes and barcodes
+with either flag value. Nucleus reconstruction still uses the raw 2 µm
+feature matrix. The nested target-set membership is available in the source file.
+[Space Ranger output guide](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/output-overview)
+
+### Derived nucleus counts
+
+10x supplies cell matrices but no nucleus matrix. The nucleus table sums **raw
+2 µm counts** over bins with `in_nucleus=True`, including bins outside the tissue
+mask, in the selected cell population's order. Returned counts follow the
+[completed-count dtype policy](../user/tables.md#raw-count-precision).
+The raw 2 µm matrix and its barcode annotations stay in memory until
+aggregation finishes.
+
+`invalid_geometries="keep"` preserves source topology. `"drop"` removes an invalid
+returned cell polygon with its cell table row and associated nucleus. An invalid
+nucleus removes only its nucleus polygon and nucleus table row. `"raise"` rejects
+invalid geometry. Missing or malformed geometries, holes, MultiPolygons, duplicate
+IDs and nonfinite coordinates raise in every mode. When both polygon files
+are selected, each nucleus must have a source cell owner before filtering.
+An owner can be absent from the filtered cell matrix. An empty linked
+population raises an error.
+
+### Nucleus matrix validation
+
+Both matrices must provide `gene_ids`, `genome`, and `feature_types` in their
+feature annotations. A missing column raises an error that identifies its
+matrix. The feature identity values must match in source order.
+Duplicate HDF5 entries for one barcode and feature fail. Counts must be
+finite, nonnegative and integer-valued.
+Nucleus reconstruction accumulates decoded bins without converting them to
+integers. Before addition, the precision bound (maximum decoded count times
+maximum contributing bins) selects float32 arithmetic when at most 2**24,
+otherwise float64 when at most 2**53. This keeps partial sums exact. Exceeding the bound raises a precision error
+even if the completed sums would fit.
+Completed nucleus values use float32 through 2²⁴ and float64 above that threshold.
+Linkage uses the returned shape indexes or derived grid-label IDs after filtering.
+
+Every raw barcode must occur once in the mapping. Reordered mapping rows are
+matched by barcode. Missing cell assignments are allowed. Unassigned bins and
+bins assigned to cells outside the selected population contribute to no returned
+nucleus.
+
+### Image selection and registration
+
+A file whose first bytes are a
 TIFF or BigTIFF signature is read as TIFF whatever its suffix (including
-`.btf`). For PNG and JPEG, the suffix of the discovered or supplied name
+`.btf`). For PNG and JPEG, the suffix of the supplied name
 selects the decoder, including when that name is a symlink. A TIFF
 must have one series unless `tiff_series` selects one; several series without
 a selection raise a contextual `ReaderFormatError`. `data_axes` overrides the
@@ -307,7 +356,7 @@ TIFF's declared axes as one case-insensitive string such as `"CYX"`;
 `data_axes` and `tiff_series` raise for a PNG or JPEG image. Declared axes
 that cannot become `c, y, x` raise a contextual `ReaderFormatError`, and
 `data_axes` that do not fit the file raise a `ValueError` naming the image.
-The reader checks each available preview's width and height against the
+The reader checks each selected preview's width and height against the
 original image, or compares lowres against hires when only previews are
 available. The check uses the declared scale factors and allows one pixel of
 rounding or padding per preview axis. For example, Space Ranger 4.0.1 can
@@ -318,8 +367,7 @@ each artifact, `spatial/` at the dataset root takes precedence over
 `binned_outputs/square_002um/spatial/`; an absent root copy falls back to its
 2 µm copy. An empty or partially populated root directory therefore preserves
 available bin-level images. A malformed higher-priority entry raises instead
-of falling back. Hires and lowres are optional; requested CytAssist is required
-in one of these two locations.
+of falling back. Explicitly selected images are required.
 
 All images use `(c, y, x)`, preserve source channel order and dtype, and use the
 shared [raster options](../user/rasters.md). `scale_factors` applies only to the
@@ -339,10 +387,9 @@ Channel coordinates follow one rule for every image:
 
 The channel count and dtype never make an image RGB: a four-channel
 fluorescence TIFF keeps its OME names (for example `DAPI, CD3, CD8, PanCK`) or
-positions. The Space Ranger PNGs and the CytAssist TIFF are RGB files and keep
-`r, g, b`.
+positions. A CytAssist TIFF with fluorescence channels follows the same rule.
 
-`include_cytassist_image=True` uses a lazy projective warp into a regular physical
+`"cytassist_image"` uses a lazy projective warp into a regular physical
 grid, with bounded source windows and bilinear SciPy interpolation. It preserves
 the source dtype (integer interpolation therefore rounds to that dtype) and the
 source channel coordinates. Each output tile reads only the source window that
@@ -350,40 +397,41 @@ can contribute to its projected footprint. Tiles outside the footprint are zero.
 The registered grid must have finite positive pixel dimensions and pitch. No
 image pixel tasks execute when the reader returns.
 
-Polygon construction batches limit temporary vertex buffers.
+## Performance and memory
 
-## Read probe counts or nuclei
+Bin labels are lazy uint32 grids with zero background. Tables and selected
+polygons are eager. A complete 6.5 mm grid contains 11.2 million native bins,
+about 45 MB as uncompressed uint32 pixels alone. The 11 mm grid has about
+30.5 million bins. Exact square polygons can require several GiB even though
+the reader builds their vertices in batches. Choose only the resolutions you
+need. The reader still scans native positions to calibrate the slide.
 
-```python
-# Probe UMI counts and linked 2 µm labels for a probe-based assay.
-probes = visium_hd("outs", bin_sizes=(2,), bin_counts_kind="raw_probe", bin_geometry="labels")
+A CytAssist warp creates one clipped source window per spatial tile before
+pixel computation. The reader rejects grids above 16,384 tiles to bound
+graph construction. Check the registration and increase the spatial chunk
+sizes if needed. Keep all image inputs available until computation or writing.
 
-# Cells and derived nucleus counts, without bin elements or images.
-cells_and_nuclei = visium_hd(
-    "outs",
-    bin_sizes=(),
-    include_cell_boundaries=True,
-    include_nucleus_boundaries=True,
-    include_nucleus_table=True,
-    cell_counts_kind="raw",
-    include_images=False,
-)
-```
+## CLI examples
 
-## Command line
+Repeat `--elements` once per product and `--bin-sizes` once per resolution.
+Omit `--bin-sizes` or pass `all` on its own for all stored sizes.
 
 ```bash
-python -m spatialdata_io visium-hd --input outs --output slide.zarr \
-  --bin-sizes 8 --bin-geometry labels --no-include-images
-```
+python -m spatialdata_io visium-hd --input "outs" --output "bins.zarr" \
+    --elements bins --bin-sizes 8 --bin-sizes 16
 
-Repeat `--bin-sizes` for several sizes; `all` is the default and `none` skips
-bins. Inclusion flags use `--include-…` / `--no-include-…`. `--data-axes` takes
-one string such as `CYX`. Reader and CLI names, choices, defaults and option
-order agree.
+python -m spatialdata_io visium-hd --input "outs" --output "segmentation.zarr" \
+    --elements cell_table --elements nucleus_table --cell-counts raw
+```
 
 For multiple samples, use `spatialdata.concatenate({"sample_a": a, "sample_b": b})`
 to suffix element names and update table regions and observation names together.
 Separate coordinate systems are needed if samples are not physically aligned.
 
 Malformed layouts, inconsistent identity or calibration, and invalid source data raise a contextual `ReaderFormatError` identifying the affected artifact.
+
+## References
+
+- [10x Genomics, Space Ranger spatial outputs](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs)
+- [10x Genomics, Space Ranger feature-barcode matrices](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices)
+- [10x Genomics, Space Ranger segmented outputs](https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs)

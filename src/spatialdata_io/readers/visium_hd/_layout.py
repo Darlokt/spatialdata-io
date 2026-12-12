@@ -17,9 +17,7 @@ Space Ranger 3.0 and 3.1 write binned outputs::
     │   │       └── cytassist_image.tiff       # optional
     │   ├── square_008um/                      # same structure
     │   └── square_016um/                      # same; any stored even size such as square_006um
-    ├── spatial/                               # optional root copies of the three images
-    ├── tissue_image.tif                       # optional full-resolution input (or .btf, .tiff)
-    └── microscope_image/                      # optional alternative full-resolution location
+    └── spatial/                               # optional root copies of the three images
 
 Space Ranger 4.0 and 4.1 add segmentation::
 
@@ -33,89 +31,119 @@ Space Ranger 4.0 and 4.1 add segmentation::
         ├── cell_segmentations.geojson
         └── nucleus_segmentations.geojson
 
-10x sample downloads may prefix the root files (``<name>_feature_slice.h5``,
-``<name>_barcode_mappings.parquet``, ``<name>_tissue_image.tif``). Discovery
-lists the root, ``binned_outputs/`` and ``microscope_image/`` once each and never
-searches recursively. Only the selected products are resolved:
+Each selected preview prefers the root spatial directory and falls back
+to the native grid. A microscope original is supplied explicitly. Root
+feature slices and barcode mappings may have a sample prefix. Every read
+requires the native grid and scales. A count-free read or CytAssist
+registration also requires the feature slice. Only consumed HDF5 sources
+establish the library identity.
 
-- the 2 µm positions and scale factors always (they calibrate every read);
-- each selected bin size's feature or native probe matrix, positions and
-  scale factors;
-- cell boundaries and the selected cell matrix, nucleus boundaries, and for
-  nucleus counts the raw 2 µm matrix plus the barcode mappings;
-- the feature slice when CytAssist is requested or no count matrix is
-  selected, else when present;
-- images: each of hires, lowres and CytAssist from root ``spatial/`` when
-  present there, else from the 2 µm ``spatial/``; the full-resolution image
-  from ``fullres_image_file`` or the one candidate among root
-  ``[<name>_]tissue_image.{btf,tif,tiff}`` and the supported images directly in
-  ``microscope_image/``.
-
-Several candidates for one artifact raise. Discovery then reads the identity
-of every consumed count matrix and feature slice once (``_metadata``), so the
-detected Space Ranger version, if any, names every later error.
-``fullres_image_file`` resolves a relative path against the dataset root and
-accepts an absolute path anywhere; discovered artifacts follow the root's path
-policy.
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
+- `10x Genomics, Space Ranger segmented outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import (
-    DatasetRoot,
-)
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
 from spatialdata_io.readers.visium_hd._metadata import reconcile_identities
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
     from spatialdata_io.readers.visium_hd._metadata import Identity
 
-_FULLRES_NAME = re.compile(r"(?:.+_)?tissue_image\.(?:btf|tif|tiff)", flags=re.IGNORECASE)
-_FULLRES_SUFFIXES = frozenset({".btf", ".tif", ".tiff", ".png", ".jpg", ".jpeg"})
 _BIN_DIRECTORY = re.compile(r"square_(\d{3,})um")
 _BASE_BIN_SIZE = 2
 
 
+Element = Literal[
+    "bins",
+    "cell_table",
+    "nucleus_boundaries",
+    "nucleus_table",
+    "fullres_image",
+    "hires_image",
+    "lowres_image",
+    "cytassist_image",
+]
+BinCounts = Literal["filtered", "raw", "raw_probe"]
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """Validated choices that determine which artifacts discovery resolves."""
+    """Normalized output choices. Omitted elements enable optional discovery."""
 
-    bin_sizes: tuple[int, ...] | Literal["all"]
-    bin_counts_kind: Literal["filtered", "raw", "raw_probe"]
-    include_cell_boundaries: bool | None
-    include_nucleus_boundaries: bool | None
-    include_nucleus_table: bool
-    cell_counts_kind: Literal["filtered", "raw"]
-    include_images: bool
-    include_cytassist_image: bool
-    fullres_image_file: str | Path | None
+    elements: frozenset[Element] | None = None
+    bin_sizes: tuple[int, ...] | Literal["all"] = "all"
+    bin_counts: BinCounts = "filtered"
+    cell_counts: Literal["filtered", "raw"] = "filtered"
+    fullres_image_file: str | Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BinMatrix:
+    """The selected matrix and the population promised by its filename."""
+
+    path: ArtifactFile
+    role: BinCounts
 
 
 @dataclass(frozen=True, slots=True)
 class BinLayout:
-    """One selected bin size and count population."""
+    """A coarser grid with its own positions and scale declarations."""
 
     size_um: int
-    counts: ArtifactFile
+    matrix: BinMatrix
     positions: ArtifactFile
     scale_factors: ArtifactFile
 
 
 @dataclass(frozen=True, slots=True)
-class SegmentationLayout:
-    """Independent requested segmentation products."""
+class NucleusBoundaries:
+    """Unlinked nuclei in source order."""
 
-    counts: ArtifactFile | None
-    cell_boundaries: ArtifactFile | None
-    nucleus_boundaries: ArtifactFile | None
+    path: ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class CountedNuclei:
+    """Nuclei and the two inputs needed for aggregation."""
+
+    path: ArtifactFile
+    mappings: ArtifactFile
+    raw: ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class Cells:
+    """A linked cell population, optionally accompanied by nuclei."""
+
+    counts: ArtifactFile
+    boundaries: ArtifactFile
+    nuclei: NucleusBoundaries | CountedNuclei | None
+
+
+@dataclass(frozen=True, slots=True)
+class NucleusTable:
+    """A cell population used exclusively to define the nucleus table."""
+
+    counts: ArtifactFile
+    nuclei: CountedNuclei
+
+
+type Segmentation = Cells | NucleusTable | NucleusBoundaries
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,14 +165,6 @@ class ImageLayout:
 
 
 @dataclass(frozen=True, slots=True)
-class NucleusCountSource:
-    """The two required artifacts for aggregation of nucleus counts."""
-
-    raw_two_micron_counts: ArtifactFile
-    barcode_mappings: ArtifactFile
-
-
-@dataclass(frozen=True, slots=True)
 class VisiumHDLayout:
     """Validated immutable paths and the reconciled source identity."""
 
@@ -152,9 +172,9 @@ class VisiumHDLayout:
     feature_slice: ArtifactFile | None
     base_positions: ArtifactFile
     base_scale_factors: ArtifactFile
-    bins: tuple[BinLayout, ...]
-    segmentation: SegmentationLayout | None
-    nucleus_counts: NucleusCountSource | None
+    native: BinMatrix | None
+    coarse: tuple[BinLayout, ...]
+    segmentation: Segmentation | None
     images: ImageLayout | None
 
 
@@ -177,19 +197,6 @@ def _loose_file(
     return root.file(candidate, context=context)
 
 
-def _boundary(
-    root: DatasetRoot, directory: ArtifactDirectory | None, name: str, *, artifact: str, requested: bool | None
-) -> ArtifactFile | None:
-    """Resolve requested (``True``), optional (``None``) or skipped (``False``) boundaries."""
-    if requested is False or directory is None:
-        return None
-
-    context = _context(artifact)
-    if requested:
-        return root.file(directory / name, context=context)
-    return root.optional_file(directory / name, context=context)
-
-
 def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entry.
     root: DatasetRoot,
     spatial: ArtifactDirectory | None,
@@ -209,26 +216,6 @@ def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entr
     if required:
         return root.file(path, context=context)
     return root.optional_file(path, context=context)
-
-
-def _fullres(root: DatasetRoot, override: str | Path | None, entries: tuple[Path, ...]) -> FullresImageSource | None:
-    """Resolve a caller-supplied microscope image or discover the sole native full-resolution image."""
-    context = _context("full-resolution image")
-    if override is not None:
-        path = root.caller_file(override, context=context)
-        return FullresImageSource(path, path.suffix.lower())
-
-    candidates = [entry for entry in entries if _FULLRES_NAME.fullmatch(entry.name)]
-    folder = root.optional_directory("microscope_image", context=context)
-    if folder is not None:
-        candidates.extend(
-            entry for entry in list_directory(folder, context=context) if entry.suffix.lower() in _FULLRES_SUFFIXES
-        )
-
-    candidate = optional_unique_path(candidates, context=context, search_path=root.path)
-    if candidate is None:
-        return None
-    return FullresImageSource(root.file(candidate, context=context), candidate.suffix.lower())
 
 
 def _bin_directories(root: DatasetRoot, selection: tuple[int, ...] | Literal["all"]) -> dict[int, ArtifactDirectory]:
@@ -268,16 +255,11 @@ def _bin_directories(root: DatasetRoot, selection: tuple[int, ...] | Literal["al
     return {size: root.directory(entry, context=context) for size, entry in candidates.items()}
 
 
-def _nucleus_counts(
-    root: DatasetRoot,
-    base: ArtifactDirectory,
-    segmented: ArtifactDirectory | None,
-    entries: tuple[Path, ...],
-) -> NucleusCountSource:
-    """Resolve the raw 2 µm matrix and the one root or segmented barcode mapping."""
+def _mappings(root: DatasetRoot, segmented: ArtifactDirectory, entries: tuple[Path, ...]) -> ArtifactFile:
+    """Require one mapping across root and segmented outputs."""
     context = _context("barcode mappings")
     loose = _loose_file(root, ("barcode_mappings.parquet",), entries, artifact="barcode mappings", required=False)
-    nested = None if segmented is None else root.optional_file(segmented / "barcode_mappings.parquet", context=context)
+    nested = root.optional_file(segmented / "barcode_mappings.parquet", context=context)
     if loose is not None and nested is not None:
         raise ReaderFormatError(
             context=context,
@@ -286,109 +268,140 @@ def _nucleus_counts(
             path=root.path,
         )
 
-    mappings = loose or nested or root.file("barcode_mappings.parquet", context=context)
-    raw = root.file(base / "raw_feature_bc_matrix.h5", context=_context("raw 2 micrometre counts"))
-    return NucleusCountSource(raw, mappings)
+    return loose or nested or root.file("barcode_mappings.parquet", context=context)
+
+
+def _segmentation(
+    root: DatasetRoot,
+    selection: Selection,
+    base: ArtifactDirectory,
+    entries: tuple[Path, ...],
+    native: BinMatrix | None,
+) -> Segmentation | None:
+    """Resolve segmentation without requiring cell polygons for a nucleus table."""
+    items = selection.elements
+    context = _context("segmented outputs")
+    if items is not None and items.isdisjoint({"cell_table", "nucleus_boundaries", "nucleus_table"}):
+        return None
+    directory = (
+        root.optional_directory("segmented_outputs", context=context)
+        if items is None
+        else root.directory("segmented_outputs", context=context)
+    )
+    if directory is None:
+        return None
+    counts_path = directory / f"{selection.cell_counts}_feature_cell_matrix.h5"
+    cell_path = directory / "cell_segmentations.geojson"
+    nucleus_path = directory / "nucleus_segmentations.geojson"
+    if items is None:
+        cell = root.optional_file(cell_path, context=_context("cell boundaries"))
+        path = root.optional_file(nucleus_path, context=_context("nucleus boundaries"))
+        optional = NucleusBoundaries(path) if path else None
+        return (
+            optional if cell is None else Cells(root.file(counts_path, context=_context("cell counts")), cell, optional)
+        )
+
+    nuclei: CountedNuclei | NucleusBoundaries | None = None
+    if "nucleus_table" in items:
+        nucleus = root.file(nucleus_path, context=_context("nucleus boundaries"))
+        raw = (
+            native.path
+            if native is not None and native.role == "raw"
+            else root.file(base / "raw_feature_bc_matrix.h5", context=_context("raw 2 micrometre counts"))
+        )
+        nuclei = CountedNuclei(nucleus, _mappings(root, directory, entries), raw)
+        if "cell_table" not in items:
+            return NucleusTable(root.file(counts_path, context=_context("cell counts")), nuclei)
+    elif "nucleus_boundaries" in items:
+        nuclei = NucleusBoundaries(root.file(nucleus_path, context=_context("nucleus boundaries")))
+        if "cell_table" not in items:
+            return nuclei
+    cell = root.file(cell_path, context=_context("cell boundaries"))
+    return Cells(root.file(counts_path, context=_context("cell counts")), cell, nuclei)
+
+
+def _images(root: DatasetRoot, base: ArtifactDirectory, selection: Selection) -> ImageLayout | None:
+    """Prefer root previews independently. Preserve the supplied suffix through symlinks."""
+    items = selection.elements
+    original = None
+    if selection.fullres_image_file is not None:
+        path = Path(selection.fullres_image_file)
+        original = FullresImageSource(
+            root.caller_file(path, context=_context("full-resolution image")), path.suffix.lower()
+        )
+    if items is not None and items.isdisjoint({"hires_image", "lowres_image", "cytassist_image"}):
+        return ImageLayout(None, None, None, original) if original else None
+    spatial = root.optional_directory("spatial", context=_context("image directory"))
+
+    def image(key: Element, filename: str) -> ArtifactFile | None:
+        if items is not None and key not in items:
+            return None
+        return _image_file(
+            root, spatial, base / "spatial", filename, artifact=key.replace("_", " "), required=items is not None
+        )
+
+    hires = image("hires_image", "tissue_hires_image.png")
+    lowres = image("lowres_image", "tissue_lowres_image.png")
+    cytassist = image("cytassist_image", "cytassist_image.tiff") if items is not None else None
+    if original is None and hires is None and lowres is None and cytassist is None:
+        return None
+    return ImageLayout(hires, lowres, cytassist, original)
 
 
 def discover_layout(path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict") -> VisiumHDLayout:
-    """Resolve the selected artifacts and reconcile the identity of every consumed source."""
+    """Resolve the calibration grid once and reconcile the selected HDF5 sources."""
     root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
     entries = list_directory(root.path, context=_context("dataset root"))
-    directories = _bin_directories(root, selection.bin_sizes)
-    selected = tuple(sorted(directories)) if selection.bin_sizes == "all" else selection.bin_sizes
-
-    # Every product shares the physical frame calibrated from the native 2 µm grid.
+    sizes = selection.bin_sizes if selection.elements is None or "bins" in selection.elements else ()
+    directories = _bin_directories(root, sizes)
     base = directories.get(_BASE_BIN_SIZE) or root.directory(
         "binned_outputs/square_002um", context=_context("2 micrometre bins")
     )
-    base_positions = root.file(base / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
-    base_scale = root.file(base / "spatial/scalefactors_json.json", context=_context("scale factors"))
-
-    bin_matrix = (
+    positions = root.file(base / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
+    scale = root.file(base / "spatial/scalefactors_json.json", context=_context("scale factors"))
+    filename = (
         "raw_probe_bc_matrix.h5"
-        if selection.bin_counts_kind == "raw_probe"
-        else f"{selection.bin_counts_kind}_feature_bc_matrix.h5"
+        if selection.bin_counts == "raw_probe"
+        else f"{selection.bin_counts}_feature_bc_matrix.h5"
     )
-    bins: list[BinLayout] = []
-    for size in selected:
+    native = None
+    coarse = []
+    sources = []
+    for size in sorted(directories if sizes == "all" else sizes):
         directory = directories[size]
-        counts = root.file(directory / bin_matrix, context=_context("bin counts"))
+        matrix = BinMatrix(root.file(directory / filename, context=_context("bin counts")), selection.bin_counts)
+        sources.append(matrix.path)
         if size == _BASE_BIN_SIZE:
-            bins.append(BinLayout(size, counts, base_positions, base_scale))
-            continue
-
-        positions = root.file(directory / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
-        scale = root.file(directory / "spatial/scalefactors_json.json", context=_context("scale factors"))
-        bins.append(BinLayout(size, counts, positions, scale))
-
-    nucleus_requested = True if selection.include_nucleus_table else selection.include_nucleus_boundaries
-    segmented_context = _context("segmented outputs")
-    segmented = None
-    if selection.include_cell_boundaries is True or nucleus_requested is True:
-        segmented = root.directory("segmented_outputs", context=segmented_context)
-    elif selection.include_cell_boundaries is None or nucleus_requested is None:
-        segmented = root.optional_directory("segmented_outputs", context=segmented_context)
-    cell = _boundary(
-        root,
-        segmented,
-        "cell_segmentations.geojson",
-        artifact="cell boundaries",
-        requested=selection.include_cell_boundaries,
-    )
-    nucleus = _boundary(
-        root, segmented, "nucleus_segmentations.geojson", artifact="nucleus boundaries", requested=nucleus_requested
-    )
-
-    cell_counts = None
-    if segmented is not None and (cell is not None or selection.include_nucleus_table):
-        cell_counts = root.file(
-            segmented / f"{selection.cell_counts_kind}_feature_cell_matrix.h5", context=_context("cell counts")
-        )
-
-    segmentation = SegmentationLayout(cell_counts, cell, nucleus) if cell is not None or nucleus is not None else None
-    nucleus_counts = _nucleus_counts(root, base, segmented, entries) if selection.include_nucleus_table else None
-
+            native = matrix
+        else:
+            coarse.append(
+                BinLayout(
+                    size,
+                    matrix,
+                    root.file(directory / "spatial/tissue_positions.parquet", context=_context("tissue positions")),
+                    root.file(directory / "spatial/scalefactors_json.json", context=_context("scale factors")),
+                )
+            )
+    segmentation = _segmentation(root, selection, base, entries, native)
+    if isinstance(segmentation, Cells | NucleusTable):
+        sources.append(segmentation.counts)
+        if isinstance(segmentation.nuclei, CountedNuclei):
+            sources.append(segmentation.nuclei.raw)
+    images = _images(root, base, selection)
     feature = _loose_file(
         root,
         ("feature_slice.h5", "hd_feature_slice.h5"),
         entries,
         artifact="feature slice",
-        required=selection.include_cytassist_image or (not bins and cell_counts is None),
+        required=not sources or (images is not None and images.cytassist is not None),
     )
-
-    images = None
-    if selection.include_images or selection.include_cytassist_image:
-        spatial = root.optional_directory("spatial", context=_context("image directory"))
-        images = ImageLayout(
-            _image_file(root, spatial, base / "spatial", "tissue_hires_image.png", artifact="hires image")
-            if selection.include_images
-            else None,
-            _image_file(root, spatial, base / "spatial", "tissue_lowres_image.png", artifact="lowres image")
-            if selection.include_images
-            else None,
-            _image_file(
-                root, spatial, base / "spatial", "cytassist_image.tiff", artifact="CytAssist image", required=True
-            )
-            if selection.include_cytassist_image
-            else None,
-            _fullres(root, selection.fullres_image_file, entries) if selection.include_images else None,
-        )
-
-    # Only consumed sources establish identity; unselected matrices are never fallbacks.
-    sources = [source.counts for source in bins]
-    if cell_counts is not None:
-        sources.append(cell_counts)
-    if nucleus_counts is not None:
-        sources.append(nucleus_counts.raw_two_micron_counts)
-
     return VisiumHDLayout(
         reconcile_identities(sources, feature_slice=feature),
         feature,
-        base_positions,
-        base_scale,
-        tuple(bins),
+        positions,
+        scale,
+        native,
+        tuple(coarse),
         segmentation,
-        nucleus_counts,
         images,
     )

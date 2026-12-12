@@ -97,7 +97,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   the maximum and RMS registration error for the microscope image’s affine
   transform. Calibration is faster on position files stored in grid order.
   Shuffled rows remain supported, and duplicate sites are checked across the
-  entire grid. [Visium HD coordinates](docs/readers/visium_hd.md#physical-coordinates)
+  entire grid. [Visium HD coordinates](docs/readers/visium_hd.md#coordinates-and-transformations)
 - **Raster options.** Use `chunks` and `scale_factors` to control lazy rasters. The
   default is a single scale, one channel per image chunk, and 1024 × 1024 spatial tiles.
   Generic 3D images also use one Z plane per chunk. Pass `data_axes` as a string such as
@@ -165,11 +165,14 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `exclude_cycles` to skip inputs.
   [MCMICRO](docs/readers/mcmicro.md), [CosMx](docs/readers/cosmx.md),
   [MACSima](docs/readers/macsima.md)
-- **Stereo-seq and Visium HD.** Select Stereo-seq's products explicitly with
-  `bin_sizes`, `cell_bins`, `analysis_files` and `image_roles`. Mask image
-  roles now return labels. For Visium HD use `bin_sizes`, `bin_geometry` and
-  `include_*` options to select outputs, which have fixed element names.
-  [Stereo-seq](docs/readers/stereoseq.md), [Visium HD](docs/readers/visium_hd.md)
+- **Stereo-seq.** Select products explicitly with `bin_sizes`, `cell_bins`,
+  `analysis_files` and `image_roles`. Mask image roles now return labels.
+  [Stereo-seq](docs/readers/stereoseq.md)
+- **Visium HD.** Choose products with `elements` or repeated `--elements`.
+  Bin tables link to lazy labels by default. Choose `bin_geometry="squares"`
+  for polygons. Select count populations with `bin_counts` and `cell_counts`.
+  Supply the microscope original with `fullres_image_file` to get `fullres_image`.
+  [Visium HD product selection](docs/readers/visium_hd.md#selecting-elements)
 - **Xenium.** Select exact output names with `elements` or repeated `--elements`.
   Circles and polygons are independent selections. Use `analysis=True` or
   `--analysis` for secondary analysis. The reader now checks polygon owners and
@@ -200,6 +203,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   use Ruff and Pyrefly. [Contributing](docs/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)
 
 ### Fixed
+
+- Visium HD validates filtered tissue membership, source barcode coordinates,
+  nucleus owners and continuous registration across the slide. CytAssist
+  registration preserves valid edge pixels under fractional scaling.
+  Joint bin and nucleus reads decode native raw counts once.
+  [Visium HD reader guide](docs/readers/visium_hd.md)
 
 - seqFISH and Stereo-seq place calibrated raster pixel centres at their
   corresponding vendor coordinates. Re-import older stores to use the corrected

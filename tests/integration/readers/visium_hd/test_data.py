@@ -82,14 +82,7 @@ class TestVisiumHDData:
         self, require_test_dataset: Callable[[str], Path], kind: Literal["raw", "filtered"]
     ) -> None:
         root = require_test_dataset("visium_hd_tiny")
-        result = visium_hd(
-            root,
-            bin_sizes=(16,),
-            bin_counts_kind=kind,
-            include_cell_boundaries=False,
-            include_nucleus_boundaries=False,
-            include_images=False,
-        )
+        result = visium_hd(root, elements=("bins",), bin_sizes=(16,), bin_counts=kind, bin_geometry="squares")
         expected, names = _source_counts(root / f"binned_outputs/square_016um/{kind}_feature_bc_matrix.h5")
         table = result.tables["square_016um_table"]
         assert isinstance(table.X, csr_array)
@@ -108,7 +101,9 @@ class TestVisiumHDData:
     @pytest.mark.slow
     def test_nucleus_counts_and_polygon_vertices(self, require_test_dataset: Callable[[str], Path]) -> None:
         root = require_test_dataset("visium_hd_tiny")
-        result = visium_hd(root, bin_sizes=(8,), include_images=False, include_nucleus_table=True)
+        result = visium_hd(
+            root, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=(8,), bin_geometry="squares"
+        )
         cells, names = _source_counts(root / "segmented_outputs/filtered_feature_cell_matrix.h5")
         table = result.tables["cell_table"]
         assert table.obs_names.tolist() == names

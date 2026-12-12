@@ -9,7 +9,7 @@ Three coordinate spaces meet in a Visium HD output::
 The slide is a manufactured continuous grid of 2 x 2 µm squares, so grid
 micrometres are ``2 * (index + 0.5)`` at a square's centre. Space Ranger
 registers the grid to the microscope image with one homography ``H``
-(spot -> image pixels), which the reader refits from the 2 µm positions.
+(spot -> image pixels), declared by the feature slice or fitted from the 2 µm positions.
 
 ``global`` is grid micrometres, rigidly rotated (and, if the image is mirrored
 relative to the slide, reflected) so that the tissue appears as in the
@@ -19,6 +19,13 @@ micrometres. Image pixels reach ``global`` exactly through ``H^-1`` (vectors)
 or approximately through the least-squares affine of ``SlideFrame`` (rasters,
 whose residual is recorded). All maps act on homogeneous ``(x, y, 1)``
 columns; SpatialData's pixel-corner convention is used throughout.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger segmented outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
 """
 
 from __future__ import annotations
@@ -54,6 +61,22 @@ class SlideFrame:
     rms_residual_um: float
 
 
+def check_footprint(matrix: NDArray[np.float64], corners: NDArray[np.float64], *, context: ReaderErrorContext) -> None:
+    """Reject horizons between sampled sites, including the outer half-pitch.
+
+    The homogeneous denominator is affine. Its extrema on a rectangle
+    occur at corners, so either sign is valid if it holds at all four.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        values = corners @ matrix[2, :2] + matrix[2, 2]
+    if not np.isfinite(values).all() or values.min() <= 0 <= values.max():
+        raise ReaderFormatError(
+            context=context,
+            found="projective horizon intersects the image or slide",
+            expected="a finite continuous registration over the entire footprint",
+        )
+
+
 def apply_projective(
     matrix: NDArray[np.float64], xy: NDArray[np.float64], *, context: ReaderErrorContext
 ) -> NDArray[np.float64]:
@@ -69,7 +92,13 @@ def apply_projective(
             expected="finite coordinates away from the projective horizon",
         )
 
-    return (xy @ matrix[:2, :2].T + matrix[:2, 2]) / denominator[:, None]
+    with np.errstate(over="ignore", invalid="ignore"):
+        result = (xy @ matrix[:2, :2].T + matrix[:2, 2]) / denominator[:, None]
+    if not np.isfinite(result).all():
+        raise ReaderFormatError(
+            context=context, found="nonfinite transformed coordinates", expected="finite projective coordinates"
+        )
+    return result
 
 
 def grid_to_global(frame: SlideFrame, xy: NDArray[np.float64]) -> NDArray[np.float64]:

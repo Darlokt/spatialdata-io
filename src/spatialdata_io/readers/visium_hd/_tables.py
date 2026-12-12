@@ -11,111 +11,119 @@ holds::
     var                gene_ids, feature_types, genome; var_names are gene symbols
     obsm["spatial"]    float64 nominal bin centres in global micrometres
 
-``instance_id`` numbers the bins 1..n in table order; it is the shapes index
-or the label value. Cell tables use the numeric cell ID of
-``cellid_<id:09d>-1`` instead (``_cells``). Every table records its canonical
-positions in ``uns["spatialdata_io_positions"]`` and is linked exactly once,
-against the returned element's materialized index, after all filtering.
+``instance_id`` numbers the bins from one in table order and supplies the
+shape index or label value. Cell and nucleus tables use the numeric owner
+ID from ``cellid_<id:09d>-1``. Tables with nominal centres or vendor
+centroids describe them in ``uns["spatialdata_io_positions"]``. Link each
+table once against the final target IDs after filtering.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
+- `10x Genomics, Space Ranger segmented outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 from anndata import AnnData
+from anndata.utils import make_index_unique
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
-from spatialdata_io.readers.visium_hd._positions import read_positions
-from spatialdata_io.readers.visium_hd._schemas import validate_probe_annotations
+from spatialdata_io.readers.visium_hd._geometry import bin_squares
+from spatialdata_io.readers.visium_hd._labels import make_bin_labels
+from spatialdata_io.readers.visium_hd._schemas import bin_instance_ids
 from spatialdata_io.readers.visium_hd._transforms import bin_centers
 
 if TYPE_CHECKING:
+    import geopandas as gpd
     from numpy.typing import NDArray
     from scipy.sparse import csr_array
+    from xarray import DataArray
 
     from spatialdata_io._positions import PositionsMetadata
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.visium_hd._layout import BinLayout
+    from spatialdata_io.readers.visium_hd._counts import Counts
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 
-def read_counts(
-    path: ArtifactFile, *, version: str | None, probe_counts: bool = False
-) -> tuple[csr_array, pd.DataFrame, pd.DataFrame]:
-    """Read shared sparse counts and validate the selected HD population."""
-    context = ReaderErrorContext("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
-    counts, obs, var = read_10x_h5(path, context=context)
-    if not len(obs) or not len(var):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"matrix dimensions {counts.shape}",
-            expected="positive observation and feature dimensions",
-        )
-    # Strict bytewise order proves uniqueness on raw grids without a Python
-    # string hash table. Unordered populations still get exact duplicate checks.
-    names = obs.index
-    if not (names[1:] > names[:-1]).all() and not names.is_unique:
-        raise ReaderFormatError(context=context, path=path, found="duplicate barcodes", expected="unique barcodes")
-
-    if probe_counts:
-        validate_probe_annotations(obs, var, path, context=context)
-        var["probe_name"] = var.index
-        var.index = pd.Index(var["probe_ids"].array)
-
-    return counts, obs, var
-
-
-def read_bin_table(
-    layout: BinLayout, shape: tuple[int, int], frame: SlideFrame, *, make_var_names_unique: bool, version: str | None
-) -> AnnData:
-    """Align sparse counts and nominal centres after source calibration is validated."""
-    counts, obs, var = read_counts(layout.counts, version=version)
-    positions = read_positions(layout.positions, shape, obs.index, layout.size_um, frame, version=version)
-    return make_bin_table(counts, positions, var, layout.size_um, frame, make_var_names_unique=make_var_names_unique)
-
-
-def make_bin_table(  # noqa: PLR0913 - Owned counts, aligned annotations, bin size and frame.
-    counts: csr_array,
+def make_bin(  # noqa: PLR0913 - Grid, counts and chosen representation.
+    counts: Counts,
     positions: pd.DataFrame,
-    var: pd.DataFrame,
-    size_um: int,
+    size: int,
+    shape: tuple[int, int],
     frame: SlideFrame,
     *,
+    squares: bool,
+    raster: RasterOptions,
     make_var_names_unique: bool,
-) -> AnnData:
-    """Build a bin count table after its positions have been aligned."""
-    table = AnnData(counts, obs=positions, var=var)
+    version: str | None,
+) -> tuple[str, gpd.GeoDataFrame | DataArray, AnnData]:
+    """Build the target and its linked table from one set of matrix-order coordinates."""
+    if "filtered_barcodes" in counts.obs:
+        positions["filtered_barcodes"] = counts.obs["filtered_barcodes"].array
+    name = f"square_{size:03d}um"
+    rows = positions["array_row"].to_numpy(dtype=np.uint32)
+    cols = positions["array_col"].to_numpy(dtype=np.uint32)
+    instance_ids = bin_instance_ids(len(positions))
+    ids = pd.Index(instance_ids)
+    positions["instance_id"] = ids
+    if squares:
+        target = bin_squares(rows, cols, size, frame, ids)
+        identifiers = target.index
+    else:
+        target = make_bin_labels(frame, rows, cols, shape, size, instance_ids=instance_ids, options=raster)
+        identifiers = ids
+    table = link_table(
+        counts.X,
+        positions,
+        counts.var,
+        name,
+        identifiers,
+        centres=bin_centers(frame, rows, cols, float(size)),
+        position="nominal bin centre",
+        counts_path=counts.path,
+        version=version,
+        make_var_names_unique=make_var_names_unique,
+    )
+    return name, target, table
 
-    rows: NDArray[np.uint32] = positions["array_row"].to_numpy(dtype=np.uint32)
-    cols: NDArray[np.uint32] = positions["array_col"].to_numpy(dtype=np.uint32)
-    table.obsm["spatial"] = bin_centers(frame, rows, cols, float(size_um))
 
-    if make_var_names_unique:
-        table.var_names_make_unique()
-
-    return table
-
-
-def link_table(  # noqa: PLR0913, RUF100 - Explicit table, target, IDs, position meaning, source and version.
-    table: AnnData,
+def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and calibration.
+    counts: csr_array,
+    obs: pd.DataFrame,
+    var: pd.DataFrame,
     target: str,
     identifiers: pd.Index,
     *,
+    centres: NDArray[np.float64] | None,
     position: str,
     counts_path: ArtifactFile,
     version: str | None,
+    make_var_names_unique: bool,
 ) -> AnnData:
-    """Link the final owned table once against its materialized target index."""
+    """Finish owned annotation frames before constructing and linking one table."""
     context = ReaderErrorContext("visium_hd", "count matrix", version)
-    if "spatial" in table.obsm:
+    if make_var_names_unique:
+        var.index = make_index_unique(var.index)
+    obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([target]))
+    prepare_anndata_dataframe(obs, context=context)
+    prepare_anndata_dataframe(var, context=context)
+    table = AnnData(counts, obs=obs, var=var)
+    if centres is not None:
+        table.obsm["spatial"] = centres
         positions: PositionsMetadata = {
             "schema_version": 1,
             "coordinates": {
@@ -129,12 +137,6 @@ def link_table(  # noqa: PLR0913, RUF100 - Explicit table, target, IDs, position
             },
         }
         table.uns[POSITIONS_KEY] = positions
-    table.obs["region"] = pd.Categorical([target] * table.n_obs, categories=pd.Index([target]))
-
-    # Shared counts guarantee eager annotations; upstream types also include Dataset2D.
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.obs), context=context)
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=context)
-
     return parse_linked_table(
         table,
         TableLinkage((target,), "region", "instance_id"),

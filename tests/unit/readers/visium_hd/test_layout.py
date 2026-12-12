@@ -9,20 +9,11 @@ from typing import Literal
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.visium_hd._layout import Selection, discover_layout
+from spatialdata_io.readers.visium_hd._layout import Cells, CountedNuclei, NucleusTable, Selection, discover_layout
 from tests.integration.readers.visium_hd._fixtures import write_bundle
 
-_DEFAULT = Selection(
-    bin_sizes="all",
-    bin_counts_kind="filtered",
-    include_cell_boundaries=None,
-    include_nucleus_boundaries=None,
-    include_nucleus_table=False,
-    cell_counts_kind="filtered",
-    include_images=True,
-    include_cytassist_image=False,
-    fullres_image_file=None,
-)
+_DEFAULT = Selection()
+_IMAGES = Selection(elements=frozenset({"hires_image", "lowres_image", "cytassist_image"}))
 
 
 class TestDiscoverLayout:
@@ -37,33 +28,37 @@ class TestDiscoverLayout:
         write_bundle(
             tmp_path, version=version, prefix=prefix, feature_slice_name=name, segmented=version.startswith("4")
         )
-        layout = discover_layout(tmp_path, replace(_DEFAULT, include_images=False))
-        assert [item.size_um for item in layout.bins] == [2, 8, 16]
+        layout = discover_layout(tmp_path, _DEFAULT)
+        assert layout.native is not None
+        assert [item.size_um for item in layout.coarse] == [8, 16]
         assert layout.feature_slice is not None
         assert layout.feature_slice.name == prefix + name
         assert (layout.segmentation is not None) == version.startswith("4")
         assert layout.images is None
-        assert layout.nucleus_counts is None
 
     def test_selected_raw_and_nested_mappings(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2, 6), prefix="abc_")
         layout = discover_layout(
             tmp_path,
             replace(
-                _DEFAULT, bin_sizes=(6,), bin_counts_kind="raw", cell_counts_kind="raw", include_nucleus_table=True
+                _DEFAULT,
+                bin_sizes=(6,),
+                bin_counts="raw",
+                cell_counts="raw",
+                elements=frozenset({"bins", "cell_table", "nucleus_table"}),
             ),
         )
-        assert layout.bins[0].counts.name == "raw_feature_bc_matrix.h5"
-        assert layout.segmentation is not None
-        assert layout.segmentation.counts is not None
+        assert layout.coarse[0].matrix.path.name == "raw_feature_bc_matrix.h5"
+        assert isinstance(layout.segmentation, Cells)
         assert layout.segmentation.counts.name == "raw_feature_cell_matrix.h5"
-        assert layout.nucleus_counts is not None
-        assert layout.nucleus_counts.barcode_mappings.parent.name == "segmented_outputs"
-        assert layout.nucleus_counts.raw_two_micron_counts.name == "raw_feature_bc_matrix.h5"
+        nuclei = layout.segmentation.nuclei
+        assert isinstance(nuclei, CountedNuclei)
+        assert nuclei.mappings.parent.name == "segmented_outputs"
+        assert nuclei.raw.name == "raw_feature_bc_matrix.h5"
 
     def test_probe_request_requires_the_probe_artifact(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2, 8), segmented=False)
-        selection = replace(_DEFAULT, bin_sizes=(2,), bin_counts_kind="raw_probe")
+        selection = replace(_DEFAULT, bin_sizes=(2,), bin_counts="raw_probe")
         with pytest.raises(FileNotFoundError, match=r"raw_probe_bc_matrix\.h5"):
             discover_layout(tmp_path, selection)
 
@@ -71,11 +66,9 @@ class TestDiscoverLayout:
         write_bundle(tmp_path)
         nested = tmp_path / "segmented_outputs/barcode_mappings.parquet"
         nested.rename(tmp_path / "abc_barcode_mappings.parquet")
-        layout = discover_layout(
-            tmp_path, replace(_DEFAULT, bin_sizes=(), include_cell_boundaries=False, include_nucleus_table=True)
-        )
-        assert layout.nucleus_counts is not None
-        assert layout.nucleus_counts.barcode_mappings.name == "abc_barcode_mappings.parquet"
+        layout = discover_layout(tmp_path, Selection(elements=frozenset({"nucleus_table"})))
+        assert isinstance(layout.segmentation, NucleusTable)
+        assert layout.segmentation.nuclei.mappings.name == "abc_barcode_mappings.parquet"
 
     @pytest.mark.parametrize(
         "root_images", [None, (), ("hires",), ("lowres", "cytassist"), ("hires", "lowres", "cytassist")]
@@ -92,7 +85,7 @@ class TestDiscoverLayout:
             spatial.mkdir()
             for key in root_images:
                 (spatial / names[key]).touch()
-        layout = discover_layout(tmp_path, replace(_DEFAULT, include_cytassist_image=True))
+        layout = discover_layout(tmp_path, _IMAGES)
         assert layout.images is not None
         for key, name in names.items():
             directory = (
@@ -115,7 +108,7 @@ class TestDiscoverLayout:
             invalid.symlink_to(spatial / "missing")
         expected = IsADirectoryError if kind == "directory" else FileNotFoundError
         with pytest.raises(expected) as error:
-            discover_layout(tmp_path, replace(_DEFAULT, include_cytassist_image=True))
+            discover_layout(tmp_path, _IMAGES)
         assert error.value.filename == str(invalid)
 
     def test_cytassist_only_skips_unrequested_images(self, tmp_path: Path) -> None:
@@ -123,7 +116,7 @@ class TestDiscoverLayout:
         spatial = tmp_path / "spatial"
         spatial.mkdir()
         (spatial / "tissue_hires_image.png").mkdir()
-        layout = discover_layout(tmp_path, replace(_DEFAULT, include_images=False, include_cytassist_image=True))
+        layout = discover_layout(tmp_path, Selection(elements=frozenset({"cytassist_image"})))
         assert layout.images is not None
         assert layout.images.hires is None
         assert layout.images.lowres is None
@@ -147,17 +140,16 @@ class TestDiscoverLayout:
         write_bundle(tmp_path)
         (tmp_path / "spatial").mkdir()
         with pytest.raises(FileNotFoundError, match="cytassist_image"):
-            discover_layout(tmp_path, replace(_DEFAULT, include_cytassist_image=True))
+            discover_layout(tmp_path, Selection(elements=frozenset({"cytassist_image"})))
 
     def test_no_selected_counts_uses_feature_slice(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, images=True)
         for matrix in tmp_path.glob("binned_outputs/*/*feature_bc_matrix.h5"):
             matrix.unlink()
-        layout = discover_layout(
-            tmp_path, replace(_DEFAULT, bin_sizes=(), include_cell_boundaries=False, include_nucleus_boundaries=False)
-        )
-        assert layout.bins == ()
-        assert layout.segmentation is None
+        layout = discover_layout(tmp_path, Selection(elements=frozenset({"nucleus_boundaries"})))
+        assert not layout.coarse
+        assert layout.native is None
+        assert layout.segmentation is not None
         assert layout.feature_slice == tmp_path / "feature_slice.h5"
 
     def test_no_counts_requires_feature_even_with_unselected_matrix(self, tmp_path: Path) -> None:
@@ -166,7 +158,7 @@ class TestDiscoverLayout:
         with pytest.raises(FileNotFoundError, match="feature_slice"):
             discover_layout(
                 tmp_path,
-                replace(_DEFAULT, bin_sizes=(), include_cell_boundaries=False, include_nucleus_boundaries=False),
+                Selection(elements=frozenset({"nucleus_boundaries"})),
             )
 
     def test_selected_cell_counts_need_no_feature_or_bin_counts(self, tmp_path: Path) -> None:
@@ -174,10 +166,9 @@ class TestDiscoverLayout:
         (tmp_path / "feature_slice.h5").unlink()
         for matrix in tmp_path.glob("binned_outputs/*/*feature_bc_matrix.h5"):
             matrix.unlink()
-        layout = discover_layout(tmp_path, replace(_DEFAULT, bin_sizes=(), include_images=False))
+        layout = discover_layout(tmp_path, Selection(elements=frozenset({"cell_table"})))
         assert layout.feature_slice is None
-        assert layout.segmentation is not None
-        assert layout.segmentation.counts is not None
+        assert isinstance(layout.segmentation, Cells)
 
     @pytest.mark.parametrize(
         "mode",
@@ -219,28 +210,13 @@ class TestDiscoverLayout:
                 replace(
                     _DEFAULT,
                     bin_sizes=(6,) if mode == "sizes" else "all",
-                    include_nucleus_table=mode in {"mapping", "missing-mapping"},
-                    include_cell_boundaries=True if mode == "missing-segment" else None,
+                    elements=frozenset({"nucleus_table"})
+                    if mode in {"mapping", "missing-mapping"}
+                    else frozenset({"cell_table"})
+                    if mode == "missing-segment"
+                    else None,
                 ),
             )
-
-    def test_skips_unrequested_and_decoys(self, tmp_path: Path) -> None:
-        write_bundle(tmp_path)
-        (tmp_path / "segmented_outputs/cell_segmentations.geojson").unlink()
-        (tmp_path / "microscope_image").write_text("invalid but unrequested")
-        (tmp_path / "binned_outputs/decoy").mkdir()
-        layout = discover_layout(
-            tmp_path,
-            replace(
-                _DEFAULT,
-                bin_sizes=(),
-                include_cell_boundaries=False,
-                include_nucleus_boundaries=False,
-                include_images=False,
-            ),
-        )
-        assert layout.segmentation is None
-        assert layout.images is None
 
     def test_validates_only_selected_bin_and_segmentation_directories(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2, 8), segmented=False)
@@ -252,16 +228,16 @@ class TestDiscoverLayout:
         segmented = tmp_path / "segmented_outputs"
         segmented.touch()
 
-        selected = replace(_DEFAULT, bin_sizes=(8,), include_cell_boundaries=False, include_nucleus_boundaries=False)
+        selected = replace(_DEFAULT, bin_sizes=(8,), elements=frozenset({"bins"}))
         layout = discover_layout(tmp_path, selected)
-        assert tuple(source.size_um for source in layout.bins) == (8,)
+        assert tuple(source.size_um for source in layout.coarse) == (8,)
         assert layout.segmentation is None
         with pytest.raises(ReaderFormatError, match="unique positive even bin sizes"):
             discover_layout(tmp_path, replace(selected, bin_sizes=(16,)))
         with pytest.raises(ReaderFormatError, match="unique positive even bin sizes"):
             discover_layout(tmp_path, replace(selected, bin_sizes="all"))
         with pytest.raises(NotADirectoryError) as error:
-            discover_layout(tmp_path, replace(selected, include_cell_boundaries=None))
+            discover_layout(tmp_path, replace(selected, elements=None))
         assert error.value.filename == str(segmented)
 
         (binned / "square_002um").rename(tmp_path / "unused")
@@ -270,27 +246,16 @@ class TestDiscoverLayout:
             discover_layout(tmp_path, selected)
         assert error.value.filename == str(binned / "square_002um")
 
-    @pytest.mark.parametrize("fullres", ["root", "folder"])
-    def test_fullres_auto(self, tmp_path: Path, fullres: Literal["root", "folder"]) -> None:
-        write_bundle(tmp_path, fullres=fullres)
-        layout = discover_layout(tmp_path, _DEFAULT)
-        assert layout.images is not None
-        assert layout.images.fullres is not None
-        assert layout.images.fullres.suffix == ".tif"
-        expected = "tissue_image.tif" if fullres == "root" else "microscope_image/image.tif"
-        assert layout.images.fullres.path == tmp_path / expected
-
-    def test_fullres_ambiguity_override_and_root_images(self, tmp_path: Path) -> None:
+    def test_fullres_requires_explicit_source(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, fullres="root")
-        (tmp_path / "another_tissue_image.tiff").touch()
-        with pytest.raises(ReaderFormatError, match="full-resolution"):
-            discover_layout(tmp_path, _DEFAULT)
+        (tmp_path / "other_tissue_image.tiff").touch()
+        assert discover_layout(tmp_path, _DEFAULT).images is None
         spatial = tmp_path / "spatial"
         spatial.mkdir()
         (spatial / "cytassist_image.tiff").touch()
         for source in (Path("tissue_image.tif"), tmp_path / "tissue_image.tif"):
             layout = discover_layout(
-                tmp_path, replace(_DEFAULT, fullres_image_file=source, include_cytassist_image=True)
+                tmp_path, Selection(fullres_image_file=source, elements=frozenset({"fullres_image", "cytassist_image"}))
             )
             assert layout.images is not None
             assert layout.images.fullres is not None
@@ -301,6 +266,6 @@ class TestDiscoverLayout:
     def test_bins_without_feature_slice(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         (tmp_path / "feature_slice.h5").unlink()
-        assert discover_layout(tmp_path, replace(_DEFAULT, include_images=False)).feature_slice is None
+        assert discover_layout(tmp_path, _DEFAULT).feature_slice is None
         with pytest.raises(FileNotFoundError):
-            discover_layout(tmp_path, replace(_DEFAULT, include_cytassist_image=True))
+            discover_layout(tmp_path, Selection(elements=frozenset({"nucleus_boundaries"})))

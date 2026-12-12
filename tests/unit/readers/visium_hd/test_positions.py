@@ -14,9 +14,11 @@ from numpy.testing import assert_allclose, assert_array_equal
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._positions import (
+    _check_grid_size,
     _grid,
+    _open,
+    _verified_batches,
     fit_slide_frame,
-    iter_position_batches,
     read_grid_shape,
     read_positions,
 )
@@ -24,6 +26,7 @@ from spatialdata_io.readers.visium_hd._transforms import SlideFrame, apply_proje
 from tests.integration.readers.visium_hd._fixtures import GRID_SHAPE, HOMOGRAPHY, VERSION, write_bundle
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from pytest_mock import MockerFixture
@@ -90,7 +93,13 @@ class TestReadGridShape:
             read_grid_shape(path, version=VERSION)
 
 
-class TestIterPositionBatches:
+def _batches(path: ArtifactFile) -> list[tuple[pa.RecordBatch, np.ndarray]]:
+    with _open(path, version=VERSION) as source:
+        _check_grid_size(source, path, (17, 17), version=VERSION)
+        return list(_verified_batches(source, path, (17, 17), size_um=2, version=VERSION))
+
+
+class TestVerifiedBatches:
     """Complete grid coverage, projection and resource ownership."""
 
     def test_projected_reordered(self, tmp_path: Path) -> None:
@@ -98,7 +107,7 @@ class TestIterPositionBatches:
         path = _positions(tmp_path)
         table = pq.read_table(path).take(np.arange(288, -1, -1)).append_column("extra", pa.array([True] * 289))
         pq.write_table(table, path)
-        batches = list(iter_position_batches(path, (17, 17), version=VERSION))
+        batches = _batches(path)
         assert sum(batch.num_rows for batch, _ in batches) == 289
         assert "extra" not in batches[0][0].schema.names
         np.testing.assert_array_equal(np.concatenate([indices for _, indices in batches]), np.arange(288, -1, -1))
@@ -123,7 +132,7 @@ class TestIterPositionBatches:
             table = table.set_column(table.schema.get_field_index(name), table.schema.field(name), pa.array(column))
         pq.write_table(table, path)
         with pytest.raises(ReaderFormatError):
-            list(iter_position_batches(path, (17, 17), version=VERSION))
+            _batches(path)
 
     @pytest.mark.parametrize(("row", "repeated_site"), [(37, 36), (40, 0)], ids=["ordered", "unordered"])
     def test_projected_batches_close_on_grid_failure(
@@ -144,14 +153,14 @@ class TestIterPositionBatches:
             side_effect=AssertionError("unbounded positions read"),
         )
         with pytest.raises(ReaderFormatError, match="duplicate grid"):
-            list(iter_position_batches(path, (17, 17), version=VERSION))
+            _batches(path)
         assert source.closed
 
     def test_malformed_parquet(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "positions.parquet")
         path.write_bytes(b"not parquet")
         with pytest.raises(ReaderFormatError, match="positions Parquet"):
-            list(iter_position_batches(path, (17, 17), version=VERSION))
+            _batches(path)
 
 
 class TestReadPositions:
@@ -161,12 +170,14 @@ class TestReadPositions:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
         path = _positions(tmp_path)
         names = pd.Index(["s_002um_00001_00003-1", "s_002um_00000_00000-1"])
-        result = read_positions(path, (17, 17), names, 2, _frame(), version=VERSION)
+        result = read_positions(path, (17, 17), names, 2, _frame(), version=VERSION, matrix_path=path)
         assert result.index.equals(names)
         assert_array_equal(result["array_row"], [1, 0])
         assert_array_equal(result["array_col"], [3, 0])
         assert str(result["pxl_col_in_fullres"].dtype) == "double[pyarrow]"
-        assert read_positions(path, (17, 17), pd.Index([], dtype=str), 2, _frame(), version=VERSION).empty
+        assert read_positions(
+            path, (17, 17), pd.Index([], dtype=str), 2, _frame(), version=VERSION, matrix_path=path
+        ).empty
 
     @pytest.mark.parametrize("size", [2, 6, 8, 16])
     def test_producer_registration_and_partial_edges(self, tmp_path: Path, size: int) -> None:
@@ -176,7 +187,7 @@ class TestReadPositions:
         names = pd.Index(source["barcode"].to_pylist())
         factor = size // 2
         extent = (17 + factor - 1) // factor
-        result = read_positions(path, (extent, extent), names[::-1], size, _frame(), version=VERSION)
+        result = read_positions(path, (extent, extent), names[::-1], size, _frame(), version=VERSION, matrix_path=path)
         assert result.index.equals(names[::-1])
         assert_array_equal(result["pxl_col_in_fullres"], source["pxl_col_in_fullres"].to_numpy()[::-1])
         assert_array_equal(result["pxl_row_in_fullres"], source["pxl_row_in_fullres"].to_numpy()[::-1])
@@ -200,10 +211,10 @@ class TestReadPositions:
         pq.write_table(source.set_column(5, source.schema.field(5), pa.array(values)), path)
         names = pd.Index(["s_008um_00000_00000-1"])
         if shift < 1e-9:
-            assert len(read_positions(path, (5, 5), names, 8, _frame(), version=VERSION)) == 1
+            assert len(read_positions(path, (5, 5), names, 8, _frame(), version=VERSION, matrix_path=path)) == 1
         else:
             with pytest.raises(ReaderFormatError, match=r"1e-09.*cross-bin registration residual"):
-                read_positions(path, (5, 5), names, 8, _frame(), version=VERSION)
+                read_positions(path, (5, 5), names, 8, _frame(), version=VERSION, matrix_path=path)
 
     @pytest.mark.parametrize("mode", ["mixed", "clipped-edge", "projected-centre"])
     def test_wrong_registration_in_unselected_bins(self, tmp_path: Path, mode: str) -> None:
@@ -220,7 +231,9 @@ class TestReadPositions:
             values[-1] = apply_projective(HOMOGRAPHY, np.array([[point, point]]), context=_CONTEXT)[0, 0]
         pq.write_table(source.set_column(5, source.schema.field(5), pa.array(values)), path)
         with pytest.raises(ReaderFormatError, match="cross-bin registration"):
-            read_positions(path, (5, 5), pd.Index(["s_008um_00000_00000-1"]), 8, _frame(), version=VERSION)
+            read_positions(
+                path, (5, 5), pd.Index(["s_008um_00000_00000-1"]), 8, _frame(), version=VERSION, matrix_path=path
+            )
 
     def test_registration_failure_closes_source(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path, segmented=False)
@@ -229,27 +242,50 @@ class TestReadPositions:
         mocker.patch("spatialdata_io.readers.visium_hd._positions.pq.ParquetFile", return_value=source)
         frame = SlideFrame(np.eye(3), np.eye(3), np.eye(3), 0, 0)
         with pytest.raises(ReaderFormatError, match="cross-bin registration"):
-            read_positions(path, (5, 5), pd.Index(["s_008um_00000_00000-1"]), 8, frame, version=VERSION)
+            read_positions(
+                path, (5, 5), pd.Index(["s_008um_00000_00000-1"]), 8, frame, version=VERSION, matrix_path=path
+            )
         assert source.closed
 
-    def test_selected_barcode_mismatch(self, tmp_path: Path) -> None:
+    def test_unselected_barcode_mismatch(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
         path = _positions(tmp_path)
         table = pq.read_table(path)
         names = table["barcode"].to_pylist()
-        names[0] = "wrong"
+        names[-1] = names[0]
         pq.write_table(table.set_column(0, table.schema.field(0), pa.array(names)), path)
         with pytest.raises(ReaderFormatError, match="barcode differs"):
-            read_positions(path, (17, 17), pd.Index(["s_002um_00000_00000-1"]), 2, _frame(), version=VERSION)
+            read_positions(
+                path, (17, 17), pd.Index(["s_002um_00000_00000-1"]), 2, _frame(), version=VERSION, matrix_path=path
+            )
 
 
 class TestFitSlideFrame:
     """Every position contributes to the affine and validates the projective map."""
 
+    def test_late_decode_error_closes_source(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        write_bundle(tmp_path, sizes=(2,), segmented=False)
+        path = _positions(tmp_path)
+        source = pq.ParquetFile(path)
+        first = next(source.iter_batches(batch_size=37))
+
+        def damaged() -> Iterator[pa.RecordBatch]:
+            yield first
+            message = "corrupt page"
+            raise pa.ArrowInvalid(message)
+
+        mocker.patch.object(pq, "ParquetFile", return_value=source)
+        mocker.patch.object(source, "iter_batches", return_value=damaged())
+        with pytest.raises(ReaderFormatError, match="corrupt page") as error:
+            fit_slide_frame(path, GRID_SHAPE, version=VERSION)
+        assert source.closed
+        assert error.value.path == path
+        assert isinstance(error.value.__cause__, pa.ArrowInvalid)
+
     def test_all_positions_reference(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
         path = ArtifactFile(tmp_path / "binned_outputs/square_002um/spatial/tissue_positions.parquet")
-        frame = fit_slide_frame(path, GRID_SHAPE, version=VERSION)
+        frame, _ = fit_slide_frame(path, GRID_SHAPE, version=VERSION)
         source = pq.read_table(path)
         grid = np.column_stack((source["array_col"].to_numpy(), source["array_row"].to_numpy())).astype(float)
         pixels = np.column_stack((source["pxl_col_in_fullres"].to_numpy(), source["pxl_row_in_fullres"].to_numpy()))
@@ -288,13 +324,37 @@ class TestFitSlideFrame:
         # A noncanonical homogeneous normalization projects to the same grid.
         declared = HOMOGRAPHY * 2
         declared.flags.writeable = False
-        frame = fit_slide_frame(path, GRID_SHAPE, version=VERSION, microscope=declared)
+        frame, _ = fit_slide_frame(path, GRID_SHAPE, version=VERSION, microscope=declared)
         np.testing.assert_array_equal(frame.spot_to_image, declared)
-        fallback = fit_slide_frame(path, GRID_SHAPE, version=VERSION)
+        fallback, _ = fit_slide_frame(path, GRID_SHAPE, version=VERSION)
         np.testing.assert_array_equal(frame.grid_um_to_global, fallback.grid_um_to_global)
         np.testing.assert_array_equal(frame.image_pixels_to_global, fallback.image_pixels_to_global)
         assert frame.max_residual_um == fallback.max_residual_um
         assert frame.rms_residual_um == fallback.rms_residual_um
+
+    def test_horizon_beyond_last_centre_inside_slide(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,), segmented=False)
+        path = _positions(tmp_path)
+        table = pq.read_table(path)
+        # Each sampled centre is finite. The last half-pitch crosses x=16.25.
+        h = np.eye(3)
+        h[2, 0] = -1 / 16.25
+        denominator = 1 - table["array_col"].to_numpy() / 16.25
+        for axis in ("col", "row"):
+            field = f"pxl_{axis}_in_fullres"
+            values = table[f"array_{axis}"].to_numpy() / denominator
+            table = table.set_column(table.column_names.index(field), field, pa.array(values))
+        pq.write_table(table, path)
+        with pytest.raises(ReaderFormatError, match="horizon") as error:
+            fit_slide_frame(path, GRID_SHAPE, version=VERSION, microscope=h)
+        assert error.value.path == path
+
+    def test_one_dimensional_calibration(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,), segmented=False)
+        path = _positions(tmp_path)
+        pq.write_table(pq.read_table(path).slice(0, 17), path)
+        with pytest.raises(ReaderFormatError, match="two-dimensional"):
+            fit_slide_frame(path, (1, 17), version=VERSION)
 
     def test_singular_affine_registration(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)

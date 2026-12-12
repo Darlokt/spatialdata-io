@@ -56,8 +56,14 @@ instead (see ``_transforms``) and keeps it only as a cross-check.
 Each matrix pair is two finite invertible mutual inverses or two nulls. The
 forward microscope matrix is checked against the native positions and the
 forward CytAssist matrix places that image. Other keys
-(``sample_id``, ``hd_layout_json``, ...) are ignored. See
-https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs
+(``sample_id``, ``hd_layout_json``, ...) are ignored.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
 """
 
 from __future__ import annotations
@@ -72,7 +78,7 @@ import numpy as np
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
-from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
+from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM, SlideFrame
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -130,6 +136,10 @@ def read_bin_scale_factors(path: ArtifactFile, size_um: int, *, version: str | N
         lowres=_positive(values, "tissue_lowres_scalef", path=path, context=context),
         microns_per_pixel=_positive(values, "microns_per_pixel", path=path, context=context),
     )
+    if not all(math.isfinite(1 / factor) for factor in (factors.hires, factors.lowres)):
+        raise ReaderFormatError(
+            context=context, path=path, found="unrepresentable preview scale", expected="finite inverse preview scales"
+        )
     diameter = _positive(values, "spot_diameter_fullres", path=path, context=context)
     bin_size = _positive(values, "bin_size_um", path=path, context=context)
     if bin_size != size_um:
@@ -264,7 +274,7 @@ def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErro
 
     # Strict JSON numbers are finite, so only singularity needs checking.
     matrix = numeric.astype(np.float64).reshape(3, 3)
-    if np.linalg.det(matrix) == 0:
+    if np.linalg.slogdet(matrix)[0] == 0:
         raise ReaderFormatError(context=context, path=path, found=f"singular {name}", expected="an invertible matrix")
 
     matrix.flags.writeable = False
@@ -309,7 +319,9 @@ def _matrix_pair(
 
     if first is not None and second is not None:
         # Homographies describe the same map up to a nonzero scalar factor.
-        product = first @ second
+        # Normalize the projective representatives before multiplying to
+        # avoid overflow when both producers use large homogeneous scales.
+        product = (first / np.abs(first).max()) @ (second / np.abs(second).max())
         if product[2, 2] == 0 or not np.allclose(product / product[2, 2], np.eye(3), rtol=1e-6, atol=1e-6):
             raise ReaderFormatError(
                 context=context, path=path, found=f"inconsistent {frame} matrix pair", expected="mutual inverses"
@@ -359,3 +371,22 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
         microscope,
         cytassist,
     )
+
+
+def dataset_metadata(identity: Identity, scales: ScaleFactors, frame: SlideFrame) -> dict[str, object]:
+    """Publish declared producer information and measured affine residuals."""
+    source_attrs: dict[str, object] = {
+        "library_id": identity.library_id,
+        "microns_per_pixel": scales.microns_per_pixel,
+        "coordinate_units": "micrometres",
+        "image_affine_max_residual_um": frame.max_residual_um,
+        "image_affine_rms_residual_um": frame.rms_residual_um,
+    }
+    if (version := identity.spaceranger_version) is not None:
+        source_attrs["spaceranger_version"] = version
+        source_attrs["source_software_versions"] = list(identity.source_software_versions)
+    if identity.count_matrix_format_versions:
+        source_attrs["count_matrix_format_versions"] = list(identity.count_matrix_format_versions)
+    if identity.feature_slice_format_version is not None:
+        source_attrs["feature_slice_format_version"] = identity.feature_slice_format_version
+    return source_attrs

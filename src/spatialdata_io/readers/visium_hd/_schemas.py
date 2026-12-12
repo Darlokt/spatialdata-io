@@ -24,18 +24,26 @@ Further ``square_XXXum`` columns name the coarser bins of the same square and
 are not read. Named fields may appear in any order beside extra columns;
 duplicate column names are rejected. Values must be nonnull (``cell_id``
 exactly where ``in_cell`` holds), pixel positions finite, and a nucleus square
-must lie in a cell. See
-https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs
+must lie in a cell.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
+- `10x Genomics, Space Ranger segmented outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
 """
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
@@ -190,29 +198,93 @@ def validate_schema(schema: pa.Schema, required: pa.Schema, path: Path, *, conte
             )
 
 
-def parse_bin_barcodes(
-    names: pd.Index[str], size_um: int, shape: tuple[int, int], path: Path, *, version: str | None
+def _barcode_coordinates(
+    names: pa.Array, size_um: int, path: Path, context: ReaderErrorContext
 ) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:
-    """Parse exact vendor barcodes without changing source observation order."""
+    """Parse one bounded batch of fixed-width square barcodes without Python strings."""
+    prefix = f"s_{size_um:03d}um_"
+    valid = pc.call_function(
+        "match_substring_regex", [names], options=pc.MatchSubstringOptions(rf"^{prefix}[0-9]{{5}}_[0-9]{{5}}-1$")
+    )
+    if not pc.call_function("all", [valid]).as_py():
+        first = pc.index(valid, False).as_py()
+        raise ReaderFormatError(
+            context=context, path=path, found=repr(names[first].as_py()), expected=f"{prefix}RRRRR_CCCCC-1"
+        )
+    # The validated alphabet is ASCII, so byte offsets are exact.
+    encoded = names.cast(pa.binary())
+    start = len(prefix)
+    rows = pc.call_function("binary_slice", [encoded], options=pc.SliceOptions(start, start + 5)).cast(pa.uint32())
+    cols = pc.call_function("binary_slice", [encoded], options=pc.SliceOptions(start + 6, start + 11)).cast(pa.uint32())
+    return rows.to_numpy(), cols.to_numpy()
+
+
+def parse_bin_barcodes(
+    names: pd.Index[str],
+    size_um: int,
+    shape: tuple[int, int],
+    path: Path,
+    *,
+    version: str | None,
+) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:
+    """Decode matrix-order sites in batches, including raw inputs used only by nuclei."""
     context = ReaderErrorContext("visium_hd", "matrix barcodes", version)
-    pattern = re.compile(rf"s_{size_um:03d}um_([0-9]{{5}})_([0-9]{{5}})-1")
     rows = np.empty(len(names), dtype=np.uint32)
     cols = np.empty(len(names), dtype=np.uint32)
-    for i, name in enumerate(names):
-        match = pattern.fullmatch(name)
-        if match is None:
+    batch_size = 131_072
+    for start in range(0, len(names), batch_size):
+        window = slice(start, start + batch_size)
+        values = pa.array(names[window], type=pa.string())
+        r, c = _barcode_coordinates(values, size_um, path, context)
+        outside = (r >= shape[0]) | (c >= shape[1])
+        if outside.any():
             raise ReaderFormatError(
-                context=context, path=path, found=repr(name), expected=f"s_{size_um:03d}um_RRRRR_CCCCC-1"
+                context=context,
+                path=path,
+                found=repr(values[int(outside.argmax())].as_py()),
+                expected=f"indices within grid {shape}",
             )
-
-        row, col = int(match[1]), int(match[2])
-        if row >= shape[0] or col >= shape[1]:
-            raise ReaderFormatError(
-                context=context, path=path, found=repr(name), expected=f"indices within grid {shape}"
-            )
-        rows[i], cols[i] = row, col
-
+        rows[window], cols[window] = r, c
     return rows, cols
+
+
+def validate_position_barcodes(batch: pa.RecordBatch, size_um: int, path: Path, *, context: ReaderErrorContext) -> None:
+    """Check all sites, including those absent from the returned population."""
+    rows, cols = _barcode_coordinates(batch.column("barcode"), size_um, path, context)
+    mismatch = (rows != batch.column("array_row").to_numpy()) | (cols != batch.column("array_col").to_numpy())
+    if mismatch.any():
+        i = int(mismatch.argmax())
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"barcode differs at grid site: {batch.column('barcode')[i].as_py()!r}",
+            expected="the canonical barcode for each array row and column",
+        )
+
+
+def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorContext, probes: bool) -> None:
+    """Check decoded matrix identity before assigning feature or probe semantics."""
+    if not probes and "probe_ids" in var:
+        raise ReaderFormatError(
+            context=context, path=path, found="probe identifiers", expected="feature counts, not a probe matrix"
+        )
+    for field in ("gene_ids", "feature_types"):
+        if field not in var:
+            raise ReaderFormatError(
+                context=context, path=path, found=f"missing {field}", expected="gene_ids and feature_types"
+            )
+    for field, values in (
+        ("feature names", var.index),
+        ("gene_ids", pd.Index(var["gene_ids"])),
+        ("feature_types", pd.Index(var["feature_types"])),
+    ):
+        if values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any():
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found=f"invalid {field}",
+                expected="nonempty feature identifiers without NUL",
+            )
 
 
 def validate_position_batch(batch: pa.RecordBatch, path: Path, *, context: ReaderErrorContext) -> None:

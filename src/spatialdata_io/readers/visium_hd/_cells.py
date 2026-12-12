@@ -23,21 +23,33 @@ float64 when at most 2**53, so every partial sum of nonnegative integers is
 exact; a larger bound raises. The completed counts are stored as float32 when
 every nucleus count is at most 2**24, otherwise as float64. Counts stay sparse
 throughout.
+
+References
+----------
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
+- `10x Genomics, Space Ranger segmented outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Literal
 
-import anndata as ad
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.table.counts import count_accumulation_dtype, finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
+from spatialdata_io.readers.visium_hd._counts import Counts, read_counts
+from spatialdata_io.readers.visium_hd._geometry import read_boundaries
+from spatialdata_io.readers.visium_hd._layout import Cells, CountedNuclei, NucleusBoundaries
 from spatialdata_io.readers.visium_hd._schemas import (
     MAPPINGS_SCHEMA,
     NUCLEUS_FEATURE_COLUMNS,
@@ -46,25 +58,22 @@ from spatialdata_io.readers.visium_hd._schemas import (
     validate_nucleus_feature_columns,
     validate_schema,
 )
-from spatialdata_io.readers.visium_hd._tables import read_counts
+from spatialdata_io.readers.visium_hd._tables import link_table
 
 if TYPE_CHECKING:
+    from collections.abc import Generator, Iterator
+
+    import geopandas as gpd
+    from anndata import AnnData
     from numpy.typing import NDArray
 
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.visium_hd._geometry import BoundaryData
+    from spatialdata_io.readers.visium_hd._layout import Segmentation
+    from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 _BATCH_SIZE = 65_536
-
-
-def read_cell_table(path: ArtifactFile, *, make_var_names_unique: bool, version: str | None) -> ad.AnnData:
-    """Preserve the chosen raw or filtered cell population and source order."""
-    counts, obs, var = read_counts(path, version=version)
-    obs["instance_id"] = parse_cell_barcodes(obs.index, path, version=version)
-    table = ad.AnnData(counts, obs=obs, var=var)
-    if make_var_names_unique:
-        table.var_names_make_unique()
-
-    return table
 
 
 def _aggregate_counts(  # noqa: PLR0913, RUF100 - Explicit operands, target size, source and version.
@@ -102,22 +111,37 @@ def _aggregate_counts(  # noqa: PLR0913, RUF100 - Explicit operands, target size
     return as_csr_array(aggregated)
 
 
-def read_nucleus_table(  # noqa: PLR0913 - Separate count and mapping artifacts and matched populations.
-    raw_file: ArtifactFile,
+@contextmanager
+def _mapping_batches(path: ArtifactFile, context: ReaderErrorContext) -> Generator[Iterator[pa.RecordBatch]]:
+    """Keep the mapping file open only while consuming its projected batches."""
+    try:
+        with pq.ParquetFile(path) as source:
+            validate_schema(source.schema_arrow, MAPPINGS_SCHEMA, path, context=context)
+            yield source.iter_batches(batch_size=_BATCH_SIZE, columns=MAPPINGS_SCHEMA.names)
+    except pa.ArrowInvalid as error:
+        raise ReaderFormatError(
+            context=context, path=path, found=str(error), expected="a readable barcode mappings Parquet file"
+        ) from error
+    except OSError as error:
+        add_reader_context(error, context=context, path=path)
+        raise
+
+
+def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction.
+    raw: Counts,
     mapping_file: ArtifactFile,
-    population: ad.AnnData,
+    population: Counts,
+    population_names: pd.Index[str],
     known_cell_ids: pd.Index,
     *,
-    population_path: ArtifactFile,
     version: str | None,
-) -> ad.AnnData:
-    """Sum raw 2 µm bins, including out-of-tissue bins, in selected cell order."""
+) -> csr_array:
+    """Borrow raw CSR and ordered axes, returning only the new sparse counts."""
     context = ReaderErrorContext("visium_hd", "nucleus aggregation", version)
     mapping_context = ReaderErrorContext("visium_hd", "barcode mappings", version)
-    # The population is built from owned eager counts; AnnData's type also supports backed tables.
-    cell_var = cast("pd.DataFrame", population.var)
-    validate_nucleus_feature_columns(cell_var, population_path, context=context)
-    counts, obs, var = read_counts(raw_file, version=version)
+    cell_var = population.var
+    validate_nucleus_feature_columns(cell_var, population.path, context=context)
+    counts, obs, var, raw_file = raw.X, raw.obs, raw.var, raw.path
     validate_nucleus_feature_columns(var, raw_file, context=context)
     if any(
         not np.array_equal(var[column].to_numpy(), cell_var[column].to_numpy()) for column in NUCLEUS_FEATURE_COLUMNS
@@ -133,12 +157,10 @@ def read_nucleus_table(  # noqa: PLR0913 - Separate count and mapping artifacts 
     target_rows: list[NDArray[np.int64]] = []
     seen = np.zeros(len(obs), dtype=np.bool_)
     raw_names = obs.index
-    population_names = population.obs_names
     offset = 0
 
-    with pq.ParquetFile(mapping_file) as source:
-        validate_schema(source.schema_arrow, MAPPINGS_SCHEMA, mapping_file, context=mapping_context)
-        for batch in source.iter_batches(batch_size=_BATCH_SIZE, columns=MAPPINGS_SCHEMA.names):
+    with _mapping_batches(mapping_file, mapping_context) as batches:
+        for batch in batches:
             validate_mappings(batch, mapping_file, context=mapping_context)
             barcodes = pd.Index(batch.column("square_002um"), dtype=raw_names.dtype)
             end = offset + len(barcodes)
@@ -171,10 +193,11 @@ def read_nucleus_table(  # noqa: PLR0913 - Separate count and mapping artifacts 
                     expected="all assigned cells in nucleus geometry",
                 )
 
-            # Valid cells outside the selected raw/filtered population do not contribute.
-            cells = population_names.get_indexer(assigned)
-            keep = members & (cells >= 0)
-            source_rows.append(indices[keep])
+            # Validate every assignment above, but look up only bins that
+            # can contribute. Most sites on a sparse slide have no owner.
+            cells = population_names.get_indexer(assigned[members])
+            keep = cells >= 0
+            source_rows.append(indices[members][keep])
             target_rows.append(cells[keep])
 
     if not seen.all():
@@ -187,11 +210,157 @@ def read_nucleus_table(  # noqa: PLR0913 - Separate count and mapping artifacts 
 
     rows = np.concatenate(target_rows) if target_rows else np.empty(0, dtype=np.int64)
     columns = np.concatenate(source_rows) if source_rows else np.empty(0, dtype=np.int64)
-    aggregated = _aggregate_counts(counts, rows, columns, population.n_obs, raw_file, version=version)
-    completed = finalize_count_arrays((aggregated,), context=context, path=raw_file)[0]
-    # Both annotations are eager frames from the shared count boundary, never Dataset2D.
-    return ad.AnnData(
-        completed,
-        obs=cast("pd.DataFrame", population.obs).copy(),
-        var=cast("pd.DataFrame", population.var).copy(),
-    )
+    aggregated = _aggregate_counts(counts, rows, columns, len(population_names), raw_file, version=version)
+    return finalize_count_arrays((aggregated,), context=context, path=raw_file)[0]
+
+
+def _retained(
+    data: BoundaryData,
+    path: ArtifactFile,
+    kind: Literal["cell", "nucleus"],
+    policy: InvalidGeometryPolicy,
+    version: str | None,
+) -> gpd.GeoDataFrame:
+    """Apply the geometry policy to a complete source while keeping its original ID index."""
+    geometry = data.shapes
+    if policy == "keep":
+        return geometry
+    invalid = invalid_geometry_mask(geometry.geometry.to_numpy())
+    context = ReaderErrorContext("visium_hd", f"{kind} boundaries", version)
+    if policy == "raise":
+        raise_invalid_geometries(invalid, geometry.index, context=context, path=path)
+        return geometry
+    if invalid.all():
+        raise ReaderFormatError(
+            context=context, path=path, found="empty boundary selection", expected="at least one retained polygon"
+        )
+    return geometry.loc[~invalid]
+
+
+def _check_ids(ids: pd.Index, source: pd.Index, path: ArtifactFile, *, version: str | None, kind: str) -> None:
+    """Prove membership on original source IDs before applying drops."""
+    missing = ids[~ids.isin(source)]
+    if len(missing):
+        raise ReaderFormatError(
+            context=ReaderErrorContext("visium_hd", "segmentation", version),
+            path=path,
+            found=f"{kind} IDs absent from polygons: {missing[:5].tolist()}",
+            expected="every selected ID in the source geometry",
+        )
+
+
+def _centres(data: BoundaryData, ids: pd.Index) -> NDArray[np.float64] | None:
+    """Gather annotated centroids from the corresponding original polygon rows."""
+    return None if data.centroids is None else data.centroids[data.shapes.index.get_indexer(ids)]
+
+
+def _select_nuclei(  # noqa: PLR0913 - Complete source, optional cell selection and policy.
+    nuclei: BoundaryData,
+    target: CountedNuclei | NucleusBoundaries,
+    ids: pd.Index,
+    kept: gpd.GeoDataFrame | None,
+    *,
+    policy: InvalidGeometryPolicy,
+    version: str | None,
+) -> gpd.GeoDataFrame:
+    """Keep source order for standalone shapes and population order for linked nuclei."""
+    geometry = _retained(nuclei, target.path, "nucleus", policy, version)
+    if kept is not None:
+        geometry = geometry.loc[geometry.index.isin(kept.index)]
+    if isinstance(target, CountedNuclei):
+        ids = ids[ids.isin(geometry.index)]
+        geometry = geometry.loc[ids]
+    if geometry.empty:
+        raise ReaderFormatError(
+            context=ReaderErrorContext("visium_hd", "nucleus boundaries", version),
+            path=target.path,
+            found="empty selected population",
+            expected="at least one retained nucleus",
+        )
+    return geometry
+
+
+def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame and geometry policy.
+    source: Segmentation,
+    frame: SlideFrame,
+    raw: Counts | None,
+    *,
+    policy: InvalidGeometryPolicy,
+    make_var_names_unique: bool,
+    version: str | None,
+) -> tuple[dict[str, gpd.GeoDataFrame], dict[str, AnnData]]:
+    """Select cells and nuclei by ID, then create independently owned tables."""
+    shapes: dict[str, gpd.GeoDataFrame] = {}
+    tables: dict[str, AnnData] = {}
+    if isinstance(source, NucleusBoundaries):
+        data = read_boundaries(source.path, frame, kind="nucleus", version=version)
+        shapes["nucleus_boundaries"] = _retained(data, source.path, "nucleus", policy, version)
+        return shapes, tables
+
+    target = source.nuclei
+    nuclei = read_boundaries(target.path, frame, kind="nucleus", version=version) if target is not None else None
+    population = read_counts(source.counts, version=version)
+    population.obs["instance_id"] = parse_cell_barcodes(population.obs.index, source.counts, version=version)
+    ids = pd.Index(population.obs["instance_id"])
+    if isinstance(target, CountedNuclei) and nuclei is not None:
+        _check_ids(ids, nuclei.shapes.index, target.path, version=version, kind="matrix")
+    kept = None
+    if isinstance(source, Cells):
+        cells = read_boundaries(source.boundaries, frame, kind="cell", version=version)
+        _check_ids(ids, cells.shapes.index, source.boundaries, version=version, kind="matrix")
+        if nuclei is not None and target is not None:
+            _check_ids(nuclei.shapes.index, cells.shapes.index, target.path, version=version, kind="nucleus owner")
+        kept = _retained(cells, source.boundaries, "cell", policy, version)
+        ids = ids[ids.isin(kept.index)]
+        if not len(ids):
+            raise ReaderFormatError(
+                context=ReaderErrorContext("visium_hd", "segmentation", version),
+                path=source.boundaries,
+                found="empty selected population",
+                expected="at least one retained cell",
+            )
+        geometry = kept.loc[ids]
+        shapes["cell_boundaries"] = geometry
+        selected = population.obs["instance_id"].isin(ids).to_numpy()
+        # Only a second table needs an independent feature axis. Keep the
+        # source axes untouched until aggregation has checked their order.
+        shared = isinstance(target, CountedNuclei)
+        complete = selected.all()
+        expression = population.X if complete else population.X[selected]
+        tables["cell_table"] = link_table(
+            expression,
+            population.obs.loc[selected] if shared or not complete else population.obs,
+            population.var.copy() if shared else population.var,
+            "cell_boundaries",
+            geometry.index,
+            centres=_centres(cells, ids),
+            position="vendor cell centroid",
+            counts_path=source.counts,
+            version=version,
+            make_var_names_unique=make_var_names_unique,
+        )
+    if nuclei is None or target is None:
+        return shapes, tables
+
+    geometry = _select_nuclei(nuclei, target, ids, kept, policy=policy, version=version)
+    ids = geometry.index
+    shapes["nucleus_boundaries"] = geometry
+    if isinstance(target, CountedNuclei):
+        if raw is None:
+            message = "Missing raw native counts for nuclei"
+            raise RuntimeError(message)
+        obs = population.obs.loc[population.obs["instance_id"].isin(ids)]
+        counts = aggregate_nuclei(raw, target.mappings, population, obs.index, nuclei.shapes.index, version=version)
+        tables["nucleus_table"] = link_table(
+            counts,
+            obs,
+            population.var,
+            "nucleus_boundaries",
+            geometry.index,
+            centres=_centres(nuclei, ids),
+            position="vendor nucleus centroid",
+            counts_path=raw.path,
+            version=version,
+            make_var_names_unique=make_var_names_unique,
+        )
+    return shapes, tables

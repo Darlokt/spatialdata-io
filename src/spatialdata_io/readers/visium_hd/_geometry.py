@@ -26,6 +26,13 @@ reprojected exactly through the inverse
 2 µm homography into ``global``; vertex order and topology are kept, so the
 validity policy sees source geometry. Only ``cell_id`` and the centroid are
 read (projected GDAL ingestion through pyogrio); other properties are ignored.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger segmented outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
 """
 
 from __future__ import annotations

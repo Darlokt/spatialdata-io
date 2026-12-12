@@ -33,22 +33,19 @@ def _replace_metadata(path: ArtifactFile, text: str) -> None:
 class TestReadSourceMetadata:
     """Verify read source metadata contracts."""
 
-    @pytest.mark.parametrize("layout", [None, {}, {"unconsumed": "annotation"}, "not JSON"])
-    def test_ignores_unused_nested_layout(self, tmp_path: Path, layout: object) -> None:
+    def test_independent_homogeneous_scales(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         path = _source(tmp_path)
-        expected = metadata.read_source_metadata(path, version=VERSION)
-        with h5py.File(path, "r+") as handle:
+        with h5py.File(path, "r") as handle:
             values = json.loads(handle.attrs["metadata_json"])
-        if layout is None:
-            values.pop("hd_layout_json")
-        else:
-            values["hd_layout_json"] = layout
+        matrices = values["transform_matrices"]
+        # The forward and inverse representatives can have independent scales.
+        for key in ("spot_colrow_to_microscope_colrow", "microscope_colrow_to_spot_colrow"):
+            matrices[key] = (np.array(matrices[key]) * 1e160).tolist()
         _replace_metadata(path, json.dumps(values))
         actual = metadata.read_source_metadata(path, version=VERSION)
-        assert (actual.nrows, actual.ncols) == (expected.nrows, expected.ncols)
-        np.testing.assert_array_equal(actual.microscope, expected.microscope)
-        np.testing.assert_array_equal(actual.cytassist, expected.cytassist)
+        assert actual.microscope is not None
+        np.testing.assert_allclose(actual.microscope / actual.microscope[2, 2], HOMOGRAPHY)
 
     @pytest.mark.parametrize("null", [None, "microscope", "cytassist"])
     def test_metadata(self, tmp_path: Path, null: str | None) -> None:
@@ -135,18 +132,17 @@ class TestReadSourceMetadata:
         with pytest.raises(ReaderFormatError):
             metadata.read_source_metadata(path, version=VERSION)
 
-    @pytest.mark.parametrize("sample", [None, "", 3])
-    def test_unconsumed_sample_id_is_ignored(self, tmp_path: Path, sample: object) -> None:
+    def test_unconsumed_fields_are_ignored(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         path = _source(tmp_path)
-        with h5py.File(path, "r+") as handle:
+        with h5py.File(path, "r") as handle:
             values = json.loads(handle.attrs["metadata_json"])
-        if sample is None:
-            del values["sample_id"]
-        else:
-            values["sample_id"] = sample
+        del values["sample_id"]
+        values["hd_layout_json"] = "not JSON"
         _replace_metadata(path, json.dumps(values))
-        assert (metadata.read_source_metadata(path, version=VERSION).nrows) == 17
+        result = metadata.read_source_metadata(path, version=VERSION)
+        assert result.nrows == 17
+        np.testing.assert_array_equal(result.microscope, HOMOGRAPHY)
 
     @pytest.mark.parametrize("value", [np.bytes_(b"\xff"), b"\xff"], ids=["fixed-length", "variable-length"])
     def test_invalid_utf8(self, tmp_path: Path, value: bytes) -> None:
@@ -310,10 +306,17 @@ class TestReadBinScaleFactors:
         )
 
     @pytest.mark.parametrize(
-        "field",
-        ["tissue_hires_scalef", "tissue_lowres_scalef", "spot_diameter_fullres", "microns_per_pixel", "bin_size_um"],
+        ("field", "value"),
+        [
+            ("tissue_hires_scalef", None),
+            ("tissue_lowres_scalef", True),
+            ("spot_diameter_fullres", "2"),
+            ("microns_per_pixel", 0),
+            ("bin_size_um", -1),
+            ("tissue_hires_scalef", float("inf")),
+            ("tissue_lowres_scalef", 5e-324),
+        ],
     )
-    @pytest.mark.parametrize("value", [None, True, "2", 0, -1, float("inf")])
     def test_bad_values(self, tmp_path: Path, field: str, value: object) -> None:
         write_bundle(tmp_path)
         path = ArtifactFile(tmp_path / "binned_outputs/square_002um/spatial/scalefactors_json.json")

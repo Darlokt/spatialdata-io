@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
 from click.testing import CliRunner
 from numpy.testing import assert_array_equal
 from scipy.sparse import csr_array, csr_matrix
 from spatialdata import read_zarr
+from spatialdata.models import get_table_keys
+from xarray import DataArray
 
 from spatialdata_io._cli.commands.visium_hd import visium_hd_command
 from tests.integration.readers.visium_hd._fixtures import PROBE_COUNTS, PROBE_IDS, write_bundle, write_probe_counts
@@ -15,30 +18,36 @@ from tests.integration.readers.visium_hd._fixtures import PROBE_COUNTS, PROBE_ID
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pytest
+
 
 class TestVisiumHDCommand:
     """Exercise the real command, reader and Zarr writer together."""
 
-    def test_minimal_cli_to_zarr(self, tmp_path: Path) -> None:
-        bundle = write_bundle(tmp_path / "outs", sizes=(2, 8), segmented=False)
-        output = tmp_path / "result.zarr"
+    def test_staged_bins_to_zarr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = write_bundle(tmp_path / "staged outs", sizes=(2, 8, 16), segmented=False)
+        monkeypatch.chdir(tmp_path)
         invoked = CliRunner().invoke(
             visium_hd_command,
             [
                 "--input",
-                str(bundle.root),
+                "staged outs",
                 "--output",
-                str(output),
+                "bins.zarr",
+                "--elements",
+                "bins",
+                "--bin-sizes",
+                "16",
                 "--bin-sizes",
                 "8",
-                "--no-include-images",
             ],
         )
         assert invoked.exit_code == 0, invoked.output
-        restored = read_zarr(output)
-        assert set(restored.shapes) == {"square_008um"}
-        assert set(restored.tables) == {"square_008um_table"}
+        restored = read_zarr(tmp_path / "bins.zarr")
+        assert set(restored.labels) == {"square_008um", "square_016um"}
+        assert set(restored.tables) == {"square_008um_table", "square_016um_table"}
         table = restored.tables["square_008um_table"]
+        assert get_table_keys(table) == ("square_008um", "region", "instance_id")
         # AnnData controls the sparse container returned by storage round trips.
         assert isinstance(table.X, csr_array | csr_matrix)
         expected = csr_array(bundle.raw[8][bundle.filtered_rows[8]])
@@ -46,7 +55,11 @@ class TestVisiumHDCommand:
         assert_array_equal(table.X.indices, expected.indices)
         assert_array_equal(table.X.indptr, expected.indptr)
         assert table.var_names.tolist() == ["Gene", "Gene-1", "Other"]
-        assert table.obs["instance_id"].tolist() == restored.shapes["square_008um"].index.tolist()
+        labels = restored.labels["square_008um"]
+        assert isinstance(labels, DataArray)
+        assert labels.dtype == np.uint32
+        grid = labels.data.compute()
+        assert_array_equal(grid[table.obs["array_row"], table.obs["array_col"]], table.obs["instance_id"])
         assert restored.coordinate_systems == ["global"]
 
     def test_native_probe_cli_to_zarr(self, tmp_path: Path) -> None:
@@ -65,9 +78,12 @@ class TestVisiumHDCommand:
                 str(output),
                 "--bin-sizes",
                 "2",
-                "--bin-counts-kind",
+                "--bin-counts",
                 "raw_probe",
-                "--no-include-images",
+                "--elements",
+                "bins",
+                "--bin-geometry",
+                "squares",
             ],
         )
         assert invoked.exit_code == 0, invoked.output
@@ -81,22 +97,14 @@ class TestVisiumHDCommand:
         assert table.obs["filtered_barcodes"].tolist() == [False, True, True]
         assert table.obs["instance_id"].tolist() == restored.shapes["square_002um"].index.tolist()
 
-    def test_rejects_image_options_when_images_disabled(self, tmp_path: Path) -> None:
+    def test_missing_requested_image(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path / "outs", sizes=(2,), segmented=False)
         output = tmp_path / "result.zarr"
         invoked = CliRunner().invoke(
             visium_hd_command,
-            [
-                "--input",
-                str(bundle.root),
-                "--output",
-                str(output),
-                "--no-include-images",
-                "--data-axes",
-                "YX",
-            ],
+            ["--input", str(bundle.root), "--output", str(output), "--elements", "hires_image"],
         )
         assert invoked.exit_code == 1
-        assert isinstance(invoked.exception, ValueError)
-        assert "require include_images=True" in str(invoked.exception)
+        assert isinstance(invoked.exception, FileNotFoundError)
+        assert "tissue_hires_image.png" in str(invoked.exception)
         assert not output.exists()

@@ -40,6 +40,13 @@ when verified calibration establishes it. Document the pixel frame otherwise,
 along with origin, orientation and any registration assumptions.
 [Coordinate systems](../user/coordinates.md)
 
+For a scaled preview, use `image.preview.validate_preview_grid()` with the
+reference and preview sizes in width, height order. The reader chooses the
+scale and rounding allowance. Both [Visium](../readers/visium.md#coordinates-and-transformations)
+and [Visium HD](../readers/visium_hd.md) compare against the original when
+available. With two previews alone, they allow for rounding in both images.
+Use the declared factors for the transforms.
+
 ## Read channel identity from the acquisition
 
 For a linked OME series, inspect the entry TIFF once. Use its logical C axis,

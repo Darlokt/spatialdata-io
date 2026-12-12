@@ -101,7 +101,7 @@ class TestCliAlignment:
             pytest.param(
                 "visium_hd",
                 "test_defaults",
-                "test_cli.py::TestVisiumHDCommand::test_minimal_cli_to_zarr",
+                "test_cli.py::TestVisiumHDCommand::test_staged_bins_to_zarr",
                 marks=pytest.mark.visium_hd,
             ),
             pytest.param(

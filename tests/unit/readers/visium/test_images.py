@@ -24,7 +24,6 @@ from spatialdata_io.readers.visium._images import (
     image_kind,
     make_image_options,
     read_fullres,
-    validate_preview_grid,
 )
 from spatialdata_io.readers.visium._layout import Original
 
@@ -100,52 +99,6 @@ class TestImageKind:
     def test_rejects_unsupported_suffixes(self, name: str) -> None:
         with pytest.raises(ValueError, match="fullres_image_file must be a TIFF/BigTIFF"):
             image_kind(name)
-
-
-class TestValidatePreviewGrid:
-    """Space Ranger dimensions allow rounding and padding on each preview axis."""
-
-    @pytest.mark.parametrize(
-        ("shape", "scale", "reference", "hires_scale"),
-        [
-            ((600, 540), 0.1, (6000, 5394), None),
-            ((600, 540), 0.1, (6000, 5394), 1.0),
-            ((576, 600), 0.051033426, (1921, 2000), 0.17011142),
-            ((4, 2), 0.25, (7, 5), 0.5),
-        ],
-    )
-    def test_rounding_or_padding(
-        self,
-        tmp_path: Path,
-        shape: tuple[int, int],
-        scale: float,
-        reference: tuple[int, int],
-        hires_scale: float | None,
-    ) -> None:
-        validate_preview_grid(
-            shape,
-            scale / (hires_scale or 1),
-            reference,
-            tolerance=1 if hires_scale is None else 1 + scale / hires_scale,
-            reference_name="reference",
-            context=_FULLRES_CONTEXT,
-            path=ArtifactFile(tmp_path / "preview.png"),
-        )
-
-    @pytest.mark.parametrize(("shape", "scale"), [((600, 537), 0.1), ((597, 540), 0.1), ((600, 540), 1e308)])
-    def test_incompatible_axis(self, tmp_path: Path, shape: tuple[int, int], scale: float) -> None:
-        path = ArtifactFile(tmp_path / "preview.png")
-        with pytest.raises(ReaderFormatError, match="hires image") as error:
-            validate_preview_grid(
-                shape,
-                scale,
-                (6000, 5394),
-                tolerance=1,
-                reference_name="hires image",
-                context=_FULLRES_CONTEXT,
-                path=path,
-            )
-        assert error.value.path == path
 
 
 class TestMakeImageOptions:

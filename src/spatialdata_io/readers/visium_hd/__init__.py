@@ -1,4 +1,18 @@
-"""Read explicitly versioned Space Ranger Visium HD output bundles."""
+"""Read Space Ranger Visium HD bins, segmentations and registered images.
+
+Use ``visium_hd`` for one output directory. The native 2 µm grid calibrates
+all selected products in a common physical frame, even when only coarser bins,
+nucleus counts or images are requested.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger feature-barcode matrices
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
+- `10x Genomics, Space Ranger segmented outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
+"""
 
 from __future__ import annotations
 

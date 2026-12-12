@@ -18,8 +18,7 @@ pixels. For the 2 µm grid they are ``H(col, row)`` for one homography ``H``
 from spot indices to image pixels. For a bin of factor ``k`` Space Ranger
 writes ``H(k * col, k * row) + (H(k - 1, k - 1) - H(0, 0)) / 2``: the image
 position of the bin's first spot, shifted by half the image displacement across
-one full bin. Partial edge bins use the same offset. See
-https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L99-L124
+one full bin. Partial edge bins use the same offset.
 
 The reader takes ``H`` from the feature slice when available and fits it from
 the 2 µm positions otherwise. It validates the map against every 2 µm row
@@ -33,6 +32,13 @@ not from ``pxl_*``; the pixel columns are returned in ``obs`` for traceability.
 
 Files are read in projected batches of ``POSITION_BATCH_SIZE`` rows; only one
 boolean per grid square (coverage) and the selected rows' values are kept.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger bin position calculation
+  <https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L99-L124>`_
 """
 
 from __future__ import annotations
@@ -45,14 +51,21 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers.visium_hd._schemas import (
     POSITIONS_SCHEMA,
     parse_bin_barcodes,
+    validate_position_barcodes,
     validate_position_batch,
     validate_schema,
 )
-from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM, SlideFrame, apply_projective, fit_homography
+from spatialdata_io.readers.visium_hd._transforms import (
+    SPOT_PITCH_UM,
+    SlideFrame,
+    apply_projective,
+    check_footprint,
+    fit_homography,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
@@ -60,6 +73,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.visium_hd._counts import Counts
 
 MAX_PROJECTIVE_ERROR_PX = 1e-9
 POSITION_BATCH_SIZE = 131_072
@@ -75,18 +89,19 @@ def _context(version: str | None) -> ReaderErrorContext:
 def _open(positions: ArtifactFile, *, version: str | None) -> Generator[pq.ParquetFile]:
     """Open one positions file, validate its schema and close it on exit."""
     try:
-        source = pq.ParquetFile(positions)
+        with pq.ParquetFile(positions) as source:
+            validate_schema(source.schema_arrow, POSITIONS_SCHEMA, positions, context=_context(version))
+            yield source
     except pa.ArrowInvalid as error:
         raise ReaderFormatError(
             context=_context(version),
             path=positions,
-            found="malformed Parquet footer",
+            found=str(error),
             expected="a readable positions Parquet artifact",
         ) from error
-
-    with source:
-        validate_schema(source.schema_arrow, POSITIONS_SCHEMA, positions, context=_context(version))
-        yield source
+    except OSError as error:
+        add_reader_context(error, context=_context(version), path=positions)
+        raise
 
 
 def read_grid_shape(positions: ArtifactFile, *, version: str | None) -> tuple[int, int]:
@@ -137,22 +152,10 @@ def read_grid_shape(positions: ArtifactFile, *, version: str | None) -> tuple[in
         return maxima[0] + 1, maxima[1] + 1
 
 
-def iter_position_batches(
-    positions: ArtifactFile, shape: tuple[int, int], *, version: str | None
-) -> Iterator[tuple[pa.RecordBatch, NDArray[np.int64]]]:
-    """Yield source batches and their verified flattened grid indices.
-
-    One boolean per grid site records coverage; decoded source columns have at
-    most ``POSITION_BATCH_SIZE`` rows. No complete positions frame is built.
-    """
-    with _open(positions, version=version) as source:
-        yield from _verified_batches(source, positions, shape, version=version)
-
-
-def _verified_batches(
+def _check_grid_size(
     source: pq.ParquetFile, positions: ArtifactFile, shape: tuple[int, int], *, version: str | None
-) -> Iterator[tuple[pa.RecordBatch, NDArray[np.int64]]]:
-    """Yield typed batches with flat indices while verifying complete and unique grid coverage."""
+) -> None:
+    """Check declared dimensions against the footer before allocating grid buffers."""
     context = _context(version)
     if source.metadata.num_rows != shape[0] * shape[1]:
         raise ReaderFormatError(
@@ -162,6 +165,12 @@ def _verified_batches(
             expected=f"complete grid {shape}",
         )
 
+
+def _verified_batches(
+    source: pq.ParquetFile, positions: ArtifactFile, shape: tuple[int, int], *, size_um: int, version: str | None
+) -> Iterator[tuple[pa.RecordBatch, NDArray[np.int64]]]:
+    """Yield typed batches with flat indices while verifying complete and unique grid coverage."""
+    context = _context(version)
     seen = np.zeros(shape[0] * shape[1], dtype=np.bool_)
     for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=POSITIONS_SCHEMA.names):
         validate_position_batch(batch, positions, context=context)
@@ -180,6 +189,7 @@ def _verified_batches(
             raise ReaderFormatError(
                 context=context, path=positions, found="duplicate grid indices", expected="one row per grid site"
             )
+        validate_position_barcodes(batch, size_um, positions, context=context)
         seen[indices] = True
         yield batch, indices
 
@@ -198,15 +208,13 @@ def _grid(batch: pa.RecordBatch) -> NDArray[np.float64]:
     )
 
 
-class PositionSelection:
+class _PositionSelection:
     """Collect an owned matrix's selected grid rows while scanning source positions."""
 
     __slots__ = (
         "_cols",
-        "_context",
         "_names",
         "_order",
-        "_path",
         "_rows",
         "_sorted_indices",
         "_tissue",
@@ -224,8 +232,6 @@ class PositionSelection:
         version: str | None,
     ) -> None:
         """Allocate selected-row buffers and index matrix barcodes by flattened grid position."""
-        self._path = positions
-        self._context = _context(version)
         self._names = names
         self._rows, self._cols = parse_bin_barcodes(names, size_um, shape, positions, version=version)
         indices = self._rows.astype(np.int64) * shape[1] + self._cols
@@ -246,15 +252,6 @@ class PositionSelection:
         if not source_rows.size:
             return
         destination = self._order[matches[source_rows]]
-
-        source_names = batch.column("barcode").take(pa.array(source_rows)).to_pylist()
-        if source_names != self._names[destination].tolist():
-            raise ReaderFormatError(
-                context=self._context,
-                path=self._path,
-                found="barcode differs at selected grid index",
-                expected="exact matrix/positions barcode agreement",
-            )
 
         self._tissue[destination] = batch.column("in_tissue").to_numpy()[source_rows]
         self._x[destination] = batch.column("pxl_col_in_fullres").to_numpy()[source_rows]
@@ -283,13 +280,14 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     frame: SlideFrame,
     *,
     version: str | None,
+    matrix_path: ArtifactFile,
 ) -> pd.DataFrame:
     """Validate registration on every source bin and align selected matrix rows.
 
     Returns the selected rows' ``in_tissue``, grid indices and source pixel
     positions in the order of ``names`` (the count matrix barcodes).
     """
-    selected = PositionSelection(positions, shape, names, size_um, version=version)
+    selected = _PositionSelection(matrix_path, shape, names, size_um, version=version)
     registration = ReaderErrorContext("visium_hd", f"{size_um} micrometre positions", version)
     factor = size_um // 2
     corners = apply_projective(
@@ -298,22 +296,22 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     offset = (corners[1] - corners[0]) / 2
 
     # Prove registration against the full source grid before using selected rows.
-    for batch, indices in iter_position_batches(positions, shape, version=version):
-        expected = apply_projective(frame.spot_to_image, factor * _grid(batch), context=registration) + offset
-        error_px = np.max(np.linalg.norm(expected - _pixels(batch), axis=1), initial=0.0)
-        if error_px > MAX_PROJECTIVE_ERROR_PX:
-            raise ReaderFormatError(
-                context=registration,
-                path=positions,
-                found=f"cross-bin registration residual {error_px:.6g} pixels",
-                expected=f"the 2 micrometre registration with residual <= {MAX_PROJECTIVE_ERROR_PX:g} pixels",
+    with _open(positions, version=version) as source:
+        _check_grid_size(source, positions, shape, version=version)
+        for batch, indices in _verified_batches(source, positions, shape, size_um=size_um, version=version):
+            _check_registration(
+                frame.spot_to_image,
+                factor * _grid(batch),
+                _pixels(batch) - offset,
+                positions=positions,
+                registration=registration,
+                description="cross-bin",
             )
-
-        selected.add(batch, indices)
+            selected.add(batch, indices)
     return selected.to_frame()
 
 
-def _check_native_registration(  # noqa: PLR0913, RUF100 - Explicit native registration witness and artifact context.
+def _check_registration(  # noqa: PLR0913, RUF100 - Explicit native registration witness and artifact context.
     matrix: NDArray[np.float64],
     grid: NDArray[np.float64],
     pixels: NDArray[np.float64],
@@ -338,19 +336,20 @@ def _check_native_registration(  # noqa: PLR0913, RUF100 - Explicit native regis
         raise ReaderFormatError(
             context=registration,
             path=positions,
-            found=f"{description} projective registration residual {error_px:.6g} pixels",
+            found=f"{description} registration residual {error_px:.6g} pixels",
             expected=f"one exact homography with residual <= {MAX_PROJECTIVE_ERROR_PX:g} pixels on every bin",
         )
 
 
-def fit_slide_frame(
+def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared registration and counts.
     positions: ArtifactFile,
     shape: tuple[int, int],
     *,
     version: str | None,
     microscope: NDArray[np.float64] | None = None,
-    selected: PositionSelection | None = None,
-) -> SlideFrame:
+    matrix: Counts | None = None,
+    registration_path: ArtifactFile | None = None,
+) -> tuple[SlideFrame, pd.DataFrame | None]:
     """Fit the physical image frame in two bounded scans of all 2 µm positions.
 
     A centered covariance reduction fits the affine using every source bin.
@@ -361,6 +360,70 @@ def fit_slide_frame(
     source and only the four coordinate columns.
     """
     registration = ReaderErrorContext("visium_hd", "2 micrometre positions", version)
+    if min(shape) <= 1:
+        raise ReaderFormatError(
+            context=registration, path=positions, found=f"grid {shape}", expected="a two-dimensional calibration grid"
+        )
+    with _open(positions, version=version) as source:
+        _check_grid_size(source, positions, shape, version=version)
+        selected = (
+            _PositionSelection(matrix.path, shape, matrix.obs.index, 2, version=version) if matrix is not None else None
+        )
+        try:
+            with np.errstate(over="raise", invalid="raise", divide="raise"):
+                frame = _fit(
+                    source,
+                    positions,
+                    shape,
+                    selected,
+                    microscope,
+                    registration_path=registration_path,
+                    registration=registration,
+                )
+        except ReaderFormatError as error:
+            if error.path is not None:
+                raise
+            raise ReaderFormatError(
+                context=error.context, path=positions, found=error.found, expected=error.expected
+            ) from error
+        except (np.linalg.LinAlgError, FloatingPointError) as error:
+            raise ReaderFormatError(
+                context=registration, path=positions, found=str(error), expected="a finite full-rank registration"
+            ) from error
+    return frame, selected.to_frame() if selected is not None else None
+
+
+def _check_domain(
+    homography: NDArray[np.float64], shape: tuple[int, int], path: ArtifactFile, context: ReaderErrorContext
+) -> None:
+    """Check the continuous slide beyond the sampled pixel centres."""
+    # Native coordinates name centres. The continuous slide extends half
+    # a pitch beyond the first and last centres, including at the edges.
+    height, width = shape
+    corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64) - 0.5
+    try:
+        check_footprint(homography, corners, context=context)
+    except ReaderFormatError as error:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=error.found,
+            expected=error.expected,
+        ) from error
+
+
+def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
+    source: pq.ParquetFile,
+    positions: ArtifactFile,
+    shape: tuple[int, int],
+    selected: _PositionSelection | None,
+    microscope: NDArray[np.float64] | None,
+    *,
+    registration_path: ArtifactFile | None,
+    registration: ReaderErrorContext,
+) -> SlideFrame:
+    """Reduce all source sites, then verify the fitted map in a projected pass."""
+    version = registration.detected_version
     sample_rows = np.unique([0, shape[0] // 2, shape[0] - 1])
     sample_cols = np.unique([0, shape[1] // 2, shape[1] - 1])
     sample_source: list[NDArray[np.float64]] = []
@@ -370,63 +433,73 @@ def fit_slide_frame(
     covariance = np.zeros((4, 4), dtype=np.float64)
     count = 0
 
-    with _open(positions, version=version) as source:
-        for batch, indices in _verified_batches(source, positions, shape, version=version):
-            if selected is not None:
-                selected.add(batch, indices)
-            grid, pixels = _grid(batch), _pixels(batch)
-            if microscope is None:
-                sample = np.isin(grid[:, 1], sample_rows) & np.isin(grid[:, 0], sample_cols)
-                sample_source.append(grid[sample])
-                sample_target.append(pixels[sample])
-            else:
-                _check_native_registration(
-                    microscope,
-                    grid,
-                    pixels,
-                    positions=positions,
-                    registration=registration,
-                    description="declared microscope",
-                )
-
-            # Fit image pixels to manufactured bin centres in micrometres.
-            values = np.column_stack((pixels, SPOT_PITCH_UM * (grid + 0.5)))
-            batch_count = len(values)
-            batch_mean = values.mean(axis=0)
-            centered = values - batch_mean
-            delta = batch_mean - mean
-            total = count + batch_count
-            # Merge centered moments to avoid subtracting large, nearly equal raw sums.
-            covariance += centered.T @ centered + np.outer(delta, delta) * (count * batch_count / total)
-            mean += delta * (batch_count / total)
-            count = total
-
-        homography = microscope
-        if homography is None:
-            homography = fit_homography(
-                np.concatenate(sample_source), np.concatenate(sample_target), context=registration
+    for batch, indices in _verified_batches(source, positions, shape, size_um=2, version=version):
+        if selected is not None:
+            selected.add(batch, indices)
+        grid, pixels = _grid(batch), _pixels(batch)
+        if microscope is None:
+            sample = np.isin(grid[:, 1], sample_rows) & np.isin(grid[:, 0], sample_cols)
+            sample_source.append(grid[sample])
+            sample_target.append(pixels[sample])
+        else:
+            _check_registration(
+                microscope,
+                grid,
+                pixels,
+                positions=positions,
+                registration=registration,
+                description="declared microscope",
             )
-            homography.flags.writeable = False
 
-        linear = np.linalg.solve(covariance[:2, :2], covariance[:2, 2:]).T
-        origin = mean[2:] - linear @ mean[:2]
-        rigid, affine = _orient_frame(linear, origin)
+        # Fit image pixels to manufactured bin centres in micrometres.
+        values = np.column_stack((pixels, SPOT_PITCH_UM * (grid + 0.5)))
+        batch_count = len(values)
+        batch_mean = values.mean(axis=0)
+        centered = values - batch_mean
+        delta = batch_mean - mean
+        total = count + batch_count
+        # Merge centered moments to avoid subtracting large, nearly equal raw sums.
+        covariance += centered.T @ centered + np.outer(delta, delta) * (count * batch_count / total)
+        mean += delta * (batch_count / total)
+        count = total
 
-        maximum = 0.0
-        squared_sum = 0.0
+    homography = microscope
+    if homography is None:
+        homography = fit_homography(np.concatenate(sample_source), np.concatenate(sample_target), context=registration)
+        homography.flags.writeable = False
 
-        for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=_COORDINATE_COLUMNS):
-            grid, pixels = _grid(batch), _pixels(batch)
-            if microscope is None:
-                _check_native_registration(
-                    homography, grid, pixels, positions=positions, registration=registration, description="fitted"
-                )
+    path = registration_path if microscope is not None and registration_path is not None else positions
+    _check_domain(homography, shape, path, registration)
+    linear = np.linalg.solve(covariance[:2, :2], covariance[:2, 2:]).T
+    if not np.isfinite(linear).all() or np.linalg.matrix_rank(linear) < linear.shape[0]:
+        raise ReaderFormatError(
+            context=registration,
+            path=positions,
+            found="singular affine fit",
+            expected="a finite full-rank registration",
+        )
+    origin = mean[2:] - linear @ mean[:2]
+    rigid, affine = _orient_frame(linear, origin)
 
-            residual = pixels @ linear.T + origin - SPOT_PITCH_UM * (grid + 0.5)
-            squared = np.einsum("ij,ij->i", residual, residual)
-            maximum = max(maximum, float(np.sqrt(np.max(squared, initial=0.0))))
-            squared_sum += float(squared.sum())
+    maximum = 0.0
+    squared_sum = 0.0
 
+    for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=_COORDINATE_COLUMNS):
+        grid, pixels = _grid(batch), _pixels(batch)
+        if microscope is None:
+            _check_registration(
+                homography, grid, pixels, positions=positions, registration=registration, description="fitted"
+            )
+
+        residual = pixels @ linear.T + origin - SPOT_PITCH_UM * (grid + 0.5)
+        squared = np.einsum("ij,ij->i", residual, residual)
+        maximum = max(maximum, float(np.sqrt(np.max(squared, initial=0.0))))
+        squared_sum += float(squared.sum())
+
+    if not np.isfinite(squared_sum):
+        raise ReaderFormatError(
+            context=registration, path=positions, found="nonfinite residual", expected="finite affine residuals"
+        )
     for matrix in (rigid, affine):
         matrix.flags.writeable = False
     return SlideFrame(homography, rigid, affine, maximum, float(np.sqrt(squared_sum / count)))

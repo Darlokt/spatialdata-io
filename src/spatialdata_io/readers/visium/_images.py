@@ -35,6 +35,7 @@ from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.ome import PIXEL_SIZE_RTOL, ome_pixel_sizes_um
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.image.preview import validate_preview_grid
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import (
@@ -50,7 +51,6 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium._geometry import Grid
     from spatialdata_io.readers.visium._layout import Original, SpatialLayout
 
@@ -186,31 +186,6 @@ def read_fullres(
         scale_factors=scale_factors,
     )
     return parsed, (width, height), microns_per_pixel
-
-
-def validate_preview_grid(  # noqa: PLR0913, RUF100 - Explicit Space Ranger dimensions, scale, and artifact context.
-    shape: tuple[int, int],
-    scale: float,
-    reference: tuple[int, int],
-    *,
-    tolerance: float,
-    reference_name: str,
-    context: ReaderErrorContext,
-    path: ArtifactFile,
-) -> None:
-    """Compare XY dimensions of a Space Ranger PNG against its original or hires image."""
-    expected_width, expected_height = (size * scale for size in reference)
-    width, height = shape
-    if not isfinite(tolerance) or abs(width - expected_width) > tolerance or abs(height - expected_height) > tolerance:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"{width} by {height} pixels",
-            expected=(
-                f"the {reference_name} grid scaled by {scale:g} "
-                f"({expected_width:g} by {expected_height:g} before rounding or padding)"
-            ),
-        )
 
 
 def read_previews(

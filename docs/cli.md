@@ -34,6 +34,15 @@ python -m spatialdata_io visium -i outs -o slide.zarr --dataset-id slide \
     --elements spots --elements hires_image
 ```
 
+For [Visium HD](readers/visium_hd.md#selecting-elements), repeat `--bin-sizes`
+to select stored resolutions. This command writes only the 8 and 16 µm label
+grids and their linked count tables.
+
+```bash
+python -m spatialdata_io visium-hd --input "outs" --output "bins.zarr" \
+    --elements bins --bin-sizes 8 --bin-sizes 16
+```
+
 ## Output encoding
 
 Commands that can write images or labels accept `--raster-compressor CODEC LEVEL`.

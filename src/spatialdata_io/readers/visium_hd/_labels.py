@@ -8,6 +8,11 @@ maps pixel corners to the nominal bin corners, so pixel centres are the bin
 centres of ``obsm["spatial"]`` without a half-bin shift. Each lazy task
 scatters only its chunk's selected bins, or derives IDs from grid coordinates
 for a complete matrix in row-major order.
+
+References
+----------
+- `10x Genomics, Space Ranger spatial outputs
+  <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
 """
 
 from __future__ import annotations

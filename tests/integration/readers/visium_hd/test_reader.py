@@ -26,7 +26,7 @@ from xarray import DataArray
 
 from spatialdata_io import visium_hd
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers.visium_hd import _metadata, _reader
+from spatialdata_io.readers.visium_hd import _counts, _metadata, _reader
 from tests.integration.readers.visium_hd._fixtures import (
     CELL_IDS,
     HOMOGRAPHY,
@@ -89,7 +89,7 @@ class TestVisiumHD:
             del handle["matrix/features/genome"]
 
         with pytest.raises(ReaderFormatError, match="genome") as caught:
-            visium_hd(tmp_path, bin_sizes=(), include_images=False, include_nucleus_table=True)
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_table"))
 
         assert caught.value.path == path
 
@@ -98,7 +98,7 @@ class TestVisiumHD:
         (bundle.root / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5").unlink()
         selected = [16, 8]
 
-        result = visium_hd(bundle.root, bin_sizes=selected, include_images=False)
+        result = visium_hd(bundle.root, bin_sizes=selected, bin_geometry="squares")
 
         assert selected == [16, 8]
         assert list(result.tables) == ["square_008um_table", "square_016um_table"]
@@ -110,7 +110,7 @@ class TestVisiumHD:
         bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
         reads = mocker.spy(pq.ParquetFile, "iter_batches")
 
-        result = visium_hd(bundle.root, bin_sizes=(2,), include_images=False)
+        result = visium_hd(bundle.root, bin_sizes=(2,), bin_geometry="squares")
 
         assert result.tables["square_002um_table"].obs_names.tolist() == [
             "s_002um_00001_00003-1",
@@ -132,7 +132,7 @@ class TestVisiumHD:
         self, tmp_path: Path, source_dtype: str, first: int, second: int, output_dtype: str
     ) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
-        baseline = visium_hd(bundle.root, bin_sizes=(2,), include_images=False).tables["square_002um_table"]
+        baseline = visium_hd(bundle.root, bin_sizes=(2,), bin_geometry="squares").tables["square_002um_table"]
         positions = baseline.obsm["spatial"]
         assert isinstance(positions, np.ndarray)
         path = bundle.root / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5"
@@ -142,7 +142,7 @@ class TestVisiumHD:
             del handle["matrix/data"]
             handle.create_dataset("matrix/data", data=data)
 
-        result = visium_hd(bundle.root, bin_sizes=(2,), include_images=False)
+        result = visium_hd(bundle.root, bin_sizes=(2,), bin_geometry="squares")
 
         table = result.tables["square_002um_table"]
         assert isinstance(table.X, csr_array)
@@ -170,9 +170,7 @@ class TestVisiumHD:
         self, tmp_path: Path, source_dtype: str, first: int, second: int, expected: int
     ) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,))
-        baseline = visium_hd(bundle.root, bin_sizes=(), include_images=False, include_nucleus_table=True).tables[
-            "nucleus_table"
-        ]
+        baseline = visium_hd(bundle.root, elements=("cell_table", "nucleus_table")).tables["nucleus_table"]
         positions = baseline.obsm["spatial"]
         assert isinstance(positions, np.ndarray)
         path = bundle.root / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
@@ -194,7 +192,7 @@ class TestVisiumHD:
             mapping_path,
         )
 
-        result = visium_hd(bundle.root, bin_sizes=(), include_images=False, include_nucleus_table=True)
+        result = visium_hd(bundle.root, elements=("cell_table", "nucleus_table"))
 
         table = result.tables["nucleus_table"]
         assert isinstance(table.X, csr_array)
@@ -218,12 +216,7 @@ class TestVisiumHD:
             handle["matrix/indices"][1] = handle["matrix/indices"][0]
 
         with pytest.raises(ReaderFormatError, match=r"repeated \(barcode, feature\)") as caught:
-            visium_hd(
-                bundle.root,
-                bin_sizes=(2,) if kind == "filtered" else (),
-                include_images=False,
-                include_nucleus_table=kind == "raw",
-            )
+            visium_hd(bundle.root, elements=("bins",) if kind == "filtered" else ("nucleus_table",))
 
         assert caught.value.path == path
         assert caught.value.context.reader == "visium_hd"
@@ -260,7 +253,7 @@ class TestVisiumHD:
             feature_slice_name=feature_slice_name,
             null_pair=null_pair,
         )
-        result = visium_hd(bundle.root, include_images=False)
+        result = visium_hd(bundle.root, bin_geometry="squares")
         bin_names = {f"square_{size:03d}um" for size in sizes}
         assert set(result.tables) == {f"{name}_table" for name in bin_names} | ({"cell_table"} if segmented else set())
         assert set(result.shapes) == bin_names | ({"cell_boundaries", "nucleus_boundaries"} if segmented else set())
@@ -296,9 +289,7 @@ class TestVisiumHD:
     @pytest.mark.parametrize("kind", ["raw", "filtered"])
     def test_nucleus_population_and_raw_counts(self, tmp_path: Path, kind: Literal["raw", "filtered"]) -> None:
         bundle = write_bundle(tmp_path)
-        result = visium_hd(
-            bundle.root, bin_sizes=(), include_images=False, include_nucleus_table=True, cell_counts_kind=kind
-        )
+        result = visium_hd(bundle.root, elements=("cell_table", "nucleus_table"), cell_counts=kind)
         indices = [0, 1, 2] if kind == "raw" else [1, 0]
         table = result.tables["nucleus_table"]
         assert table.obs_names.tolist() == [CELL_IDS[i] for i in indices]
@@ -307,6 +298,65 @@ class TestVisiumHD:
         cell_x = result.tables["cell_table"].X
         assert isinstance(cell_x, csr_array)
         assert_array_equal(cell_x.toarray(), bundle.cells[indices])
+        cells = result.tables["cell_table"]
+        cells.var_names = ["A", "B", "C"]
+        cells.obs["score"] = 1
+        assert table.var_names.tolist() == ["Gene", "Gene-1", "Other"]
+        assert "score" not in table.obs
+
+    def test_nuclei_without_cell_polygons(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path, sizes=(2,))
+        (tmp_path / "segmented_outputs/cell_segmentations.geojson").unlink()
+        result = visium_hd(tmp_path, elements=("nucleus_table",))
+        assert set(result.shapes) == {"nucleus_boundaries"}
+        assert set(result.tables) == {"nucleus_table"}
+        table = result.tables["nucleus_table"]
+        assert isinstance(table.X, csr_array)
+        assert_array_equal(table.X.toarray(), bundle.nuclei[[1, 0]])
+
+    def test_outside_grid_despite_matching_mapping(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,))
+        raw = tmp_path / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
+        mapping = tmp_path / "segmented_outputs/barcode_mappings.parquet"
+        outside = "s_002um_99999_99999-1"
+        with h5py.File(raw, "r+") as data:
+            data["matrix/barcodes"][1] = outside.encode()
+        table = pq.read_table(mapping)
+        names = table.column(0).to_pylist()
+        names[1] = outside
+        pq.write_table(table.set_column(0, table.field(0), pa.array(names)), mapping)
+        with pytest.raises(ReaderFormatError, match="within grid") as error:
+            visium_hd(tmp_path, elements=("nucleus_table",))
+        assert error.value.path == raw
+
+    @pytest.mark.parametrize(("kind", "reason"), [("raw", "off-tissue"), ("probe", "probe identifiers")])
+    def test_wrong_filtered_matrix(self, tmp_path: Path, kind: str, reason: str) -> None:
+        write_bundle(tmp_path, sizes=(2,))
+        folder = tmp_path / "binned_outputs/square_002um"
+        source = write_probe_counts(tmp_path) if kind == "probe" else folder / "raw_feature_bc_matrix.h5"
+        filtered = folder / "filtered_feature_bc_matrix.h5"
+        shutil.copyfile(source, filtered)
+        with pytest.raises(ReaderFormatError, match=reason) as error:
+            visium_hd(tmp_path, elements=("bins",))
+        assert error.value.path == filtered
+
+    def test_unknown_nucleus_owner_before_drop(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,))
+        path = tmp_path / "segmented_outputs/nucleus_segmentations.geojson"
+        data = json.loads(path.read_text())
+        data["features"][-1]["properties"]["cell_id"] = 999
+        path.write_text(json.dumps(data))
+        with pytest.raises(ReaderFormatError, match=r"nucleus owner.*999") as error:
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"), invalid_geometries="drop")
+        assert error.value.path == path
+
+    def test_null_cytassist_transform(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,), images=True, null_pair="cytassist")
+        result = visium_hd(tmp_path, elements=("hires_image",))
+        assert set(result.images) == {"hires_image"}
+        with pytest.raises(ReaderFormatError, match="null CytAssist") as error:
+            visium_hd(tmp_path, elements=("cytassist_image",))
+        assert error.value.path == tmp_path / "feature_slice.h5"
 
     @pytest.mark.parametrize("version", ["4.0.1", "4.1.0"])
     def test_reordered_nullable_mapping_with_bin_labels(self, tmp_path: Path, version: str) -> None:
@@ -325,7 +375,7 @@ class TestVisiumHD:
         pq.write_table(source.take(pa.array(list(reversed(range(source.num_rows))))), mapping, row_group_size=13)
 
         result = visium_hd(
-            bundle.root, bin_sizes=(2,), bin_geometry="labels", include_images=False, include_nucleus_table=True
+            bundle.root, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=(2,), bin_geometry="labels"
         )
 
         assert set(result.tables) == {"square_002um_table", "cell_table", "nucleus_table"}
@@ -345,7 +395,7 @@ class TestVisiumHD:
 
     def test_raw_bin_order_and_selection(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, segmented=False)
-        result = visium_hd(bundle.root, bin_sizes=(8,), bin_counts_kind="raw", include_images=False)
+        result = visium_hd(bundle.root, bin_sizes=(8,), bin_counts="raw", bin_geometry="squares")
         assert set(result.tables) == {"square_008um_table"}
         table = result.tables["square_008um_table"]
         assert table.obs_names[:2].tolist() == ["s_008um_00000_00000-1", "s_008um_00000_00001-1"]
@@ -359,7 +409,7 @@ class TestVisiumHD:
         bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
         write_probe_counts(bundle.root)
 
-        result = visium_hd(bundle.root, bin_sizes=(2,), bin_counts_kind=kind, include_images=False)
+        result = visium_hd(bundle.root, bin_sizes=(2,), bin_counts=kind)
 
         table = result.tables["square_002um_table"]
         expected = bundle.raw[2] if kind == "raw" else bundle.raw[2][bundle.filtered_rows[2]]
@@ -375,11 +425,10 @@ class TestVisiumHD:
 
         result = visium_hd(
             bundle.root,
+            elements=("bins", "cell_table", "nucleus_table") if segmented else ("bins",),
             bin_sizes=(2,),
-            bin_counts_kind="raw_probe",
+            bin_counts="raw_probe",
             bin_geometry=geometry,
-            include_images=False,
-            include_nucleus_table=segmented,
             make_var_names_unique=False,
         )
 
@@ -436,7 +485,7 @@ class TestVisiumHD:
             handle.create_dataset("matrix/features/probe_name", data=[b"A", b"B", b"C"])
 
         with pytest.raises(ReaderFormatError, match="conflicts with the stored probe names") as error:
-            visium_hd(bundle.root, bin_sizes=(2,), bin_counts_kind="raw_probe", include_images=False)
+            visium_hd(bundle.root, bin_sizes=(2,), bin_counts="raw_probe")
 
         assert error.value.path == path
         assert error.value.context == ReaderErrorContext("visium_hd", "raw probe count matrix", "3.0.0")
@@ -452,11 +501,13 @@ class TestVisiumHD:
         values[-2] += 1_000_000
         pq.write_table(source.set_column(5, source.schema.field(5), pa.array(values)), path)
         with pytest.raises(ReaderFormatError, match="cross-bin registration residual"):
-            visium_hd(bundle.root, bin_sizes=(size,), bin_counts_kind=kind, include_images=False)
+            visium_hd(bundle.root, bin_sizes=(size,), bin_counts=kind)
 
     def test_round_trip(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path / "source")
-        result = visium_hd(bundle.root, bin_sizes=(8,), include_images=False, include_nucleus_table=True)
+        result = visium_hd(
+            bundle.root, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=(8,), bin_geometry="squares"
+        )
         destination = tmp_path / "output.zarr"
         result.write(destination)
         restored = read_zarr(destination)
@@ -498,7 +549,7 @@ class TestVisiumHD:
     def test_bins_without_feature_slice(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, segmented=False)
         (tmp_path / "feature_slice.h5").unlink()
-        result = visium_hd(bundle.root, bin_sizes=(8,), include_images=False)
+        result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
         table = result.tables["square_008um_table"]
         assert isinstance(table.X, csr_array)
         assert_array_equal(table.X.toarray(), bundle.raw[8][bundle.filtered_rows[8]])
@@ -519,7 +570,7 @@ class TestVisiumHD:
             source.attrs["metadata_json"] = json.dumps(metadata)
 
         with pytest.raises(ReaderFormatError, match="declared microscope") as error:
-            visium_hd(tmp_path, bin_sizes=(8,), include_images=False)
+            visium_hd(tmp_path, bin_sizes=(8,))
         assert error.value.context == ReaderErrorContext("visium_hd", "2 micrometre positions", "3.1.2")
         assert error.value.path == tmp_path / "binned_outputs/square_002um/spatial/tissue_positions.parquet"
 
@@ -532,7 +583,7 @@ class TestVisiumHD:
         _version(conflicting, version)
         fit = mocker.patch.object(_reader, "fit_slide_frame", side_effect=AssertionError("identity before fitting"))
         with pytest.raises(ReaderFormatError) as error:
-            visium_hd(tmp_path, bin_sizes=(8, 16), include_images=False)
+            visium_hd(tmp_path, bin_sizes=(8, 16))
         assert str(conflicting) in str(error.value)
         assert version in str(error.value)
         if version == "4.0.1":
@@ -547,7 +598,7 @@ class TestVisiumHD:
         path.write_text(json.dumps(calibration))
         fit = mocker.patch.object(_reader, "fit_slide_frame", side_effect=AssertionError("calibration before fitting"))
         with pytest.raises(ReaderFormatError, match="bin_size_um") as error:
-            visium_hd(tmp_path, bin_sizes=(8,), include_images=False)
+            visium_hd(tmp_path, bin_sizes=(8,))
         assert str(path) in str(error.value)
         fit.assert_not_called()
 
@@ -558,7 +609,7 @@ class TestVisiumHD:
         coarse.unlink()
         coarse.symlink_to(native)
         with pytest.raises(ReaderFormatError, match="bin_size_um=8") as error:
-            visium_hd(tmp_path, bin_sizes=(8,), include_images=False)
+            visium_hd(tmp_path, bin_sizes=(8,))
         assert str(native) in str(error.value)
 
     @pytest.mark.parametrize(
@@ -579,7 +630,7 @@ class TestVisiumHD:
         _library(conflicting, "other-library")
         fit = mocker.patch.object(_reader, "fit_slide_frame", side_effect=AssertionError("identity before fitting"))
         with pytest.raises(ReaderFormatError) as error:
-            visium_hd(tmp_path, bin_sizes=(8, 16), include_images=False, include_nucleus_table=True)
+            visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=(8, 16))
         message = str(error.value)
         assert str(conflicting) in message
         assert "expected-library" in message
@@ -599,7 +650,7 @@ class TestVisiumHD:
             _version(feature, "4.0.1")
         fit = mocker.patch.object(_reader, "fit_slide_frame", side_effect=AssertionError("identity before fitting"))
         with pytest.raises(ReaderFormatError) as error:
-            visium_hd(tmp_path, bin_sizes=(8,), include_images=False)
+            visium_hd(tmp_path, bin_sizes=(8,))
         message = str(error.value)
         assert str(feature) in message
         if conflict == "library":
@@ -624,7 +675,7 @@ class TestVisiumHD:
     def test_sole_known_library_is_propagated(self, tmp_path: Path, relative: str, sizes: tuple[int, ...]) -> None:
         write_bundle(tmp_path)
         _library(tmp_path / relative, "known-library")
-        result = visium_hd(tmp_path, bin_sizes=sizes, include_images=False, include_nucleus_table=True)
+        result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=sizes)
         assert result.attrs["visium_hd"]["library_id"] == "known-library"
         assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
 
@@ -638,13 +689,7 @@ class TestVisiumHD:
                 _library(path, "unselected-library")
                 with h5py.File(path, "r+") as source:
                     source.attrs["version"] = 12
-        result = visium_hd(
-            tmp_path,
-            bin_sizes=(8,),
-            include_cell_boundaries=False,
-            include_nucleus_boundaries=False,
-            include_images=False,
-        )
+        result = visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,))
         assert set(result.tables) == {"square_008um_table"}
         assert result.attrs["visium_hd"]["library_id"] == "selected-library"
         assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
@@ -656,7 +701,7 @@ class TestVisiumHD:
         with h5py.File(tmp_path / "feature_slice.h5", "r+") as source:
             source.attrs["version"] = "12.0.0-rc2"
 
-        result = visium_hd(tmp_path, bin_sizes=(2, 8), include_images=False)
+        result = visium_hd(tmp_path, bin_sizes=(2, 8))
 
         assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2, 12]
         assert result.attrs["visium_hd"]["feature_slice_format_version"] == "12.0.0-rc2"
@@ -667,12 +712,12 @@ class TestVisiumHD:
         raw = tmp_path / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
         _library(raw, "raw-library")
         identity = mocker.spy(_metadata, "read_identity")
-        result = visium_hd(
-            tmp_path, bin_sizes=(2,), bin_counts_kind="raw", include_images=False, include_nucleus_table=True
-        )
+        decode = mocker.spy(_counts, "read_10x_h5")
+        result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=(2,), bin_counts="raw")
         assert result.attrs["visium_hd"]["library_id"] == "raw-library"
         paths = [call.args[0] for call in identity.call_args_list]
         assert paths.count(raw) == 1
+        assert [call.args[0] for call in decode.call_args_list].count(raw) == 1
         assert set(paths) == {
             raw,
             tmp_path / "segmented_outputs/filtered_feature_cell_matrix.h5",
@@ -686,11 +731,7 @@ class TestVisiumHD:
         _library(tmp_path / "feature_slice.h5", "feature-library")
         result = visium_hd(
             tmp_path,
-            bin_sizes=(),
-            include_cell_boundaries=False,
-            include_nucleus_boundaries=nucleus_only,
-            include_images=not nucleus_only,
-            include_cytassist_image=not nucleus_only,
+            elements=("nucleus_boundaries",) if nucleus_only else ("hires_image", "lowres_image", "cytassist_image"),
         )
         assert not result.tables
         assert set(result.shapes) == ({"nucleus_boundaries"} if nucleus_only else set())
@@ -703,7 +744,7 @@ class TestVisiumHD:
     def test_source_without_version_takes_no_part_in_agreement(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
         _version(tmp_path / "feature_slice.h5", None)
-        result = visium_hd(tmp_path, bin_sizes=(8,), include_images=False)
+        result = visium_hd(tmp_path, bin_sizes=(8,))
         assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
         assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
 
@@ -713,7 +754,7 @@ class TestVisiumHD:
         _version(tmp_path / "feature_slice.h5", None)
         with warnings.catch_warnings():
             warnings.filterwarnings("error", message=".*untested")
-            result = visium_hd(tmp_path, bin_sizes=())
+            result = visium_hd(tmp_path, elements=("hires_image", "lowres_image"))
         assert set(result.images) == {"hires_image", "lowres_image"}
         assert result.attrs["spatialdata_io_reader"] == "visium_hd"
         assert "spatialdata_io_format_version" not in result.attrs
@@ -728,7 +769,7 @@ class TestVisiumHD:
             source.attrs["software_version"] = version
         with warnings.catch_warnings():
             warnings.filterwarnings("error", message=".*untested")
-            result = visium_hd(tmp_path, include_images=False, include_nucleus_table=segmented)
+            result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table") if segmented else ("bins",))
         assert result.attrs["visium_hd"]["spaceranger_version"] == version
         assert result.attrs["visium_hd"]["source_software_versions"] == sorted([version, f"spaceranger-{version}"])
         assert set(result.tables) == {"square_002um_table", "square_008um_table", "square_016um_table"} | (
@@ -742,7 +783,7 @@ class TestVisiumHD:
             _remove_counts(tmp_path)
         (tmp_path / "feature_slice.h5").unlink()
         with pytest.raises(FileNotFoundError, match="feature_slice"):
-            visium_hd(tmp_path, bin_sizes=())
+            visium_hd(tmp_path, elements=("hires_image", "lowres_image"))
 
     @pytest.mark.parametrize("split", [False, True], ids=["empty-root", "split-root-and-bin"])
     def test_partial_root_spatial_keeps_available_images(self, tmp_path: Path, *, split: bool) -> None:
@@ -754,7 +795,9 @@ class TestVisiumHD:
                 tmp_path / "binned_outputs/square_002um/spatial/tissue_hires_image.png",
                 root_spatial / "tissue_hires_image.png",
             )
-        result = visium_hd(tmp_path, bin_sizes=(8,), include_cytassist_image=True)
+        result = visium_hd(
+            tmp_path, elements=("bins", "hires_image", "lowres_image", "cytassist_image"), bin_sizes=(8,)
+        )
         assert set(result.images) == {"hires_image", "lowres_image", "cytassist_image"}
         hires = result.images["hires_image"]
         lowres = result.images["lowres_image"]
@@ -771,19 +814,17 @@ class TestVisiumHD:
         write_bundle(tmp_path, segmented=False, images=True)
         _remove_counts(tmp_path)
         with pytest.raises(FileNotFoundError, match="segmented_outputs"):
-            visium_hd(tmp_path, bin_sizes=(), include_cell_boundaries=True)
+            visium_hd(tmp_path, elements=("cell_table",))
 
     def test_empty_product_selection(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
-        with pytest.raises(ValueError, match="at least one available product"):
-            visium_hd(tmp_path, bin_sizes=(), include_images=False)
+        with pytest.raises(ValueError, match="cannot be empty"):
+            visium_hd(tmp_path, elements=())
 
     def test_drop_cell_propagates_to_both_tables_and_nucleus(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path)
         _invalidate(tmp_path, "cell", (2,))
-        result = visium_hd(
-            tmp_path, bin_sizes=(), include_images=False, include_nucleus_table=True, invalid_geometries="drop"
-        )
+        result = visium_hd(tmp_path, elements=("cell_table", "nucleus_table"), invalid_geometries="drop")
         assert result.shapes["cell_boundaries"].index.tolist() == [1]
         assert result.shapes["nucleus_boundaries"].index.tolist() == [1]
         assert result.tables["cell_table"].obs_names.tolist() == [CELL_IDS[0]]
@@ -798,9 +839,7 @@ class TestVisiumHD:
     def test_drop_nucleus_preserves_cell_population(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         _invalidate(tmp_path, "nucleus", (1,))
-        result = visium_hd(
-            tmp_path, bin_sizes=(), include_images=False, include_nucleus_table=True, invalid_geometries="drop"
-        )
+        result = visium_hd(tmp_path, elements=("cell_table", "nucleus_table"), invalid_geometries="drop")
         assert result.shapes["cell_boundaries"].index.tolist() == [2, 1]
         assert result.shapes["nucleus_boundaries"].index.tolist() == [2]
         assert result.tables["cell_table"].obs_names.tolist() == [CELL_IDS[1], CELL_IDS[0]]
@@ -809,17 +848,17 @@ class TestVisiumHD:
     def test_default_keep_and_raise(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         _invalidate(tmp_path, "cell", (1,))
-        kept = visium_hd(tmp_path, bin_sizes=(), include_images=False)
+        kept = visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"))
         assert not kept.shapes["cell_boundaries"].loc[1].geometry.is_valid
         assert kept.tables["cell_table"].obs_names.tolist() == [CELL_IDS[1], CELL_IDS[0]]
         with pytest.raises(ReaderFormatError, match="invalid"):
-            visium_hd(tmp_path, bin_sizes=(), include_images=False, invalid_geometries="raise")
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"), invalid_geometries="raise")
 
     def test_drop_rejects_empty_linkage(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         _invalidate(tmp_path, "cell", (1, 2, 3))
         with pytest.raises(ReaderFormatError, match="empty boundary selection"):
-            visium_hd(tmp_path, bin_sizes=(), include_images=False, invalid_geometries="drop")
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"), invalid_geometries="drop")
 
     def test_missing_source_polygon_raises_before_linkage(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -828,7 +867,7 @@ class TestVisiumHD:
         document["features"] = document["features"][1:]
         path.write_text(json.dumps(document))
         with pytest.raises(ReaderFormatError, match="matrix IDs absent from polygons"):
-            visium_hd(tmp_path, bin_sizes=(), include_images=False)
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"))
 
     def test_nucleus_without_centroid_does_not_inherit_cell_positions(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -837,7 +876,7 @@ class TestVisiumHD:
         for feature in document["features"]:
             feature["properties"].pop("nucleus_centroid")
         path.write_text(json.dumps(document))
-        result = visium_hd(tmp_path, bin_sizes=(), include_images=False, include_nucleus_table=True)
+        result = visium_hd(tmp_path, elements=("cell_table", "nucleus_table"))
         assert "spatial" in result.tables["cell_table"].obsm
         assert "spatialdata_io_positions" in result.tables["cell_table"].uns
         assert "spatial" not in result.tables["nucleus_table"].obsm
@@ -845,11 +884,11 @@ class TestVisiumHD:
 
     def test_nuclei_only_and_older_centroid_absence(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, version="4.0.1")
-        result = visium_hd(tmp_path, bin_sizes=(), include_images=False, include_cell_boundaries=False)
+        result = visium_hd(tmp_path, elements=("nucleus_boundaries",))
         assert set(result.shapes) == {"nucleus_boundaries"}
         assert not result.tables
         assert result.shapes["nucleus_boundaries"].index.tolist() == [1, 2, 3]
-        result = visium_hd(tmp_path, bin_sizes=(), include_images=False, include_nucleus_boundaries=False)
+        result = visium_hd(tmp_path, elements=("cell_table",))
         assert set(result.tables) == {"cell_table"}
         assert "spatial" not in result.tables["cell_table"].obsm
 
@@ -868,21 +907,26 @@ class TestVisiumHDImagesAndLabels:
             photometric="minisblack",
             metadata={"axes": "CYX", "Channel": {"Name": names}},
         )
-        result = visium_hd(bundle.root, bin_sizes=(8,), include_cytassist_image=True)
+        result = visium_hd(
+            bundle.root,
+            elements=("bins", "fullres_image", "hires_image", "lowres_image", "cytassist_image"),
+            bin_sizes=(8,),
+            fullres_image_file="tissue_image.tif",
+        )
 
         expected = {
-            "full_image": names,
+            "fullres_image": names,
             "hires_image": ["r", "g", "b"],
             "lowres_image": ["r", "g", "b"],
             "cytassist_image": ["r", "g", "b"],
         }
         assert {name: image.coords["c"].to_numpy().tolist() for name, image in result.images.items()} == expected
         assert result.coordinate_systems == ["global"]
-        for element in (*result.images.values(), result.shapes["square_008um"]):
+        for element in (*result.images.values(), result.labels["square_008um"]):
             transforms = get_transformation(element, get_all=True)
             assert isinstance(transforms, dict)
             assert set(transforms) == {"global"}
-        assert_array_equal(result.images["full_image"].data.compute(), values)
+        assert_array_equal(result.images["fullres_image"].data.compute(), values)
 
         result.write(tmp_path / "result.zarr")
         restored = read_zarr(tmp_path / "result.zarr")
@@ -890,8 +934,8 @@ class TestVisiumHDImagesAndLabels:
 
     def test_labels_encode_table_order_bins(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, sizes=(2, 8), segmented=False)
-        squares = visium_hd(bundle.root, bin_sizes=(8,), include_images=False)
-        result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="labels", include_images=False, chunks=(1, 2, 3))
+        squares = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
+        result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="labels", chunks=(1, 2, 3))
         labels = result.labels["square_008um"]
         assert isinstance(labels, DataArray)
         assert labels.dtype == np.uint32
@@ -933,18 +977,18 @@ class TestVisiumHDImagesAndLabels:
         values += 1_000_000
         pq.write_table(source.set_column(5, source.schema.field(5), pa.array(values)), path)
         with pytest.raises(ReaderFormatError, match="cross-bin registration residual") as error:
-            visium_hd(bundle.root, bin_sizes=(8,), include_images=False)
+            visium_hd(bundle.root, bin_sizes=(8,))
         assert error.value.context == ReaderErrorContext("visium_hd", "8 micrometre positions", "3.1.2")
         assert error.value.path == path
 
     def test_cell_feature_names_can_stay_duplicated(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
-        result = visium_hd(tmp_path, bin_sizes=(), include_images=False, make_var_names_unique=False)
+        result = visium_hd(tmp_path, elements=("cell_table",), make_var_names_unique=False)
         assert result.tables["cell_table"].var_names.tolist() == ["Gene", "Gene", "Other"]
 
     def test_raise_policy_accepts_valid_geometry(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
-        result = visium_hd(tmp_path, bin_sizes=(), include_images=False, invalid_geometries="raise")
+        result = visium_hd(tmp_path, elements=("cell_table",), invalid_geometries="raise")
         assert result.shapes["cell_boundaries"].index.tolist() == [2, 1]
 
     def test_drop_rejects_geometry_without_matrix_cells(self, tmp_path: Path) -> None:
@@ -952,7 +996,7 @@ class TestVisiumHDImagesAndLabels:
         write_bundle(tmp_path)
         _invalidate(tmp_path, "cell", (1, 2))
         with pytest.raises(ReaderFormatError, match="empty selected population"):
-            visium_hd(tmp_path, bin_sizes=(), include_images=False, invalid_geometries="drop")
+            visium_hd(tmp_path, elements=("cell_table",), invalid_geometries="drop")
 
 
 class TestVisiumHDPathPolicy:
@@ -963,26 +1007,30 @@ class TestVisiumHDPathPolicy:
 
     def test_relaxed_policy_reads_bins_beneath_a_linked_directory(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path / "dataset", sizes=(2, 8), images=True)
-        expected = visium_hd(bundle.root)
+        expected = visium_hd(bundle.root, bin_geometry="squares")
         bins = bundle.root / "binned_outputs"
         target = bins.rename(tmp_path / "outside_bins")
         bins.symlink_to(target, target_is_directory=True)
 
         with pytest.raises(ReaderFormatError, match="path_policy='relaxed'"):
-            visium_hd(bundle.root)
-        assert_spatial_data_objects_are_identical(visium_hd(bundle.root, path_policy="relaxed"), expected)
+            visium_hd(bundle.root, bin_geometry="squares")
+        assert_spatial_data_objects_are_identical(
+            visium_hd(bundle.root, path_policy="relaxed", bin_geometry="squares"), expected
+        )
 
-    def test_strict_policy_uses_the_discovered_png_suffix(self, tmp_path: Path) -> None:
+    def test_strict_policy_uses_the_supplied_png_suffix(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,), images=True)
         microscope = bundle.root / "microscope_image"
         microscope.mkdir()
         image = microscope / "scan.PNG"
         _write_png(image, np.arange(96 * 96 * 3, dtype=np.uint8).reshape(96, 96, 3))
-        expected = visium_hd(bundle.root)
+        expected = visium_hd(bundle.root, fullres_image_file="microscope_image/scan.PNG")
         target = image.rename(bundle.root / "image-content")
         image.symlink_to(target)
 
-        assert_spatial_data_objects_are_identical(visium_hd(bundle.root), expected)
+        assert_spatial_data_objects_are_identical(
+            visium_hd(bundle.root, fullres_image_file="microscope_image/scan.PNG"), expected
+        )
 
     def test_out_of_root_symlinks_require_the_relaxed_policy(
         self, tmp_path: Path, link_outside_root: Callable[[Path], Path]

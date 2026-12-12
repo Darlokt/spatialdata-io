@@ -7,31 +7,22 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-import dask.array as da
 import imagecodecs
 import numpy as np
 import pytest
 import tifffile
 from dask.callbacks import Callback
-from scipy.ndimage import map_coordinates
 from spatialdata.transformations import Affine, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.options import make_raster_options
-from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
-from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
-from spatialdata_io.readers._utils.image.tiff.read import read_tiff
-from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._images import (
     ImageOptions,
     _read_fullres,
-    _warp_grid,
     make_image_options,
     read_images,
-    warp_cytassist,
 )
 from spatialdata_io.readers.visium_hd._layout import FullresImageSource, ImageLayout, Selection, discover_layout
 from spatialdata_io.readers.visium_hd._metadata import (
@@ -41,14 +32,12 @@ from spatialdata_io.readers.visium_hd._metadata import (
     read_source_metadata,
 )
 from spatialdata_io.readers.visium_hd._positions import fit_slide_frame
-from spatialdata_io.readers.visium_hd._transforms import SlideFrame, apply_projective
+from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 from tests.integration.readers.visium_hd._fixtures import VERSION, _write_png, write_bundle
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import Literal
-
-    from pytest_mock import MockerFixture
 
 
 _CONTEXT = ReaderErrorContext("visium_hd", "test image", VERSION)
@@ -65,22 +54,15 @@ def _identity_frame() -> SlideFrame:
 def _bundle(root: Path) -> tuple[ImageLayout, SlideFrame, ScaleFactors, SourceMetadata]:
     write_bundle(root, images=True, fullres="root")
     selection = Selection(
-        bin_sizes="all",
-        bin_counts_kind="filtered",
-        include_cell_boundaries=None,
-        include_nucleus_boundaries=None,
-        include_nucleus_table=False,
-        cell_counts_kind="filtered",
-        include_images=True,
-        include_cytassist_image=True,
-        fullres_image_file=None,
+        elements=frozenset({"bins", "fullres_image", "hires_image", "lowres_image", "cytassist_image"}),
+        fullres_image_file="tissue_image.tif",
     )
     layout = discover_layout(root, selection)
     assert layout.images is not None
     assert layout.feature_slice is not None
     return (
         layout.images,
-        fit_slide_frame(layout.base_positions, (17, 17), version=VERSION),
+        fit_slide_frame(layout.base_positions, (17, 17), version=VERSION)[0],
         read_bin_scale_factors(layout.base_scale_factors, 2, version=VERSION),
         read_source_metadata(layout.feature_slice, version=VERSION),
     )
@@ -100,7 +82,9 @@ def _fullres(path: Path, options: ImageOptions | None = None) -> DataArray:
     """Read one full-resolution image through ``read_images`` with an identity registration."""
     layout = ImageLayout(None, None, None, _source(path))
     scales = ScaleFactors(hires=1.0, lowres=1.0, microns_per_pixel=1.0)
-    image = read_images(layout, _identity_frame(), scales, None, options or _options(), version=VERSION)["full_image"]
+    image = read_images(layout, _identity_frame(), scales, None, options or _options(), version=VERSION)[
+        "fullres_image"
+    ]
     assert isinstance(image, DataArray)
     return image
 
@@ -300,7 +284,7 @@ class TestChannelNames:
         )
         assert _channels(images["hires_image"]) == ["r", "g", "b"]
         assert _channels(images["lowres_image"]) == ["r", "g", "b", "a"]
-        assert _channels(images["full_image"]) == ["r", "g", "b"]
+        assert _channels(images["fullres_image"]) == ["r", "g", "b"]
         assert _channels(images["cytassist_image"]) == ["r", "g", "b"]
 
     def test_fluorescence_cytassist_is_not_rgb(self, tmp_path: Path) -> None:
@@ -322,8 +306,8 @@ class TestReadImages:
         with Callback(pretask=lambda key, _dsk, _state: tasks.append(key)):
             images = read_images(layout, frame, scales, source, _options(), version=VERSION)
         assert not tasks
-        assert set(images) == {"hires_image", "lowres_image", "full_image", "cytassist_image"}
-        for name, scale in (("hires_image", scales.hires), ("lowres_image", scales.lowres), ("full_image", 1.0)):
+        assert set(images) == {"hires_image", "lowres_image", "fullres_image", "cytassist_image"}
+        for name, scale in (("hires_image", scales.hires), ("lowres_image", scales.lowres), ("fullres_image", 1.0)):
             image = images[name]
             assert isinstance(image, DataArray)
             transform = get_transformation(image, "global")
@@ -333,7 +317,7 @@ class TestReadImages:
                 frame.image_pixels_to_global @ np.diag([1 / scale, 1 / scale, 1]),
             )
             assert image.attrs["registration_max_residual_um"] == frame.max_residual_um
-        full = images["full_image"]
+        full = images["fullres_image"]
         assert isinstance(full, DataArray)
         assert full.dtype == np.uint16
         expected = np.arange(96 * 96 * 3, dtype=np.uint16).reshape(96, 96, 3).transpose(2, 0, 1)
@@ -341,20 +325,13 @@ class TestReadImages:
         roundtrip = pickle.loads(pickle.dumps(full.data))  # noqa: S301, RUF100 - Test-owned lazy graph.
         np.testing.assert_array_equal(roundtrip[:, :2, :3].compute(), expected[:, :2, :3])
 
-    def test_requested_pyramid_only_full_image(self, tmp_path: Path) -> None:
+    def test_requested_pyramid_only_fullres_image(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
         options = replace(_options(), raster=make_raster_options((2,), (1, 16, 16)))
         images = read_images(layout, frame, scales, source, options, version=VERSION)
-        assert isinstance(images["full_image"], DataTree)
+        assert isinstance(images["fullres_image"], DataTree)
         assert isinstance(images["hires_image"], DataArray)
         assert isinstance(images["cytassist_image"], DataArray)
-
-    def test_missing_images_and_absent_fullres_options(self, tmp_path: Path) -> None:
-        layout, frame, scales, source = _bundle(tmp_path)
-        empty = replace(layout, fullres=None, hires=None, lowres=None, cytassist=None)
-        assert read_images(empty, frame, scales, source, _options(), version=VERSION) == {}
-        with pytest.raises(ValueError, match="require a full-resolution"):
-            read_images(empty, frame, scales, source, _options(tiff_series=0), version=VERSION)
 
     def test_fullres_mismatch(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
@@ -398,13 +375,6 @@ class TestReadImages:
         with pytest.raises(ReaderFormatError, match="hires image"):
             read_images(replace(layout, fullres=None), frame, scales, source, _options(), version=VERSION)
 
-    @pytest.mark.parametrize("missing_metadata", [False, True])
-    def test_absent_cytassist_transform(self, tmp_path: Path, *, missing_metadata: bool) -> None:
-        layout, frame, scales, source = _bundle(tmp_path)
-        selected_source = None if missing_metadata else replace(source, cytassist=None)
-        with pytest.raises(ReaderFormatError, match="null CytAssist"):
-            read_images(layout, frame, scales, selected_source, _options(), version=VERSION)
-
     def test_ambiguous_cytassist_series(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
         assert layout.cytassist is not None
@@ -418,175 +388,4 @@ class TestReadImages:
     def test_microscopy_without_feature_slice(self, tmp_path: Path) -> None:
         layout, frame, scales, _ = _bundle(tmp_path)
         images = read_images(replace(layout, cytassist=None), frame, scales, None, _options(), version=VERSION)
-        assert set(images) == {"hires_image", "lowres_image", "full_image"}
-
-
-class TestWarpGrid:
-    """The regular output grid covers the complete finite projective footprint."""
-
-    def test_horizon(self) -> None:
-        matrix = np.eye(3)
-        matrix[2] = [1, 0, -5]
-        with pytest.raises(ReaderFormatError, match="horizon"):
-            _warp_grid((10, 10), matrix, context=_CONTEXT)
-
-    def test_unrepresentable_size(self) -> None:
-        with pytest.raises(ReaderFormatError, match="output dimensions"):
-            _warp_grid((100, 100), np.diag([1e20, 1e-20, 1]), context=_CONTEXT)
-
-
-class TestWarpCytassist:
-    """Each tile exactly matches whole-array SciPy sampling without eager decoding."""
-
-    @pytest.mark.parametrize("chunks", [(1024, 1024), (32, 32), (16, 16), (1, 16), (16, 1)])
-    def test_inverse_horizon_matches_whole_interpolation(self, chunks: tuple[int, int]) -> None:
-        source = np.ones((32, 32), dtype=np.float64)
-        angle = np.pi / 6
-        reference = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0.1, 0.1, 1]])
-        spot_to_grid = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]])
-        pixels = da.from_array(source[None, :, :], chunks=(1, 8, 8))
-        tasks: list[object] = []
-        with Callback(pretask=lambda key, _dsk, _state: tasks.append(key)):
-            warped, output = warp_cytassist(
-                pixels,
-                _identity_frame(),
-                np.linalg.solve(reference, spot_to_grid),
-                make_raster_options(chunks=(1, *chunks)),
-                context=_CONTEXT,
-            )
-        assert tasks == []
-        assert warped.shape == (1, 57, 90)
-
-        row, col = np.indices((57, 90), dtype=np.float64)
-        homogeneous = np.stack((col + 0.5, row + 0.5, np.ones_like(row)), axis=-1)
-        mapped = homogeneous @ (np.linalg.inv(reference) @ output).T
-        coordinates = mapped[..., :2] / mapped[..., 2, None] - 0.5
-        truth = map_coordinates(
-            source, coordinates[..., ::-1].transpose(2, 0, 1), order=1, mode="constant", cval=0, prefilter=False
-        )
-        assert np.count_nonzero(truth) == 2_109
-        actual = warped.compute()
-        np.testing.assert_array_equal(actual[0] > 0, truth > 0)
-        np.testing.assert_allclose(actual[0], truth, rtol=0, atol=2 * np.finfo(np.float64).eps)
-        if chunks != (1024, 1024):
-            default, _ = warp_cytassist(
-                pixels,
-                _identity_frame(),
-                np.linalg.solve(reference, spot_to_grid),
-                make_raster_options(),
-                context=_CONTEXT,
-            )
-            np.testing.assert_array_equal(actual, default.compute())
-
-    def test_tile_outside_footprint_reads_no_source_pixels(self) -> None:
-        angle = np.pi / 4
-        reference = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])
-        spot_to_grid = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]])
-        pixels = da.ones((1, 32, 32), chunks=(1, 8, 8))
-        warped, _ = warp_cytassist(
-            pixels,
-            _identity_frame(),
-            np.linalg.solve(reference, spot_to_grid),
-            make_raster_options(chunks=(1, 8, 8)),
-            context=_CONTEXT,
-        )
-
-        tasks: list[object] = []
-        with Callback(pretask=lambda key, _dsk, _state: tasks.append(key)):
-            actual = warped[:, :8, :8].compute(optimize_graph=False, scheduler="synchronous")
-        np.testing.assert_array_equal(actual, np.zeros((1, 8, 8)))
-        assert all("ones_like" not in str(key) for key in tasks)
-
-    def test_single_pixel_tiles_sample_exact_centres(self) -> None:
-        source = np.arange(12, dtype=np.uint16).reshape(1, 3, 4)
-        spot_to_grid = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=np.float64)
-        warped, _ = warp_cytassist(
-            da.from_array(source, chunks=(1, 2, 2)),
-            _identity_frame(),
-            spot_to_grid,
-            make_raster_options(chunks=(1, 1, 1)),
-            context=_CONTEXT,
-        )
-
-        np.testing.assert_array_equal(warped.compute(), source)
-
-    @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
-    def test_projective_matches_scipy(self, dtype: type[np.uint8 | np.uint16 | np.float32]) -> None:
-        source = (np.arange(2 * 71 * 83).reshape(2, 71, 83) % 251).astype(dtype)
-        h = np.array([[1.8, 0.3, 5], [-0.2, -1.9, 140], [0.0008, -0.0006, 1]])
-        pixels, matrix = warp_cytassist(
-            da.from_array(source, chunks=(1, 16, 16)),
-            _identity_frame(),
-            h,
-            make_raster_options(chunks=(1, 16, 16)),
-            context=_CONTEXT,
-        )
-        output_to_source = h @ np.linalg.inv(np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=float)) @ matrix
-        yy, xx = np.indices((int(pixels.shape[1]), int(pixels.shape[2])), dtype=float)
-        coordinates = (
-            apply_projective(output_to_source, np.column_stack((xx.ravel() + 0.5, yy.ravel() + 0.5)), context=_CONTEXT)
-            - 0.5
-        )
-        coordinates = np.stack((coordinates[:, 1], coordinates[:, 0])).reshape(2, *pixels.shape[1:])
-        expected = np.stack(
-            [
-                map_coordinates(channel, coordinates, order=1, mode="constant", cval=0, prefilter=False)
-                for channel in source
-            ]
-        )
-        actual = pixels.compute(scheduler="synchronous")
-        assert actual.dtype == source.dtype
-        np.testing.assert_array_equal(actual, expected)
-        restored = pickle.loads(pickle.dumps(pixels))  # noqa: S301, RUF100 - Test-owned lazy graph.
-        np.testing.assert_array_equal(restored[:, :3, :4].compute(), expected[:, :3, :4])
-
-    def test_physical_affine_ramp_at_pixel_centers(self) -> None:
-        # Independent intensity oracle: the continuous field is f(gx,gy)=gx+3*gy.
-        # Bilinear interpolation of an affine field must reproduce that field
-        # at output pixel centres, regardless of rotation, translation or scale.
-        yy, xx = np.indices((71, 83), dtype=float)
-        global_x = 2 * (yy + 0.5) + 5
-        global_y = -2 * (xx + 0.5) + 170
-        intensity = global_x + 3 * global_y
-        # Quarter-turn and dyadic scales make every expected intensity exact,
-        # independently avoiding floating-point comparison tolerances.
-        registration = np.array([[0, -1, 84.5], [1, 0, -2], [0, 0, 1]], dtype=float)
-        pixels, output_matrix = warp_cytassist(
-            da.from_array(intensity[None], chunks=(1, 16, 16)),
-            _identity_frame(),
-            registration,
-            make_raster_options(chunks=(1, 16, 16)),
-            context=_CONTEXT,
-        )
-        out_rows, out_cols = np.indices((int(pixels.shape[1]), int(pixels.shape[2])), dtype=float)
-        gx = output_matrix[0, 0] * (out_cols + 0.5) + output_matrix[0, 2]
-        gy = output_matrix[1, 1] * (out_rows + 0.5) + output_matrix[1, 2]
-        source_x = (170 - gy) / 2
-        source_y = (gx - 5) / 2
-        interior = (source_x > 1) & (source_x < 82) & (source_y > 1) & (source_y < 70)
-        actual = pixels.compute(scheduler="synchronous")[0]
-        np.testing.assert_array_equal(actual[interior], (gx + 3 * gy)[interior])
-
-    def test_tiled_tiff_partial_read(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        path = ArtifactFile(tmp_path / "cytassist.tiff")
-        source = np.arange(256 * 256, dtype=np.uint16).reshape(256, 256)
-        tifffile.imwrite(path, source, tile=(16, 16), compression="deflate")
-        spy = mocker.spy(tiff_dask, "_read_tiff_selection")
-        raster, _ = normalize_cyx_image(
-            read_tiff(select_level(inspect_tiff(path, context=_CONTEXT), 0, 0, context=_CONTEXT), context=_CONTEXT),
-            None,
-            context=_CONTEXT,
-        )
-        # This registration makes CytAssist pixels equal global micrometres.
-        h = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=float)
-        warped, _ = warp_cytassist(
-            raster, _identity_frame(), h, make_raster_options(chunks=(1, 16, 16)), context=_CONTEXT
-        )
-        spy.assert_not_called()
-        np.testing.assert_array_equal(
-            warped[:, 33:35, 33:35].compute(scheduler="synchronous"), source[None, 33:35, 33:35]
-        )
-        assert spy.call_count < 9
-        for call in spy.call_args_list:
-            selection = call.args[1]
-            assert all(part.stop - part.start <= 16 for part in selection)
+        assert set(images) == {"hires_image", "lowres_image", "fullres_image"}
