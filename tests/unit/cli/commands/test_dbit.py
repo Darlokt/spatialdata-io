@@ -2,29 +2,14 @@
 
 from __future__ import annotations
 
-from inspect import Parameter, signature
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
 from spatialdata_io._cli.commands.dbit import dbit_command
-from spatialdata_io.readers.dbit import dbit
-from spatialdata_io.readers.dbit._layout import Element
 
 if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
-
-
-def test_defaults_match_the_reader(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
-    reader = mocker.patch("spatialdata_io.readers.dbit.dbit")
-    result = runner.invoke(dbit_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr")])
-    assert result.exit_code == 0, result.output
-    assert reader.call_args.kwargs == {
-        key: value.default for key, value in signature(dbit).parameters.items() if value.kind == Parameter.KEYWORD_ONLY
-    }
-    params = {param.name: param for param in dbit_command.params}
-    assert [name for name in params if name in reader.call_args.kwargs] == list(signature(dbit).parameters)[1:]
-    assert tuple(getattr(params["elements"].type, "choices", ())) == get_args(Element)
 
 
 def test_typed_overrides(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:

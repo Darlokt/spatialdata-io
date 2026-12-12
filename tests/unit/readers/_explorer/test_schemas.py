@@ -10,6 +10,9 @@ from spatialdata_io.readers._explorer._schemas import is_keypoint_header, valida
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
+pytestmark = [pytest.mark.atera, pytest.mark.xenium]
+
+
 _CONTEXT = ReaderErrorContext("xenium", "registration")
 _PATH = ArtifactFile(Path("landmarks.csv"))
 

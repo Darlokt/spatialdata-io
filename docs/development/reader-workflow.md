@@ -72,6 +72,6 @@ assert get_table_keys(table) == ("cell_circles", "region", "cell_id")
 assert set(table.obs["cell_id"]) == set(stored.shapes["cell_circles"].index)
 ```
 
-The corresponding workflow in `tests/integration/readers/xenium/test_reader.py`
+The corresponding workflow in `tests/integration/readers/xenium/test_cli.py`
 also selects secondary analysis and verifies that the metadata survives a
 round trip. See [reader design](readers.md) and [testing](testing.md).

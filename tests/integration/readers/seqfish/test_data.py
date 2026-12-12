@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import anndata as ad
 import numpy as np
 import pandas as pd
 from anndata.tests.helpers import assert_equal
@@ -20,6 +19,7 @@ import spatialdata_io.readers.seqfish._rasters as raster_module
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.seqfish import seqfish
 from spatialdata_io.readers.seqfish._layout import DEFAULT_ELEMENTS
+from tests._fixtures.positions import assert_position_roundtrip
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -84,21 +84,7 @@ class TestManagedSample:
             result.tables["table_Roi1"].uns["spatialdata_io_positions"],
             exact=True,
         )
-        for storage in ("h5ad", "zarr"):
-            table_path = tmp_path / f"positions_seqfish.{storage}"
-            source_table = result.tables["table_Roi1"]
-            if storage == "h5ad":
-                source_table.write_h5ad(table_path)
-                restored_positions = ad.read_h5ad(table_path)
-            else:
-                source_table.write_zarr(table_path)
-                restored_positions = ad.read_zarr(table_path)
-            assert_equal(
-                restored_positions.uns["spatialdata_io_positions"],
-                source_table.uns["spatialdata_io_positions"],
-                exact=True,
-            )
-            assert_equal(restored_positions.obsm, source_table.obsm, exact=True)
+        assert_position_roundtrip(result.tables["table_Roi1"], tmp_path / "positions")
         assert isinstance(table.X, sparse.csr_array | sparse.csr_matrix)
         assert table.var_names.tolist() == [
             "Arg1",

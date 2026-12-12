@@ -25,6 +25,9 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 
+pytestmark = [pytest.mark.atera, pytest.mark.xenium]
+
+
 # Rows of a real Xenium Explorer H&E alignment (pancreas, XOA 1.6.0.8).
 MATRIX = [[0.00184638, 0.64417243, 1433.27392], [-0.6441724, 0.00184638, 12184.7121], [0.0, 0.0, 1.0]]
 CONTEXT = ReaderErrorContext("xenium", "image alignment", "6.0.0")

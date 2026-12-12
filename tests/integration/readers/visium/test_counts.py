@@ -1,0 +1,340 @@
+"""Visium count encodings, barcode alignment and source identities."""
+
+from __future__ import annotations
+
+import gzip
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Literal
+
+import h5py
+import numpy as np
+import pytest
+from scipy import sparse
+from spatialdata import SpatialData
+from spatialdata.models import get_table_keys
+
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers.visium import visium
+from tests.integration.readers.visium._fixtures import (
+    _MEX_MEMBERS,
+    _write_h5,
+    _write_mex,
+    _write_spatial,
+    write_spots,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+class TestCountEncodings:
+    @pytest.mark.parametrize(
+        ("source_dtype", "values"),
+        [("int32", (2**24, 1)), ("float64", (0.5, 0.5)), ("float64", (-1.0, 2.0))],
+    )
+    def test_rejects_repeated_h5_count_entries(
+        self, tmp_path: Path, source_dtype: str, values: tuple[float, float]
+    ) -> None:
+        """A 10x HDF5 matrix stores each (barcode, feature) count once; repeats are never summed."""
+        write_spots(tmp_path)
+        path = tmp_path / "filtered_feature_bc_matrix.h5"
+        with h5py.File(path, "r+") as handle:
+            data = handle["matrix/data"][:].astype(source_dtype)
+            data[:2] = values
+            del handle["matrix/data"]
+            handle.create_dataset("matrix/data", data=data)
+            handle["matrix/indices"][1] = 0
+
+        with pytest.raises(ReaderFormatError, match=r"repeated \(barcode, feature\) entries") as caught:
+            visium(tmp_path)
+
+        assert caught.value.path == path
+        assert caught.value.context.artifact == "count matrix"
+
+    def test_rejects_mex_legacy_selector_before_silent_feature_relabeling(self, tmp_path: Path) -> None:
+        mex = tmp_path / "filtered_feature_bc_matrix"
+        _write_mex(mex, compressed=False)
+        _write_spatial(tmp_path, version="v2")
+        conflict = mex / "genes.tsv"
+        conflict.write_text("wrong-id-a\twrong-a\nwrong-id-b\twrong-b\nwrong-id-c\twrong-c\n", encoding="utf-8")
+
+        with pytest.raises(ReaderFormatError, match=r"genes\.tsv") as caught:
+            visium(tmp_path, dataset_id="sample")
+
+        assert caught.value.context.reader == "visium"
+        assert caught.value.context.artifact == "count matrix"
+        assert str(conflict) in str(caught.value)
+
+    @pytest.mark.parametrize("name", _MEX_MEMBERS)
+    def test_mex_member_with_plain_and_gzip_spelling(self, tmp_path: Path, name: str) -> None:
+        mex = tmp_path / "filtered_feature_bc_matrix"
+        _write_mex(mex, compressed=False)
+        _write_spatial(tmp_path, version="v2")
+        (mex / f"{name}.gz").write_bytes(gzip.compress((mex / name).read_bytes()))
+
+        with pytest.raises(ReaderFormatError, match="ambiguous MEX member spellings") as caught:
+            visium(tmp_path, dataset_id="sample")
+
+        assert caught.value.path == mex
+        assert caught.value.context.artifact == "count matrix"
+        assert repr(name) in str(caught.value)
+        assert repr(f"{name}.gz") in str(caught.value)
+
+    @pytest.mark.parametrize("kind", ["genome", "probe"])
+    def test_feature_identity(self, tmp_path: Path, kind: str) -> None:
+        _write_spatial(tmp_path, version="v1")
+        path = tmp_path / "custom.h5"
+        _write_h5(path)
+        with h5py.File(path, "r+") as file:
+            matrix = file["matrix"]
+            if kind == "genome":
+                matrix.move("features/id", "genes")
+                matrix.move("features/name", "gene_names")
+                del matrix["features"]
+                file.move("matrix", "genome")
+            else:
+                matrix["features/gene_id"] = np.asarray([b"a", b"b", b"c"])
+                matrix["features/genome"] = np.asarray([b"human"] * 3)
+                matrix["features/gene ids"] = np.asarray([b"tag1", b"tag2", b"tag3"])
+                matrix["filtered_barcodes"] = np.asarray([True, False, True])
+        with pytest.warns(UserWarning, match="gene ids") if kind == "probe" else nullcontext():
+            result = visium(tmp_path, counts_source=path, elements=("spots",))
+        result.write(tmp_path / "spots.zarr")
+        table = SpatialData.read(tmp_path / "spots.zarr").tables["table"]
+        assert table.var_names.tolist() == ["gene-a", "gene-b", "protein-a"]
+        assert table.var["probe_ids" if kind == "probe" else "gene_ids"].tolist() == [
+            "gene-id-a",
+            "gene-id-b",
+            "antibody-id",
+        ]
+        if kind == "probe":
+            assert table.obs["filtered_barcodes"].tolist() == [True, False, True]
+            assert table.var["gene_ids"].tolist() == ["a", "b", "c"]
+            assert table.var["genome"].tolist() == ["human"] * 3
+            assert table.var["gene_ids_1"].tolist() == ["tag1", "tag2", "tag3"]
+        else:
+            assert list(table.var) == ["gene_ids"]
+
+    @pytest.mark.parametrize(("field", "value"), [("id", b""), ("name", b"A\x00B")])
+    def test_invalid_feature_identifier(self, tmp_path: Path, field: str, value: bytes) -> None:
+        write_spots(tmp_path)
+        path = tmp_path / "filtered_feature_bc_matrix.h5"
+        with h5py.File(path, "r+") as file:
+            file["matrix/features/" + field][0] = value
+        with pytest.raises(ReaderFormatError, match="empty or NUL") as error:
+            visium(tmp_path)
+        assert error.value.path == path
+
+    def test_empty_observation_axis_differs_from_zero_expression(self, tmp_path: Path) -> None:
+        write_spots(tmp_path)
+        path = tmp_path / "filtered_feature_bc_matrix.h5"
+        with h5py.File(path, "r+") as file:
+            group = file["matrix"]
+            for key in ("data", "indices"):
+                del group[key]
+                group[key] = np.array([], dtype=np.int32)
+            group["indptr"][:] = 0
+        table = visium(tmp_path, elements=("spots",)).tables["table"]
+        assert isinstance(table.X, sparse.csr_array)
+        assert table.X.nnz == 0
+        assert table.shape == (3, 3)
+        with h5py.File(path, "r+") as file:
+            group = file["matrix"]
+            del group["indptr"], group["barcodes"]
+            group["indptr"] = np.array([0], dtype=np.int32)
+            group["barcodes"] = np.array([], dtype="S1")
+            group["shape"][1] = 0
+        with pytest.raises(ReaderFormatError, match=r"empty.*barcodes"):
+            visium(tmp_path)
+
+    @pytest.mark.parametrize(
+        ("counts", "make_unique", "expected", "warning"),
+        [
+            ("h5", True, ["gene-a", "gene-a-1", "protein-a"], None),
+            ("mex", True, ["gene-a", "gene-a-2", "gene-a-1"], "suffix"),
+            ("mex", False, ["gene-a", "gene-a", "gene-a-1"], "Variable names are not unique"),
+        ],
+    )
+    def test_feature_name_uniqueness_is_optional(
+        self, tmp_path: Path, counts: str, expected: list[str], warning: str | None, *, make_unique: bool
+    ) -> None:
+        if counts == "h5":
+            _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
+            with h5py.File(tmp_path / "filtered_feature_bc_matrix.h5", "r+") as source:
+                source["matrix/features/name"][1] = b"gene-a"
+        else:
+            mex = tmp_path / "filtered_feature_bc_matrix"
+            _write_mex(mex, compressed=False)
+            features = (mex / "features.tsv").read_text(encoding="utf-8").replace("\tgene-b\t", "\tgene-a\t")
+            (mex / "features.tsv").write_text(features.replace("protein-a", "gene-a-1"), encoding="utf-8")
+        _write_spatial(tmp_path, version="v2")
+
+        with nullcontext() if warning is None else pytest.warns(UserWarning, match=warning):
+            result = visium(tmp_path, dataset_id="sample", make_var_names_unique=make_unique)
+
+        assert result.tables["table"].var_names.tolist() == expected
+        assert result.tables["table"].var["gene_ids"].tolist() == ["gene-id-a", "gene-id-b", "antibody-id"]
+
+
+class TestBarcodeAlignment:
+    @pytest.mark.parametrize(
+        ("version", "barcodes"),
+        [
+            ("v1", ("barcode-a\ncontinued", "barcode-b", "barcode-c")),
+            ("v1", ("barcode-a", "barcode-b\ncontinued", "barcode-c")),
+            ("v2", ("barcode-a", "barcode-b\ncontinued", "barcode-c")),
+        ],
+        ids=["first-headerless", "later-headerless", "headered"],
+    )
+    def test_preserves_quoted_multiline_barcodes(
+        self, tmp_path: Path, version: Literal["v1", "v2"], barcodes: tuple[str, str, str]
+    ) -> None:
+        write_spots(tmp_path, version=version, barcodes=barcodes)
+
+        result = visium(tmp_path)
+
+        table = result.tables["table"]
+        assert table.obs_names.tolist() == list(barcodes)
+        assert table.obs["spot_id"].tolist() == list(barcodes)
+        assert result.shapes["spot_circles"].index.tolist() == list(barcodes)
+        assert get_table_keys(table) == ("spot_circles", "region", "spot_id")
+        assert isinstance(table.X, sparse.csr_array)
+        np.testing.assert_array_equal(table.X.data, np.asarray([1, 5, 2, 3, 4, 6], dtype=np.float32))
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[20, 10], [40, 30], [60, 50]])
+
+    @pytest.mark.parametrize("count_format", ["hdf5", "mex"])
+    def test_aligns_literal_count_barcodes_to_shuffled_positions(
+        self, tmp_path: Path, count_format: Literal["hdf5", "mex"]
+    ) -> None:
+        """Keep literal barcode identity and count order across the table and spot shapes."""
+        barcodes = ("NA", "7", "007")
+        if count_format == "hdf5":
+            _write_h5(tmp_path / "raw_feature_bc_matrix.h5", barcodes=barcodes)
+        else:
+            _write_mex(tmp_path / "raw_feature_bc_matrix", compressed=False, barcodes=barcodes)
+
+        path = _write_spatial(tmp_path, version="v2")
+        header = path.read_text(encoding="utf-8").splitlines()[0]
+        path.write_text(
+            header + "\n007,1,0,2,10,20\nunused,1,3,3,70,80\nNA,1,2,0,50,60\n7,0,1,1,30,40\n",
+            encoding="utf-8",
+        )
+
+        result = visium(
+            tmp_path,
+            dataset_id="sample",
+            counts_source="raw_feature_bc_matrix.h5" if count_format == "hdf5" else "raw_feature_bc_matrix",
+        )
+
+        table = result.tables["table"]
+        assert table.obs_names.tolist() == list(barcodes)
+        assert table.obs["spot_id"].tolist() == list(barcodes)
+        assert table.obs["in_tissue"].tolist() == [1, 0, 1]
+        assert result.shapes["spot_circles"].index.tolist() == list(barcodes)
+        np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[60, 50], [40, 30], [20, 10]])
+
+    @pytest.mark.parametrize("barcode", ["barcode", "in_tissue", "pxl_col_in_fullres"])
+    def test_preserves_literal_first_headerless_barcode(self, tmp_path: Path, barcode: str) -> None:
+        write_spots(tmp_path, version="v1", barcodes=(barcode, "barcode-b", "barcode-c"))
+
+        result = visium(tmp_path)
+
+        assert result.tables["table"].obs["spot_id"].tolist() == [barcode, "barcode-b", "barcode-c"]
+        assert result.shapes["spot_circles"].index.tolist() == [barcode, "barcode-b", "barcode-c"]
+
+    def test_reports_invalid_six_field_positions(self, tmp_path: Path) -> None:
+        positions = write_spots(tmp_path, version="v1")
+        positions.write_text("barcode,tissue,row,col,image_row,image_col\n")
+
+        with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
+            visium(tmp_path)
+
+        assert caught.value.path == positions
+        assert caught.value.context.artifact == "tissue positions"
+        assert "in_tissue" in caught.value.__notes__[0]
+
+    def test_duplicate_raw_header_names_are_rejected_before_projection(self, tmp_path: Path) -> None:
+        """Duplicate raw header names are rejected before projection."""
+        path = write_spots(tmp_path)
+        header, *rows = path.read_text().splitlines()
+        path.write_text(header + ",array_row\n" + "\n".join(row + ",0" for row in rows) + "\n")
+
+        with pytest.raises(ValueError, match="duplicate column"):
+            visium(tmp_path)
+
+    def test_raw_counts_preserve_non_tissue_barcodes(self, tmp_path: Path) -> None:
+        raw_counts = tmp_path / "raw_feature_bc_matrix.h5"
+        _write_h5(raw_counts)
+        _write_spatial(tmp_path, version="v2", in_tissue=(1, 0, 1, 0))
+
+        (tmp_path / "filtered_feature_bc_matrix.h5").symlink_to(raw_counts)
+        with pytest.raises(ReaderFormatError, match=r"filtered barcodes outside tissue.*barcode-b"):
+            visium(tmp_path)
+        result = visium(tmp_path, counts_source=raw_counts.name)
+
+        table = result.tables["table"]
+        assert table.obs_names.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
+        assert table.obs["in_tissue"].tolist() == [1, 0, 1]
+        assert result.shapes["spot_circles"].index.tolist() == ["barcode-a", "barcode-b", "barcode-c"]
+
+
+class TestSourceIdentity:
+    def test_legacy_h5_filename_prefix_supplies_dataset_id(self, tmp_path: Path) -> None:
+        _write_h5(tmp_path / "legacy_filtered_feature_bc_matrix.h5", library_id=None)
+        _write_spatial(tmp_path, version="v1")
+
+        result = visium(tmp_path)
+
+        assert result.attrs["visium"]["dataset_id"] == "legacy"
+        assert set(result.shapes) == {"spot_circles"}
+        assert result.tables["table"].obs["region"].tolist() == ["spot_circles"] * 3
+
+    def test_unusable_library_id_is_sanitized(self, tmp_path: Path) -> None:
+        _write_h5(tmp_path / "filtered_feature_bc_matrix.h5", library_id=b"V1 Mouse:Brain")
+        _write_spatial(tmp_path, version="v2")
+
+        with pytest.warns(UserWarning, match=r"HDF5 library ID 'V1 Mouse:Brain' .* using 'V1_Mouse_Brain'"):
+            result = visium(tmp_path)
+
+        assert set(result.shapes) == {"spot_circles"}
+        assert set(result.images) == {"hires_image", "lowres_image"}
+        assert get_table_keys(result.tables["table"]) == ("spot_circles", "region", "spot_id")
+        assert result.tables["table"].uns["spatialdata_io_positions"]["coordinates"]["spatial_pixels"]["frame"] == (
+            "V1_Mouse_Brain_pixels"
+        )
+        assert sorted(result.coordinate_systems) == [
+            "V1_Mouse_Brain_hires_pixels",
+            "V1_Mouse_Brain_lowres_pixels",
+            "V1_Mouse_Brain_pixels",
+        ]
+        result.write(tmp_path / "result.zarr")
+        assert set(SpatialData.read(tmp_path / "result.zarr").shapes) == {"spot_circles"}
+
+    @pytest.mark.parametrize(
+        ("software_version", "has_matrix_version"),
+        [("spaceranger-4.1.0-rc1+vendor", True), ("development-build", False), (None, True), (None, False)],
+    )
+    def test_producer_metadata_stays_in_scope(
+        self, tmp_path: Path, software_version: str | None, *, has_matrix_version: bool
+    ) -> None:
+        write_spots(tmp_path)
+        path = tmp_path / "filtered_feature_bc_matrix.h5"
+        with h5py.File(path, "r+") as source:
+            if software_version is None:
+                del source.attrs["software_version"]
+            else:
+                source.attrs["software_version"] = software_version
+            if not has_matrix_version:
+                del source.attrs["version"]
+
+        result = visium(tmp_path)
+
+        source_metadata = {"chemistry_description": "Synthetic chemistry"}
+        version_metadata: dict[str, int | str] = {"count_matrix_format_version": 2} if has_matrix_version else {}
+        if software_version is not None:
+            source_metadata["software_version"] = software_version
+        if software_version and software_version.startswith("spaceranger-"):
+            version_metadata["spaceranger_version"] = software_version.removeprefix("spaceranger-")
+        assert result.tables["table"].uns["spatial"]["sample"]["metadata"] == source_metadata
+        assert result.attrs["visium"] == {"dataset_id": "sample", **version_metadata}
+        assert "spatialdata_io_format_version" not in result.attrs

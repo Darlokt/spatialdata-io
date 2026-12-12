@@ -8,6 +8,15 @@ import sys
 import pytest
 
 _MODELS = ("anndata", "spatialdata", "dask.dataframe")
+_FORBIDDEN_COUNT_IMPORTS = (
+    *_MODELS,
+    "dask",
+    "geopandas",
+    "scanpy",
+    "shapely",
+    "xarray",
+    "spatialdata_io.readers._utils.table.linkage",
+)
 _DECODERS = (
     "spatialdata_io.readers._utils.image.channels",
     "spatialdata_io.readers._utils.image.tiff",
@@ -32,8 +41,8 @@ if unexpected:
 @pytest.mark.parametrize(
     ("module", "forbidden"),
     [
-        ("counts.h5", _MODELS),
-        ("counts.mtx", _MODELS),
+        ("counts.h5", _FORBIDDEN_COUNT_IMPORTS),
+        ("counts.mtx", _FORBIDDEN_COUNT_IMPORTS),
         ("csv.streams", _MODELS),
         ("csv.header", _MODELS),
         ("csv.records", _MODELS),

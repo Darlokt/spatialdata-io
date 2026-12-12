@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pytest
@@ -14,17 +13,15 @@ from shapely.geometry import box, mapping
 from spatialdata.transformations import BaseTransformation, get_transformation
 
 from spatialdata_io import xenium, xenium_explorer_selection
+from tests.integration._guides import run_guide
 from tests.integration.readers.visium_hd._fixtures import write_bundle
 from tests.integration.readers.xenium import _fixtures as fx
 
-
-def _run_example(reader: str, heading: str, namespace: dict[str, object]) -> None:
-    guide = Path(__file__).parents[3] / "docs" / "readers" / f"{reader}.md"
-    section = guide.read_text(encoding="utf-8").split(f"### {heading}\n", 1)[1]
-    snippet = section.split("```python\n", 1)[1].split("```", 1)[0]
-    exec(compile(snippet, str(guide), "exec"), namespace)  # noqa: S102 - Repository-owned executable example.
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
+@pytest.mark.xenium
 @pytest.mark.parametrize(
     ("profile", "table_target"),
     [(fx.XOA_1_0, "cell_boundaries"), (fx.XOA_1_3, None), (fx.XOA_2_0, "cell_labels")],
@@ -53,7 +50,7 @@ def test_xenium_explorer_roi_example(
     assert isinstance(image_to_global, BaseTransformation)
     sdata["annotated_regions"] = xenium_explorer_selection(export, image_to_global=image_to_global)
     namespace: dict[str, object] = {"sdata": sdata}
-    _run_example("xenium", "Query cell expression in a named Explorer ROI", namespace)
+    run_guide("readers/xenium.md", namespace, heading="Query cell expression in a named Explorer ROI")
 
     table = namespace["selected"]
     assert isinstance(table, AnnData)
@@ -63,10 +60,11 @@ def test_xenium_explorer_roi_example(
     np.testing.assert_array_equal(table.X.toarray(), bundle.counts[[0, 2], :3])
 
 
+@pytest.mark.xenium
 def test_xenium_he_centroid_example(tmp_path: Path) -> None:
     bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
     namespace: dict[str, object] = {"sdata": xenium(bundle.root)}
-    _run_example("xenium", "Locate a cell in the H&E image", namespace)
+    run_guide("readers/xenium.md", namespace, heading="Locate a cell in the H&E image")
 
     # The first cell is centred at morphology (6, 5). The fixture alignment
     # rotates and scales H&E (6, 8) to (-4, 3), then translates by (10, 2).
@@ -75,6 +73,7 @@ def test_xenium_he_centroid_example(tmp_path: Path) -> None:
     assert namespace["row"] == pytest.approx(8.0)
 
 
+@pytest.mark.visium_hd
 def test_visium_hd_qupath_bin_query_example(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     write_bundle(tmp_path / "outs", sizes=(2, 8), segmented=False, fullres="root")
     # These two annotations overlap at the edge of the first 8 µm bin.
@@ -90,7 +89,7 @@ def test_visium_hd_qupath_bin_query_example(tmp_path: Path, monkeypatch: pytest.
     (tmp_path / "annotations.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": features}))
     monkeypatch.chdir(tmp_path)
     namespace: dict[str, object] = {}
-    _run_example("visium_hd", "Query bins with a QuPath annotation", namespace)
+    run_guide("readers/visium_hd.md", namespace, heading="Query bins with a QuPath annotation")
 
     table = namespace["selected"]
     assert isinstance(table, AnnData)

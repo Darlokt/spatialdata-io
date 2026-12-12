@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-import spatialdata_io
 from spatialdata_io.readers.visium import visium
 
 
 class TestVisium:
     """Selections are exact, with independent image and spot inputs."""
-
-    def test_package_export(self) -> None:
-        assert spatialdata_io.visium is visium
 
     @pytest.mark.parametrize(
         ("options", "error", "field"),

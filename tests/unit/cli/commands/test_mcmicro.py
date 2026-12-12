@@ -1,33 +1,15 @@
-"""Match Click defaults and repeatable selectors to the public MCMICRO reader."""
+"""Translate repeatable MCMICRO selectors and writer options."""
 
 from __future__ import annotations
 
-from inspect import Parameter, signature
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
 from spatialdata_io._cli.commands.mcmicro import mcmicro_command
-from spatialdata_io.readers.mcmicro import mcmicro
-from spatialdata_io.readers.mcmicro._layout import Element
 
 if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
-
-
-def test_defaults_match_the_reader(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
-    reader = mocker.patch("spatialdata_io.readers.mcmicro.mcmicro")
-    dest = tmp_path / "out.zarr"
-    result = runner.invoke(mcmicro_command, ["-i", str(tmp_path), "-o", str(dest)])
-    assert result.exit_code == 0, result.output
-    assert reader.call_args.kwargs == {
-        key: value.default
-        for key, value in signature(mcmicro).parameters.items()
-        if value.kind == Parameter.KEYWORD_ONLY
-    }
-    option = next(param for param in mcmicro_command.params if param.name == "elements")
-    assert set(getattr(option.type, "choices", ())) == set(get_args(Element))
-    reader.return_value.write.assert_called_once_with(dest, raster_compressor=None)
 
 
 def test_typed_repeats_reach_the_reader(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:

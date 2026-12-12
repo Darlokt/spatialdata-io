@@ -1,0 +1,191 @@
+"""Registration of CODEX images and cell positions in physical and pixel frames."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+import tifffile
+from dask.callbacks import Callback
+from spatialdata import read_zarr
+from spatialdata.transformations import Affine, BaseTransformation, get_transformation
+
+from spatialdata_io._positions import POSITIONS_KEY
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers.codex import codex
+from tests.integration.readers.codex._fixtures import (
+    cell_frame,
+    experiment_metadata,
+    write_csv,
+    write_fcs,
+    write_image,
+)
+
+
+class TestCodexCalibration:
+    """Calibrate the proved table frame and explicitly register selected images."""
+
+    @pytest.mark.parametrize("size_x", [4, 5])
+    def test_ome_dimensions_must_describe_the_calibrated_grid(self, tmp_path: Path, size_x: int) -> None:
+        path = tmp_path / "stitched.ome.tif"
+        pixels = np.arange(12, dtype=np.uint8).reshape(3, 4)
+        tifffile.imwrite(
+            path,
+            pixels,
+            photometric="minisblack",
+            metadata={"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 2.0},
+        )
+        if size_x != 4:
+            description = tifffile.tiffcomment(path)
+            assert isinstance(description, str)
+            tifffile.tiffcomment(path, description.replace('SizeX="4"', f'SizeX="{size_x}"'))
+            with pytest.raises(ReaderFormatError, match=r"OME X dimension 5.*base raster") as caught:
+                codex(tmp_path, elements=("fullres_image",), scale_factors=())
+            assert caught.value.context.reader == "codex"
+            assert caught.value.path == path
+            return
+
+        executed: list[object] = []
+        with Callback(pretask=lambda key, *_: executed.append(key)):
+            image = codex(tmp_path, elements=("fullres_image",), scale_factors=()).images["fullres_image"]
+        assert not executed
+        transform = get_transformation(image, to_coordinate_system="global")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_array_equal(
+            transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y")),
+            np.diag([0.5, 2.0, 1.0]),
+        )
+        np.testing.assert_array_equal(image.data.compute(), pixels[None])
+
+    @pytest.mark.parametrize(
+        ("pixel_size_um", "native_scale"),
+        [(5e-324, 0.1), (1e200, 1e200), (5e-324, 1.0)],
+        ids=["underflow", "overflow", "inverse_overflow"],
+    )
+    def test_rejects_unrepresentable_physical_image_registration(
+        self, tmp_path: Path, pixel_size_um: float, native_scale: float
+    ) -> None:
+        write_csv(tmp_path / "cells.csv", cell_frame().assign(x=1.0, y=1.0))
+        write_image(tmp_path / "stitched.tif")
+        mapping = Affine(np.diag([native_scale, native_scale, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
+
+        with pytest.raises(ValueError, match="finite and invertible"):
+            codex(tmp_path, pixel_size_um=pixel_size_um, image_to_table=mapping)
+
+    @pytest.mark.parametrize(("source_format", "factor"), [("csv", 2), ("fcs", 1)])
+    def test_calibrated_landmarks(self, tmp_path: Path, source_format: str, factor: int) -> None:
+        (write_csv if source_format == "csv" else write_fcs)(tmp_path / f"cells.{source_format}")
+        write_image(tmp_path / "stitched.tif")
+        # Explicit caller mapping includes a crop origin and vertical reflection.
+        mapping = Affine(
+            np.asarray([[factor, 0, 10], [0, -factor, 40], [0, 0, 1]], dtype=np.float64),
+            input_axes=("x", "y"),
+            output_axes=("x", "y"),
+        )
+        tasks: list[str] = []
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(tmp_path, pixel_size_um=0.5, image_to_table=mapping)
+        assert not tasks
+        np.testing.assert_array_equal(mapping.matrix, [[factor, 0, 10], [0, -factor, 40], [0, 0, 1]])
+        table = result.tables["table"]
+        np.testing.assert_array_equal(table.obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
+        assert isinstance(table.obs, pd.DataFrame)
+        np.testing.assert_array_equal(table.obs[["x", "y"]].to_numpy(), [[20, 1.5], [2.5, 30], [13, 8]])
+        assert set(table.obsm) == {"spatial"}
+        assert table.obsm["spatial"].dtype == np.float64
+        circle_transform = get_transformation(result.shapes["cell_circles"], to_coordinate_system="global")
+        image_transform = get_transformation(result.images["fullres_image"], to_coordinate_system="global")
+        assert isinstance(circle_transform, BaseTransformation)
+        assert isinstance(image_transform, BaseTransformation)
+        np.testing.assert_array_equal(circle_transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+        # Raster point (1.5, 2.5) maps independently to table (10+1.5*f, 40-2.5*f).
+        actual = image_transform.to_affine_matrix(("x", "y"), ("x", "y")) @ [1.5, 2.5, 1]
+        np.testing.assert_array_equal(actual, [5 + 0.75 * factor, 20 - 1.25 * factor, 1])
+        assert result.shapes["cell_circles"]["radius"].tolist() == [1, 1, 1]
+
+    @pytest.mark.parametrize(("absolute", "version"), [(False, "1.7.0.6"), (True, "2031.4.0-beta.2")])
+    def test_explicit_experiment_association(self, tmp_path: Path, version: str, *, absolute: bool) -> None:
+        write_csv(tmp_path / "cells.csv")
+        sidecar = tmp_path / "experiment.json"
+        sidecar.write_text(json.dumps(experiment_metadata(version)))
+        selected = sidecar if absolute else Path("experiment.json")
+        result = codex(tmp_path, experiment_file=selected)
+        np.testing.assert_array_equal(result.tables["table"].obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
+        assert result.attrs["akoya"]["experiment_version"] == version
+        calibration = result.tables["table"].uns[POSITIONS_KEY]["coordinates"]["spatial"]["calibration"]["global"]
+        assert calibration.startswith("Caller-associated Akoya experiment")
+        with pytest.raises(ValueError, match="conflicts"):
+            codex(tmp_path, experiment_file=selected, pixel_size_um=0.6)
+        matching = codex(tmp_path, experiment_file=selected, pixel_size_um=0.5)
+        assert matching.attrs["akoya"]["experiment_version"] == version
+        assert "spatialdata_io_format_version" not in codex(tmp_path, pixel_size_um=0.5).attrs
+
+    def test_no_automatic_sidecar_or_image_association(self, tmp_path: Path) -> None:
+        write_csv(tmp_path / "cells.csv")
+        write_image(tmp_path / "stitched.tif")
+        (tmp_path / "experiment.json").write_text(json.dumps(experiment_metadata()))
+        result = codex(tmp_path, pixel_size_um=0.5)
+        frames = get_transformation(result.images["fullres_image"], get_all=True)
+        assert isinstance(frames, dict)
+        assert set(frames) == {"image_pixels"}
+        assert "spatial" not in codex(tmp_path).tables["table"].obsm
+
+    def test_mapping_requires_image(self, tmp_path: Path) -> None:
+        write_csv(tmp_path / "cells.csv")
+        with pytest.raises(ValueError, match="an image reference"):
+            codex(tmp_path, image_to_table=Affine(np.eye(3), input_axes=("x", "y"), output_axes=("x", "y")))
+
+    @pytest.mark.parametrize("storage", ["h5ad", "zarr", "spatialdata"])
+    def test_position_persistence(self, tmp_path: Path, storage: str) -> None:
+        source = tmp_path / "source"
+        source.mkdir()
+        write_csv(source / "cells.csv")
+        result = codex(source, pixel_size_um=0.5)
+        table = result.tables["table"]
+        destination = tmp_path / f"positions.{storage}"
+        if storage == "h5ad":
+            table.write_h5ad(destination)
+            loaded = ad.read_h5ad(destination)
+        elif storage == "zarr":
+            table.write_zarr(destination)
+            loaded = ad.read_zarr(destination)
+        else:
+            result.write(destination)
+            loaded = read_zarr(destination).tables["table"]
+        np.testing.assert_array_equal(loaded.obsm["spatial"], table.obsm["spatial"])
+        assert loaded.uns[POSITIONS_KEY]["coordinates"]["spatial"]["frame"] == "global"
+        assert set(loaded.uns[POSITIONS_KEY]["coordinates"]["spatial"]["calibration"]) == {"global"}
+        np.testing.assert_array_equal(loaded[[True, False, True]].obsm["spatial"], [[10, 0.75], [6.5, 4]])
+
+    def test_explicit_native_registration(self, tmp_path: Path) -> None:
+        write_csv(tmp_path / "cells.csv")
+        write_image(tmp_path / "stitched.tif")
+        matrix = np.asarray([[2, 0, 10], [0, -2, 40], [0, 0, 1]], dtype=np.float64)
+        mapping = Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
+        result = codex(tmp_path, image_to_table=mapping)
+        transform = get_transformation(result.images["fullres_image"], to_coordinate_system="table_pixels")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), matrix)
+        np.testing.assert_array_equal(mapping.to_affine_matrix(("x", "y"), ("x", "y")), matrix)
+        assert "spatial" not in result.tables["table"].obsm
+
+    def test_physical_overflow(self, tmp_path: Path) -> None:
+        write_csv(tmp_path / "cells.csv")
+        with np.errstate(over="ignore"), pytest.raises(ValueError, match="nonfinite physical"):
+            codex(tmp_path, pixel_size_um=1e308)
+
+
+def test_registration_owns_coefficients(tmp_path: Path) -> None:
+    write_image(tmp_path / "stitched.tif")
+    write_csv(tmp_path / "cells.csv")
+    xy = ("x", "y")
+    affine = Affine(np.array([[0.0, -1.0, 10.0], [2.0, 0.0, 20.0], [0.0, 0.0, 1.0]]), xy, xy)
+    result = codex(tmp_path, image_to_table=affine)
+    affine.matrix[0, 2] = 1700
+    placement = get_transformation(result.images["fullres_image"], "table_pixels")
+    assert isinstance(placement, BaseTransformation)
+    np.testing.assert_allclose(placement.to_affine_matrix(xy, xy) @ [2.0, 3.0, 1.0], [7.0, 24.0, 1.0])

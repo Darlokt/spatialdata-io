@@ -23,6 +23,12 @@ class MerscopeFixture:
     analysis: Path
     profile: Literal["standard", "cellpose", "cellpose2", "watershed"]
     cell_ids: tuple[str, ...]
+    boundaries: Path
+
+    @property
+    def vpt_directory(self) -> Path | None:
+        """Pass an analysis override only for a post-processed region."""
+        return None if self.profile == "standard" else self.analysis
 
 
 def _write_tables(path: Path, ids: tuple[str, ...], *, vpt: bool) -> None:
@@ -107,8 +113,9 @@ def write_merscope_dataset(
             )
     original_ids = ("1001", "2002", "3003")
     _write_tables(root, original_ids, vpt=False)
+    boundaries = root / "cell_boundaries.parquet"
     _write_boundaries(
-        root / "cell_boundaries.parquet",
+        boundaries,
         original_ids,
         incomplete_z0=incomplete_z0,
         invalid_first_cell=invalid_first_cell,
@@ -130,13 +137,14 @@ def write_merscope_dataset(
         index=pd.Index([7, 9, 7, 10], name=""),
     ).to_csv(root / "detected_transcripts.csv")
     if profile == "standard":
-        return MerscopeFixture(root, root, profile, original_ids)
+        return MerscopeFixture(root, root, profile, original_ids, boundaries)
     analysis = root / "vpt"
     analysis.mkdir()
     ids = ("9001", "9002", "9003")
     _write_tables(analysis, ids, vpt=True)
+    boundaries = analysis / f"{profile}_micron_space.parquet"
     _write_boundaries(
-        analysis / f"{profile}_micron_space.parquet",
+        boundaries,
         ids,
         incomplete_z0=incomplete_z0,
         invalid_first_cell=invalid_first_cell,
@@ -148,4 +156,4 @@ def write_merscope_dataset(
         transcripts = pd.read_csv(root / "detected_transcripts.csv", index_col=0)
         transcripts["cell_id"] = [9001, 9002, 9003, -1]
         transcripts.to_csv(analysis / "detected_transcripts.csv")
-    return MerscopeFixture(root, analysis, profile, ids)
+    return MerscopeFixture(root, analysis, profile, ids, boundaries)

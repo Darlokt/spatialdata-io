@@ -52,8 +52,8 @@ downloads are attempted and the command reports failed keys with exit status 1.
 CI looks for the latest successful `data-default-<manifest hash>` artifact
 prepared on `main` for the current registry. A manual download of selected
 keys produces a separate `data-selected-<manifest hash>` artifact.
-Before running pytest, CI installs any missing default datasets
-and checks each registered input directory. Local tests still skip unavailable
+The data job installs missing default datasets and checks each default input
+directory. The offline job runs independently without downloading data. Local tests still skip unavailable
 datasets, and opt-in datasets still require an explicit selection.
 
 ## Register a dataset

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import gzip
 import json
 import shutil
@@ -80,21 +81,25 @@ def _write_spatial(
     *,
     version: Literal["v1", "v1_headered", "v2"],
     in_tissue: tuple[int, int, int, int] = (1, 1, 1, 0),
-) -> None:
+    barcodes: tuple[str, str, str] = _BARCODES,
+) -> Path:
     spatial = root / "spatial"
     spatial.mkdir()
-    rows = (
-        f"barcode-a,{in_tissue[0]},0,2,10,20\n"
-        f"barcode-b,{in_tissue[1]},1,1,30,40\n"
-        f"barcode-c,{in_tissue[2]},2,0,50,60\n"
-        f"unused-grid-spot,{in_tissue[3]},3,3,70,80\n"
-    )
-    if version == "v1":
-        (spatial / "tissue_positions_list.csv").write_text(rows, encoding="utf-8")
-    else:
-        header = "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n"
-        filename = "tissue_positions_list.csv" if version == "v1_headered" else "tissue_positions.csv"
-        (spatial / filename).write_text(header + rows, encoding="utf-8")
+    positions = spatial / ("tissue_positions.csv" if version == "v2" else "tissue_positions_list.csv")
+    with positions.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n")
+        if version != "v1":
+            writer.writerow(
+                ("barcode", "in_tissue", "array_row", "array_col", "pxl_row_in_fullres", "pxl_col_in_fullres")
+            )
+        writer.writerows(
+            (
+                (barcodes[0], in_tissue[0], 0, 2, 10, 20),
+                (barcodes[1], in_tissue[1], 1, 1, 30, 40),
+                (barcodes[2], in_tissue[2], 2, 0, 50, 60),
+                ("unused-grid-spot", in_tissue[3], 3, 3, 70, 80),
+            )
+        )
 
     (spatial / "scalefactors_json.json").write_text(
         json.dumps(
@@ -112,11 +117,22 @@ def _write_spatial(
     lowres = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
     (spatial / "tissue_hires_image.png").write_bytes(imagecodecs.png_encode(hires))
     (spatial / "tissue_lowres_image.png").write_bytes(imagecodecs.png_encode(lowres))
+    return positions
+
+
+def write_spots(
+    root: Path,
+    *,
+    version: Literal["v1", "v1_headered", "v2"] = "v2",
+    barcodes: tuple[str, str, str] = _BARCODES,
+) -> Path:
+    """Write matching filtered HDF5 counts and spot positions, returning the positions file."""
+    _write_h5(root / "filtered_feature_bc_matrix.h5", barcodes=barcodes)
+    return _write_spatial(root, version=version, barcodes=barcodes)
 
 
 def _write_calibrated_grid(root: Path, source_pixels: np.ndarray) -> None:
-    _write_h5(root / "filtered_feature_bc_matrix.h5")
-    _write_spatial(root, version="v2")
+    write_spots(root)
     for name, step in (("hires", 2), ("lowres", 4)):
         (root / "spatial" / f"tissue_{name}_image.png").write_bytes(
             imagecodecs.png_encode(np.ascontiguousarray(source_pixels[::step, ::step]))

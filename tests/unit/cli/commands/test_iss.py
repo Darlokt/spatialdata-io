@@ -1,33 +1,18 @@
-"""ISS command syntax, typed defaults and writer-only options."""
+"""ISS command syntax, typed paths and writer options."""
 
 from __future__ import annotations
 
-from inspect import Parameter, signature
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
 from spatialdata_io._cli.commands.iss import iss_command
-from spatialdata_io.experimental import iss
-from spatialdata_io.experimental.iss._layout import Element
 
 if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
-def test_defaults_and_choices(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
-    reader = mocker.patch("spatialdata_io.experimental.iss.iss")
-    output = tmp_path / "out.zarr"
-    result = runner.invoke(iss_command, ["-i", str(tmp_path), "-o", str(output)])
-    assert result.exit_code == 0, result.output
-    assert reader.call_args.kwargs == {
-        key: value.default for key, value in signature(iss).parameters.items() if value.kind == Parameter.KEYWORD_ONLY
-    }
-    reader.return_value.write.assert_called_once_with(output, raster_compressor=None)
-    option = next(param for param in iss_command.params if param.name == "elements")
-    assert set(getattr(option.type, "choices", ())) == set(get_args(Element))
-    assert option.multiple
-    assert option.default == ()
+def test_help_describes_products(runner: CliRunner) -> None:
     help_text = runner.invoke(iss_command, ["--help"]).output
     for name in ("raw.ome.tif", "label.ome.tif", "iss.h5ad", "--no-make-var-names-unique"):
         assert name in help_text

@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import importlib
 import inspect
-import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 import click
 import pytest
@@ -17,6 +15,7 @@ from click.testing import CliRunner
 from spatialdata_io._cli import cli
 from spatialdata_io._cli.commands.generic import generic_command
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from tests._readers import EXPERIMENTAL, READERS
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
@@ -29,28 +28,19 @@ class _ReaderCase:
     command: str
 
 
-_READER_CASES = tuple(
-    pytest.param(case, marks=getattr(pytest.mark, case.reader), id=case.reader)
-    for case in (
-        _ReaderCase("spatialdata_io.readers.atera", "atera", "atera"),
-        _ReaderCase("spatialdata_io.readers.codex", "codex", "codex"),
-        _ReaderCase("spatialdata_io.readers.cosmx", "cosmx", "cosmx"),
-        _ReaderCase("spatialdata_io.readers.curio", "curio", "curio"),
-        _ReaderCase("spatialdata_io.readers.dbit", "dbit", "dbit"),
-        _ReaderCase("spatialdata_io.experimental.iss", "iss", "iss"),
-        _ReaderCase("spatialdata_io.readers.macsima", "macsima", "macsima"),
-        _ReaderCase("spatialdata_io.readers.mcmicro", "mcmicro", "mcmicro"),
-        _ReaderCase("spatialdata_io.readers.merscope", "merscope", "merscope"),
-        _ReaderCase("spatialdata_io.readers.phenocycler", "phenocycler", "phenocycler"),
-        _ReaderCase("spatialdata_io.experimental.pyxa", "pyxa", "pyxa"),
-        _ReaderCase("spatialdata_io.readers.seqfish", "seqfish", "seqfish"),
-        _ReaderCase("spatialdata_io.readers.steinbock", "steinbock", "steinbock"),
-        _ReaderCase("spatialdata_io.readers.stereoseq", "stereoseq", "stereoseq"),
-        _ReaderCase("spatialdata_io.readers.visium", "visium", "visium"),
-        _ReaderCase("spatialdata_io.readers.visium_hd", "visium_hd", "visium-hd"),
-        _ReaderCase("spatialdata_io.readers.xenium", "xenium", "xenium"),
+_READER_CASES = [
+    pytest.param(
+        _ReaderCase(
+            f"spatialdata_io.{'experimental' if name in EXPERIMENTAL else 'readers'}.{name}",
+            name,
+            name.replace("_", "-"),
+        ),
+        marks=getattr(pytest.mark, name),
+        id=name,
     )
-)
+    for name in READERS
+    if name != "generic"
+]
 _WRITER_OPTIONS = {"raster_compressor", "shapes_geometry_encoding"}
 _SHAPES_COMMANDS = {
     "atera",
@@ -67,149 +57,53 @@ _SHAPES_COMMANDS = {
 }
 
 
-def _reader_parameters(case: _ReaderCase) -> set[str]:
-    module = importlib.import_module(case.module)
-    reader = getattr(module, case.reader)
-    return {
-        name
-        for name, parameter in inspect.signature(reader).parameters.items()
-        if name != "path" and parameter.kind not in (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
-    }
+@pytest.mark.parametrize("case", _READER_CASES)
+class TestDatasetCommands:
+    """Compare every dataset command with its public reader and writer."""
 
+    def test_options_follow_the_reader(self, case: _ReaderCase) -> None:
+        reader = getattr(importlib.import_module(case.module), case.reader)
+        parameters = list(inspect.signature(reader).parameters)
+        command = cli.commands[case.command]
+        writers = []
+        if case.command != "curio":
+            writers.append("raster_compressor")
+        if case.command in _SHAPES_COMMANDS:
+            writers.append("shapes_geometry_encoding")
+        assert parameters[-1] == "path_policy"
+        assert [p.name for p in command.params] == [
+            "input_path",
+            "output_path",
+            *parameters[1:-1],
+            *writers,
+            "path_policy",
+        ]
+        for option in command.params[2:]:
+            assert option.name is not None
+            assert option.opts == ["--" + option.name.replace("_", "-")]
 
-def _command_parameters(case: _ReaderCase) -> set[str]:
-    command = cli.commands[case.command]
-    return {parameter.name for parameter in command.params} - {"input_path", "output_path"}
+        if "elements" in parameters:
+            elements = command.params[2]
+            assert elements.name == "elements"
+            assert elements.multiple
+            assert elements.default == ()
+            assert isinstance(elements.type, click.Choice)
+            assert tuple(elements.type.choices) == get_args(importlib.import_module(f"{case.module}._layout").Element)
 
+    def test_omitted_options_match_python(self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture) -> None:
+        function = getattr(importlib.import_module(case.module), case.reader)
+        parameters = inspect.signature(function).parameters
+        defaults = {name: p.default for name, p in parameters.items() if name != "path"}
+        reader = mocker.patch(f"{case.module}.{case.reader}")
+        command = cli.commands[case.command]
+        output = tmp_path / "out.zarr"
+        result = CliRunner().invoke(command, ["-i", str(tmp_path), "-o", str(output)])
 
-class TestCliAlignment:
-    """Check stable external command registration and current option coverage."""
+        assert result.exit_code == 0, result.output
+        reader.assert_called_once_with(tmp_path, **defaults)
+        writer_defaults = {p.name: None for p in command.params if p.name in _WRITER_OPTIONS}
+        reader.return_value.write.assert_called_once_with(output, **writer_defaults)
 
-    @pytest.mark.parametrize(
-        ("reader", "command_test", "workflow_test"),
-        [
-            pytest.param(
-                "atera",
-                "test_defaults_match_the_reader",
-                "test_reader.py::test_cli_staged_linked_selection",
-                marks=pytest.mark.atera,
-            ),
-            pytest.param(
-                "cosmx",
-                "test_default_options",
-                "test_reader.py::TestCosmx::test_staged_selection_matches_python",
-                marks=pytest.mark.cosmx,
-            ),
-            pytest.param(
-                "curio",
-                "test_defaults_match_the_reader",
-                "test_reader.py::test_staged_cli_matches_python",
-                marks=pytest.mark.curio,
-            ),
-            pytest.param(
-                "macsima",
-                "test_defaults_match_the_reader",
-                "test_reader.py::test_staged_selection_matches_python",
-                marks=pytest.mark.macsima,
-            ),
-            pytest.param(
-                "mcmicro",
-                "test_defaults_match_the_reader",
-                "test_reader.py::test_cli_staged_selection",
-                marks=pytest.mark.mcmicro,
-            ),
-            pytest.param(
-                "merscope",
-                "test_default_options",
-                "test_cli.py::test_staged_selection_matches_python",
-                marks=pytest.mark.merscope,
-            ),
-            pytest.param(
-                "codex",
-                "test_defaults_match_the_reader",
-                "test_reader.py::TestCodex::test_staged_cli_matches_python",
-                marks=pytest.mark.codex,
-            ),
-            pytest.param(
-                "dbit",
-                "test_defaults_match_the_reader",
-                "test_reader.py::test_staged_cli_matches_python",
-                marks=pytest.mark.dbit,
-            ),
-            pytest.param(
-                "phenocycler",
-                "test_defaults_match_the_reader",
-                "test_reader.py::TestPhenocycler::test_cli_pair_and_mask",
-                marks=pytest.mark.phenocycler,
-            ),
-            pytest.param(
-                "steinbock",
-                "test_defaults",
-                "test_reader.py::test_staged_cli_matches_python",
-                marks=pytest.mark.steinbock,
-            ),
-            pytest.param(
-                "stereoseq",
-                "test_defaults",
-                "test_cli.py::TestStereoseqCommand::test_cells_to_zarr",
-                marks=pytest.mark.stereoseq,
-            ),
-            pytest.param(
-                "visium_hd",
-                "test_defaults",
-                "test_cli.py::TestVisiumHDCommand::test_staged_bins_to_zarr",
-                marks=pytest.mark.visium_hd,
-            ),
-            pytest.param(
-                "seqfish",
-                "test_defaults_match_the_reader",
-                "test_reader.py::TestSeqfish::test_staged_cli_matches_python",
-                marks=pytest.mark.seqfish,
-            ),
-            pytest.param(
-                "xenium",
-                "test_defaults_match_the_reader",
-                "test_reader.py::TestXenium::test_zarr_round_trip_through_the_cli",
-                marks=pytest.mark.xenium,
-            ),
-        ],
-    )
-    def test_selects_offline_cli_cases(self, reader: str, command_test: str, workflow_test: str) -> None:
-        command = f"tests/unit/cli/commands/test_{reader}.py"
-        integration = f"tests/integration/readers/{reader}"
-        completed = subprocess.run(  # noqa: S603 - Reader names come from fixed test cases.
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "--collect-only",
-                "--no-cov",
-                "-q",
-                "-m",
-                f"{reader} and cli and not data",
-                command,
-                "tests/unit/cli/test_cli_alignment.py",
-                integration,
-            ],
-            cwd=Path(__file__).parents[3],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        assert any(
-            line.startswith(f"{command}::") and line.endswith(f"::{command_test}")
-            for line in completed.stdout.splitlines()
-        )
-        assert f"TestCliAlignment::test_vendor_command_and_reader_parameter_names_agree[{reader}]" in completed.stdout
-        assert f"{integration}/{workflow_test}" in completed.stdout
-        assert f"{integration}/test_data.py::" not in completed.stdout
-
-    @pytest.mark.parametrize("case", _READER_CASES)
-    def test_vendor_command_and_reader_parameter_names_agree(self, case: _ReaderCase) -> None:
-        assert _reader_parameters(case) == _command_parameters(case) - _WRITER_OPTIONS
-
-    @pytest.mark.parametrize("case", _READER_CASES)
     def test_writer_options_match_products_and_reach_the_writer(
         self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture
     ) -> None:
@@ -224,15 +118,15 @@ class TestCliAlignment:
             arguments.extend(("--shapes-geometry-encoding", "geoarrow"))
             expected["shapes_geometry_encoding"] = "geoarrow"
 
-        assert _command_parameters(case) & _WRITER_OPTIONS == expected.keys()
+        arguments.extend(("--path-policy", "relaxed"))
         result = CliRunner().invoke(cli.commands[case.command], arguments)
 
         assert result.exit_code == 0, result.output
         reader.assert_called_once()
+        assert reader.call_args.kwargs["path_policy"] == "relaxed"
         assert _WRITER_OPTIONS.isdisjoint(reader.call_args.kwargs)
         reader.return_value.write.assert_called_once_with(output, **expected)
 
-    @pytest.mark.parametrize("case", _READER_CASES)
     def test_raster_options_use_the_central_defaults(self, case: _ReaderCase) -> None:
         reader = getattr(importlib.import_module(case.module), case.reader)
         parameters = inspect.signature(reader).parameters
@@ -247,11 +141,6 @@ class TestCliAlignment:
             expected_chunks = None if case.reader in ("atera", "pyxa") else DEFAULT_CHUNKS
             assert parameters["chunks"].default == command["chunks"].default == expected_chunks
 
-
-class TestPathPolicyAlignment:
-    """Every dataset command exposes the reader's symlink policy with the same default."""
-
-    @pytest.mark.parametrize("case", _READER_CASES)
     def test_reader_and_command_default_to_strict(self, case: _ReaderCase) -> None:
         reader = getattr(importlib.import_module(case.module), case.reader)
         parameter = inspect.signature(reader).parameters["path_policy"]
@@ -263,100 +152,10 @@ class TestPathPolicyAlignment:
         assert isinstance(option.type, click.Choice)
         assert list(option.type.choices) == ["strict", "relaxed"]
 
-    @pytest.mark.parametrize("case", _READER_CASES)
-    def test_path_policy_is_the_last_reader_parameter_and_command_option(self, case: _ReaderCase) -> None:
-        reader = getattr(importlib.import_module(case.module), case.reader)
-        command = cli.commands[case.command]
-
-        assert list(inspect.signature(reader).parameters)[-1] == "path_policy"
-        assert command.params[-1].name == "path_policy"
-        assert [parameter.name for parameter in command.params[:2]] == ["input_path", "output_path"]
-
-    @pytest.mark.parametrize("case", _READER_CASES)
-    def test_relaxed_flag_reaches_the_reader(self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture) -> None:
-        reader = mocker.patch(f"{case.module}.{case.reader}")
-        arguments = [
-            "--input",
-            str(tmp_path),
-            "--output",
-            str(tmp_path / "output.zarr"),
-            "--path-policy",
-            "relaxed",
-        ]
-
-        result = CliRunner().invoke(cli.commands[case.command], arguments)
-
-        assert result.exit_code == 0, result.output
-        reader.assert_called_once()
-        assert reader.call_args.kwargs["path_policy"] == "relaxed"
-
-
-@pytest.mark.iss
-class TestIssCommandContract:
-    """Keep the ISS CLI selector inclusive of its complete public workflow."""
-
-    def test_reader_cli_conjunction_collects_command_alignment_and_workflow_tests(self) -> None:
-        completed = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "--collect-only",
-                "--no-cov",
-                "-q",
-                "-m",
-                "iss and cli",
-                "tests/unit/cli/commands/test_iss.py",
-                "tests/unit/cli/test_cli_alignment.py",
-                "tests/integration/experimental/iss",
-            ],
-            cwd=Path(__file__).parents[3],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        assert "test_iss.py::" in completed.stdout
-        assert "TestCliAlignment::test_vendor_command_and_reader_parameter_names_agree[iss]" in completed.stdout
-        assert "TestCliAlignment::test_raster_options_use_the_central_defaults[iss]" in completed.stdout
-        assert "experimental/iss/test_cli.py::" in completed.stdout
-        assert "experimental/iss/test_reader.py::" not in completed.stdout
-
 
 @pytest.mark.generic
 class TestGenericCommandContract:
-    """Check the fully migrated Generic command boundary."""
-
-    def test_reader_cli_conjunction_collects_command_and_workflow_tests(self) -> None:
-        completed = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "--collect-only",
-                "--no-cov",
-                "-q",
-                "-m",
-                "generic and cli",
-                "tests/unit/cli/commands/test_generic.py",
-                "tests/unit/cli/test_cli_alignment.py",
-                "tests/unit/converters/test_generic_to_zarr.py",
-                "tests/integration/readers/generic",
-            ],
-            cwd=Path(__file__).parents[3],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        for name in (
-            "unit/cli/commands/test_generic.py",
-            "integration/readers/generic/test_cli.py",
-            "unit/cli/test_cli_alignment.py",
-        ):
-            assert name in completed.stdout
-        assert "generic/test_reader.py" not in completed.stdout
-        assert "converters/test_generic_to_zarr.py" not in completed.stdout
+    """Compare the Generic command with its single-file reader and converter."""
 
     def test_converter_and_reader_agree_with_command(self) -> None:
         converter = inspect.signature(importlib.import_module("spatialdata_io").generic_to_zarr)

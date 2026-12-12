@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import subprocess
 import sys
@@ -12,34 +11,14 @@ import click
 from click.testing import CliRunner
 
 from spatialdata_io._cli import cli
-
-_COMMANDS = {
-    "atera",
-    "codex",
-    "cosmx",
-    "curio",
-    "dbit",
-    "generic",
-    "iss",
-    "macsima",
-    "mcmicro",
-    "merscope",
-    "phenocycler",
-    "pyxa",
-    "seqfish",
-    "steinbock",
-    "stereoseq",
-    "visium",
-    "visium-hd",
-    "xenium",
-}
+from tests._readers import READERS
 
 
 class TestCliPackage:
     """Test the cheap top-level command surface."""
 
     def test_registers_every_command(self) -> None:
-        assert set(cli.commands) == _COMMANDS
+        assert set(cli.commands) == {name.replace("_", "-") for name in READERS}
 
     def test_commands_share_typed_input_and_output_paths(self) -> None:
         for name, command in cli.commands.items():
@@ -57,17 +36,6 @@ class TestCliPackage:
             else:
                 assert input_type.file_okay == (name in {"codex", "phenocycler"})
                 assert input_type.dir_okay is True
-
-    def test_command_modules_do_not_import_readers_at_module_scope(self) -> None:
-        commands_directory = Path(__file__).parents[3] / "src" / "spatialdata_io" / "_cli" / "commands"
-
-        for path in commands_directory.glob("*.py"):
-            tree = ast.parse(path.read_text(), filename=str(path))
-            for node in tree.body:
-                if isinstance(node, ast.Import):
-                    assert not any(alias.name.startswith("spatialdata_io.readers") for alias in node.names), path.name
-                elif isinstance(node, ast.ImportFrom):
-                    assert node.module is None or not node.module.startswith("spatialdata_io.readers"), path.name
 
     def test_vendor_options_have_help_and_visible_defaults(self) -> None:
         for name, command in cli.commands.items():
@@ -93,11 +61,12 @@ import sys
 from click.testing import CliRunner
 from spatialdata_io._cli import cli
 
-for args in (["--help"], ["generic", "--help"]):
+for args in (["--help"], *([name, "--help"] for name in cli.commands)):
     result = CliRunner().invoke(cli, args)
     if result.exit_code != 0:
         raise SystemExit(result.output)
-reader_modules = sorted(name for name in sys.modules if name.startswith("spatialdata_io.readers"))
+prefixes = ("spatialdata_io.readers", "spatialdata_io.experimental")
+reader_modules = sorted(name for name in sys.modules if name.startswith(prefixes))
 heavy_packages = sorted(
     {
         name.split(".")[0]

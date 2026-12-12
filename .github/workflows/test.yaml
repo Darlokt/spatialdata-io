@@ -48,7 +48,7 @@ jobs:
               )')
           echo "envs=${ENVS_JSON}" | tee $GITHUB_OUTPUT
 
-  # Run tests through hatch. Spawns a separate runner for each environment defined in the hatch matrix obtained above.
+  # Offline checks report independently of dataset availability.
   test:
     needs: get-environments
     permissions:
@@ -59,19 +59,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        suite: [offline, data]
         env: ${{ fromJSON(needs.get-environments.outputs.envs) }}
 
-    name: ${{ matrix.env.label }}
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.env.label }} (${{ matrix.suite }})
+    runs-on: ubuntu-latest
     continue-on-error: ${{ contains(matrix.env.name, 'pre') }}  # make "all-green" pass even if pre-release job fails
     env:
       UV_PYTHON: ${{ matrix.env.python }}
+      MPLBACKEND: agg
+      PLATFORM: ubuntu-latest
+      DISPLAY: :42
 
     steps:
       - *clone
       - *setup-uv
       - name: Download artifact of test data
+        if: matrix.suite == 'data'
         uses: dawidd6/action-download-artifact@07ab29fd4a977ae4d2b275087cf67563dfdf0295 # v9
         with:
           workflow: prepare_test_data.yaml
@@ -80,21 +84,28 @@ jobs:
           search_artifacts: true
           if_no_artifact_found: warn
           path: ./data
-      - name: create hatch environment
+      - name: Create Hatch environment
         run: uvx hatch env create ${{ matrix.env.name }}
       - name: Ensure all default test datasets are installed
+        if: matrix.suite == 'data'
         run: uvx hatch run ${{ matrix.env.name }}:python scripts/test_data_downloader --output ./data
-      - name: list all all installed package versions
+      - name: List installed package versions
         run: uvx hatch run ${{ matrix.env.name }}:uv pip list
-      - name: run tests using hatch
-        env:
-          MPLBACKEND: agg
-          PLATFORM: ${{ matrix.os }}
-          DISPLAY: :42
-        run: uvx hatch run ${{ matrix.env.name }}:run -v --color=yes -n auto --cov-report=xml
+      - name: Run offline tests
+        if: matrix.suite == 'offline'
+        run: >-
+          uvx hatch run ${{ matrix.env.name }}:run -v --color=yes -n auto --cov-report=xml
+          -m "not data" --check-reader-collection
+      - name: Check coverage for each reader
+        if: matrix.suite == 'offline'
+        run: uvx hatch run ${{ matrix.env.name }}:python -m tests.check_reader_coverage
+      - name: Run downloaded-data tests
+        if: matrix.suite == 'data'
+        run: uvx hatch run ${{ matrix.env.name }}:run -v --color=yes -n auto --cov-report=xml -m data
       - name: Upload coverage
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
         with:
+          name: ${{ matrix.env.name }}-${{ matrix.suite }}
           fail_ci_if_error: true
           use_oidc: true
 

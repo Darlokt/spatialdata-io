@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
-import click
 import pytest
 
 from spatialdata_io._cli.commands.stereoseq import stereoseq_command
-from spatialdata_io.readers.stereoseq import stereoseq
-from spatialdata_io.readers.stereoseq._layout import Element
 
 if TYPE_CHECKING:
-    from unittest.mock import MagicMock
-
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
@@ -23,10 +17,8 @@ if TYPE_CHECKING:
 class TestStereoseqCommand:
     """Keep explicit product selection aligned with the reader signature."""
 
-    def test_forwards_options_and_writes_output(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.stereoseq.stereoseq", return_value=reader_result)
+    def test_forwards_options_and_writes_output(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+        reader = mocker.patch("spatialdata_io.readers.stereoseq.stereoseq")
         output = tmp_path / "output.zarr"
         result = runner.invoke(
             stereoseq_command,
@@ -89,14 +81,7 @@ class TestStereoseqCommand:
             chunks=(1, 64, 32),
             path_policy="strict",
         )
-        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
-
-    def test_defaults(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock) -> None:
-        reader = mocker.patch("spatialdata_io.readers.stereoseq.stereoseq", return_value=reader_result)
-        result = runner.invoke(stereoseq_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out")])
-        assert result.exit_code == 0, result.output
-        defaults = {n: p.default for n, p in inspect.signature(stereoseq).parameters.items() if n != "path"}
-        reader.assert_called_once_with(tmp_path, **defaults)
+        reader.return_value.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
 
     @pytest.mark.parametrize("sizes", [("all", "1"), ("1.5",), ("\uff11",)])
     def test_invalid_size_syntax(self, tmp_path: Path, runner: CliRunner, sizes: tuple[str, ...]) -> None:
@@ -106,21 +91,3 @@ class TestStereoseqCommand:
         )
         assert result.exit_code == 2
         assert "--bin-sizes" in result.output
-
-    def test_option_order_matches_the_reader_signature(self) -> None:
-        reader = list(inspect.signature(stereoseq).parameters)
-        command = [parameter.name for parameter in stereoseq_command.params]
-
-        assert command == [
-            "input_path",
-            "output_path",
-            *reader[1:-1],
-            "raster_compressor",
-            "shapes_geometry_encoding",
-            "path_policy",
-        ]
-
-    def test_element_choices(self) -> None:
-        option = next(p for p in stereoseq_command.params if p.name == "elements")
-        assert isinstance(option.type, click.Choice)
-        assert tuple(option.type.choices) == get_args(Element)

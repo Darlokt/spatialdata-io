@@ -1,23 +1,64 @@
+"""Public exports, lazy loading and dataset reader signatures."""
+
+from __future__ import annotations
+
+import inspect
+import subprocess
+import sys
+from importlib import import_module
+
+import pytest
+
 import spatialdata_io
+from tests._readers import EXPERIMENTAL, READERS, STABLE
+
+_EXTRA_EXPORTS = {
+    "generic": ("geojson", "image"),
+    "xenium": ("xenium_aligned_image", "xenium_explorer_selection"),
+}
 
 
-def test_package_has_version() -> None:
+def test_root_exports() -> None:
+    expected = {*STABLE, "generic_to_zarr", *_EXTRA_EXPORTS["generic"], *_EXTRA_EXPORTS["xenium"]}
     assert spatialdata_io.__version__
+    assert set(spatialdata_io.__all__) == set(spatialdata_io._LAZY_IMPORTS) == expected
+    assert expected <= set(dir(spatialdata_io))
+    assert spatialdata_io.generic_to_zarr is import_module("spatialdata_io.converters.generic_to_zarr").generic_to_zarr
 
 
-def test_all_matches_lazy_imports() -> None:
-    """Ensure __all__ and _LAZY_IMPORTS stay in sync."""
-    assert set(spatialdata_io.__all__) == set(spatialdata_io._LAZY_IMPORTS.keys())
+def test_lazy_root_import() -> None:
+    # Collection imports the readers, so this check needs a clean interpreter.
+    code = """
+import sys
+import spatialdata_io as io
+
+prefixes = ("spatialdata_io.readers.", "spatialdata_io.converters.", "spatialdata_io.experimental")
+assert not any(name.startswith(prefixes) for name in sys.modules)
+for name in io.__all__:
+    assert callable(getattr(io, name)), name
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)  # noqa: S603 - Fixed import probe.
 
 
-def test_all_are_importable() -> None:
-    """Every name in __all__ should be accessible on the module."""
-    for name in spatialdata_io.__all__:
-        assert hasattr(spatialdata_io, name), f"{name!r} listed in __all__ but not resolvable"
+@pytest.mark.parametrize("reader", [pytest.param(name, marks=getattr(pytest.mark, name)) for name in READERS])
+def test_reader_exports(reader: str) -> None:
+    experimental = reader in EXPERIMENTAL
+    namespace = import_module("spatialdata_io.experimental") if experimental else spatialdata_io
+    group = "experimental" if experimental else "readers"
+    package = import_module(f"spatialdata_io.{group}.{reader}")
+    assert package.__all__ == [reader, *_EXTRA_EXPORTS.get(reader, ())]
+    for name in package.__all__:
+        entry = getattr(package, name)
+        assert callable(entry)
+        assert getattr(namespace, name) is entry
+        if experimental:
+            assert name not in dir(spatialdata_io)
+            assert not hasattr(spatialdata_io, name)
 
-
-def test_all_are_in_dir() -> None:
-    """dir(spatialdata_io) should expose everything in __all__."""
-    module_dir = dir(spatialdata_io)
-    for name in spatialdata_io.__all__:
-        assert name in module_dir, f"{name!r} missing from dir()"
+    entry = getattr(package, reader)
+    assert entry is getattr(import_module(f"{package.__name__}._reader"), reader)
+    path, *options = inspect.signature(entry).parameters.values()
+    assert path.name == "path"
+    assert path.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert path.default is inspect.Parameter.empty
+    assert all(option.kind is inspect.Parameter.KEYWORD_ONLY for option in options)

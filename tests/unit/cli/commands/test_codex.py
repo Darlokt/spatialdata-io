@@ -2,50 +2,25 @@
 
 from __future__ import annotations
 
-from inspect import Parameter, signature
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
-import click
 import numpy as np
 import pytest
 
 from spatialdata_io._cli.commands.codex import codex_command
-from spatialdata_io.readers.codex import codex
-from spatialdata_io.readers.codex._layout import Element
 
 if TYPE_CHECKING:
-    from unittest.mock import MagicMock
-
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
 class TestCodexCommand:
-    def test_defaults_match_the_reader(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.codex.codex", return_value=reader_result)
-        output = tmp_path / "out.zarr"
-        result = runner.invoke(codex_command, ["-i", str(tmp_path), "-o", str(output)])
-        assert result.exit_code == 0, result.output
-        defaults = {
-            key: p.default for key, p in signature(codex).parameters.items() if p.kind == Parameter.KEYWORD_ONLY
-        }
-        reader.assert_called_once_with(tmp_path, **defaults)
-        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
-        params = {param.name: param for param in codex_command.params if param.name in defaults}
-        assert list(params) == list(defaults)
-        option = params["elements"]
-        assert option.multiple
-        assert isinstance(option.type, click.Choice)
-        assert tuple(option.type.choices) == get_args(Element)
+    def test_help_describes_products(self, runner: CliRunner) -> None:
         assert "cell_circles" in runner.invoke(codex_command, ["--help"]).output
 
-    def test_typed_associations(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.codex.codex", return_value=reader_result)
+    def test_typed_associations(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
+        reader = mocker.patch("spatialdata_io.readers.codex.codex")
         output = tmp_path / "out.zarr"
         result = runner.invoke(
             codex_command,
@@ -117,7 +92,7 @@ class TestCodexCommand:
         assert kwargs["path_policy"] == "relaxed"
         assert "raster_compressor" not in kwargs
         np.testing.assert_array_equal(kwargs["labels_to_image"]["B"].matrix, [[-2, 0, 48], [0, -2, 32], [0, 0, 1]])
-        reader_result.write.assert_called_once_with(
+        reader.return_value.write.assert_called_once_with(
             output, raster_compressor={"zstd": 4}, shapes_geometry_encoding=None
         )
 

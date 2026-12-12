@@ -9,6 +9,8 @@ import pytest
 
 from spatialdata_io.readers._explorer.transforms import fit_keypoints, invertible_xy, physical_transform
 
+pytestmark = [pytest.mark.atera, pytest.mark.xenium]
+
 
 class TestFitKeypoints:
     @pytest.mark.parametrize("model", ["similarity", "affine"])

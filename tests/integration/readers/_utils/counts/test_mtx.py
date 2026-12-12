@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
+from scipy import sparse
 
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember, read_10x_mtx, read_10x_mtx_fields
 from spatialdata_io.readers._utils.errors import ReaderFormatError
@@ -27,6 +28,8 @@ from tests.integration.readers._utils.counts._fixtures import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pytest_mock import MockerFixture
 
 
 def _files(path: Path, *, prefix: str = "", compressed: bool = False, legacy: bool = False) -> MtxFiles:
@@ -167,7 +170,9 @@ class TestRead10xMtx:
         assert len(var) == features
         assert assert_canonical_sparse(expression).nnz == 0
 
-    def test_reads_only_selected_triplet_and_preserves_literal_fields(self, tmp_path: Path) -> None:
+    def test_reads_only_selected_triplet_and_preserves_literal_fields(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
         files = _files(tmp_path)
         (tmp_path / "genes.tsv").write_text("wrong\twrong\n")
         files.features.file.write_text('NULL\t"样本"\tGene Expression\n')
@@ -175,6 +180,8 @@ class TestRead10xMtx:
         files.matrix.file.write_bytes(
             b"%%MatrixMarket matrix coordinate integer general\r\n1 1 2\r\n  +1\t 1  +7  \r\n  % comment\r\n\r\n1 1 03"
         )
+        for layout in (sparse.coo_array, sparse.csr_array):
+            mocker.patch.object(layout, "toarray", side_effect=AssertionError("dense expression"))
         expression, obs, var = read_10x_mtx(files, context=CONTEXT)
         assert obs.index.tolist() == ["NA"]
         assert var.index.tolist() == ['"样本"']

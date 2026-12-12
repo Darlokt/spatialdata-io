@@ -1,0 +1,171 @@
+"""Convert staged CODEX regions and verify the resulting stores without the inputs."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+import tifffile
+from scipy import sparse
+from spatialdata import read_zarr
+from spatialdata.models import get_table_keys
+from spatialdata.transformations import Affine
+
+from spatialdata_io._cli import cli
+from spatialdata_io.readers.codex import codex
+from tests.integration.readers.codex._fixtures import (
+    write_csv,
+    write_processor_markers,
+    write_processor_table,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
+    from click.testing import CliRunner
+
+
+def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "staged run"
+    write_processor_markers(root, "reg001")
+    write_processor_table(root, 1)
+    mask = np.zeros((32, 40), np.uint16)
+    mask[1, 20], mask[30, 2], mask[8, 13] = 7, 2, 11
+    tifffile.imwrite(root / "reg001_mask.tif", mask)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "reg001_mask.tif").mkdir()
+    xy = ("x", "y")
+    expected = codex(
+        root,
+        elements=("table", "cell_labels"),
+        regions=("reg001",),
+        label_files={"reg001": "reg001_mask.tif"},
+        compensation="compensated",
+        pixel_size_um=0.5,
+        image_to_table=Affine(np.eye(3), input_axes=xy, output_axes=xy),
+        table_target="cell_labels",
+        scale_factors=(),
+    )
+    args = [
+        "codex",
+        "-i",
+        str(root),
+        "--elements",
+        "table",
+        "--elements",
+        "cell_labels",
+        "--regions",
+        "reg001",
+        "--label-files",
+        "reg001",
+        "reg001_mask.tif",
+        "--compensation",
+        "compensated",
+        "--pixel-size-um",
+        "0.5",
+        "--image-to-table",
+        "1",
+        "0",
+        "0",
+        "0",
+        "1",
+        "0",
+        "--table-target",
+        "cell_labels",
+        "--scale-factors",
+        "none",
+    ]
+    result = runner.invoke(cli, [*args, "-o", "cells.zarr"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    (root / "reg001_mask.tif").unlink()
+    failure = runner.invoke(cli, [*args, "-o", "missing.zarr"])
+    assert failure.exit_code != 0
+    assert "reg001_mask.tif" in str(failure.exception)
+    assert not (tmp_path / "missing.zarr").exists()
+    root.rename(tmp_path / "offline")
+    stored = read_zarr("cells.zarr")
+    assert list(stored.tables) == ["reg001_table"]
+    assert list(stored.labels) == ["reg001_cell_labels"]
+    assert not stored.images
+    assert not stored.shapes
+    table = stored.tables["reg001_table"]
+    original = expected.tables["reg001_table"]
+    assert get_table_keys(table) == ("reg001_cell_labels", "region", "cell_id")
+    assert table.obs["cell_id"].tolist() == [7, 2, 11]
+    np.testing.assert_array_equal(table.obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
+    assert isinstance(original.X, sparse.csr_array)
+    # AnnData may reopen persisted CSR as a matrix under its default settings.
+    assert isinstance(table.X, (sparse.csr_array, sparse.csr_matrix))
+    reopened = table.X
+    np.testing.assert_array_equal(reopened.data, original.X.data)
+    np.testing.assert_array_equal(reopened.indices, original.X.indices)
+    np.testing.assert_array_equal(reopened.indptr, original.X.indptr)
+    assert stored.attrs["akoya"] == expected.attrs["akoya"]
+    np.testing.assert_array_equal(stored.labels["reg001_cell_labels"].values, mask)
+    query = stored.query.bounding_box(
+        axes=xy,
+        min_coordinate=np.array([9.0, 0.0]),
+        max_coordinate=np.array([11.0, 2.0]),
+        target_coordinate_system="global",
+    )
+    assert query.tables["reg001_table"].obs["cell_id"].tolist() == [7]
+
+
+def test_cell_table_override_uses_the_staged_root(
+    tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "staged run"
+    write_processor_table(root, 1)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cells.csv").mkdir()
+    write_csv(root / "cells.csv")
+    result = runner.invoke(
+        cli,
+        [
+            "codex",
+            "-i",
+            str(root),
+            "-o",
+            "circles.zarr",
+            "--elements",
+            "table",
+            "--elements",
+            "cell_circles",
+            "--cell-table-file",
+            "cells.csv",
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    root.rename(tmp_path / "offline")
+    stored = read_zarr("circles.zarr")
+    assert list(stored.shapes) == ["cell_circles"]
+    assert get_table_keys(stored.tables["table"]) == ("cell_circles", "region", "cell_id")
+    assert stored.shapes["cell_circles"].index.tolist() == [7, 2, 11]
+
+
+def test_selects_one_native_region(tmp_path: Path, runner: CliRunner) -> None:
+    root = tmp_path / "processed_2020-01-01"
+    plane = np.arange(32 * 48, dtype=np.uint16).reshape(32, 48)
+    for region in ["reg001", "reg002"]:
+        folder = root / "stitched" / region
+        folder.mkdir(parents=True)
+        tifffile.imwrite(folder / f"{region}_cyc010_ch002_CD3.tif", plane + 7)
+        tifffile.imwrite(folder / f"{region}_cyc002_cha001_DAPI.tif", plane)
+
+    output = tmp_path / "out.zarr"
+    result = runner.invoke(
+        cli, ["codex", "-i", str(root), "-o", str(output), "--regions", "reg002", "--elements", "fullres_image"]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    root.rename(tmp_path / "offline")
+    stored = read_zarr(output)
+    assert list(stored.images) == ["reg002_fullres_image"]
+    assert not stored.tables
+    image = stored.images["reg002_fullres_image"]
+    assert image.coords["c"].to_numpy().tolist() == ["DAPI", "CD3"]
+    assert stored.attrs["akoya"]["regions"]["reg002"]["channels"] == [
+        {"biomarker": "DAPI", "cycle": 2, "channel": 1},
+        {"biomarker": "CD3", "cycle": 10, "channel": 2},
+    ]
+    np.testing.assert_array_equal(image.data.compute(), np.stack([plane, plane + 7]))

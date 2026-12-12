@@ -7,8 +7,13 @@ Run pytest from the repository root after
 This selects unit and synthetic integration tests without downloading datasets.
 
 ```bash
-uv run --no-sync pytest -m "not data"
+uv run --no-sync pytest -m "not data" --check-reader-collection
+uv run --no-sync python -m tests.check_reader_coverage
 ```
+
+Use `--check-reader-collection` for the whole offline suite. It checks that
+each reader has command translation, shared CLI alignment and CLI integration
+coverage in the selected tests. Omit the flag for focused runs.
 
 ## Organize reader tests
 
@@ -28,14 +33,23 @@ Group related cases by operation. Use temporary files for isolated parser
 tests. Keep deterministic writers in `_fixtures.py`, public workflows and
 CLI round trips in `test_reader.py` and independent checks against downloaded
 sources in `test_data.py`. Create files only where there is behavior to test.
-A substantial command workflow can have its own `test_cli.py`.
+A substantial command workflow can have its own `test_cli.py`. Group larger
+sets of related workflows by operation, such as Xenium segmentation or
+Visium count sources. Keep the primary public read in `test_reader.py`.
+
+List new reader names in `tests/_readers.py` and declare their pytest markers
+in `pyproject.toml`. Shared tests check root and package exports, option
+order, defaults, element choices and writer arguments. Reader-specific CLI
+tests should exercise translations such as sentinels, flags and repeated
+values. The getting-started examples run in `tests/integration/test_tutorials.py`.
 
 The collection hook assigns `unit` and `integration` from the directory
 below `tests/`. It assigns reader markers in `readers/<reader>/`,
 `experimental/<reader>/` and `unit/cli/commands/test_<reader>.py`. It assigns
 `cli` under `unit/cli/` and in integration `test_cli.py` files. Mark CLI
 cases in mixed integration modules explicitly. In shared parametrized tests,
-attach reader marks to individual cases.
+attach reader marks to individual cases. Mark shared format suites for each
+reader they cover, as in the Explorer tests for Xenium and Atera.
 
 The `require_test_dataset` fixture supplies the `data` marker, including
 through other fixtures. Mark individual expensive cases with `slow` so
@@ -77,10 +91,11 @@ uv run --no-sync ruff check --no-fix "$@"
 uv run --no-sync ruff format --check "$@"
 uv run --no-sync pyrefly check "$@"
 uv run --no-sync pytest -m "$reader and not data"
+uv run --no-sync python -m tests.check_reader_coverage "$reader"
 ```
 
 Include modified CLI and test modules in the static checks. For an API
-change, run `tests/unit/cli/test_cli_alignment.py` and
+change, run `tests/unit/test_init.py`, `tests/unit/cli/test_cli_alignment.py` and
 `tests/unit/cli/test_package.py` alongside the command's own tests. The
 shared checks cover registration, parameter names, writer options and help.
 Compare omitted options against the Python signature. Use a real CLI
@@ -92,7 +107,10 @@ Check failure status for a missing required product. Reuse the same small
 fixture for Python and CLI so their selections can be compared directly.
 
 Pytest includes branch-aware coverage and missing-line output by default.
-Each reader requires at least 90% targeted branch-aware coverage.
+Each reader requires at least 90% targeted branch-aware coverage. The check
+uses the previous pytest run and includes the reader package and command,
+plus the converter for Generic. Run the check immediately after the targeted
+tests. CI also checks each reader separately against the full offline run.
 Use missed branches to find untested decisions. A case that only repeats an
 existing guarantee or forces an impossible private state adds little value.
 
@@ -163,5 +181,7 @@ Run serially if the selected tests share resources that cannot be isolated.
 Use `-m "not data"` where optional datasets are unavailable. To run the
 configured Python and dependency matrix locally, use `uvx hatch test --all`.
 CI uses stable dependencies on Python 3.12 and 3.14, plus an advisory
-pre-release dependency run on Python 3.14.
+pre-release dependency run on Python 3.14. Each environment runs offline
+and downloaded-data tests in separate jobs. A failed download leaves
+the offline results available.
 [Test workflow](https://github.com/scverse/spatialdata-io/blob/main/.github/workflows/test.yaml)

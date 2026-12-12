@@ -296,3 +296,12 @@ def _write_bins(
             json.dumps({**scale, "bin_size_um": size, "spot_diameter_fullres": size / MICRONS_PER_PIXEL})
         )
     return raw, selected
+
+
+def invalidate_polygons(root: Path, kind: Literal["cell", "nucleus"], ids: tuple[int, ...]) -> None:
+    path = root / f"segmented_outputs/{kind}_segmentations.geojson"
+    document = json.loads(path.read_text())
+    for feature in document["features"]:
+        if feature["properties"]["cell_id"] in ids:
+            feature["geometry"]["coordinates"] = [[[7, 17], [13, 23], [7, 23], [13, 17], [7, 17]]]
+    path.write_text(json.dumps(document))

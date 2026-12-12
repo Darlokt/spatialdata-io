@@ -55,6 +55,7 @@ PIXEL_SIZE = 0.2125
 SHAPE = (24, 32)
 MASK_CHUNKS = (8, 8)
 Z_STEP = 3.0
+HE_KEYPOINTS = "fixedX,fixedY,alignmentX,alignmentY\n10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n"
 SEED = 20261026
 
 
@@ -116,6 +117,7 @@ GENES = (("ENSG00000000001", "GeneA"), ("ENSG00000000002", "GeneB"), ("ENSG00000
 PROTEINS = (("TXP000019", "PD-1"), ("TXP000023", "VISTA"))
 PROTEIN_STORED = ((7, 0), (12, 3), (0, 0), (629, 5))
 PROTEIN_FACTOR = 10
+DEFAULT_TYPES = ("Gene Expression", "Protein Expression")
 
 FOCUS_FOUR = ("DAPI", "ATP1A1/CD45/E-Cadherin", "18S", "alphaSMA/Vimentin")
 FOCUS_PROTEIN = (
@@ -214,6 +216,14 @@ class XeniumFixture:
     focus_entry: str
     channels: tuple[str, ...]
     experiment: dict[str, object] = field(default_factory=dict)
+
+    def expected_expression(self, types: tuple[str, ...] = DEFAULT_TYPES) -> NDArray[np.float32]:
+        """Count-matrix columns of the selected types with protein scaled once in float32."""
+        columns = [index for index, kind in enumerate(self.feature_types) if kind in types]
+        values = self.counts[:, columns].astype(np.float32)
+        protein = np.array([self.feature_types[index] == "Protein Expression" for index in columns], dtype=bool)
+        values[:, protein] /= np.float32(PROTEIN_FACTOR)
+        return values
 
 
 def _features(profile: Profile) -> tuple[tuple[str, str, str], ...]:

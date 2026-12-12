@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import tifffile
 from dask.callbacks import Callback
 from spatialdata.transformations import Identity, get_transformation
@@ -17,6 +18,9 @@ from spatialdata_io.readers._utils.paths.artifacts import require_file
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+pytestmark = [pytest.mark.atera, pytest.mark.xenium]
 
 
 class TestReadPostRunImage:

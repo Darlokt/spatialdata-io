@@ -1,19 +1,15 @@
-"""Atera CLI defaults and translation of named selections into reader arguments."""
+"""Atera CLI translation of named selections into reader arguments."""
 
 from __future__ import annotations
 
-from inspect import Parameter, signature
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
 import pytest
 
 from spatialdata_io._cli.commands.atera import atera_command
-from spatialdata_io.readers.atera import atera
-from spatialdata_io.readers.atera._layout import Element
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from unittest.mock import MagicMock
 
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
@@ -22,27 +18,10 @@ if TYPE_CHECKING:
 class TestAteraCommand:
     """Keep explicit product selection aligned with the reader signature."""
 
-    def test_defaults_match_the_reader(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.atera.atera", return_value=reader_result)
-        output = tmp_path / "output.zarr"
-
-        result = runner.invoke(atera_command, ["-i", str(tmp_path), "-o", str(output)])
-
-        assert result.exit_code == 0, result.output
-        defaults = {
-            name: param.default
-            for name, param in signature(atera).parameters.items()
-            if param.kind == Parameter.KEYWORD_ONLY
-        }
-        reader.assert_called_once_with(tmp_path, **defaults)
-        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
-
     def test_repeated_values_and_explicit_unlinked_table(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
+        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture
     ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.atera.atera", return_value=reader_result)
+        reader = mocker.patch("spatialdata_io.readers.atera.atera")
         arguments = [
             "-i",
             str(tmp_path),
@@ -115,7 +94,3 @@ class TestAteraCommand:
         )
         assert result.exit_code == 2
         assert "--feature-types all alone" in result.output
-
-    def test_element_choices_match_the_reader(self) -> None:
-        options = {parameter.name: parameter for parameter in atera_command.params}
-        assert set(get_args(Element)) == set(getattr(options["elements"].type, "choices", ()))

@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from spatialdata_io.readers.generic import generic, geojson
+from spatialdata_io import generic_to_zarr
+from spatialdata_io.readers.generic import generic, geojson, image
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import Literal
+
+
+def test_artifact_options_are_keyword_only() -> None:
+    for entry in (generic, image, geojson, generic_to_zarr):
+        parameters = inspect.signature(entry).parameters
+        path, *options = parameters.values()
+        assert path.name == "path"
+        assert path.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+        assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in options)
+        assert parameters["coordinate_system"].default is inspect.Parameter.empty
 
 
 class TestGeneric:

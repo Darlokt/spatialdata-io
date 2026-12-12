@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
-import click
 import pytest
 
 from spatialdata_io._cli.commands.merscope import merscope_command
-from spatialdata_io.readers.merscope import merscope
-from spatialdata_io.readers.merscope._layout import Element
 
 if TYPE_CHECKING:
-    from unittest.mock import MagicMock
-
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
@@ -23,21 +17,10 @@ if TYPE_CHECKING:
 class TestMerscopeCommand:
     """Keep inclusion, layer, chunk and source selection aligned with the reader."""
 
-    def test_default_options(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
-    ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.merscope.merscope", return_value=reader_result)
-        output = tmp_path / "output.zarr"
-        result = runner.invoke(merscope_command, ["--input", str(tmp_path), "--output", str(output)])
-        assert result.exit_code == 0, result.output
-        defaults = {k: v.default for k, v in inspect.signature(merscope).parameters.items() if k != "path"}
-        reader.assert_called_once_with(tmp_path, **defaults)
-        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
-
     def test_explicit_options_keep_order_and_relative_vpt_path(
-        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture, reader_result: MagicMock
+        self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture
     ) -> None:
-        reader = mocker.patch("spatialdata_io.readers.merscope.merscope", return_value=reader_result)
+        reader = mocker.patch("spatialdata_io.readers.merscope.merscope")
         output = tmp_path / "output.zarr"
         arguments = [
             "--input",
@@ -99,7 +82,9 @@ class TestMerscopeCommand:
             chunks=(1, 16, 32),
             path_policy="relaxed",
         )
-        reader_result.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding="geoarrow")
+        reader.return_value.write.assert_called_once_with(
+            output, raster_compressor=None, shapes_geometry_encoding="geoarrow"
+        )
 
     @pytest.mark.parametrize(
         "arguments", [["--mosaic-z-layers", "-1"], ["--boundary-z-layers", "-1"], ["--elements", "unknown"]]
@@ -113,23 +98,6 @@ class TestMerscopeCommand:
         )
         assert result.exit_code == 2, result.output
         reader.assert_not_called()
-
-    def test_option_order_matches_the_reader_signature(self) -> None:
-        choice = next(p.type for p in merscope_command.params if p.name == "elements")
-        assert isinstance(choice, click.Choice)
-        assert choice.choices == get_args(Element)
-        for parameter in merscope_command.params[2:]:
-            assert parameter.name is not None
-            assert parameter.opts == ["--" + parameter.name.replace("_", "-")]
-        options = [parameter.name for parameter in merscope_command.params]
-        assert options == [
-            "input_path",
-            "output_path",
-            *list(inspect.signature(merscope).parameters)[1:-1],
-            "raster_compressor",
-            "shapes_geometry_encoding",
-            "path_policy",
-        ]
 
     def test_help(self, runner: CliRunner) -> None:
         result = runner.invoke(merscope_command, ["--help"])

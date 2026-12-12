@@ -38,7 +38,9 @@ For a checkout with the test dataset already installed, use
 ## Read the cells and find their segmentation
 
 Run the Python examples in order. Pass the directory containing
-`experiment.xenium` to the Xenium reader.
+`experiment.xenium` to the Xenium reader. This experiment's morphology image
+has several resolutions. Inspect the axes at [native resolution](rasters.md#select-the-base-array)
+using `scale0`.
 
 ```python
 from spatialdata_io import xenium
@@ -47,7 +49,7 @@ sdata = xenium("mouse-ileum")
 cells = sdata.tables["table"]
 print(cells.shape)
 print(cells.obs["region"].unique().tolist())
-print(sdata.images["morphology_focus"].dims)
+print(sdata.images["morphology_focus"]["scale0"]["image"].dims)
 ```
 
 You should see:

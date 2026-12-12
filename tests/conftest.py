@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from click.testing import CliRunner
 
+from tests._readers import READERS
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
@@ -31,27 +33,6 @@ def _load_dataset_manifest() -> ModuleType:
 
 _DATASET_MANIFEST = _load_dataset_manifest()
 _TEST_ROOT = Path(__file__).parent
-
-_READER_MARKS = {
-    "atera",
-    "codex",
-    "cosmx",
-    "curio",
-    "dbit",
-    "generic",
-    "iss",
-    "macsima",
-    "mcmicro",
-    "merscope",
-    "phenocycler",
-    "pyxa",
-    "seqfish",
-    "steinbock",
-    "stereoseq",
-    "visium",
-    "visium_hd",
-    "xenium",
-}
 
 
 @pytest.fixture
@@ -111,7 +92,7 @@ def _reader_for_test(path: Path) -> str | None:
         reader = path.stem.removeprefix("test_")
     else:
         return None
-    return reader if reader in _READER_MARKS else None
+    return reader if reader in READERS else None
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -137,3 +118,35 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         for marker in markers:
             if item.get_closest_marker(marker) is None:
                 item.add_marker(getattr(pytest.mark, marker))
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--check-reader-collection",
+        action="store_true",
+        help="Require offline command, alignment and CLI integration tests for every reader in this selection.",
+    )
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Check the complete offline CI selection once without parsing pytest output."""
+    if not session.config.getoption("--check-reader-collection"):
+        return
+    missing = {kind: set(READERS) for kind in ("command", "alignment", "workflow")}
+    for item in session.items:
+        if item.get_closest_marker("cli") is None or item.get_closest_marker("data") is not None:
+            continue
+        if item.get_closest_marker("integration") is not None:
+            kind = "workflow"
+        elif item.path.parent.name == "commands":
+            kind = "command"
+        elif item.path.name == "test_cli_alignment.py":
+            kind = "alignment"
+        else:
+            continue
+        missing[kind].difference_update(mark.name for mark in item.iter_markers())
+
+    for kind, readers in missing.items():
+        if readers:
+            msg = f"Missing offline CLI {kind} tests for {sorted(readers)}"
+            raise pytest.UsageError(msg)

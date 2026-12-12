@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,6 +11,12 @@ from spatialdata_io import dbit
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_grid_defaults() -> None:
+    options = inspect.signature(dbit).parameters
+    assert options["image_alignment"].default == "unregistered"
+    assert options["spot_inset"].default == 0.125
 
 
 @pytest.mark.parametrize(

@@ -70,6 +70,7 @@ dev = [
   "zizmor>=1.28",
 ]
 test = [
+  "coverage",          # Per-reader coverage reports.
   "numcodecs",         # Native Atera compressed-string fixtures.
   # PyArrow 22 cannot read two deliberately truncated Xenium test fixtures.
   # https://github.com/scverse/spatialdata-io/issues/334

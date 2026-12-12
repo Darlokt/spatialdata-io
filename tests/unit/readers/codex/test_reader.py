@@ -1,8 +1,7 @@
-"""CODEX package exports and public transaction ownership."""
+"""Validate CODEX options and ownership at the reader boundary."""
 
 from __future__ import annotations
 
-import importlib
 from inspect import signature
 from typing import TYPE_CHECKING
 
@@ -13,16 +12,7 @@ from spatialdata.transformations import Affine
 if TYPE_CHECKING:
     from pathlib import Path
 
-from spatialdata_io import codex as root_codex
 from spatialdata_io.readers.codex import codex
-
-
-def test_package_and_lazy_root_export() -> None:
-    """Retain only the stable reader through both intentional public imports."""
-    package = importlib.import_module("spatialdata_io.readers.codex")
-
-    assert package.__all__ == ["codex"]
-    assert package.codex is root_codex is codex
 
 
 @pytest.mark.parametrize(

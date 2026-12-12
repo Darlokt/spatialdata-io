@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import anndata as ad
 import h5py
@@ -24,6 +25,9 @@ from tests.integration.readers._utils.counts._fixtures import (
     assert_canonical_sparse,
     assert_sparse_equal,
 )
+
+if TYPE_CHECKING:
+    from pytest_mock import MockerFixture
 
 _GENOMES = ("GRCh38", "GRCh38", "mm10", "GRCh38")
 
@@ -92,9 +96,10 @@ class TestRead10xH5:
             read_10x_h5(path, context=CONTEXT)
         assert caught.value.__notes__ == [f"While handling {CONTEXT.describe(path=path)}."]
 
-    def test_owned_sparse_buffers_and_aligned_annotations(self, tmp_path: Path) -> None:
+    def test_owned_sparse_buffers_and_aligned_annotations(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactFile(tmp_path / "source.h5")
         _write_h5_v3(path)
+        mocker.patch.object(sparse.csr_array, "toarray", side_effect=AssertionError("dense expression"))
         counts, obs, var = read_10x_h5(path, context=CONTEXT)
         path.unlink()
         assert_sparse_equal(counts, COUNTS)

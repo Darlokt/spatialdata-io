@@ -25,19 +25,18 @@ from click.testing import CliRunner
 from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
-from spatialdata.transformations import Affine, BaseTransformation, Identity, Scale, Translation, get_transformation
+from spatialdata.transformations import Affine, Identity, Scale, Translation, get_transformation
 from xarray import DataArray, DataTree
 
 from spatialdata_io._cli.commands.xenium import xenium_command
 from spatialdata_io.readers.xenium import xenium
+from tests.integration.readers.xenium._assertions import expression, global_transform
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
     from anndata import AnnData
-    from dask.dataframe import DataFrame as DaskDataFrame
-    from geopandas import GeoDataFrame
     from numpy.typing import NDArray
     from spatialdata import SpatialData
 
@@ -97,11 +96,6 @@ def _ids(datasets: tuple[Dataset, ...]) -> list[str]:
     return [dataset.key for dataset in datasets]
 
 
-def _x(table: AnnData) -> sparse.csr_array:
-    assert isinstance(table.X, sparse.csr_array)
-    return table.X
-
-
 def _obs(table: AnnData) -> pd.DataFrame:
     assert isinstance(table.obs, pd.DataFrame)
     return table.obs
@@ -112,17 +106,11 @@ def _same(actual: sparse.csr_array, expected: sparse.csr_array) -> bool:
     return actual.shape == expected.shape and (actual - expected).count_nonzero() == 0
 
 
-def _array(element: DataArray | DataTree) -> DataArray:
+def _native_grid(element: DataArray | DataTree) -> DataArray:
     """Return the native raster for comparison with the vendor's pixels."""
     if isinstance(element, DataTree):
         return element["scale0"].to_dataset()["image"]
     return element
-
-
-def _transform(element: DataArray | DataTree | GeoDataFrame | DaskDataFrame) -> BaseTransformation:
-    transformation = get_transformation(element, to_coordinate_system="global")
-    assert isinstance(transformation, BaseTransformation)
-    return transformation
 
 
 def _read_without_store(root: Path, *, nuclei: bool) -> SpatialData:
@@ -182,8 +170,7 @@ def _window_bounds(vertices: NDArray[np.float64], shape: tuple[int, ...]) -> tup
 
 def _window(path: Path, *, channel: int | None, rows: slice, columns: slice) -> NDArray[np.generic]:
     """Decode one window of the full-resolution OME series with tifffile."""
-    with tifffile.TiffFile(path) as tiff:
-        store = tiff.series[0].aszarr(level=0)
+    with tifffile.TiffFile(path) as tiff, tiff.series[0].aszarr(level=0) as store:
         array = zarr.open_array(store=store, mode="r")
         selection = (rows, columns) if channel is None else (channel, rows, columns)
         return np.asarray(array[selection])
@@ -204,7 +191,7 @@ class TestXeniumData:
         )
 
         table = result.tables["table"]
-        x = _x(table)
+        x = expression(table)
         assert x.dtype == np.float32
         assert x.has_canonical_format
         assert _same(x, raw.matrix)
@@ -237,7 +224,7 @@ class TestXeniumData:
         ones = np.ones(int(kept.sum()), dtype=np.int64)
         counts = sparse.csr_array((ones, (rows[kept], columns[kept])), shape=table.shape)
         counts.sum_duplicates()
-        assert _same(counts, _x(table).astype(np.int64))
+        assert _same(counts, expression(table).astype(np.int64))
 
     @pytest.mark.parametrize("dataset", DATASETS, ids=_ids(DATASETS))
     def test_labels_polygons_and_rows_identify_the_same_cells(
@@ -245,10 +232,10 @@ class TestXeniumData:
     ) -> None:
         root = require_test_dataset(dataset.key)
         result = xenium(root, elements=("table", "cell_labels", "nucleus_labels", "cell_boundaries"))
-        labels = _array(result.labels["cell_labels"]).data
+        labels = _native_grid(result.labels["cell_labels"]).data
         obs = _obs(result.tables["table"])
         shapes = result.shapes["cell_boundaries"]
-        translation = _transform(shapes)
+        translation = global_transform(shapes)
         assert isinstance(translation, Translation)
         assert shapes.index.tolist() == obs["cell_id"].tolist()
 
@@ -292,11 +279,11 @@ class TestXeniumData:
     ) -> None:
         root = require_test_dataset(dataset.key)
 
-        image = _array(xenium(root, elements=("morphology_focus",)).images["morphology_focus"])
+        image = _native_grid(xenium(root, elements=("morphology_focus",)).images["morphology_focus"])
 
         assert image.coords["c"].to_numpy().tolist() == list(dataset.channels)
         assert image.dtype == np.uint16
-        scale = _transform(image)
+        scale = global_transform(image)
         assert isinstance(scale, Scale)
         np.testing.assert_array_equal(scale.scale, [PIXEL_SIZE, PIXEL_SIZE])
         files = sorted((root / "morphology_focus").glob("*.ome.tif")) or [root / "morphology_focus.ome.tif"]
@@ -323,7 +310,7 @@ class TestXeniumData:
         full = _read_without_store(root, nuclei=nuclei)
 
         table, reference = stripped.tables["table"], full.tables["table"]
-        assert _same(_x(table), _x(reference))
+        assert _same(expression(table), expression(reference))
         obs, reference_obs = _obs(table), _obs(reference)
         # Only columns the cells table lacks come from cells.zarr.zip.
         supplied = STORE_COLUMNS | (POLYGON_SET_COLUMNS if dataset.family == "polygon_sets" else set())
@@ -355,7 +342,7 @@ class TestXeniumData:
         )
 
         table = result.tables["table"]
-        assert _same(_x(table), raw.matrix)
+        assert _same(expression(table), raw.matrix)
         assert table.var_names.tolist() == ["PD-1", "VISTA", "PD-L1", "LAG-3"]
         assert result.attrs["xenium"]["protein"] == {"scaling_factor": factor, "metric": "MEAN_PER_CELL_STAIN"}
 
@@ -379,11 +366,11 @@ class TestXeniumData:
         root = require_test_dataset("xenium_heart")
         matrix = np.loadtxt(root / "he_imagealignment.csv", delimiter=",")
 
-        image = _array(xenium(root, elements=("he_image",)).images["he_image"])
+        image = _native_grid(xenium(root, elements=("he_image",)).images["he_image"])
 
         assert image.dims == ("c", "y", "x")
         assert image.coords["c"].to_numpy().tolist() == ["r", "g", "b"]
-        affine = _transform(image)
+        affine = global_transform(image)
         assert isinstance(affine, Affine)
         linear = affine.to_affine_matrix(("x", "y"), ("x", "y"))
         np.testing.assert_array_equal(linear, np.diag([PIXEL_SIZE, PIXEL_SIZE, 1.0]) @ matrix)
@@ -405,7 +392,7 @@ class TestXeniumData:
 
         result = xenium(tmp_path, elements=("morphology_focus", "he_image"), path_policy="relaxed")
 
-        image = _array(result.images["he_image"])
+        image = _native_grid(result.images["he_image"])
         assert get_transformation(image, get_all=True) == {"he_image_pixels": Identity()}
         assert sorted(result.filter_by_coordinate_system("global").images) == ["morphology_focus"]
         rows, columns = slice(5000, 5016), slice(12000, 12032)
@@ -462,6 +449,7 @@ class TestXeniumData:
             assert pixels.data.chunks[1:] == mask.data.chunks
             axes = ("y", "x")
             np.testing.assert_array_equal(
-                _transform(pixels).to_affine_matrix(axes, axes), _transform(mask).to_affine_matrix(axes, axes)
+                global_transform(pixels).to_affine_matrix(axes, axes),
+                global_transform(mask).to_affine_matrix(axes, axes),
             )
-        assert _array(image).coords["c"].to_numpy().tolist() == list(PROTEIN_KIT)
+        assert _native_grid(image).coords["c"].to_numpy().tolist() == list(PROTEIN_KIT)

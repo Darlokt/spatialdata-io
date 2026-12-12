@@ -1,4 +1,4 @@
-"""Verify marker assignment independently of the checkout path."""
+"""Check the markers assigned before pytest applies a user's selection."""
 
 from __future__ import annotations
 
@@ -15,20 +15,38 @@ if TYPE_CHECKING:
 
 
 class _CollectedItem(pytest.Item):
+    fixturenames: tuple[str, ...] = ()
+
     def runtest(self) -> None:
         """Provide a collected item for testing the collection hook."""
 
 
-class TestPytestCollectionModifyitems:
-    def test_ignores_checkout_parent_names(
-        self, request: pytest.FixtureRequest, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        test_root = tmp_path / "unit" / "cli" / "codex" / "tests"
-        mocker.patch.object(conftest, "_TEST_ROOT", test_root)
-        item = _CollectedItem.from_parent(
-            request.session, name="test_reader", path=test_root / "integration/readers/visium/test_reader.py"
-        )
+@pytest.mark.parametrize(
+    ("relative", "expected"),
+    [
+        ("integration/readers/visium/test_reader.py", {"integration", "visium"}),
+        ("integration/experimental/pyxa/test_cli.py", {"integration", "cli", "pyxa"}),
+        ("unit/experimental/iss/test_layout.py", {"unit", "iss"}),
+        ("unit/cli/commands/test_visium_hd.py", {"unit", "cli", "visium_hd"}),
+        ("unit/cli/test_package.py", {"unit", "cli"}),
+        ("unit/readers/_utils/test_names.py", {"unit"}),
+    ],
+)
+def test_markers_are_relative_to_the_test_root(
+    request: pytest.FixtureRequest, tmp_path: Path, mocker: MockerFixture, relative: str, expected: set[str]
+) -> None:
+    root = tmp_path / "unit" / "cli" / "codex" / "tests"
+    mocker.patch.object(conftest, "_TEST_ROOT", root)
+    item = _CollectedItem.from_parent(request.session, name="test_reader", path=root / relative)
+    conftest.pytest_collection_modifyitems([item])
+    assert {mark.name for mark in item.iter_markers()} == expected
 
-        conftest.pytest_collection_modifyitems([item])
 
-        assert {mark.name for mark in item.iter_markers()} == {"integration", "visium"}
+def test_mixed_workflows_keep_explicit_marks_and_fixture_dependencies(request: pytest.FixtureRequest) -> None:
+    path = conftest._TEST_ROOT / "integration/readers/xenium/test_reader.py"
+    item = _CollectedItem.from_parent(request.session, name="test_convert", path=path)
+    item.add_marker(pytest.mark.cli)
+    item.add_marker(pytest.mark.xenium)
+    item.fixturenames = ("sample", "require_test_dataset", "test_data_dir")
+    conftest.pytest_collection_modifyitems([item])
+    assert sorted(mark.name for mark in item.iter_markers()) == ["cli", "data", "integration", "xenium"]
