@@ -275,7 +275,10 @@ context.
 
 TIFF tiles are native chunks. Strips, and tiles as wide as the image, store
 whole rows; consecutive ones are grouped into row bands of at most
-`STRIP_BAND_BYTES` (16 MiB) decoded bytes. Storage that requires a segment
+`STRIP_BAND_BYTES` (16 MiB) decoded bytes. If a plane fits that budget,
+the reader targets four bands where storage boundaries allow. This keeps
+small spatial reads local before output rechunking. An output chunk spanning
+the plane can still require every band. Storage that requires a segment
 decoder keeps each band aligned to segment boundaries, and a larger segment
 stays whole. Final contiguous storage reads rows directly and can split a
 strip. If a single row exceeds the band limit, one row is the smallest task.

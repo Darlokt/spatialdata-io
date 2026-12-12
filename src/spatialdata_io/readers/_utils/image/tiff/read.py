@@ -5,6 +5,7 @@ index. It opens the TIFF when computed, reads the requested block and closes
 the file and any Zarr store before returning a NumPy array.
 
 Whole-width strips are grouped into bands targeting 16 MiB of decoded data.
+Smaller planes use roughly four bands where storage boundaries permit.
 Where inspection verified contiguous uncompressed rows, one file read can
 span many short strips or cover part of a single large strip. Elsewhere the
 decoder works in complete storage chunks, so a compressed strip can exceed
@@ -16,7 +17,7 @@ directly. Caller-requested output chunks can be applied to the result.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import prod
+from math import ceil, prod
 from typing import TYPE_CHECKING
 
 import dask.array as da
@@ -74,7 +75,12 @@ def _task_chunks(level: _TiffRasterMetadata) -> tuple[int, ...]:
     rows_per_read = 1 if level.direct_row_axis is not None else native_rows
     row_bytes = prod(chunks) // native_rows * level.dtype.itemsize
     band_rows = rows_per_read * max(1, STRIP_BAND_BYTES // (row_bytes * rows_per_read))
-    rows = min(level.shape[row_axis], band_rows)
+    # Keep a crop local even when a whole plane fits the byte budget.
+    # Four bands amortize opens for short strips and retain strip alignment.
+    height = level.shape[row_axis]
+    if band_rows >= height:
+        band_rows = rows_per_read * ceil(height / (4 * rows_per_read))
+    rows = min(height, band_rows)
     return (*chunks[:row_axis], rows, *chunks[row_axis + 1 :])
 
 

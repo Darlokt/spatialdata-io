@@ -226,9 +226,8 @@ class TestReadTiff:
     @pytest.mark.parametrize(
         "storage",
         [
-            # Strips of whole rows are grouped into one bounded band per plane.
-            (None, None, 5, ((1, 1, 1), (19,), (23,))),
-            ("deflate", None, 1, ((1, 1, 1), (19,), (23,))),
+            (None, None, 5, ((1, 1, 1), (5, 5, 5, 4), (23,))),
+            ("deflate", None, 1, ((1, 1, 1), (5, 5, 5, 4), (23,))),
             (None, (16, 16), None, ((1, 1, 1), (16, 3), (16, 7))),
             ("deflate", (16, 16), None, ((1, 1, 1), (16, 3), (16, 7))),
             ("lzw", (16, 16), None, ((1, 1, 1), (16, 3), (16, 7))),
@@ -543,7 +542,7 @@ class TestReadTiff:
 
         assert result.axes == ("Y", "X", "S")
         assert result.color == "rgb"
-        assert result.data.chunks == ((9,), (5,), (3,))
+        assert result.data.chunks == ((3, 3, 3), (5,), (3,))
         np.testing.assert_array_equal(result.data.compute(), source)
 
     def test_reads_jpeg_compressed_tiles(self, tmp_path: Path) -> None:
@@ -740,3 +739,22 @@ class TestReadTiff:
             result.data[:1, :16, :16].compute(scheduler="synchronous")
         store_close.assert_not_called()
         assert file_close.call_count >= 1
+
+
+@pytest.mark.parametrize("compression", [None, "deflate"])
+@pytest.mark.parametrize("height", [1024, 9216])
+def test_crop_across_row_bands(
+    height: int, compression: str | None, write_tiff: TiffFactory, mocker: MockerFixture
+) -> None:
+    source = np.arange(height * 1024, dtype=np.uint16).reshape(height, 1024)
+    path = write_tiff(source, TiffOptions(compression=compression, rowsperstrip=16))
+    level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
+    spy = mocker.spy(tiff_dask, "_read_tiff_selection")
+    image = read_tiff(level, context=_RASTER_CONTEXT).data
+    spy.assert_not_called()
+    rows = image.chunks[0][0]
+    assert rows < height
+    np.testing.assert_array_equal(
+        image[rows - 1 : rows + 1, 7:9].compute(scheduler="synchronous"), source[rows - 1 : rows + 1, 7:9]
+    )
+    assert sorted(call.args[1][0].start for call in spy.call_args_list) == [0, rows]

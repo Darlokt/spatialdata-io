@@ -35,11 +35,11 @@ class TestTaskChunks:
     @pytest.mark.parametrize(
         ("shape", "native_chunks", "axes", "expected"),
         [
-            pytest.param((3, 19, 23), (1, 5, 23), "CYX", (1, 19, 23), id="strips"),
+            pytest.param((3, 19, 23), (1, 5, 23), "CYX", (1, 5, 23), id="strips"),
             pytest.param((10, 300, 300), (1, 300, 300), "ZYX", (1, 300, 300), id="one-strip-planes"),
         ],
     )
-    def test_band_is_clamped_to_the_plane_height(
+    def test_small_planes_keep_independently_readable_bands(
         self, shape: tuple[int, ...], native_chunks: tuple[int, ...], axes: str, expected: tuple[int, ...]
     ) -> None:
         assert _task_chunks(_level(shape, native_chunks, axes)) == expected

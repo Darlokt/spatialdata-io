@@ -643,7 +643,7 @@ class TestLazyProducts:
         decoder = mocker.spy(tifffile.TiffPage, "asarray")
         completed: list[str] = []
         with Callback(posttask=lambda key, *_: completed.append(str(key))):
-            result = merscope(fixture.root)
+            result = merscope(fixture.root, chunks=(1, 16, 16), scale_factors=())
         source_read.assert_not_called()
         decoder.assert_not_called()
         assert completed == []
@@ -652,8 +652,8 @@ class TestLazyProducts:
         restored = pickle.loads(pickle.dumps(image.data))  # noqa: S301, RUF100 - Test-owned lazy graph.
         assert_array_equal(restored[1, :1, :1].compute(), [[0]])
         source_read.assert_called_once()
-        # The 8-row strips of this small image form one row band.
-        assert source_read.call_args.args[1] == (slice(0, 64), slice(0, 80))
+        # The first output chunk intersects only the first two 8-row strips.
+        assert source_read.call_args.args[1] == (slice(0, 16), slice(0, 80))
         points = pickle.loads(pickle.dumps(result.points["transcripts"]))  # noqa: S301, RUF100 - Test-owned lazy graph.
         assert points.compute()["cell_id"].tolist() == ["1001", "2002", "3003", "-1"]
 

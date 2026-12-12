@@ -249,6 +249,7 @@ class TestDbitImages:
         ]
 
         # Install trackers after metadata inspection to observe only task-owned resources.
+        reads = mocker.spy(tiff_tasks, "_read_tiff_selection")
         closed_handles: list[tifffile.FileHandle] = []
         closed_stores: list[ZarrTiffStore] = []
         original_file_close = tifffile.FileHandle.close
@@ -276,7 +277,7 @@ class TestDbitImages:
 
         assert closed_handles
         assert all(handle.closed for handle in closed_handles)
-        assert len(closed_stores) == 1
+        assert len(closed_stores) == reads.call_count > 0
 
     def test_selected_series_and_level_determine_spatial_scale(self, tmp_path: Path) -> None:
         write_layout(tmp_path)
