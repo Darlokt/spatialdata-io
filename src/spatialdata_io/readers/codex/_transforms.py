@@ -25,18 +25,21 @@ References
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-from spatialdata.transformations import Affine, Identity
+from spatialdata.transformations import Affine, Identity, Scale
 
-from spatialdata_io.readers._akoya._transforms import has_finite_inverse, validate_xy_affine
+from spatialdata_io.readers._akoya._transforms import Placement, has_finite_inverse, validate_xy_affine
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 
 if TYPE_CHECKING:
+    from spatialdata_io.readers._akoya._images import QpiScan
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.codex._images import TiffImage
 
 _CALLER_SOURCE = "Caller-declared micrometres per native acquisition/table pixel."
 _EXPERIMENT_SOURCE = "Caller-associated Akoya experiment xyResolution in nm/pixel, divided by 1000."
@@ -86,7 +89,11 @@ def read_experiment(path: ArtifactFile) -> Calibration:
     metadata = read_json_object(path, context=context)
 
     producer_version = metadata.get("version")
-    if producer_version is not None and (not isinstance(producer_version, str) or not producer_version.strip()):
+    if producer_version is not None and (
+        not isinstance(producer_version, str)
+        or not producer_version.strip()
+        or not re.fullmatch(r"[\w.+ ()-]+", producer_version)
+    ):
         raise ReaderFormatError(
             context=context, path=path, found=repr(producer_version), expected="a nonblank producer version string"
         )
@@ -138,12 +145,10 @@ def resolve_calibration(pixel_size_um: float | None, experiment: ArtifactFile | 
     return declared
 
 
-def image_transformation(image_to_table: Affine | None, calibration: Calibration | None) -> Affine | Identity:
+def _image_transformation(image_to_table: Affine, calibration: Calibration | None) -> Affine:
     """Return the image transform in its selected frame, with checked float64 composition."""
-    if image_to_table is None:
-        return Identity()
     if calibration is None:
-        return image_to_table
+        return Affine(image_to_table.matrix.copy(), input_axes=_XY_AXES, output_axes=_XY_AXES)
 
     matrix = image_to_table.matrix.copy()
     with np.errstate(over="ignore", under="ignore"):
@@ -152,3 +157,36 @@ def image_transformation(image_to_table: Affine | None, calibration: Calibration
         message = "image_to_table and the pixel size must produce a finite and invertible physical image transform."
         raise ValueError(message)
     return Affine(matrix, input_axes=_XY_AXES, output_axes=_XY_AXES)
+
+
+def table_frame(name: str, *, multiple: bool, calibrated: bool) -> str:
+    """Keep distinct acquisitions in separate frames even after calibration."""
+    if multiple:
+        return f"{name}_table_um" if calibrated else f"{name}_table_pixels"
+    return "global" if calibrated else "table_pixels"
+
+
+def image_placement(  # noqa: PLR0913 - Distinguish local frames, scan placement and registration.
+    image: TiffImage | QpiScan,
+    scan: Placement | None,
+    *,
+    prefix: str,
+    has_cells: bool,
+    frame: str,
+    registration: Affine | None,
+    calibration: Calibration | None,
+) -> Placement:
+    """Give the intensity and its segmentation the same final reference grid."""
+    if registration is not None:
+        return Placement(
+            image.shape,
+            frame,
+            "micrometer" if calibration else "pixel",
+            _image_transformation(registration, calibration),
+        )
+    if scan is not None:
+        return scan
+    if image.pixel_size_um is None:
+        return Placement(image.shape, f"{prefix}image_pixels", "pixel", Identity())
+    name = f"{prefix}image_um" if prefix or has_cells else "global"
+    return Placement(image.shape, name, "micrometer", Scale(list(image.pixel_size_um), axes=_XY_AXES))

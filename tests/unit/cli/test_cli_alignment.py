@@ -123,6 +123,12 @@ class TestCliAlignment:
                 marks=pytest.mark.merscope,
             ),
             pytest.param(
+                "codex",
+                "test_defaults_match_the_reader",
+                "test_reader.py::TestCodex::test_staged_cli_matches_python",
+                marks=pytest.mark.codex,
+            ),
+            pytest.param(
                 "phenocycler",
                 "test_defaults_match_the_reader",
                 "test_reader.py::TestPhenocycler::test_cli_pair_and_mask",

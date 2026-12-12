@@ -187,7 +187,7 @@ class TestPhenoCyclerPublicScans:
         product = pheno.attrs["akoya"]["regions"][region]["products"]["fullres_image"]
         for field in ("channels", "description_version", "generation", "stage_position_um", "pixel_size_um"):
             assert cim[field] == product[field]
-        element = "Arlene_Tonsil_9x9_image"
+        element = "fullres_image"
         assert list(codex_data.images) == [element]
         pheno_image = pheno.images["fullres_image"]
         codex_image = codex_data.images[element]

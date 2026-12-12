@@ -148,14 +148,16 @@ class TestExpressionDtype:
     """Choose the declared real numerical dtype at the bounded sparse kernel boundary."""
 
     def test_mixed_integer_and_float_features(self, tmp_path: Path) -> None:
-        """Choose a common NumPy kernel dtype for typed Arrow features."""
+        """Reject heterogeneous event buffers before lossy promotion."""
         frame = pd.DataFrame(
-            {"first": pd.Series([1], dtype="int64[pyarrow]"), "second": pd.Series([0.5], dtype="float32[pyarrow]")}
+            {
+                "first": pd.Series([2**53 + 1], dtype="int64[pyarrow]"),
+                "second": pd.Series([0.5], dtype="float32[pyarrow]"),
+            }
         )
 
-        assert expression_dtype(frame, ["first", "second"], ArtifactFile(tmp_path / "cells.csv")) == np.dtype(
-            np.float64
-        )
+        with pytest.raises(ReaderFormatError, match="mixed numeric widths"):
+            expression_dtype(frame, ["first", "second"], ArtifactFile(tmp_path / "cells.fcs"))
 
 
 class TestRegionName:
@@ -179,21 +181,16 @@ class TestRegionName:
     def test_valid_region(self, tmp_path: Path, value: object, expected: str) -> None:
         assert region_name(pd.Series([value, value]), ArtifactFile(tmp_path / "cells.csv")) == expected
 
-    @pytest.mark.parametrize(
-        "value", [".", "..", "__reg", "my region", "a:b", "reg/1", "table", "TABLE", "images", "Images", "iMaGeS"]
-    )
-    def test_region_must_be_an_element_name(self, tmp_path: Path, value: str) -> None:
-        """The region names the shapes element, so it must not fail SpatialData construction later."""
-        with pytest.raises(ReaderFormatError, match=r"artifact 'cell table'.*valid element name") as caught:
+    @pytest.mark.parametrize("value", [".", "..", "a:b", "reg/1", "a\\x00b", " "])
+    def test_private_or_invalid_region(self, tmp_path: Path, value: str) -> None:
+        with pytest.raises(ReaderFormatError, match="portable"):
             region_name(pd.Series([value]), ArtifactFile(tmp_path / "cells.csv"))
-
-        assert isinstance(caught.value.__cause__, ValueError)
 
 
 class TestCsvColumnNames:
     """Separate Akoya source field identifiers from their long labels."""
 
-    @pytest.mark.parametrize("columns", [["cell_id", "region", "x", "y", "note:extra"], [], ["cell_id:id", "x"]])
+    @pytest.mark.parametrize("columns", [["cell_id", "region", "x", "y", "note:extra"], []])
     def test_plain_or_incomplete_header(self, tmp_path: Path, columns: list[str]) -> None:
         assert csv_column_names(columns, ArtifactFile(tmp_path / "cells.csv")) == (columns, None)
 
@@ -208,3 +205,10 @@ class TestCsvColumnNames:
     def test_invalid_label(self, tmp_path: Path, label: str) -> None:
         with pytest.raises(ReaderFormatError, match="long label"):
             csv_column_names([f"x:{label}"], ArtifactFile(tmp_path / "cells.csv"))
+
+    @pytest.mark.parametrize("field", ["cell_id:id", "cyc002_ch001:CD3"])
+    def test_mixed_qualification(self, tmp_path: Path, field: str) -> None:
+        with pytest.raises(ReaderFormatError, match="mixed qualification"):
+            csv_column_names(
+                ["cell_id", "region", "x", "y", "cyc001_ch001", field], ArtifactFile(tmp_path / "cells.csv")
+            )

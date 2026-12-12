@@ -38,9 +38,10 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.names import validate_element_name
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import numpy.typing as npt
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -49,15 +50,9 @@ STRING_DTYPE = pd.ArrowDtype(pa.string())
 _CSV_CELL_FIELDS = {"cell_id": pa.uint64(), "region": pa.string(), "x": pa.float64(), "y": pa.float64()}
 REQUIRED_COLUMNS = frozenset(_CSV_CELL_FIELDS)
 CELL_TABLE_CONTEXT = ReaderErrorContext("codex", "cell table")
-_CYCLE_COLUMN = re.compile(r"cyc\d+_ch\d+")
-# The region names the shapes element. Other element names are fixed, and
-# SpatialData compares names case-insensitively across element types.
-_RESERVED_REGIONS = frozenset({"table", "images"})
+_CYCLE_COLUMN = re.compile(r"cyc([0-9]+)_ch([0-9]+)")
 _CELL_ID_EXPECTED = "unique uint64 cell identifiers"
-_REGION_EXPECTED = (
-    "a positive integer region or a valid element name (letters, digits, '_-.') other than 'table' or 'images' "
-    "in any letter case"
-)
+_REGION_EXPECTED = "a positive numeric region or portable nonblank CSV region text"
 
 
 def schema_error(path: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
@@ -65,7 +60,7 @@ def schema_error(path: ArtifactFile, *, found: str, expected: str) -> ReaderForm
     return ReaderFormatError(context=CELL_TABLE_CONTEXT, path=path, found=found, expected=expected)
 
 
-def cell_columns(columns: list[str], path: ArtifactFile) -> tuple[list[str], list[str]]:
+def cell_columns(columns: list[str], path: ArtifactFile, *, native: bool = False) -> tuple[list[str], list[str]]:
     """Validate source names and separate cycle features from metadata in source order."""
     if (
         not columns
@@ -81,10 +76,14 @@ def cell_columns(columns: list[str], path: ArtifactFile) -> tuple[list[str], lis
             path, found=f"columns {columns!r}", expected=f"required columns {sorted(REQUIRED_COLUMNS)!r}"
         )
 
-    features = [column for column in columns if _CYCLE_COLUMN.fullmatch(column)]
+    features = []
+    for field in columns:
+        if match := _CYCLE_COLUMN.fullmatch(field):
+            if native and any(not token.strip("0") for token in match.groups()):
+                raise schema_error(path, found=field, expected="positive Processor cycle and channel numbers")
+            features.append(field)
     if not features:
         raise schema_error(path, found="no cycle channels", expected="at least one cycNNN_chNNN expression column")
-
     feature_set = set(features)
     return features, [column for column in columns if column not in feature_set]
 
@@ -96,9 +95,11 @@ def csv_column_names(columns: list[str], path: ArtifactFile) -> tuple[list[str],
     qualified export must qualify every field; duplicate short names remain
     errors at the ordinary cell-column boundary. Split only the first colon.
     """
-    if REQUIRED_COLUMNS.issubset(columns):
-        return columns, None
     if not columns or not all(":" in column for column in columns):
+        for column in columns:
+            name, sep, _ = column.partition(":")
+            if sep and (name in REQUIRED_COLUMNS or _CYCLE_COLUMN.fullmatch(name)):
+                raise schema_error(path, found="mixed qualification", expected="plain or fully qualified fields")
         return columns, None
     names: list[str] = []
     labels: list[str] = []
@@ -125,11 +126,7 @@ def fcs_cell_ids(values: pd.Series, path: ArtifactFile) -> pd.Series:
 
 
 def region_name(regions: pd.Series, path: ArtifactFile, *, expected_region: str | None = None) -> str:
-    """Require one region and return it as the shapes element name.
-
-    Positive integral values become decimal strings; names must be valid
-    SpatialData element names that do not collide with ``table`` or ``images``.
-    """
+    """Preserve the unique literal region before comparing numbered claims."""
     if regions.isna().any() or regions.ne(regions.iloc[0]).any():
         raise schema_error(path, found="missing or multiple regions", expected="one non-null region per cell table")
 
@@ -138,11 +135,10 @@ def region_name(regions: pd.Series, path: ArtifactFile, *, expected_region: str 
         if isinstance(region, bool) or not np.isfinite(region) or region <= 0 or region != int(region):
             raise schema_error(path, found=f"region {region!r}", expected=_REGION_EXPECTED)
         name = str(int(region))
+    elif isinstance(region, str) and re.fullmatch(r"[\w. +()-]+", region) and region.strip(" ."):
+        name = region
     else:
-        try:
-            name = validate_element_name(region, parameter="region", reserved=_RESERVED_REGIONS)
-        except (TypeError, ValueError) as error:
-            raise schema_error(path, found=f"region {region!r}", expected=_REGION_EXPECTED) from error
+        raise schema_error(path, found=f"region {region!r}", expected=_REGION_EXPECTED)
 
     if expected_region is None or name == expected_region:
         return name
@@ -153,7 +149,7 @@ def region_name(regions: pd.Series, path: ArtifactFile, *, expected_region: str 
         and expected_number is not None
         and source_number[1].lstrip("0") == expected_number[1].lstrip("0")
     ):
-        return expected_region
+        return name
     raise schema_error(path, found=f"region {name!r}", expected=f"the selected artifact region {expected_region!r}")
 
 
@@ -199,7 +195,9 @@ def expression_dtype(frame: pd.DataFrame, features: list[str], path: ArtifactFil
             )
         dtypes.append(dtype)
 
-    return np.result_type(*dtypes)
+    if len(set(dtypes)) != 1:
+        raise schema_error(path, found=f"mixed numeric widths {dtypes}", expected="one native event dtype")
+    return dtypes[0]
 
 
 def validate_observations(observations: pd.DataFrame, path: ArtifactFile) -> npt.NDArray[np.number]:
@@ -212,3 +210,33 @@ def validate_observations(observations: pd.DataFrame, path: ArtifactFile) -> npt
         raise schema_error(path, found="invalid x/y coordinates", expected="finite real region pixel coordinates")
 
     return coordinates
+
+
+def fcs_columns(
+    meta: Mapping[str, str], channels: pd.DataFrame, shape: tuple[int, int], path: ArtifactFile
+) -> list[str]:
+    """Check original FCS declarations before using the decoder's normalized channel index."""
+    rows, width = shape
+    if meta.get("mode", "").upper() != "L" or not re.fullmatch("0+", meta.get("nextdata", "")):
+        raise schema_error(path, found="invalid MODE or NEXTDATA", expected="one list-mode FCS dataset")
+    if not rows:
+        raise schema_error(path, found="no cells", expected="a nonempty cell population")
+    if meta.get("tot", "").lstrip("0") != str(rows) or meta.get("par", "").lstrip("0") != str(width):
+        raise schema_error(
+            path, found=f"decoded shape {shape}", expected=f"$TOT={meta.get('tot')} and $PAR={meta.get('par')}"
+        )
+    ordinals = range(1, width + 1)
+    names = {f"p{i}n" for i in ordinals}
+    labels = {f"p{i}s" for i in ordinals}
+    # readfcs drops orphan PnS entries from channels and inserts empty missing labels.
+    declared = {k for k in meta if re.fullmatch(r"p[0-9]+[ns]", k)}
+    if not names <= declared <= names | labels or channels.index.tolist() != list(ordinals):
+        raise schema_error(
+            path,
+            found=f"parameter declarations {sorted(declared)}",
+            expected=f"PnN and optional PnS ordinals 1 through {width}",
+        )
+    columns = [meta[f"p{i}n"] for i in ordinals]
+    if "PnN" not in channels or columns != channels["PnN"].tolist():
+        raise schema_error(path, found="inconsistent FCS parameters", expected="one ordered PnN per event channel")
+    return columns

@@ -156,14 +156,18 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 - **DBiT.** Use `table_file`, `barcode_positions_file`, `image_file` and
   `include_border`. DBiT rebuilds table linkage to its barcode grid from
   source IDs. Query `grid_pixels` or `image_pixels`. [DBiT](docs/readers/dbit.md)
-- **CODEX, ISS and Steinbock.** Select CODEX tables and images with `cell_table_file`
-  and `image_file`. The table suffix selects CSV or FCS. Use `image_to_table` for
-  explicit registration. For ISS, use `from spatialdata_io.experimental import iss`
+- **CODEX (breaking).** Select `table`, `cell_circles`, `cell_labels` and
+  `fullres_image` with `elements`. These names also form the output keys,
+  with stable prefixes for regional data. Replace `read_tables`, `image_file`
+  and `labels` with explicit selections, `fullres_image_file` and regional
+  `label_files`. Select the table target explicitly when linking a mask.
+  CLI affines take six coefficients in row order. [CODEX guide](docs/readers/codex.md)
+- **ISS and Steinbock.** For ISS, use `from spatialdata_io.experimental import iss`
   and provide `raw_image_file`, `labels_file` and `table_file`. Use `masks_dir`
   to select Steinbock masks.
   Steinbock reads channel names from OME metadata and reserves `obs["cell_id"]` and `obs["region"]` for generated linkage.
   ISS and Steinbock each apply one `scale_factors` sequence to images and labels.
-  [CODEX](docs/readers/codex.md), [ISS](docs/readers/iss.md), [Steinbock](docs/readers/steinbock.md)
+  [ISS](docs/readers/iss.md), [Steinbock](docs/readers/steinbock.md)
 - **seqFISH.** Select products with `include_*` options and `shape_geometry`.
   [seqFISH guide](docs/readers/seqfish.md)
 - **MERSCOPE.** Replace inclusion flags with `elements` or repeated `--elements`.

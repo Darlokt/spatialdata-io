@@ -36,7 +36,7 @@ class TestCodexDataset:
         ids = np.array([int(row["cell_id:cell_id"]) for row in rows], dtype=np.uint64)
         assert table.obs["cell_id"].dtype == np.uint64
         np.testing.assert_array_equal(table.obs["cell_id"], ids)
-        circles = sdata.shapes["1"]
+        circles = sdata.shapes["cell_circles"]
         np.testing.assert_array_equal(circles.index, ids)
         np.testing.assert_array_equal(circles.geometry.x, [float(row["x:x"]) for row in rows])
         np.testing.assert_array_equal(circles.geometry.y, [float(row["y:y"]) for row in rows])

@@ -43,7 +43,7 @@ the reader and frame. [SpatialData unit support](https://github.com/scverse/spat
 | [DBiT](../readers/dbit.md) | Barcode positions use the barcode grid. Image spacing alone cannot establish barcode pitch or orientation. |
 | [Stereo-seq](../readers/stereoseq.md) | Chip pitch maps native grid references to micrometres. Image-only reads without a matching pitch use pixels. |
 | [PhenoCycler](../readers/phenocycler.md) | Calibrated QPTIFF pixels map to micrometres. A shared slide frame also requires matching slide identity and stage positions. |
-| [CODEX](../readers/codex.md) | The table's pixel scale and the image-to-table mapping are separate inputs. |
+| [CODEX](../readers/codex.md) | Cell calibration, image registration and the table target are independent. Registered images can retain circle linkage. |
 | [CosMx](../readers/cosmx.md) | A standalone table keeps local and global pixel centres. Points and rasters require FOV placement. Supply `pixel_size_um` for micrometres. |
 | [MERSCOPE](../readers/merscope.md) | Transcripts and boundaries use micrometres. Registering the mosaic also requires its micron-to-mosaic transform. |
 | [seqFISH](../readers/seqfish.md) | Native or calibrated positions belong to individual ROIs. Independent acquisitions retain separate frames. |

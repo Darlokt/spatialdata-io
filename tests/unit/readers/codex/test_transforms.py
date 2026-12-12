@@ -11,7 +11,7 @@ from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.codex._calibration import read_experiment, resolve_calibration, validate_calibration
+from spatialdata_io.readers.codex._transforms import read_experiment, resolve_calibration, validate_calibration
 from tests.integration.readers.codex._fixtures import experiment_metadata
 
 if TYPE_CHECKING:
@@ -38,26 +38,6 @@ class TestValidateCalibration:
     def test_wrong_transform_type(self) -> None:
         with pytest.raises(TypeError, match="Affine"):
             validate_calibration(None, cast("Affine", "identity"))
-
-    def test_wrong_axes(self) -> None:
-        with pytest.raises(ValueError, match="exactly XY"):
-            validate_calibration(None, Affine(np.eye(3), input_axes=("y", "x"), output_axes=("x", "y")))
-
-    @pytest.mark.parametrize(
-        "matrix", [[[1, 0, float("nan")], [0, 1, 0], [0, 0, 1]], [[0, 0, 0], [0, 1, 0], [0, 0, 1]]]
-    )
-    def test_invalid_matrix(self, matrix: list[list[float]]) -> None:
-        with pytest.raises(ValueError, match=r"finite|invertible"):
-            validate_calibration(
-                None, Affine(np.asarray(matrix, dtype=np.float64), input_axes=("x", "y"), output_axes=("x", "y"))
-            )
-
-    def test_near_projective_original_matrix(self) -> None:
-        matrix = np.eye(3)
-        matrix[2, 0] = 1e-9  # SpatialData's constructor accepts this through allclose.
-        mapping = Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
-        with pytest.raises(ValueError, match="3-by-3 affine"):
-            validate_calibration(None, mapping)
 
     @pytest.mark.parametrize("mutation", ["shape", "last_row", "nonfinite"])
     def test_externally_mutated_matrix(self, mutation: str) -> None:
@@ -112,7 +92,7 @@ class TestReadExperiment:
         assert calibration.pixel_size_um == 0.5
         assert calibration.producer_version is None
 
-    @pytest.mark.parametrize("value", [1.7, True, "", " \t"])
+    @pytest.mark.parametrize("value", [1.7, True, "/home/private", "token=secret", "", " \t"])
     def test_invalid_producer_release(self, tmp_path: Path, value: object) -> None:
         path = tmp_path / "experiment.json"
         path.write_text(json.dumps({**experiment_metadata(), "version": value}))

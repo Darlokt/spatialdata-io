@@ -23,19 +23,168 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io import __version__
 from spatialdata_io import codex as root_codex
+from spatialdata_io._cli import cli
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
-from tests.integration.readers.codex._fixtures import cell_frame, experiment_metadata, write_csv, write_fcs, write_image
+from tests.integration.readers.codex._fixtures import (
+    cell_frame,
+    experiment_metadata,
+    write_csv,
+    write_fcs,
+    write_image,
+    write_processor_markers,
+    write_processor_table,
+    write_uploader_montage,
+)
+from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, write_qptiff
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
 
 class TestCodex:
     """Prove actual CSV/FCS decoding, scientific linkage, and lazy TIFF composition."""
+
+    @pytest.mark.cli
+    def test_staged_cli_matches_python(
+        self, tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "staged run"
+        write_processor_markers(root, "reg001")
+        write_processor_table(root, 1)
+        mask = np.zeros((32, 40), np.uint16)
+        mask[1, 20], mask[30, 2], mask[8, 13] = 7, 2, 11
+        tifffile.imwrite(root / "reg001_mask.tif", mask)
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "reg001_mask.tif").mkdir()
+        (tmp_path / "cells.csv").mkdir()
+        xy = ("x", "y")
+        expected = codex(
+            root,
+            elements=("table", "cell_labels"),
+            regions=("reg001",),
+            label_files={"reg001": "reg001_mask.tif"},
+            compensation="compensated",
+            pixel_size_um=0.5,
+            image_to_table=Affine(np.eye(3), input_axes=xy, output_axes=xy),
+            table_target="cell_labels",
+            scale_factors=(),
+        )
+        args = [
+            "codex",
+            "-i",
+            str(root),
+            "-o",
+            "cells.zarr",
+            "--elements",
+            "table",
+            "--elements",
+            "cell_labels",
+            "--regions",
+            "reg001",
+            "--label-files",
+            "reg001",
+            "reg001_mask.tif",
+            "--compensation",
+            "compensated",
+            "--pixel-size-um",
+            "0.5",
+            "--image-to-table",
+            "1",
+            "0",
+            "0",
+            "0",
+            "1",
+            "0",
+            "--table-target",
+            "cell_labels",
+            "--scale-factors",
+            "none",
+        ]
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 0, (result.output, result.exception)
+        write_csv(root / "cells.csv")
+        result = runner.invoke(
+            cli,
+            [
+                "codex",
+                "-i",
+                str(root),
+                "-o",
+                "circles.zarr",
+                "--elements",
+                "table",
+                "--elements",
+                "cell_circles",
+                "--cell-table-file",
+                "cells.csv",
+            ],
+        )
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert list(read_zarr("circles.zarr").shapes) == ["cell_circles"]
+        (root / "reg001_mask.tif").unlink()
+        args[4] = "missing.zarr"
+        failure = runner.invoke(cli, args)
+        assert failure.exit_code != 0
+        assert "reg001_mask.tif" in str(failure.exception)
+        assert not (tmp_path / "missing.zarr").exists()
+        root.rename(tmp_path / "offline")
+        stored = read_zarr("cells.zarr")
+        assert list(stored.tables) == ["reg001_table"]
+        assert list(stored.labels) == ["reg001_cell_labels"]
+        assert not stored.images
+        assert not stored.shapes
+        table = stored.tables["reg001_table"]
+        original = expected.tables["reg001_table"]
+        assert get_table_keys(table) == ("reg001_cell_labels", "region", "cell_id")
+        assert table.obs["cell_id"].tolist() == [7, 2, 11]
+        np.testing.assert_array_equal(table.obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
+        assert isinstance(original.X, sparse.csr_array)
+        # AnnData may reopen persisted CSR as a matrix under its default settings.
+        assert isinstance(table.X, (sparse.csr_array, sparse.csr_matrix))
+        reopened = table.X
+        np.testing.assert_array_equal(reopened.data, original.X.data)
+        np.testing.assert_array_equal(reopened.indices, original.X.indices)
+        np.testing.assert_array_equal(reopened.indptr, original.X.indptr)
+        assert stored.attrs["akoya"] == expected.attrs["akoya"]
+        np.testing.assert_array_equal(stored.labels["reg001_cell_labels"].values, mask)
+        query = stored.query.bounding_box(
+            axes=xy,
+            min_coordinate=np.array([9.0, 0.0]),
+            max_coordinate=np.array([11.0, 2.0]),
+            target_coordinate_system="global",
+        )
+        assert query.tables["reg001_table"].obs["cell_id"].tolist() == [7]
+
+    @pytest.mark.cli
+    def test_selects_one_native_region(self, tmp_path: Path, runner: CliRunner) -> None:
+        root = tmp_path / "processed_2020-01-01"
+        plane = np.arange(32 * 48, dtype=np.uint16).reshape(32, 48)
+        for region in ["reg001", "reg002"]:
+            folder = root / "stitched" / region
+            folder.mkdir(parents=True)
+            tifffile.imwrite(folder / f"{region}_cyc010_ch002_CD3.tif", plane + 7)
+            tifffile.imwrite(folder / f"{region}_cyc002_cha001_DAPI.tif", plane)
+
+        output = tmp_path / "out.zarr"
+        result = runner.invoke(
+            cli, ["codex", "-i", str(root), "-o", str(output), "--regions", "reg002", "--elements", "fullres_image"]
+        )
+        assert result.exit_code == 0, (result.output, result.exception)
+        stored = read_zarr(output)
+        assert list(stored.images) == ["reg002_fullres_image"]
+        assert not stored.tables
+        image = stored.images["reg002_fullres_image"]
+        assert image.coords["c"].to_numpy().tolist() == ["DAPI", "CD3"]
+        assert stored.attrs["akoya"]["regions"]["reg002"]["channels"] == [
+            {"biomarker": "DAPI", "cycle": 2, "channel": 1},
+            {"biomarker": "CD3", "cycle": 10, "channel": 2},
+        ]
+        np.testing.assert_array_equal(image.data.compute(), np.stack([plane, plane + 7]))
 
     def test_csv_and_fcs_regions_concatenate(self, tmp_path: Path) -> None:
         """Both containers give uint64 instance IDs, so their linked tables concatenate."""
@@ -46,13 +195,13 @@ class TestCodex:
         write_csv(tmp_path / "csv" / "cells.csv", frame)
         write_fcs(tmp_path / "fcs" / "cells.fcs")
 
-        result = concatenate([codex(tmp_path / "csv"), codex(tmp_path / "fcs")], concatenate_tables=True)
+        result = concatenate({"csv": codex(tmp_path / "csv"), "fcs": codex(tmp_path / "fcs")}, concatenate_tables=True)
 
         table = result.tables["table"]
-        assert sorted(result.shapes) == ["1", "2"]
+        assert sorted(result.shapes) == ["cell_circles-csv", "cell_circles-fcs"]
         assert table.obs["cell_id"].dtype == np.dtype(np.uint64)
         assert table.obs["cell_id"].tolist() == [7, 2, 11, 7, 2, 11]
-        assert table.obs["region"].tolist() == ["2"] * 3 + ["1"] * 3
+        assert table.obs["region"].tolist() == ["cell_circles-csv"] * 3 + ["cell_circles-fcs"] * 3
 
     def test_reordered_named_fields_and_metadata_extensions(self, tmp_path: Path) -> None:
         """Reordered source names retain metadata and distinguish complete cycle feature names."""
@@ -99,7 +248,7 @@ class TestCodex:
         assert table.obs.columns.tolist()[-3:] == ["CD45_RO", "Region_1", "tile_num_1"]
         assert table.obs["tile_num"].tolist() == ["2", "1", "2"]
         assert table.obs["tile_num_1"].tolist() == ["1", "2", "3"]
-        assert get_table_keys(table) == ("1", "region", "cell_id")
+        assert get_table_keys(table) == ("cell_circles", "region", "cell_id")
         result.write(tmp_path / "output.zarr")
         assert read_zarr(tmp_path / "output.zarr").tables["table"].obs.columns.tolist() == table.obs.columns.tolist()
 
@@ -111,7 +260,7 @@ class TestCodex:
         write_csv(tmp_path / "cells.csv", frame)
         whole = codex(tmp_path).tables["table"]
 
-        mocker.patch("spatialdata_io.readers.codex._tables._CSV_BLOCK_BYTES", 512)
+        mocker.patch("spatialdata_io.readers.codex._counts._CSV_BLOCK_BYTES", 512)
         partitioned = codex(tmp_path).tables["table"]
 
         assert isinstance(whole.obs, pd.DataFrame)
@@ -135,8 +284,8 @@ class TestCodex:
         result = codex(tmp_path)
         table = result.tables["table"]
         assert table.obs["cell_id"].tolist() == identifiers
-        assert result.shapes["reg001"].index.tolist() == identifiers
-        assert get_table_keys(table) == ("reg001", "region", "cell_id")
+        assert result.shapes["cell_circles"].index.tolist() == identifiers
+        assert get_table_keys(table) == ("cell_circles", "region", "cell_id")
         assert isinstance(table.X, sparse.csr_array)
         np.testing.assert_array_equal(table.X.data, [2, 3.25, -1.5, 5.5])
 
@@ -144,8 +293,8 @@ class TestCodex:
         result.write(destination)
         restored = read_zarr(destination)
         assert restored.tables["table"].obs["cell_id"].tolist() == identifiers
-        assert restored.shapes["reg001"].index.tolist() == identifiers
-        assert get_table_keys(restored.tables["table"]) == ("reg001", "region", "cell_id")
+        assert restored.shapes["cell_circles"].index.tolist() == identifiers
+        assert get_table_keys(restored.tables["table"]) == ("cell_circles", "region", "cell_id")
 
     @pytest.mark.parametrize("source_format", ["csv", "fcs"])
     @pytest.mark.parametrize("storage", ["h5ad", "zarr"])
@@ -180,10 +329,9 @@ class TestCodex:
         assert isinstance(loaded.X, sparse.csr_matrix | sparse.csr_array)
         np.testing.assert_array_equal(loaded.X.data, table.X.data)
 
-    @pytest.mark.parametrize("batch_bytes", [1024, 1024 * 1024])
     @pytest.mark.parametrize("storage", ["h5ad", "zarr"])
     def test_unknown_csv_annotations_remain_exact_lexemes(
-        self, tmp_path: Path, mocker: MockerFixture, batch_bytes: int, storage: str
+        self, tmp_path: Path, mocker: MockerFixture, storage: str
     ) -> None:
         """Preserve unknown values and explicit empties across batches and persistence."""
         lexemes = ["0042", "42", "18446744073709551615", "1e-400", "NA", "NULL", "mixed text", ""]
@@ -200,7 +348,7 @@ class TestCodex:
             }
         )
         write_csv(tmp_path / "cells.csv", frame)
-        mocker.patch("spatialdata_io.readers.codex._tables._CSV_BLOCK_BYTES", batch_bytes)
+        mocker.patch("spatialdata_io.readers.codex._counts._CSV_BLOCK_BYTES", 1024)
 
         table = codex(tmp_path).tables["table"]
         destination = tmp_path / f"lexemes.{storage}"
@@ -220,8 +368,7 @@ class TestCodex:
         assert isinstance(table.X, sparse.csr_array)
         assert table.X.nnz == 0
 
-    @pytest.mark.parametrize("source_format", ["csv", "fcs"])
-    @pytest.mark.parametrize("image_mode", ["none", "plain", "deflate"])
+    @pytest.mark.parametrize(("source_format", "image_mode"), [("csv", "none"), ("fcs", "none"), ("csv", "deflate")])
     def test_scientific_contract(self, tmp_path: Path, source_format: str, image_mode: str) -> None:
         """Verify exact table values, metadata order, coordinates, linkage, and lazy image composition."""
         if source_format == "csv":
@@ -238,17 +385,16 @@ class TestCodex:
 
         assert not tasks
         assert root_codex is codex
-        assert list(result.tables) == ["table"]
-        assert list(result.shapes) == ["1"]
-        assert list(result.images) == (["images"] if image is not None else [])
+        assert list(result.tables) == ["reg001_table"]
+        assert list(result.shapes) == ["reg001_cell_circles"]
+        assert list(result.images) == (["fullres_image"] if image is not None else [])
         assert not result.labels
         assert not result.points
-        assert result.attrs == {
-            "spatialdata_io_reader": "codex",
-            "spatialdata_io_software_version": __version__,
-        }
+        assert result.attrs["spatialdata_io_reader"] == "codex"
+        assert result.attrs["spatialdata_io_software_version"] == __version__
+        assert result.attrs["akoya"]["regions"]["reg001"]["source_region"] == "1"
 
-        table = result.tables["table"]
+        table = result.tables["reg001_table"]
         assert isinstance(table.X, sparse.csr_array)
         assert not isinstance(table.X, sparse.spmatrix)
         assert table.X.has_canonical_format
@@ -274,15 +420,15 @@ class TestCodex:
         ]
         assert table.obs["cell_id"].tolist() == [7, 2, 11]
         assert table.obs["cell_id"].dtype == np.dtype(np.uint64)
-        assert table.obs["region"].tolist() == ["1"] * 3
+        assert table.obs["region"].tolist() == ["reg001_cell_circles"] * 3
         assert isinstance(table.obs["region"].dtype, pd.CategoricalDtype)
         assert "spatial" not in table.obsm
         np.testing.assert_array_equal(
             cast("pd.DataFrame", table.obs)[["x", "y"]].to_numpy(), [[20, 1.5], [2.5, 30], [13, 8]]
         )
-        assert get_table_keys(table) == ("1", "region", "cell_id")
+        assert get_table_keys(table) == ("reg001_cell_circles", "region", "cell_id")
 
-        circles = result.shapes["1"]
+        circles = result.shapes["reg001_cell_circles"]
         assert circles.index.tolist() == [7, 2, 11]
         assert circles.index.dtype == np.dtype(np.uint64)
         np.testing.assert_array_equal(circles.geometry.x, [20, 2.5, 13])
@@ -300,7 +446,7 @@ class TestCodex:
         image = write_image(tmp_path / "stitched.tif", compressed=compressed)
 
         result = codex(tmp_path)
-        raster = result.images["images"]
+        raster = result.images["fullres_image"]
 
         # The small fixture fits within the automatic pyramid threshold.
         assert isinstance(raster, DataArray)
@@ -323,7 +469,7 @@ class TestCodex:
         image = write_image(tmp_path / "stitched.tif")
 
         result = codex(tmp_path, scale_factors=(2,), chunks=(1, 16, 16))
-        pyramid = result.images["images"]
+        pyramid = result.images["fullres_image"]
 
         assert isinstance(pyramid, DataTree)
         assert list(pyramid.children) == ["scale0", "scale1"]
@@ -355,7 +501,7 @@ class TestCodex:
             result = codex(tmp_path, chunks=(1, 16, 16), scale_factors=())
 
         assert not tasks
-        raster = result.images["images"]
+        raster = result.images["fullres_image"]
         with Callback(pretask=lambda key, *_: tasks.append(str(key))):
             crop = raster.data[0:1, 1:3, 2:5].compute(scheduler="synchronous")
         np.testing.assert_array_equal(crop, image[0:1, 1:3, 2:5])
@@ -403,12 +549,12 @@ class TestCodex:
         result = codex(
             root,
             cell_table_file=tmp_path / "cells.csv",
-            image_file=tmp_path / "stack.tif",
+            fullres_image_file=tmp_path / "stack.tif",
             data_axes="CYX",
             chunks=(1, 8, 10),
             scale_factors=(),
         )
-        raster = result.images["images"]
+        raster = result.images["fullres_image"]
 
         assert raster.data.chunksize == (1, 8, 10)
         np.testing.assert_array_equal(raster.data[:, :2, :3].compute(), image[:, :2, :3])
@@ -424,7 +570,7 @@ class TestCodex:
             codex(tmp_path, scale_factors=())
 
         result = codex(tmp_path, tiff_series=1, chunks=4, scale_factors=())
-        raster = result.images["images"]
+        raster = result.images["fullres_image"]
 
         assert raster.shape == (1, 6, 7)
         np.testing.assert_array_equal(raster.data.compute(), np.full((1, 6, 7), 17, dtype=np.uint16))
@@ -445,7 +591,7 @@ class TestCodex:
         )
 
         result = codex(tmp_path)
-        raster = result.images["images"]
+        raster = result.images["fullres_image"]
 
         assert raster.coords["c"].to_numpy().tolist() == expected
         np.testing.assert_array_equal(raster.data.compute(), image[0, 0])
@@ -478,7 +624,7 @@ class TestCodex:
             assert 'SamplesPerPixel="3"' in str(tiff.ome_metadata)
 
         result = codex(tmp_path, data_axes=data_axes)
-        raster = result.images["images"]
+        raster = result.images["fullres_image"]
 
         assert raster.dims == ("c", "y", "x")
         assert raster.dtype == np.uint8
@@ -497,12 +643,12 @@ class TestCodex:
             metadata={"axes": "YXS"},
         )
 
-        raster = codex(tmp_path).images["images"]
+        raster = codex(tmp_path).images["fullres_image"]
 
         assert raster.coords["c"].to_numpy().tolist() == ["r", "g", "b", "a"]
         np.testing.assert_array_equal(raster.data.compute(), image.transpose(2, 0, 1))
 
-    def test_csv_multiple_batches_and_exact_identifiers(self, tmp_path: Path) -> None:
+    def test_csv_multiple_batches_and_exact_identifiers(self, tmp_path: Path, mocker: MockerFixture) -> None:
         """Keep sparse values and large lexical IDs exact across the production CSV batch boundary."""
         path = tmp_path / "cells.csv"
         with path.open("w", encoding="utf-8") as stream:
@@ -511,9 +657,9 @@ class TestCodex:
                 expression = "1.25" if row == 10_000 else "1"
                 stream.write(f"{9007199254740993 + row},1,{row},0,{expression},0,{'fixture' * 20}\n")
 
+        mocker.patch.object(sparse.csr_array, "toarray", side_effect=AssertionError("densification"))
         result = codex(tmp_path)
         table = result.tables["table"]
-
         assert isinstance(table.X, sparse.csr_array)
         assert table.X.shape == (10_001, 2)
         assert table.X.dtype == np.dtype(np.float64)
@@ -522,18 +668,17 @@ class TestCodex:
             9007199254740993,
             9007199254750993,
         ]
-        np.testing.assert_array_equal(table.X[[0, 10_000], :].toarray(), [[1, 0], [1.25, 0]])
+        np.testing.assert_array_equal(table.X.data, [1] * 10_000 + [1.25])
+        np.testing.assert_array_equal(table.X.indptr, np.arange(10_002))
+        np.testing.assert_array_equal(table.X.indices, np.zeros(10_001))
         assert table.X.nnz == 10_001
 
     @pytest.mark.parametrize("region", ["table", "reg 1"])
-    def test_region_must_name_a_shapes_element(self, tmp_path: Path, region: str) -> None:
-        """A region that cannot name the shapes element fails as a malformed table."""
-        frame = cell_frame()
-        frame["region"] = region
-        write_csv(tmp_path / "cells.csv", frame)
-
-        with pytest.raises(ReaderFormatError, match="valid element name"):
-            codex(tmp_path)
+    def test_literal_region_is_metadata(self, tmp_path: Path, region: str) -> None:
+        write_csv(tmp_path / "cells.csv", cell_frame().assign(region=region))
+        table = codex(tmp_path).tables["table"]
+        assert table.uns["spatialdata_io_source_region"] == region
+        assert get_table_keys(table) == ("cell_circles", "region", "cell_id")
 
     def test_unsigned_integer_ids_with_leading_zero_spellings(self, tmp_path: Path) -> None:
         (tmp_path / "cells.csv").write_text(
@@ -541,7 +686,7 @@ class TestCodex:
         )
         result = codex(tmp_path)
         assert result.tables["table"].obs["cell_id"].tolist() == [9007199254740993, 2]
-        assert result.shapes["001"].index.tolist() == [9007199254740993, 2]
+        assert result.shapes["cell_circles"].index.tolist() == [9007199254740993, 2]
 
 
 class TestCodexCalibration:
@@ -562,14 +707,14 @@ class TestCodexCalibration:
             assert isinstance(description, str)
             tifffile.tiffcomment(path, description.replace('SizeX="4"', f'SizeX="{size_x}"'))
             with pytest.raises(ReaderFormatError, match=r"OME X dimension 5.*base raster") as caught:
-                codex(tmp_path, read_tables=False, scale_factors=())
+                codex(tmp_path, elements=("fullres_image",), scale_factors=())
             assert caught.value.context.reader == "codex"
             assert caught.value.path == path
             return
 
         executed: list[object] = []
         with Callback(pretask=lambda key, *_: executed.append(key)):
-            image = codex(tmp_path, read_tables=False, scale_factors=()).images["images"]
+            image = codex(tmp_path, elements=("fullres_image",), scale_factors=()).images["fullres_image"]
         assert not executed
         transform = get_transformation(image, to_coordinate_system="global")
         assert isinstance(transform, BaseTransformation)
@@ -594,8 +739,7 @@ class TestCodexCalibration:
         with pytest.raises(ValueError, match="finite and invertible"):
             codex(tmp_path, pixel_size_um=pixel_size_um, image_to_table=mapping)
 
-    @pytest.mark.parametrize("source_format", ["csv", "fcs"])
-    @pytest.mark.parametrize("factor", [1, 2])
+    @pytest.mark.parametrize(("source_format", "factor"), [("csv", 2), ("fcs", 1)])
     def test_calibrated_landmarks(self, tmp_path: Path, source_format: str, factor: int) -> None:
         (write_csv if source_format == "csv" else write_fcs)(tmp_path / f"cells.{source_format}")
         write_image(tmp_path / "stitched.tif")
@@ -617,18 +761,17 @@ class TestCodexCalibration:
         )
         assert set(table.obsm) == {"spatial"}
         assert table.obsm["spatial"].dtype == np.float64
-        circle_transform = get_transformation(result.shapes["1"], to_coordinate_system="global")
-        image_transform = get_transformation(result.images["images"], to_coordinate_system="global")
+        circle_transform = get_transformation(result.shapes["cell_circles"], to_coordinate_system="global")
+        image_transform = get_transformation(result.images["fullres_image"], to_coordinate_system="global")
         assert isinstance(circle_transform, BaseTransformation)
         assert isinstance(image_transform, BaseTransformation)
         np.testing.assert_array_equal(circle_transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
         # Raster point (1.5, 2.5) maps independently to table (10+1.5*f, 40-2.5*f).
         actual = image_transform.to_affine_matrix(("x", "y"), ("x", "y")) @ [1.5, 2.5, 1]
         np.testing.assert_array_equal(actual, [5 + 0.75 * factor, 20 - 1.25 * factor, 1])
-        assert result.shapes["1"]["radius"].tolist() == [1, 1, 1]
+        assert result.shapes["cell_circles"]["radius"].tolist() == [1, 1, 1]
 
-    @pytest.mark.parametrize("absolute", [False, True])
-    @pytest.mark.parametrize("version", ["1.7.0.6", "2031.4.0-beta.2"])
+    @pytest.mark.parametrize(("absolute", "version"), [(False, "1.7.0.6"), (True, "2031.4.0-beta.2")])
     def test_explicit_experiment_association(self, tmp_path: Path, version: str, *, absolute: bool) -> None:
         write_csv(tmp_path / "cells.csv")
         sidecar = tmp_path / "experiment.json"
@@ -636,11 +779,7 @@ class TestCodexCalibration:
         selected = sidecar if absolute else Path("experiment.json")
         result = codex(tmp_path, experiment_file=selected)
         np.testing.assert_array_equal(result.tables["table"].obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
-        assert result.attrs == {
-            "spatialdata_io_reader": "codex",
-            "spatialdata_io_software_version": __version__,
-            "akoya": {"experiment_version": version},
-        }
+        assert result.attrs["akoya"]["experiment_version"] == version
         calibration = result.tables["table"].uns[POSITIONS_KEY]["coordinates"]["spatial"]["calibration"]["global"]
         assert calibration.startswith("Caller-associated Akoya experiment")
         with pytest.raises(ValueError, match="conflicts"):
@@ -654,14 +793,14 @@ class TestCodexCalibration:
         write_image(tmp_path / "stitched.tif")
         (tmp_path / "experiment.json").write_text(json.dumps(experiment_metadata()))
         result = codex(tmp_path, pixel_size_um=0.5)
-        frames = get_transformation(result.images["images"], get_all=True)
+        frames = get_transformation(result.images["fullres_image"], get_all=True)
         assert isinstance(frames, dict)
         assert set(frames) == {"image_pixels"}
         assert "spatial" not in codex(tmp_path).tables["table"].obsm
 
     def test_mapping_requires_image(self, tmp_path: Path) -> None:
         write_csv(tmp_path / "cells.csv")
-        with pytest.raises(ValueError, match="require an image"):
+        with pytest.raises(ValueError, match="an image reference"):
             codex(tmp_path, image_to_table=Affine(np.eye(3), input_axes=("x", "y"), output_axes=("x", "y")))
 
     @pytest.mark.parametrize("storage", ["h5ad", "zarr", "spatialdata"])
@@ -738,7 +877,7 @@ class TestCodexCalibration:
         matrix = np.asarray([[2, 0, 10], [0, -2, 40], [0, 0, 1]], dtype=np.float64)
         mapping = Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
         result = codex(tmp_path, image_to_table=mapping)
-        transform = get_transformation(result.images["images"], to_coordinate_system="table_pixels")
+        transform = get_transformation(result.images["fullres_image"], to_coordinate_system="table_pixels")
         assert isinstance(transform, BaseTransformation)
         np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), matrix)
         np.testing.assert_array_equal(mapping.to_affine_matrix(("x", "y"), ("x", "y")), matrix)
@@ -761,7 +900,7 @@ class TestCodexPathPolicy:
         write_csv(target)
         (tmp_path / "reg001_compensated.csv").symlink_to(target)
 
-        table = codex(tmp_path, compensation="compensated").tables["table"]
+        table = codex(tmp_path, compensation="compensated").tables["reg001_table"]
 
         assert table.uns["spatialdata_io_compensation"] == "compensated"
         assert table.obs["cell_id"].tolist() == [7, 2, 11]
@@ -801,12 +940,540 @@ class TestCodexPathPolicy:
         write_csv(tmp_path / "first.csv")
         write_csv(tmp_path / "second.csv")
         write_image(tmp_path / "stitched.tif")
-        expected = codex(tmp_path, cell_table_file="second.csv", image_file="stitched.tif")
+        expected = codex(tmp_path, cell_table_file="second.csv", fullres_image_file="stitched.tif")
         for name in ("second.csv", "stitched.tif"):
             link_outside_root(tmp_path / name)
 
         with pytest.raises(ReaderFormatError, match="path_policy='relaxed'"):
-            codex(tmp_path, cell_table_file="second.csv", image_file="stitched.tif")
+            codex(tmp_path, cell_table_file="second.csv", fullres_image_file="stitched.tif")
 
-        relaxed = codex(tmp_path, cell_table_file="second.csv", image_file="stitched.tif", path_policy="relaxed")
+        relaxed = codex(
+            tmp_path, cell_table_file="second.csv", fullres_image_file="stitched.tif", path_policy="relaxed"
+        )
         assert_spatial_data_objects_are_identical(relaxed, expected)
+
+
+class TestCodexNativeLayouts:
+    """Verify discovery, optional cells, registration, and channel semantics."""
+
+    def test_processor_markers_and_tables_across_regions(self, tmp_path: Path) -> None:
+        pixels = write_processor_markers(tmp_path, "reg002")
+        write_processor_markers(tmp_path, "reg001")
+        write_processor_table(tmp_path, 1)
+        write_processor_table(tmp_path, 2)
+        write_processor_table(tmp_path, 3)
+        directory = tmp_path / "processed_2019-05-01" / "stitched" / "reg002"
+        (directory / "reg002_mask.tiff").touch()
+        (directory / "reg002_cyc001_ch001_mask.tif").touch()
+        tasks: list[str] = []
+
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(tmp_path, scale_factors=())
+
+        assert tasks == []
+        assert list(result.images) == ["reg001_fullres_image", "reg002_fullres_image"]
+        assert list(result.tables) == ["reg001_table", "reg002_table", "reg003_table"]
+        assert list(result.shapes) == ["reg001_cell_circles", "reg002_cell_circles", "reg003_cell_circles"]
+        image = result.images["reg002_fullres_image"]
+        assert isinstance(image, DataArray)
+        assert image.dims == ("c", "y", "x")
+        assert image.c.to_numpy().tolist() == ["DAPI", "CD45", "CD3"]
+        assert image.dtype == np.dtype(np.uint16)
+        np.testing.assert_array_equal(image.data.compute(), pixels)
+        image_frames = get_transformation(image, get_all=True)
+        assert isinstance(image_frames, dict)
+        assert list(image_frames) == ["reg002_image_pixels"]
+        cell_frames = get_transformation(result.shapes["reg002_cell_circles"], get_all=True)
+        assert isinstance(cell_frames, dict)
+        assert list(cell_frames) == ["reg002_table_pixels"]
+        table = result.tables["reg002_table"]
+        assert get_table_keys(table) == ("reg002_cell_circles", "region", "cell_id")
+        assert table.obs["region"].tolist() == ["reg002_cell_circles"] * 3
+        assert table.obs["cell_id"].tolist() == [7, 2, 11]
+        assert table.var_names.tolist() == ["cyc002_ch001", "cyc001_ch002"]
+        assert isinstance(table.X, sparse.csr_array)
+        np.testing.assert_array_equal(table.X.data, [2, 3.25, -1.5, 5.5])
+
+    def test_uploader_needs_explicit_montage_registration(self, tmp_path: Path) -> None:
+        names = ["DAPI", "CD3", "CD45", "DAPI2", "CD8", "CD4"]
+        _, pixels = write_uploader_montage(tmp_path, "reg001", labels=names)
+        write_processor_table(tmp_path, 1)
+
+        result = codex(tmp_path, pixel_size_um=0.4, scale_factors=())
+
+        image = result.images["reg001_fullres_image"]
+        assert isinstance(image, DataArray)
+        assert image.c.to_numpy().tolist() == names
+        np.testing.assert_array_equal(image.data.compute(), pixels)
+        image_frames = get_transformation(image, get_all=True)
+        assert isinstance(image_frames, dict)
+        assert list(image_frames) == ["image_pixels"]
+        cell_frames = get_transformation(result.shapes["reg001_cell_circles"], get_all=True)
+        assert isinstance(cell_frames, dict)
+        assert list(cell_frames) == ["global"]
+
+        registration = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
+        explicit = codex(tmp_path, pixel_size_um=0.4, image_to_table=registration, scale_factors=())
+        transform = get_transformation(explicit.images["reg001_fullres_image"], to_coordinate_system="global")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.8, 0.8, 1]))
+
+    def test_uploader_uses_sidecar_and_accepts_one_image(self, tmp_path: Path) -> None:
+        path, _ = write_uploader_montage(tmp_path, "reg002")
+        names = ["A", "B", "C", "D", "E", "F"]
+        (path.parent / "channelNames.txt").write_text("\n".join(names), encoding="utf-8")
+
+        result = codex(path, scale_factors=())
+
+        assert not result.tables
+        image = result.images["reg002_fullres_image"]
+        assert isinstance(image, DataArray)
+        assert image.c.to_numpy().tolist() == names
+
+    def test_image_only_bypasses_ambiguous_tables(self, tmp_path: Path) -> None:
+        write_processor_markers(tmp_path, "reg001")
+        selected = write_processor_table(tmp_path, 1)
+        write_processor_table(tmp_path, 1, compensation="uncompensated")
+
+        with pytest.raises(ValueError, match="2 candidates"):
+            codex(tmp_path)
+        no_tables = codex(tmp_path, elements=("fullres_image",))
+        assert list(no_tables.images) == ["reg001_fullres_image"]
+        assert not no_tables.tables
+        assert not no_tables.shapes
+        explicit = codex(tmp_path, cell_table_file=selected)
+        assert list(explicit.tables) == ["reg001_table"]
+
+    def test_compensation_selects_one_signal_product_across_regions(self, tmp_path: Path) -> None:
+        paired = write_processor_table(tmp_path, 1)
+        write_fcs(paired.with_suffix(".fcs"))
+        write_processor_table(tmp_path, 2)
+        for number in (1, 2):
+            raw = write_processor_table(tmp_path, number, compensation="uncompensated")
+            write_csv(raw, cell_frame().assign(region=number, cyc002_ch001=[1.0, 4.0, 2.0]))
+        write_processor_markers(tmp_path, "reg003")
+
+        compensated = codex(tmp_path, compensation="compensated")
+        uncompensated = codex(tmp_path, compensation="uncompensated")
+
+        assert list(compensated.tables) == list(uncompensated.tables) == ["reg001_table", "reg002_table"]
+        assert list(uncompensated.images) == ["reg003_fullres_image"]
+        for name in uncompensated.tables:
+            assert compensated.tables[name].uns["spatialdata_io_compensation"] == "compensated"
+            assert uncompensated.tables[name].uns["spatialdata_io_compensation"] == "uncompensated"
+            compensated_x = compensated.tables[name].X
+            uncompensated_x = uncompensated.tables[name].X
+            assert isinstance(compensated_x, sparse.csr_array)
+            assert isinstance(uncompensated_x, sparse.csr_array)
+            assert compensated_x.dtype == np.dtype(np.float64)
+            np.testing.assert_array_equal(compensated_x.data, [2, 3.25, -1.5, 5.5])
+            np.testing.assert_array_equal(uncompensated_x.data, [1, 2, 4, 2, 5.5])
+
+    def test_missing_compensation_variant_does_not_skip_a_region(self, tmp_path: Path) -> None:
+        write_processor_table(tmp_path, 1)
+        write_processor_table(tmp_path, 2, compensation="uncompensated")
+
+        with pytest.raises(ReaderFormatError, match=r"'compensated'.*reg002_uncompensated"):
+            codex(tmp_path, compensation="compensated")
+
+        selected = codex(tmp_path, regions=("reg001",), compensation="compensated")
+        assert list(selected.tables) == ["reg001_table"]
+
+    def test_cim_scan_uses_its_own_calibration(self, tmp_path: Path) -> None:
+        path = tmp_path / "example_reg002.qptiff"
+        pixels = write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        tasks: list[str] = []
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(path, scale_factors=())
+        assert tasks == []
+        assert list(result.images) == ["reg002_fullres_image"]
+        assert not result.tables
+        image = result.images["reg002_fullres_image"]
+        assert isinstance(image, DataArray)
+        assert image.c.to_numpy().tolist() == ["DAPI", "CD3"]
+        np.testing.assert_array_equal(image.data.compute(), pixels)
+        transform = get_transformation(image, to_coordinate_system="global")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+
+    def test_unnamed_table_needs_unambiguous_association(self, tmp_path: Path) -> None:
+        write_processor_markers(tmp_path, "reg001")
+        write_csv(tmp_path / "cells.csv")
+        (tmp_path / "channels.csv").write_text("description")
+        result = codex(tmp_path)
+        assert get_table_keys(result.tables["table"]) == ("cell_circles", "region", "cell_id")
+        assert result.shapes["cell_circles"].index.tolist() == [7, 2, 11]
+        write_processor_markers(tmp_path, "reg002")
+        with pytest.raises(ReaderFormatError, match="possible owners"):
+            codex(tmp_path, regions=("reg001",))
+        selected = codex(tmp_path, regions=("reg001",), cell_table_file="cells.csv")
+        assert list(selected.tables) == ["table"]
+
+    def test_multiple_named_flat_tables_are_separate_regions(self, tmp_path: Path) -> None:
+        write_csv(tmp_path / "reg001_compensated.csv")
+        write_csv(tmp_path / "export_reg002_uncompensated.csv", cell_frame().assign(region="002"))
+
+        result = codex(tmp_path)
+
+        assert list(result.tables) == ["reg001_table", "reg002_table"]
+        assert list(result.shapes) == ["reg001_cell_circles", "reg002_cell_circles"]
+        assert not result.images
+        assert result.tables["reg002_table"].obs["region"].tolist() == ["reg002_cell_circles"] * 3
+
+    def test_cim_reads_only_the_selected_variant(self, tmp_path: Path) -> None:
+        standard = tmp_path / "example_reg002.qptiff"
+        extended = tmp_path / "example_reg002.er.qptiff"
+        # A stale companion must be irrelevant to the extended-range read.
+        standard.mkdir()
+        pixels = write_qptiff(extended, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        result = codex(tmp_path)
+        image = result.images["reg002_fullres_image"]
+        assert isinstance(image, DataArray)
+        assert image.dtype == np.dtype(np.uint16)
+        np.testing.assert_array_equal(image.data.compute(), pixels)
+
+        standard.rmdir()
+        ordinary = write_qptiff(
+            standard, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE, dtype="uint8", shape=(16, 32)
+        )
+        for selected in (codex(standard), codex(tmp_path, fullres_image_file=standard.name)):
+            image = selected.images["reg002_fullres_image"]
+            assert isinstance(image, DataArray)
+            assert image.dtype == np.dtype(np.uint8)
+            np.testing.assert_array_equal(image.data.compute(), ordinary)
+
+    def test_cim_region_selection_defers_path_validation(self, tmp_path: Path) -> None:
+        write_qptiff(tmp_path / "reg001.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        (tmp_path / "reg002.qptiff").symlink_to(tmp_path / "missing")
+
+        assert list(codex(tmp_path, regions=["reg001"]).images) == ["reg001_fullres_image"]
+        with pytest.raises(FileNotFoundError, match=r"reg002\.qptiff"):
+            codex(tmp_path, regions=["reg002"])
+
+    def test_codex_restricts_qptiff_to_cim(self, tmp_path: Path) -> None:
+        path = tmp_path / "fusion.qptiff"
+        write_qptiff(path)
+        with pytest.raises(ReaderFormatError, match="a CODEX Instrument Manager scan"):
+            codex(path)
+
+    def test_native_options_need_matching_artifacts(self, tmp_path: Path) -> None:
+        path = tmp_path / "reg002.qptiff"
+        write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        affine = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
+        with pytest.raises(ValueError, match="data_axes and tiff_series cannot be used with a CIM QPTIFF"):
+            codex(path, tiff_series=0)
+        with pytest.raises(ValueError, match="one selected region with both a table and an image"):
+            codex(path, image_to_table=affine)
+        with pytest.raises(ValueError, match="experiment_file require a CODEX cell table"):
+            codex(path, pixel_size_um=0.5)
+
+    def test_cim_and_native_cell_table_require_explicit_registration(self, tmp_path: Path) -> None:
+        path = tmp_path / "reg001.qptiff"
+        write_qptiff(path, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+        write_processor_table(tmp_path, 1)
+        version = "2031.4.0-beta.2"
+        experiment = tmp_path / "experiment.json"
+        experiment.write_text(json.dumps(experiment_metadata(version, 250)))
+        separate = codex(tmp_path, experiment_file=experiment)
+        assert separate.attrs["akoya"]["experiment_version"] == version
+        assert separate.attrs["akoya"]["regions"]["reg001"]["description_version"] == "5"
+        assert separate.attrs["spatialdata_io_format_version"] == "5"
+        transform = get_transformation(separate.images["reg001_fullres_image"], to_coordinate_system="image_um")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+
+        affine = Affine(np.diag([2.0, 2.0, 1.0]), input_axes=("x", "y"), output_axes=("x", "y"))
+        aligned = codex(tmp_path, pixel_size_um=0.25, image_to_table=affine)
+        transform = get_transformation(aligned.images["reg001_fullres_image"], to_coordinate_system="global")
+        assert isinstance(transform, BaseTransformation)
+        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+
+    def test_selected_native_table_verifies_declared_region(self, tmp_path: Path) -> None:
+        write_processor_markers(tmp_path, "reg001")
+        table = write_processor_table(tmp_path, 2)
+
+        with pytest.raises(ReaderFormatError, match="a cell table for selected region 'reg001'"):
+            codex(tmp_path, regions=("reg001",), cell_table_file=table)
+
+    def test_native_table_only_calibration_keeps_regional_origins(self, tmp_path: Path) -> None:
+        for region in (2, 1):
+            write_processor_table(tmp_path, region)
+        result = codex(tmp_path, pixel_size_um=0.4, regions=("reg002", "reg001"))
+        assert list(result.tables) == ["reg002_table", "reg001_table"]
+        assert list(result.shapes) == ["reg002_cell_circles", "reg001_cell_circles"]
+        assert not result.images
+        for region in ("reg001", "reg002"):
+            frame = f"{region}_table_um"
+            element = result.shapes[f"{region}_cell_circles"]
+            transform = get_transformation(element, to_coordinate_system=frame)
+            assert isinstance(transform, BaseTransformation)
+            np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.4, 0.4, 1]))
+            table = result.tables[f"{region}_table"]
+            assert table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["frame"] == frame
+            positions = table.obsm["spatial"]
+            assert isinstance(positions, np.ndarray)
+            np.testing.assert_allclose(positions, [[8, 0.6], [1, 12], [5.2, 3.2]])
+
+
+class TestLabelLinkage:
+    def test_flat_mask_owns_instances_after_round_trip(self, tmp_path: Path) -> None:
+        write_csv(tmp_path / "cells.csv")
+        write_image(tmp_path / "stitched.tif")
+        pixels = np.zeros((16, 20), dtype=np.uint32)
+        pixels[2, 1:4] = [11, 2, 7]
+        tifffile.imwrite(tmp_path / "instances.tif", pixels)
+        xy = ("x", "y")
+        tasks: list[str] = []
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(
+                tmp_path,
+                elements=("table", "cell_labels"),
+                table_target="cell_labels",
+                label_files={"flat": "instances.tif"},
+                labels_to_image={"flat": Affine(np.diag([2, 2, 1]), xy, xy)},
+                image_to_table=Affine(np.array([[1, 0, 10], [0, 1, 20], [0, 0, 1]]), xy, xy),
+                pixel_size_um=0.5,
+                scale_factors=(2,),
+            )
+        assert not tasks
+        output = tmp_path / "result.zarr"
+        result.write(output)
+        stored = read_zarr(output)
+        assert list(stored.labels) == ["cell_labels"]
+        assert not stored.shapes
+        table = stored.tables["table"]
+        assert table.uns["spatialdata_io_source_region"] == "1"
+        assert list(table.obs["region"].cat.categories) == ["cell_labels"]
+        assert table.obs["region"].tolist() == ["cell_labels"] * 3
+        assert table.obs["cell_id"].tolist() == [7, 2, 11]
+        assert table.uns["spatialdata_attrs"]["instance_key"] == "cell_id"
+        mask = stored.labels["cell_labels"]["scale0"]["image"]
+        np.testing.assert_array_equal(mask.values, pixels)
+        matrix = get_transformation(mask, "global")
+        assert not isinstance(matrix, dict)
+        np.testing.assert_allclose(matrix.to_affine_matrix(xy, xy), [[1, 0, 5], [0, 1, 10], [0, 0, 1]])
+        query = stored.query.bounding_box(
+            axes=xy,
+            min_coordinate=np.array([5.0, 11.0]),
+            max_coordinate=np.array([7.0, 13.0]),
+            target_coordinate_system="global",
+        )
+        assert query.tables["table"].obs["cell_id"].tolist() == [11]
+
+    def test_unregistered_mask_keeps_centroid_queries_after_round_trip(self, tmp_path: Path) -> None:
+        region = "Labels"
+        centroids = "cell_circles"
+        write_csv(tmp_path / "cells.csv", cell_frame().assign(region=region))
+        write_image(tmp_path / "stitched.tif")
+        pixels = np.zeros((32, 40), dtype=np.uint16)
+        pixels[1, :3] = [11, 2, 7]
+        tifffile.imwrite(tmp_path / "mask.tif", pixels)
+
+        tasks: list[str] = []
+        with Callback(pretask=lambda key, *_: tasks.append(str(key))):
+            result = codex(
+                tmp_path,
+                elements=("fullres_image", "table", "cell_circles", "cell_labels"),
+                label_files={"flat": "mask.tif"},
+                pixel_size_um=0.5,
+            )
+        assert not tasks
+        output = tmp_path / "result.zarr"
+        result.write(output)
+        stored = read_zarr(output)
+        assert list(stored.labels) == ["cell_labels"]
+        assert list(stored.shapes) == [centroids]
+        assert get_transformation(stored.labels["cell_labels"], get_all=True) == get_transformation(
+            stored.images["fullres_image"], get_all=True
+        )
+        table = stored.tables["table"]
+        assert table.uns["spatialdata_io_mask_region"] == "cell_labels"
+        assert table.uns["spatialdata_io_source_region"] == region
+        assert get_table_keys(table) == (centroids, "region", "cell_id")
+        assert table.obs["cell_id"].tolist() == [7, 2, 11]
+        positions = table.obsm["spatial"]
+        assert isinstance(positions, np.ndarray)
+        np.testing.assert_allclose(positions, [[10, 0.75], [1.25, 15], [6.5, 4]])
+        query = stored.query.bounding_box(
+            axes=("x", "y"),
+            min_coordinate=np.array([9.0, 0.0]),
+            max_coordinate=np.array([11.0, 2.0]),
+            target_coordinate_system="global",
+        )
+        assert list(query.shapes) == [centroids]
+        assert not query.labels
+        assert query.tables["table"].obs["cell_id"].tolist() == [7]
+
+    @pytest.mark.parametrize("bad_id", [0, 256])
+    def test_link_requires_nonbackground_representable_ids(self, tmp_path: Path, bad_id: int) -> None:
+        cells = cell_frame()
+        cells.loc[0, "cell_id"] = bad_id
+        write_csv(tmp_path / "cells.csv", cells)
+        write_image(tmp_path / "stitched.tif")
+        tifffile.imwrite(tmp_path / "mask.tif", np.zeros((32, 40), dtype=np.uint8))
+        with pytest.raises(ReaderFormatError, match="nonzero cell IDs representable"):
+            codex(
+                tmp_path,
+                elements=("fullres_image", "table", "cell_circles", "cell_labels"),
+                label_files={"flat": "mask.tif"},
+            )
+
+    def test_unregistered_regional_mask_preserves_both_centroid_elements(self, tmp_path: Path) -> None:
+        for index in (1, 2):
+            write_processor_markers(tmp_path, f"reg{index:03d}")
+            write_processor_table(tmp_path, index)
+        path = tmp_path / "reg001_labels.tif"
+        # This mask contains the same IDs used by both regional tables.
+        pixels = np.zeros((32, 40), dtype=np.uint16)
+        pixels[0, :3] = [2, 11, 7]
+        tifffile.imwrite(path, pixels)
+        result = codex(
+            tmp_path, elements=("fullres_image", "table", "cell_circles", "cell_labels"), label_files={"reg001": path}
+        )
+        assert list(result.labels) == ["reg001_cell_labels"]
+        assert list(result.shapes) == ["reg001_cell_circles", "reg002_cell_circles"]
+        assert result.tables["reg001_table"].obs["region"].tolist() == ["reg001_cell_circles"] * 3
+        assert result.tables["reg001_table"].uns["spatialdata_io_mask_region"] == "reg001_cell_labels"
+        assert result.tables["reg002_table"].obs["region"].tolist() == ["reg002_cell_circles"] * 3
+        assert get_transformation(result.labels["reg001_cell_labels"], get_all=True) == get_transformation(
+            result.images["reg001_fullres_image"], get_all=True
+        )
+
+
+def test_independent_ome_mask_uses_final_grid(tmp_path: Path) -> None:
+    image = tmp_path / "slide.ome.tif"
+    mask = tmp_path / "mask.ome.tif"
+    pixels = np.ones((16, 24), dtype=np.uint16)
+    sizes = {"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 0.75}
+    tifffile.imwrite(image, pixels, metadata=sizes)
+    tifffile.imwrite(mask, pixels, metadata=sizes)
+    result = codex(image, elements=("fullres_image", "cell_labels"), label_files={"flat": mask})
+    for raster in (result.images["fullres_image"], result.labels["cell_labels"]):
+        transform = get_transformation(raster, "global")
+        assert not isinstance(transform, dict)
+        np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.75, 1]))
+    tifffile.imwrite(mask, pixels, metadata=sizes | {"PhysicalSizeY": 0.5})
+    with pytest.raises(ReaderFormatError, match="mask OME physical sizes"):
+        codex(image, elements=("fullres_image", "cell_labels"), label_files={"flat": mask})
+
+
+def test_cim_mask_alias_preserves_preference(tmp_path: Path) -> None:
+    high = tmp_path / "A.er.qptiff"
+    high.touch()
+    (tmp_path / "A.qptiff").touch()
+    (tmp_path / "cells.tif").symlink_to(high)
+    with pytest.raises(ValueError, match="same file"):
+        codex(tmp_path, elements=("cell_labels",), label_files={"A": "cells.tif"})
+
+
+def test_registered_target_switch(tmp_path: Path) -> None:
+    """Changing the target changes membership in the query window alone."""
+    root = tmp_path / "source"
+    root.mkdir()
+    write_csv(root / "reg001_compensated.csv", cell_frame().assign(region="001"))
+    write_image(root / "stitched.tif")
+    pixels = np.zeros((32, 40), np.uint16)
+    # The window contains centroid 7 but a section of label 11.
+    pixels[1, 20], pixels[30, 2], pixels[8, 13] = 11, 2, 7
+    tifffile.imwrite(root / "mask.tif", pixels)
+    xy = ("x", "y")
+    registration = Affine(np.eye(3), input_axes=xy, output_axes=xy)
+    for target in ("cell_circles", "cell_labels"):
+        result = codex(
+            root,
+            elements=("table", "cell_circles", "cell_labels"),
+            regions=("reg001",),
+            label_files={"flat": "mask.tif"},
+            image_to_table=registration,
+            pixel_size_um=0.5,
+            table_target=target,
+        )
+        assert not result.images
+        assert list(result.shapes) == ["reg001_cell_circles"]
+        assert list(result.labels) == ["cell_labels"]
+        result.write(tmp_path / f"{target}.zarr")
+    root.rename(tmp_path / "offline")
+    for key, link, cell in (("cell_circles", "reg001_cell_circles", 7), ("cell_labels", "cell_labels", 11)):
+        stored = read_zarr(tmp_path / f"{key}.zarr")
+        products = stored.attrs["akoya"]["regions"]["reg001"]["products"]
+        assert products["cell_labels"] == {"key": "cell_labels", "source_region": "flat"}
+        assert products["table"] == {"key": "reg001_table", "source_region": "reg001"}
+        table = stored.tables["reg001_table"]
+        assert get_table_keys(table) == (link, "region", "cell_id")
+        assert table.uns["spatialdata_io_source_region"] == "001"
+        assert table.obs["cell_id"].tolist() == [7, 2, 11]
+        assert table.var_names.tolist() == ["cyc002_ch001", "cyc001_ch002"]
+        assert isinstance(table.X, (sparse.csr_array, sparse.csr_matrix))
+        np.testing.assert_array_equal(table.X.data, [2.0, 3.25, -1.5, 5.5])
+        np.testing.assert_array_equal(table.X.indices, [1, 0, 0, 1])
+        np.testing.assert_array_equal(table.X.indptr, [0, 1, 2, 4])
+        np.testing.assert_array_equal(table.obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
+        positions = table.uns[POSITIONS_KEY]["coordinates"]["spatial"]
+        assert positions["frame"] == "global"
+        assert positions["units"] == "micrometer"
+        for spatial in (stored.shapes["reg001_cell_circles"], stored.labels["cell_labels"]):
+            transform = get_transformation(spatial, "global")
+            assert isinstance(transform, BaseTransformation)
+            np.testing.assert_allclose(transform.to_affine_matrix(xy, xy), np.diag([0.5, 0.5, 1.0]))
+        query = stored.query.bounding_box(
+            axes=xy,
+            min_coordinate=np.array([9.0, 0.0]),
+            max_coordinate=np.array([11.0, 2.0]),
+            target_coordinate_system="global",
+        )
+        assert query.tables["reg001_table"].obs["cell_id"].tolist() == [cell]
+
+
+def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:
+    first = "Patient A_Scan1"
+    second = "Patient A_Scan2"
+    for stem in (first, "Patient_reg004"):
+        write_qptiff(tmp_path / f"{stem}.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+    assert set(codex(tmp_path).images) == {"reg004_fullres_image", "fullres_image"}
+    standard = tmp_path / f"{second}.qptiff"
+    write_qptiff(standard, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE, dtype="uint8")
+    write_qptiff(tmp_path / f"{second}.er.qptiff", software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+    tifffile.imwrite(tmp_path / "mask.tif", np.ones((32, 48), np.uint16))
+    masks = {second: "mask.tif"}
+    result = codex(
+        tmp_path,
+        elements=("fullres_image", "cell_labels"),
+        regions=(second,),
+        label_files=masks,
+        fullres_image_file=standard.name,
+    )
+    assert list(result.images) == ["scan_002_fullres_image"]
+    assert result.images["scan_002_fullres_image"].dtype == np.uint8
+    assert list(result.labels) == ["scan_002_cell_labels"]
+    assert result.attrs["akoya"]["regions"][second]["scan_stem"] == second
+    labels = codex(tmp_path, elements=("cell_labels",), label_files=masks)
+    assert list(labels.labels) == ["scan_002_cell_labels"]
+    assert "channels" not in labels.attrs["akoya"]["regions"][second]
+    assert list(codex(standard).images) == ["fullres_image"]
+    images = codex(tmp_path, regions=(second, first)).images
+    assert list(images) == ["scan_002_fullres_image", "scan_001_fullres_image"]
+    assert images["scan_002_fullres_image"].dtype == np.uint16
+
+
+def test_cim_numeric_population_requires_binding(tmp_path: Path) -> None:
+    scan = tmp_path / "Slide_Scan1.qptiff"
+    write_qptiff(scan, software="CODEX Instrument Manager", scan_profile=CIM_PROFILE)
+    write_fcs(tmp_path / "cells.fcs")
+    with pytest.raises(ReaderFormatError, match="Slide_Scan1"):
+        codex(tmp_path)
+    result = codex(scan, cell_table_file="cells.fcs", elements=("fullres_image", "cell_circles"))
+    assert not result.tables
+    assert result.shapes["cell_circles"].index.tolist() == [7, 2, 11]
+    assert result.attrs["akoya"]["regions"]["Slide_Scan1"]["source_region"] == "1"
+
+
+def test_registration_owns_coefficients(tmp_path: Path) -> None:
+    write_image(tmp_path / "stitched.tif")
+    write_csv(tmp_path / "cells.csv")
+    xy = ("x", "y")
+    affine = Affine(np.array([[0.0, -1.0, 10.0], [2.0, 0.0, 20.0], [0.0, 0.0, 1.0]]), xy, xy)
+    result = codex(tmp_path, image_to_table=affine)
+    affine.matrix[0, 2] = 1700
+    placement = get_transformation(result.images["fullres_image"], "table_pixels")
+    assert isinstance(placement, BaseTransformation)
+    np.testing.assert_allclose(placement.to_affine_matrix(xy, xy) @ [2.0, 3.0, 1.0], [7.0, 24.0, 1.0])

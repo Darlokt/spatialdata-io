@@ -16,9 +16,11 @@ For `merscope`, repeat `--elements` to replace the default products. Pair
 outlines. Use `--mosaic-z-layers` independently with `--elements mosaics`.
 [MERSCOPE reader guide](readers/merscope.md#selecting-elements)
 
-CODEX and [PhenoCycler](readers/phenocycler.md#cli-examples) also accept an
-individual scan. For PhenoCycler, repeat `--elements` to request the full
-selection. Pair each `--label-files REGION FILE` with `--elements instance_labels`.
+[CODEX](readers/codex.md#cli-examples) and [PhenoCycler](readers/phenocycler.md#cli-examples) also accept an
+individual scan. Repeat `--elements` to request the full selection. Use
+`--label-files REGION FILE` with `--elements cell_labels` for CODEX or
+`--elements instance_labels` for PhenoCycler. CODEX table selections
+must also include the chosen target, which defaults to `cell_circles`.
 
 The `pyxa` command writes a label volume with `--elements cell_labels`.
 Refine its native mosaic grid with `--label-level` (default 0). The highest

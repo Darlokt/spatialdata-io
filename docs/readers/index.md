@@ -16,7 +16,7 @@ Use the instrument or pipeline that produced your files to choose a reader.
 | Technology or pipeline | Input to look for | Tested versions or export layouts |
 | --- | --- | --- |
 | [Atera](atera.md) | Native 10x Atera ROI counts, morphology, segmentation and transcripts | Atera output format 1.2 |
-| [CODEX](codex.md) | Processor cell tables and stitched marker TIFFs, or processed CODEX QPTIFF scans | Regional and montage layouts. Calibration JSON tested with 1.5.0.38 and 1.7.0.6 |
+| [CODEX](codex.md) | Processor cell tables, marker TIFFs, Uploader montages, CIM QPTIFF and supplied masks | Regional and montage layouts. Calibration JSON tested with 1.5.0.38 and 1.7.0.6 |
 | [CosMx](cosmx.md) | Cell metadata plus the selected matrix, event or raster files | 2021 SMI and AtoMx flat-file layouts |
 | [Curio Seeker](curio.md) | Primary pipeline H5AD with cluster, metric and feature files | Unversioned Primary Analysis Pipeline export |
 | [DBiT-seq](dbit.md) | H5AD and two-axis barcode map | Unversioned barcode-grid export |
