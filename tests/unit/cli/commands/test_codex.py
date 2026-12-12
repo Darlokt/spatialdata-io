@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -11,6 +10,8 @@ import pytest
 from spatialdata_io._cli.commands.codex import codex_command
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
@@ -39,18 +40,18 @@ class TestCodexCommand:
                 "Scan A",
                 "--label-files",
                 "Scan A",
-                "rel.tif",
+                "relative mask.tif",
                 "--label-files",
                 "B",
                 "other.tif",
                 "--labels-to-image",
                 "B",
-                "-2",
-                "0",
-                "48",
-                "0",
-                "-2",
-                "32",
+                "2",
+                "3",
+                "5",
+                "-1",
+                "4",
+                "7",
                 "--cell-table-file",
                 "cells.csv",
                 "--experiment-file",
@@ -81,17 +82,18 @@ class TestCodexCommand:
         kwargs = reader.call_args.kwargs
         assert kwargs["elements"] == ("cell_labels", "fullres_image")
         assert kwargs["regions"] == ("B", "Scan A")
-        assert kwargs["label_files"] == {"Scan A": Path("rel.tif"), "B": Path("other.tif")}
-        assert kwargs["cell_table_file"] == Path("cells.csv")
-        assert kwargs["experiment_file"] == Path("exp.json")
-        assert kwargs["fullres_image_file"] == Path("slide.tif")
+        assert kwargs["label_files"] == {"Scan A": "relative mask.tif", "B": "other.tif"}
+        assert kwargs["cell_table_file"] == "cells.csv"
+        assert kwargs["experiment_file"] == "exp.json"
+        assert kwargs["fullres_image_file"] == "slide.tif"
         assert kwargs["table_target"] == "cell_labels"
         np.testing.assert_array_equal(kwargs["image_to_table"].matrix, [[1, 0, -3], [0, 1, 4], [0, 0, 1]])
         assert kwargs["scale_factors"] == ()
         assert kwargs["chunks"] == 64
         assert kwargs["path_policy"] == "relaxed"
         assert "raster_compressor" not in kwargs
-        np.testing.assert_array_equal(kwargs["labels_to_image"]["B"].matrix, [[-2, 0, 48], [0, -2, 32], [0, 0, 1]])
+        matrix = kwargs["labels_to_image"]["B"].matrix
+        np.testing.assert_array_equal(matrix @ [11, 13, 1], [66, 48, 1])
         reader.return_value.write.assert_called_once_with(
             output, raster_compressor={"zstd": 4}, shapes_geometry_encoding=None
         )

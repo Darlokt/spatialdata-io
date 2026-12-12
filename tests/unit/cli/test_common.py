@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 
@@ -9,6 +10,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
+from spatialdata_io._cli import cli
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
@@ -76,7 +78,14 @@ class TestRasterOptions:
     def test_help_shows_the_chunk_default(self) -> None:
         result = CliRunner().invoke(_probe, ["--help"])
 
-        assert "[default: 1, 1024, 1024; x>=1]" in " ".join(result.output.split())
+        text = " ".join(result.output.split())
+        assert "[default: 1, 1024, 1024; x>=1]" in text
+        assert "--chunks 1 --chunks 256 --chunks 256" in text
+
+        volume = CliRunner().invoke(_volume_probe, ["--help"])
+        text = " ".join(volume.output.split())
+        assert "(1, 1024, 1024) for CYX" in text
+        assert "(1, 8, 256, 256) for CZYX" in text
 
     def test_omitted_volume_chunks_are_forwarded_as_rank_specific_defaults(self) -> None:
         result = CliRunner().invoke(_volume_probe, [])
@@ -132,6 +141,7 @@ class TestDatasetOptions:
 
         assert "--path-policy [strict|relaxed]" in help_text
         assert "git-annex or DVC" in help_text
+        assert "absolute overrides" in help_text
         assert "[default: strict]" in help_text
 
 
@@ -177,3 +187,58 @@ class TestWriterOptions:
 
         assert result.exit_code == 2
         assert f"'{arguments[0]}'" in result.output
+
+
+class TestRepeatedSelections:
+    @pytest.mark.parametrize(
+        ("command", "option", "values", "expected"),
+        [
+            ("atera", "--feature-types", ("all",), "all"),
+            ("xenium", "--feature-types", ("Custom type",), ("Custom type",)),
+            ("stereoseq", "--bin-sizes", ("all",), "all"),
+            ("visium-hd", "--bin-sizes", ("8", "2", "8"), (8, 2, 8)),
+        ],
+    )
+    def test_preserves_literals_order_and_duplicates(
+        self,
+        tmp_path: Path,
+        command: str,
+        option: str,
+        values: tuple[str, ...],
+        expected: str | tuple[str, ...] | tuple[int, ...],
+    ) -> None:
+        args = ["-i", str(tmp_path), "-o", str(tmp_path / "out")]
+        for value in values:
+            args.extend((option, value))
+        with cli.commands[command].make_context(command, args) as context:
+            assert context.params[option[2:].replace("-", "_")] == expected
+
+    @pytest.mark.parametrize(
+        ("command", "option", "values"),
+        [
+            ("atera", "--feature-types", ("all", "Gene Expression")),
+            ("xenium", "--feature-types", ("all", "all")),
+            ("stereoseq", "--bin-sizes", ("all", "1")),
+            ("visium-hd", "--bin-sizes", ("8", "all")),
+            ("stereoseq", "--bin-sizes", ("1.5",)),
+            ("stereoseq", "--bin-sizes", ("\uff11",)),
+        ],
+    )
+    def test_invalid_selection_syntax(
+        self, tmp_path: Path, runner: CliRunner, command: str, option: str, values: tuple[str, ...]
+    ) -> None:
+        args = [command, "-i", str(tmp_path), "-o", str(tmp_path / "out")]
+        for value in values:
+            args.extend((option, value))
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 2
+        assert option in result.stderr
+
+    @pytest.mark.skipif(not sys.get_int_max_str_digits(), reason="Python's integer conversion limit is disabled")
+    def test_bin_size_exceeding_integer_conversion_limit(self, tmp_path: Path, runner: CliRunner) -> None:
+        size = "1" * (sys.get_int_max_str_digits() + 1)
+        result = runner.invoke(
+            cli, ["visium-hd", "-i", str(tmp_path), "-o", str(tmp_path / "out"), "--bin-sizes", size]
+        )
+        assert result.exit_code == 2
+        assert "--bin-sizes" in result.stderr

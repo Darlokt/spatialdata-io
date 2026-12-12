@@ -10,6 +10,7 @@ import click
 
 from spatialdata_io._cli._common import (
     chunks_option,
+    error_details,
     raster_compressor_option,
     scale_factors_option,
     shapes_geometry_encoding_option,
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
 
     class _GenericOptions(RasterWriteOptions, ShapesWriteOptions):
+        """Single-file conversion arguments, including append and encoding choices."""
+
         name: str | None
         append: bool
         coordinate_system: str
@@ -48,7 +51,7 @@ if TYPE_CHECKING:
     "-o",
     type=click.Path(path_type=Path, file_okay=False),
     required=True,
-    help="Path to the output SpatialData Zarr store.",
+    help="Choose a new directory or use --append with an existing SpatialData Zarr store.",
 )
 @click.option("--name", default=None, type=str, help="Unused element key. Defaults to image or shapes.")
 @click.option(
@@ -95,7 +98,7 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @shapes_geometry_encoding_option
 def generic_command(input_path: Path, output_path: Path, **options: Unpack[_GenericOptions]) -> None:
-    """Create a SpatialData store from one image or GeoJSON file, or append one element."""
+    """Create or extend a store with one image or GeoJSON file."""
     from spatialdata_io.converters.generic_to_zarr import generic_to_zarr  # noqa: PLC0415, RUF100
 
     try:
@@ -116,7 +119,17 @@ def generic_command(input_path: Path, output_path: Path, **options: Unpack[_Gene
             shapes_geometry_encoding=options["shapes_geometry_encoding"],
         )
     except (ValueError, IndexError, OSError) as error:
-        message = f"{input_path} to {output_path}: {error}"
+        if (
+            isinstance(error, FileExistsError)
+            and not options["append"]
+            and error.filename == str(output_path.expanduser())
+        ):
+            message = (
+                f"Destination exists: {output_path}. Choose a new --output path. "
+                "Use --append only with a compatible SpatialData store and an unused element name."
+            )
+        else:
+            message = f"{input_path} to {output_path}: {error_details(error)}"
         raise click.ClickException(message) from error
     action = "Appended to" if options["append"] else "Created"
     click.echo(f"{action} {output_path}")

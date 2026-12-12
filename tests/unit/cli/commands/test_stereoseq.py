@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pytest
-
 from spatialdata_io._cli.commands.stereoseq import stereoseq_command
 
 if TYPE_CHECKING:
@@ -82,12 +80,3 @@ class TestStereoseqCommand:
             path_policy="strict",
         )
         reader.return_value.write.assert_called_once_with(output, raster_compressor=None, shapes_geometry_encoding=None)
-
-    @pytest.mark.parametrize("sizes", [("all", "1"), ("1.5",), ("\uff11",)])
-    def test_invalid_size_syntax(self, tmp_path: Path, runner: CliRunner, sizes: tuple[str, ...]) -> None:
-        args = [item for size in sizes for item in ("--bin-sizes", size)]
-        result = runner.invoke(
-            stereoseq_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out"), "--elements", "bins", *args]
-        )
-        assert result.exit_code == 2
-        assert "--bin-sizes" in result.output

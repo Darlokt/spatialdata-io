@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Literal
 import click
 
 from spatialdata_io._cli._common import (
+    bin_sizes_callback,
     chunks_option,
     dataset_io_options,
     path_policy_option,
@@ -44,18 +45,6 @@ if TYPE_CHECKING:
         path_policy: Literal["strict", "relaxed"]
 
 
-def _bin_sizes(
-    _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
-) -> tuple[int, ...] | Literal["all"]:
-    """Preserve order and duplicates for the reader to validate."""
-    if values == ("all",):
-        return "all"
-    if any(not value.isascii() or not value.isdecimal() for value in values):
-        message = "Pass positive integer sizes or all on its own."
-        raise click.BadParameter(message)
-    return tuple(int(value) for value in values)
-
-
 @click.command(name="stereoseq")
 @dataset_io_options
 @click.option(
@@ -83,7 +72,8 @@ def _bin_sizes(
     "--bin-sizes",
     multiple=True,
     default=(),
-    callback=_bin_sizes,
+    callback=bin_sizes_callback,
+    metavar="INTEGER|all",
     help="Repeat stored sizes to read, or pass all alone. Required for bins.",
 )
 @click.option(

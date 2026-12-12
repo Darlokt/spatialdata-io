@@ -449,6 +449,28 @@ class TestPhenocycler:
         np.testing.assert_allclose(transform.to_affine_matrix(xy, xy) @ [5.5, 9.5, 1.0], [10018.5, 20006.5, 1.0])
 
     @pytest.mark.cli
+    def test_cli_rejects_blank_mask_before_discovery(self, tmp_path: Path, runner: CliRunner) -> None:
+        output = tmp_path / "out.zarr"
+        result = runner.invoke(
+            cli,
+            [
+                "phenocycler",
+                "-i",
+                str(tmp_path),
+                "-o",
+                str(output),
+                "--elements",
+                "instance_labels",
+                "--label-files",
+                "A",
+                "",
+            ],
+        )
+        assert result.exit_code == 1
+        assert "label_files paths cannot be blank" in str(result.exception)
+        assert not output.exists()
+
+    @pytest.mark.cli
     def test_cli_pair_and_mask(self, tmp_path: Path) -> None:
         scans = tmp_path / "scans"
         scans.mkdir()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -130,10 +131,18 @@ def test_selected_series_and_failed_append(tmp_path: Path, runner: CliRunner) ->
         "zstd",
         "4",
     ]
+    output.mkdir()
+    empty = runner.invoke(cli, args)
+    assert empty.exit_code == 1
+    assert "new --output" in empty.stderr
+    assert "append=True" not in empty.stderr
+    assert not empty.stdout
+    output.rmdir()
+
     result = runner.invoke(cli, args)
     assert result.exit_code == 0, result.output
     path.write_bytes(b"broken")
-    for extra, expected in [((), "Destination exists"), (["--append", "--name", "IMAGE"], "already exists")]:
+    for extra, expected in [((), "--append"), (["--append", "--name", "IMAGE"], "already exists")]:
         failure = runner.invoke(cli, [*args, *extra])
         assert failure.exit_code != 0
         assert expected in failure.stderr
@@ -179,7 +188,7 @@ def test_command_failure_in_script(tmp_path: Path) -> None:
 def test_writer_failure_is_reported(tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
     source = write_geojson(tmp_path / "regions.geojson", [box(0, 0, 1, 1)])
     output = tmp_path / "failed.zarr"
-    mocker.patch("spatialdata.SpatialData.write", side_effect=OSError("disk full"))
+    writer = mocker.patch("spatialdata.SpatialData.write", side_effect=OSError("disk full"))
     args = ["generic", "-o", str(output), "--coordinate-system", "px", "-i"]
     for file in (tmp_path / "missing.tif", tmp_path, source):
         result = runner.invoke(cli, [*args, str(file)])
@@ -187,3 +196,11 @@ def test_writer_failure_is_reported(tmp_path: Path, runner: CliRunner, mocker: M
         assert str(file) in result.stderr
         assert not result.stdout
     assert "disk full" in result.stderr
+
+    # A conflict inside the writer does not mean the requested store already existed.
+    writer.side_effect = FileExistsError(errno.EEXIST, "Conflicting file", str(output / "metadata"))
+    conflict = runner.invoke(cli, [*args, str(source)])
+    assert conflict.exit_code == 1
+    assert "Conflicting file" in conflict.stderr
+    assert "--append" not in conflict.stderr
+    assert not conflict.stdout

@@ -26,7 +26,7 @@ def curio_command(
     path_policy: Literal["strict", "relaxed"],
     shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
 ) -> None:
-    """Read a Curio Seeker sample export and write it to a SpatialData store."""
+    """Read a Curio Seeker sample."""
     # Keep top-level CLI help independent of scientific reader imports.
     from spatialdata_io.readers.curio import curio  # noqa: PLC0415, RUF100
 

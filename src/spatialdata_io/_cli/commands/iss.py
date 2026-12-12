@@ -73,7 +73,7 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @path_policy_option
 def iss_command(input_path: Path, output_path: Path, **options: Unpack[_IssOptions]) -> None:
-    """Convert selected products of an experimental ISS field to a SpatialData store."""
+    """Read an experimental ISS field."""
     from spatialdata_io.experimental.iss import iss  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
     result = iss(

@@ -1,4 +1,9 @@
-"""Shared mechanics for private SpatialData IO commands."""
+"""Translate shared command-line syntax into typed reader and writer arguments.
+
+Only the input and destination belong to the shell's working directory.
+Readers resolve artifact overrides against their dataset and validate
+scientific choices. Keep scientific imports out of command discovery.
+"""
 
 from __future__ import annotations
 
@@ -14,10 +19,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import TypedDict
 
+    from spatialdata.transformations import Affine
+
     class RasterWriteOptions(TypedDict):
+        """Compression passed to the writer for images and labels."""
+
         raster_compressor: dict[Literal["lz4", "zstd"], int] | None
 
     class ShapesWriteOptions(TypedDict):
+        """Geometry encoding for shapes written to GeoParquet."""
+
         shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None
 
 
@@ -37,12 +48,13 @@ def scan_io_options[**P](function: Callable[P, None]) -> Callable[P, None]:
 
 
 def _io_options[**P](function: Callable[P, None], *, allow_file: bool) -> Callable[P, None]:
+    """Check the input kind and collect a new store path for a dataset conversion."""
     with_output = click.option(
         "--output",
         "output_path",
         "-o",
         type=click.Path(path_type=Path, file_okay=False),
-        help="Path to the output SpatialData Zarr store.",
+        help="Choose a new directory for the output SpatialData Zarr store.",
         required=True,
     )(function)
     return click.option(
@@ -63,9 +75,9 @@ def path_policy_option[**P](function: Callable[P, None]) -> Callable[P, None]:
         default="strict",
         show_default=True,
         help=(
-            "Symlinks inside the input dataset: 'strict' requires every artifact and relative file option "
-            "to resolve inside it; 'relaxed' also accepts symlinks to targets elsewhere, as in git-annex or DVC "
-            "datasets."
+            "With 'strict', discovered files and relative overrides must resolve inside the dataset. "
+            "Explicit absolute overrides may be external. Use 'relaxed' for trusted links to external "
+            "files, as in git-annex or DVC datasets."
         ),
     )(function)
 
@@ -85,7 +97,7 @@ def _chunks(
     orders = "three times in c, y, x order"
     if allow_volume:
         orders += " or four times in c, z, y, x order"
-    message = f"Pass --chunks once for every axis or {orders}."
+    message = f"Pass --chunks once to set all axes or repeat it {orders}."
     raise click.BadParameter(message)
 
 
@@ -122,13 +134,13 @@ def scale_factors_option[**P](function: Callable[P, None]) -> Callable[P, None]:
 
 def chunks_option[**P](function: Callable[P, None], *, allow_volume: bool = False) -> Callable[P, None]:
     """Add the shared ``--chunks`` option of readers with images or labels."""
-    help_text = "One size for every axis or three c, y, x sizes. Labels use the y, x sizes."
+    help_text = "Pass one size for all axes or repeat in CYX order, e.g. --chunks 1 --chunks 256 --chunks 256. "
     if allow_volume:
-        help_text = (
-            f"One size for every axis, three c, y, x sizes (z defaults to {DEFAULT_VOLUME_CHUNKS[1]}), "
-            "or four c, z, y, x sizes. Labels use the spatial sizes. "
-            f"Omitted: {DEFAULT_CHUNKS} for CYX and {DEFAULT_VOLUME_CHUNKS} for CZYX."
+        help_text += (
+            f"For volumes use CZYX order or omit Z to use {DEFAULT_VOLUME_CHUNKS[1]}. "
+            f"Defaults to {DEFAULT_CHUNKS} for CYX and {DEFAULT_VOLUME_CHUNKS} for CZYX. "
         )
+    help_text += "Labels use the spatial sizes."
     return click.option(
         "--chunks",
         type=click.IntRange(min=1),
@@ -143,6 +155,7 @@ def chunks_option[**P](function: Callable[P, None], *, allow_volume: bool = Fals
 def _raster_compressor(
     _context: click.Context, _parameter: click.Parameter, value: tuple[Literal["lz4", "zstd"], int] | None
 ) -> dict[Literal["lz4", "zstd"], int] | None:
+    """Map the codec and level pair to the writer's single-codec mapping."""
     if value is None:
         return None
     codec, level = value
@@ -183,3 +196,73 @@ def feature_types_callback(
         message = "Pass exact feature types, or --feature-types all alone."
         raise click.BadParameter(message)
     return values or None
+
+
+def bin_sizes_callback(
+    _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
+) -> tuple[int, ...] | Literal["all"]:
+    """Parse decimal sizes in order, leaving duplicates and numerical rules to the reader."""
+    if values == ("all",):
+        return "all"
+    if any(not value.isascii() or not value.isdecimal() for value in values):
+        message = "Pass integer sizes or 'all' on its own."
+        raise click.BadParameter(message)
+    try:
+        return tuple(int(value) for value in values)
+    except ValueError as error:
+        # Even decimal input can exceed the interpreter's integer string limit.
+        message = "A bin size has too many digits to convert to an integer."
+        raise click.BadParameter(message) from error
+
+
+def region_files(values: tuple[tuple[str, str], ...]) -> dict[str, str] | None:
+    """Keep mask spellings intact so the reader can reject blank paths before discovery."""
+    files: dict[str, str] = {}
+    for region, path in values:
+        if region in files:
+            message = f"Repeated region {region!r}"
+            raise click.BadParameter(message, param_hint="--label-files")
+        files[region] = path
+    return files or None
+
+
+def xy_affine(values: tuple[float, float, float, float, float, float]) -> Affine:
+    """Interpret two affine rows in XY order, loading scientific packages only on invocation."""
+    import numpy as np  # noqa: PLC0415
+    from spatialdata.transformations import Affine  # noqa: PLC0415
+
+    a, b, c, d, e, f = values
+    matrix = np.array([[a, b, c], [d, e, f], [0.0, 0.0, 1.0]])
+    return Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
+
+
+def region_affines(
+    values: tuple[tuple[str, float, float, float, float, float, float], ...],
+) -> dict[str, Affine] | None:
+    """Bind at most one mask-to-image transformation to each region."""
+    registrations: dict[str, Affine] = {}
+    for region, a, b, c, d, e, f in values:
+        if region in registrations:
+            message = f"Repeated region {region!r}"
+            raise click.BadParameter(message, param_hint="--labels-to-image")
+        registrations[region] = xy_affine((a, b, c, d, e, f))
+    return registrations or None
+
+
+def error_details(error: Exception) -> str:
+    """Include artifact notes and explicit causes when displaying a failure without its traceback."""
+    details: list[str] = []
+    for failure in (error, error.__cause__):
+        if failure is None:
+            continue
+
+        message = str(failure)
+        if isinstance(failure, OSError) and failure.filename is not None and failure.filename2 is None:
+            # OSError appends the filename even when the reader already included it in its context.
+            path = repr(failure.filename)
+            if failure.strerror and (path in failure.strerror or any(path in line for line in details)):
+                message = failure.strerror
+
+        details.append(message)
+        details.extend(getattr(failure, "__notes__", ()))
+    return "\n".join(dict.fromkeys(details))

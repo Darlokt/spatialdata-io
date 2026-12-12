@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Literal
 import click
 
 from spatialdata_io._cli._common import (
+    bin_sizes_callback,
     chunks_option,
     dataset_io_options,
     path_policy_option,
@@ -45,18 +46,6 @@ if TYPE_CHECKING:
         path_policy: Literal["strict", "relaxed"]
 
 
-def _bin_sizes(
-    _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
-) -> tuple[int, ...] | Literal["all"]:
-    """Normalize CLI syntax and preserve the caller's order and duplicates."""
-    if values == ("all",):
-        return "all"
-    if any(not value.isascii() or not value.isdecimal() for value in values):
-        message = "Pass positive even sizes or all on its own."
-        raise click.BadParameter(message)
-    return tuple(int(value) for value in values)
-
-
 @click.command(name="visium-hd")
 @dataset_io_options
 @click.option(
@@ -75,15 +64,17 @@ def _bin_sizes(
             "cytassist_image",
         ]
     ),
-    help="Repeat for each required product. Defaults to bins, available cell tables and "
-    "boundaries, previews and a supplied original.",
+    help="Repeat to replace the defaults. Read bins, available cell tables with their boundaries, "
+    "available nucleus boundaries, PNG previews when present and a supplied original. "
+    "Request nucleus_table and cytassist_image explicitly.",
 )
 @click.option(
     "--bin-sizes",
     multiple=True,
     default=("all",),
     show_default=True,
-    callback=_bin_sizes,
+    callback=bin_sizes_callback,
+    metavar="INTEGER|all",
     help="Repeat positive even sizes in micrometres, or use all on its own.",
 )
 @click.option(
@@ -144,7 +135,7 @@ def _bin_sizes(
 @shapes_geometry_encoding_option
 @path_policy_option
 def visium_hd_command(input_path: Path, output_path: Path, **options: Unpack[_VisiumHDOptions]) -> None:
-    """Read Space Ranger HD outputs and write a SpatialData Zarr store."""
+    """Read Visium HD outputs from Space Ranger."""
     from spatialdata_io.readers.visium_hd import visium_hd  # noqa: PLC0415, RUF100 - Keep command help lightweight.
 
     result = visium_hd(

@@ -7,7 +7,6 @@ scientific validation to the reader.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import click
@@ -16,20 +15,25 @@ from spatialdata_io._cli._common import (
     chunks_option,
     path_policy_option,
     raster_compressor_option,
+    region_affines,
+    region_files,
     scale_factors_option,
     scan_io_options,
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from typing import Literal, Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions
     from spatialdata_io.readers.phenocycler._layout import Element
 
     class _PhenoCyclerOptions(RasterWriteOptions):
+        """Scan selections and literal region associations before grouping."""
+
         elements: tuple[Element, ...]
         regions: tuple[str, ...]
-        label_files: tuple[tuple[str, Path], ...]
+        label_files: tuple[tuple[str, str], ...]
         labels_to_image: tuple[tuple[str, float, float, float, float, float, float], ...]
         channel_names: tuple[str, ...]
         scale_factors: tuple[int, ...] | Literal["auto"]
@@ -56,7 +60,7 @@ if TYPE_CHECKING:
     "--label-files",
     multiple=True,
     default=(),
-    type=(str, click.Path(path_type=Path)),
+    type=(str, str),
     metavar="REGION FILE",
     help="Repeat for each instance_labels TIFF, relative to input. Default: none.",
 )
@@ -74,34 +78,15 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @path_policy_option
 def phenocycler_command(input_path: Path, output_path: Path, **options: Unpack[_PhenoCyclerOptions]) -> None:
-    """Read PhenoCycler-Fusion, Instrument Manager or quantitative pathology scans."""
-    # Keep the scientific imports out of command discovery and help.
-    import numpy as np  # noqa: PLC0415, RUF100
-    from spatialdata.transformations import Affine  # noqa: PLC0415, RUF100
-
+    """Read PhenoCycler or quantitative pathology scans."""
     from spatialdata_io.readers.phenocycler import phenocycler  # noqa: PLC0415, RUF100
-
-    files: dict[str, Path] = {}
-    for region, path in options["label_files"]:
-        if region in files:
-            message = f"Repeated region {region!r}"
-            raise click.BadParameter(message, param_hint="--label-files")
-        files[region] = path
-    registrations: dict[str, Affine] = {}
-    for region, a, b, c, d, e, f in options["labels_to_image"]:
-        if region in registrations:
-            message = f"Repeated region {region!r}"
-            raise click.BadParameter(message, param_hint="--labels-to-image")
-        registrations[region] = Affine(
-            np.array([[a, b, c], [d, e, f], [0.0, 0.0, 1.0]]), input_axes=("x", "y"), output_axes=("x", "y")
-        )
 
     result = phenocycler(
         input_path,
         elements=options["elements"] or None,
         regions=options["regions"] or None,
-        label_files=files or None,
-        labels_to_image=registrations or None,
+        label_files=region_files(options["label_files"]),
+        labels_to_image=region_affines(options["labels_to_image"]),
         channel_names=options["channel_names"] or None,
         scale_factors=options["scale_factors"],
         chunks=options["chunks"],

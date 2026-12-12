@@ -11,18 +11,29 @@ import click
 from click.testing import CliRunner
 
 from spatialdata_io._cli import cli
-from tests._readers import READERS
+from tests._readers import EXPERIMENTAL, READERS
 
 
 class TestCliPackage:
     """Test the cheap top-level command surface."""
 
     def test_registers_every_command(self) -> None:
-        assert set(cli.commands) == {name.replace("_", "-") for name in READERS}
+        expected = sorted(name.replace("_", "-") for name in READERS)
+        assert cli.list_commands(click.Context(cli)) == expected
+        result = CliRunner().invoke(cli, ["--help"])
+        for name in EXPERIMENTAL:
+            assert any(
+                line.strip().startswith(name + " ") and "experimental" in line.lower()
+                for line in result.output.splitlines()
+            )
 
     def test_commands_share_typed_input_and_output_paths(self) -> None:
         for name, command in cli.commands.items():
             options = {parameter.name: parameter for parameter in command.params}
+            assert options["input_path"].required
+            assert options["output_path"].required
+            assert set(options["input_path"].opts) == {"-i", "--input"}
+            assert set(options["output_path"].opts) == {"-o", "--output"}
             input_type = options["input_path"].type
             output_type = options["output_path"].type
             assert isinstance(input_type, click.Path)
@@ -39,7 +50,6 @@ class TestCliPackage:
 
     def test_vendor_options_have_help_and_visible_defaults(self) -> None:
         for name, command in cli.commands.items():
-            visible_defaults = 0
             for parameter in command.params:
                 assert isinstance(parameter, click.Option)
                 assert parameter.help, f"{name} --{parameter.name} has no help text"
@@ -48,18 +58,22 @@ class TestCliPackage:
                 absent_sequence = parameter.multiple and parameter.default == ()
                 if parameter.default is not None and not parameter.required and not absent_sequence:
                     assert parameter.show_default, f"{name} --{parameter.name} hides its default"
-                    visible_defaults += 1
+                if parameter.is_flag and parameter.default is True:
+                    assert parameter.secondary_opts == [f"--no-{parameter.opts[0][2:]}"]
 
-            help_result = CliRunner().invoke(command, ["--help"])
-            assert help_result.exit_code == 0
-            assert help_result.output.count("[default:") == visible_defaults
+    def test_help_explains_explicit_unlinked_tables(self) -> None:
+        for name in ("atera", "seqfish", "xenium"):
+            result = CliRunner().invoke(cli, [name, "--help"])
+            help_text = " ".join(result.output.split())
+            assert "--table-target none" in help_text
+            assert "[default: cell_labels]" in help_text
 
     def test_help_imports_no_readers_or_heavy_scientific_packages(self, tmp_path: Path) -> None:
         code = """
 import json
 import sys
 from click.testing import CliRunner
-from spatialdata_io._cli import cli
+from spatialdata_io.__main__ import cli
 
 for args in (["--help"], *([name, "--help"] for name in cli.commands)):
     result = CliRunner().invoke(cli, args)

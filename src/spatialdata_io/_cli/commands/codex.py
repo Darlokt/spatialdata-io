@@ -7,7 +7,6 @@ and raster options pass through to the public CODEX reader.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import click
@@ -16,12 +15,16 @@ from spatialdata_io._cli._common import (
     chunks_option,
     path_policy_option,
     raster_compressor_option,
+    region_affines,
+    region_files,
     scale_factors_option,
     scan_io_options,
     shapes_geometry_encoding_option,
+    xy_affine,
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from typing import Unpack
 
     from spatialdata_io._cli._common import RasterWriteOptions, ShapesWriteOptions
@@ -34,16 +37,16 @@ if TYPE_CHECKING:
         elements: tuple[Element, ...]
         table_target: Literal["cell_circles", "cell_labels"]
         compensation: Literal["compensated", "uncompensated"] | None
-        cell_table_file: Path | None
-        fullres_image_file: Path | None
-        experiment_file: Path | None
+        cell_table_file: str | None
+        fullres_image_file: str | None
+        experiment_file: str | None
         pixel_size_um: float | None
         image_to_table: tuple[float, float, float, float, float, float] | None
         data_axes: str | None
         tiff_series: int | None
         scale_factors: tuple[int, ...] | Literal["auto"]
         chunks: int | tuple[int, int, int]
-        label_files: tuple[tuple[str, Path], ...]
+        label_files: tuple[tuple[str, str], ...]
         labels_to_image: tuple[tuple[str, float, float, float, float, float, float], ...]
         path_policy: Literal["strict", "relaxed"]
 
@@ -63,19 +66,31 @@ if TYPE_CHECKING:
     default=(),
     help="Repeat selectors in output order. Default: all, or mapped regions for labels alone.",
 )
-@click.option("--cell-table-file", type=Path, default=None, help="CSV or FCS relative to input. Default: discover.")
 @click.option(
-    "--fullres-image-file", type=Path, default=None, help="TIFF or CIM QPTIFF relative to input. Default: discover."
+    "--cell-table-file", type=str, metavar="PATH", default=None, help="CSV or FCS relative to input. Default: discover."
+)
+@click.option(
+    "--fullres-image-file",
+    type=str,
+    metavar="PATH",
+    default=None,
+    help="TIFF or CIM QPTIFF relative to input. Default: discover.",
 )
 @click.option(
     "--label-files",
     multiple=True,
     default=(),
-    type=(str, Path),
+    type=(str, str),
     metavar="REGION FILE",
     help="Repeat to associate a mask relative to input. Default: none.",
 )
-@click.option("--experiment-file", type=Path, default=None, help="Acquisition JSON relative to input. Default: none.")
+@click.option(
+    "--experiment-file",
+    type=str,
+    metavar="PATH",
+    default=None,
+    help="Acquisition JSON relative to input. Default: none.",
+)
 @click.option(
     "--compensation",
     default=None,
@@ -118,28 +133,9 @@ if TYPE_CHECKING:
 @shapes_geometry_encoding_option
 @path_policy_option
 def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexOptions]) -> None:
-    """Read CODEX regional tables, stitched images or Instrument Manager scans."""
-    import numpy as np  # noqa: PLC0415 - Keep help lightweight.
-    from spatialdata.transformations import Affine  # noqa: PLC0415 - Construct only on invocation.
-
+    """Read CODEX regions or Instrument Manager scans."""
     from spatialdata_io.readers.codex import codex  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
-    def affine(values: tuple[float, float, float, float, float, float]) -> Affine:
-        a, b, c, d, e, f = values
-        return Affine(np.array([[a, b, c], [d, e, f], [0.0, 0.0, 1.0]]), input_axes=("x", "y"), output_axes=("x", "y"))
-
-    files: dict[str, Path] = {}
-    for name, file in options["label_files"]:
-        if name in files:
-            msg = f"Repeated region {name!r}"
-            raise click.BadParameter(msg, param_hint="--label-files")
-        files[name] = file
-    registrations: dict[str, Affine] = {}
-    for name, a, b, c, d, e, f in options["labels_to_image"]:
-        if name in registrations:
-            msg = f"Repeated region {name!r}"
-            raise click.BadParameter(msg, param_hint="--labels-to-image")
-        registrations[name] = affine((a, b, c, d, e, f))
     transform = options["image_to_table"]
     result = codex(
         input_path,
@@ -147,12 +143,12 @@ def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexO
         regions=options["regions"] or None,
         cell_table_file=options["cell_table_file"],
         fullres_image_file=options["fullres_image_file"],
-        label_files=files or None,
+        label_files=region_files(options["label_files"]),
         experiment_file=options["experiment_file"],
         compensation=options["compensation"],
         pixel_size_um=options["pixel_size_um"],
-        image_to_table=None if transform is None else affine(transform),
-        labels_to_image=registrations or None,
+        image_to_table=None if transform is None else xy_affine(transform),
+        labels_to_image=region_affines(options["labels_to_image"]),
         table_target=options["table_target"],
         data_axes=options["data_axes"],
         tiff_series=options["tiff_series"],

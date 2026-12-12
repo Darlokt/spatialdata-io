@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -305,10 +307,19 @@ class TestSeqfish:
         path.write_text("name,x,y,cell,extra\n" + "GeneB,1,2,9," + "x" * (16 * 1024 * 1024) + "\nGeneA,1,2,3,\n")
         points = seqfish(root, elements=("transcripts",)).points["transcripts_Roi1"]
         assert points.get_partition(0).compute()["cell"].tolist() == [9]
-        late = runner.invoke(seqfish_command, args)
-        assert late.exit_code != 0
-        assert "unknown transcript cell 3" in str(late.exception)
-        assert str(path) in str(late.exception)
+        late = subprocess.run(  # noqa: S603 - Run the module on the synthetic dataset.
+            [sys.executable, "-m", "spatialdata_io", "seqfish", *args],
+            cwd=tmp_path,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert late.returncode == 1
+        assert "unknown transcript cell 3" in late.stderr
+        assert str(path) in late.stderr
+        assert "already exists" not in late.stderr
+        assert "Traceback" not in late.stderr
+        assert not late.stdout
 
 
 def test_default_chunks_bound_native_reads(tmp_path: Path, mocker: MockerFixture) -> None:

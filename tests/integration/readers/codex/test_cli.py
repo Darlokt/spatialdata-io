@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import tifffile
 from scipy import sparse
 from spatialdata import read_zarr
@@ -22,7 +23,6 @@ from tests.integration.readers.codex._fixtures import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
     from click.testing import CliRunner
 
 
@@ -169,3 +169,14 @@ def test_selects_one_native_region(tmp_path: Path, runner: CliRunner) -> None:
         {"biomarker": "CD3", "cycle": 10, "channel": 2},
     ]
     np.testing.assert_array_equal(image.data.compute(), np.stack([plane, plane + 7]))
+
+
+@pytest.mark.parametrize(
+    "options", [["--fullres-image-file", ""], ["--elements", "cell_labels", "--label-files", "A", ""]]
+)
+def test_blank_override_fails_before_discovery(tmp_path: Path, runner: CliRunner, options: list[str]) -> None:
+    output = tmp_path / "out.zarr"
+    result = runner.invoke(cli, ["codex", "-i", str(tmp_path), "-o", str(output), *options])
+    assert result.exit_code == 1
+    assert "paths must be nonblank" in str(result.exception)
+    assert not output.exists()

@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 class TestVisiumHdCommand:
     """Verify typed repeated and paired flag options."""
 
+    def test_help_distinguishes_optional_and_explicit_products(self, runner: CliRunner) -> None:
+        help_text = " ".join(runner.invoke(visium_hd_command, ["--help"]).output.split())
+        assert "available nucleus boundaries" in help_text
+        assert "Request nucleus_table and cytassist_image explicitly" in help_text
+
     def test_default_bin_selection(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
         reader = mocker.patch("spatialdata_io.readers.visium_hd.visium_hd")
         result = runner.invoke(visium_hd_command, ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr")])
@@ -55,11 +60,3 @@ class TestVisiumHdCommand:
         assert options["bin_sizes"] == (8, 2)
         assert options["cell_counts"] == options["bin_counts"] == "raw"
         assert options["make_var_names_unique"] is False
-
-    def test_all_is_exclusive(self, tmp_path: Path, runner: CliRunner) -> None:
-        result = runner.invoke(
-            visium_hd_command,
-            ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr"), "--bin-sizes", "8", "--bin-sizes", "all"],
-        )
-        assert result.exit_code == 2
-        assert "--bin-sizes" in result.output

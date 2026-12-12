@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 )
 @click.option(
     "--mosaic-source",
-    type=click.Path(path_type=Path),
+    type=Path,
     default=None,
     help="Override the mosaic directory or ZIP relative to the input root or by absolute path.",
 )
@@ -81,7 +81,7 @@ if TYPE_CHECKING:
 @shapes_geometry_encoding_option
 @path_policy_option
 def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOptions]) -> None:
-    """Read one Stellaromics Pyxa export and write selected products to a SpatialData store."""
+    """Read an experimental Stellaromics Pyxa region."""
     from spatialdata_io.experimental.pyxa import pyxa  # noqa: PLC0415
 
     pyxa(

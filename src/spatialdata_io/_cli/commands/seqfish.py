@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     type=click.Choice(["cell_labels", "cell_boundaries", "cell_circles", "none"]),
     default="cell_labels",
     show_default=True,
-    help="Link to this selected element or use none for an unlinked table.",
+    help="When selecting a table, include its target in --elements or use --table-target none for an unlinked table.",
 )
 @click.option(
     "--invalid-geometries",

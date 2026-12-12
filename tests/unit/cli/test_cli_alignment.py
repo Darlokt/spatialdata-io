@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, get_args
@@ -180,3 +181,32 @@ class TestGenericCommandContract:
         assert options["scale_factors"].multiple
         assert isinstance(options["append"].type, click.types.BoolParamType)
         assert isinstance(options["use_feature_ids"].type, click.types.BoolParamType)
+
+
+def test_overrides_do_not_probe_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "dataset"
+    root.mkdir()
+    collision = tmp_path / "relative file"
+    collision.touch()
+    spellings = (collision.name, Path(collision.name), collision, str(collision))
+
+    # Checking readability alone would miss a stat of an unrelated file in the task directory.
+    stat = mocker.spy(os, "stat")
+    access = mocker.spy(os, "access")
+    for name, command in cli.commands.items():
+        overrides: list[str] = []
+        for option in command.params:
+            if option.name and option.name.endswith(("_file", "_files", "_directory", "_source")):
+                overrides.append(option.opts[0])
+                if option.name == "label_files":
+                    overrides.append("A")
+                overrides.append(collision.name)
+        if not overrides:
+            continue
+
+        with command.make_context(name, ["-i", str(root), "-o", "out.zarr", *overrides]):
+            for probe in (stat, access):
+                assert all(call.args[0] not in spellings for call in probe.call_args_list), name

@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.visium._layout import Element
 
     class _VisiumOptions(RasterWriteOptions, ShapesWriteOptions):
+        """Selected Visium sources, raster settings and writer options."""
+
         elements: tuple[Element, ...]
         dataset_id: str | None
         counts_source: Path | None

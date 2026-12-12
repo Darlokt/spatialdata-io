@@ -83,7 +83,7 @@ if TYPE_CHECKING:
 @raster_compressor_option
 @path_policy_option
 def macsima_command(input_path: Path, output_path: Path, **options: Unpack[_MacsimaOptions]) -> None:
-    """Read processed MACSima exports, then write the SpatialData store."""
+    """Read processed MACSima regions."""
     from spatialdata_io.readers.macsima import macsima  # noqa: PLC0415, RUF100 - Keep CLI help lightweight.
 
     result = macsima(

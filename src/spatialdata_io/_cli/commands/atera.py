@@ -113,7 +113,7 @@ if TYPE_CHECKING:
     type=click.Choice(["cell_labels", "cell_boundaries", "none"]),
     default="cell_labels",
     show_default=True,
-    help="Target of table rows, or none for an unlinked table.",
+    help="When selecting a table, include its target in --elements or use --table-target none for an unlinked table.",
 )
 @click.option(
     "--cell-boundary-level",
@@ -148,7 +148,7 @@ if TYPE_CHECKING:
 @shapes_geometry_encoding_option
 @path_policy_option
 def atera_command(input_path: Path, output_path: Path, **options: Unpack[_AteraOptions]) -> None:
-    """Read one 10x Genomics Atera ROI and write a SpatialData store."""
+    """Read one 10x Genomics Atera ROI."""
     from spatialdata_io.readers.atera import atera  # noqa: PLC0415
 
     target = options["table_target"]

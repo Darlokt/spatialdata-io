@@ -2,6 +2,7 @@
 
 Use the Python environment where you [installed spatialdata-io](user/installation.md).
 Each conversion command reads local input and writes a SpatialData Zarr store.
+Choose a new output directory. Only Generic can append to a compatible store.
 
 ## Convert a dataset
 
@@ -45,10 +46,12 @@ python -m spatialdata_io visium-hd --help
 | --- | --- |
 | Choose the source and destination | Pass `--input` (`-i`) and `--output` (`-o`). Quote paths containing spaces. |
 | Select outputs | Repeat `--elements` once per product. The selection replaces the default set. Include any required target for a linked table. |
+| Select an unlinked table | Atera, seqFISH and Xenium accept `--elements table --table-target none`. To keep the default link, use `--elements table --elements cell_labels`. |
+| Set image chunks | Pass one size for every axis or repeat in CYX order, for example `--chunks 1 --chunks 256 --chunks 256`. Volume commands also accept CZYX order. |
 | Translate Python names | Use hyphens for command and option names. For example, `visium_hd` becomes `visium-hd` and `bin_sizes` becomes `--bin-sizes`. Keep values such as `cell_labels` unchanged. |
 | Pass a sequence | Repeat the option for each value. For example, use `--bin-sizes 8 --bin-sizes 16` for two Visium HD resolutions in µm. |
 | Choose resolution | Use `--scale-factors none` for one scale or repeat `--scale-factors 2` for successive reductions. See [raster options](user/rasters.md). |
-| Read staged files | Relative file options start from the input directory. See [paths and symlinks](user/paths.md) before using `--path-policy relaxed`. |
+| Read staged files | Relative overrides and discovered files resolve inside the dataset by default. Explicit absolute overrides may point elsewhere. See [paths and symlinks](user/paths.md) before using `--path-policy relaxed`. |
 
 Most dataset commands take a directory. [CODEX](readers/codex.md) and
 [PhenoCycler](readers/phenocycler.md) also accept individual scans.

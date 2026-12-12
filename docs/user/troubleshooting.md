@@ -29,7 +29,7 @@ become `visium-hd`. Values such as `cell_labels` retain their underscores.
 | Several matching files or samples | Select one acquisition, pass the documented sample ID or give the exact file option. Check for both compressed and uncompressed copies. |
 | A relative file option cannot be found | Resolve it from the dataset directory. If you mean a file elsewhere, pass its absolute path where supported. |
 | A symlink points outside the dataset | Check the target. For a trusted staged dataset, follow the [symlink guide](paths.md). Keep related OME-TIFF files together. |
-| A selected table needs a target | Include the mask, shapes or points it annotates. For example, Xenium accepts `elements=("table", "cell_labels")`. See [how rows identify spatial objects](tables.md#which-spatial-element-does-a-row-describe). |
+| A selected table needs a target | Include the mask, shapes or points it annotates. For Atera, seqFISH and Xenium use `--elements table --elements cell_labels` for the default link. If you want an unlinked table, use `--elements table --table-target none` (Python `table_target=None`). See [how rows identify spatial objects](tables.md#which-spatial-element-does-a-row-describe). |
 | Unknown layout or missing columns | Compare the producer version and export settings with the supported layouts. Check that the selected files come from the same run and segmentation. |
 
 ## Reading succeeded but writing failed
@@ -40,7 +40,9 @@ Keep source files, linked targets and mounted storage available until the
 write finishes. Check the original error, destination permissions and free
 space before retrying.
 
-Use a new output directory. A failed write can leave a partial store.
+If the destination exists, choose a new `--output` directory. The CLI has no
+overwrite flag. A failed write can leave a partial store, so check the source
+error before retrying.
 In scripts, check the command's exit status before publishing a result.
 If you intended to add one image or shape element to an existing store,
 see [appending with Generic](../readers/generic.md#coordinate-systems-and-stores).
