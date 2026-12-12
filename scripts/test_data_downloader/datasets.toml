@@ -727,3 +727,126 @@ group = "iss"
 extracted_dir = "iss_cartana"
 doi = "10.5281/zenodo.10887810"
 source = "Tong Li, Cartana ISS example v1, CC BY 4.0"
+
+# OME Consortium, linked channels from the OME-TIFF 2016-06 sample collection.
+# https://downloads.openmicroscopy.org/images/OME-TIFF/2016-06/tubhiswt-2D/
+# https://creativecommons.org/licenses/by/4.0/
+[[datasets]]
+key = "generic_tubhiswt"
+group = "generic"
+extracted_dir = "ome_tubhiswt_2d"
+source = "OME Consortium, Tubhiswt 2D (2016-06), CC BY 4.0"
+
+[[datasets.assets]]
+url = "https://downloads.openmicroscopy.org/images/OME-TIFF/2016-06/tubhiswt-2D/tubhiswt_C0.ome.tif"
+target = "tubhiswt_C0.ome.tif"
+known_hash = "sha256:a1d99f0651baad26a6b5004c115a9c3f4e33d3d6e0b279b34cabbbe88d813ef2"
+
+[[datasets.assets]]
+url = "https://downloads.openmicroscopy.org/images/OME-TIFF/2016-06/tubhiswt-2D/tubhiswt_C1.ome.tif"
+target = "tubhiswt_C1.ome.tif"
+known_hash = "sha256:c17cb626103d9a8b3f77b0d49fbff67ced2a6da83f6b2ae8beae183fb1a2a51f"
+
+# DiStasio et al., GSE315553. Original, unmodified public GEO record.
+# https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM9431067
+# https://www.ncbi.nlm.nih.gov/geo/info/disclaimer.html
+[[datasets]]
+key = "curio_choroid_plexus"
+group = "curio"
+extracted_dir = "curio_GSM9431067"
+source = "GEO GSM9431067, Seeker v1.1, NCBI unrestricted use and distribution policy subject to submitter rights"
+
+[[datasets.assets]]
+url = "https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM9431nnn/GSM9431067/suppl/GSM9431067_YA.6_ChP_Curio_anndata.h5ad"
+target = "GSM9431067_YA.6_ChP_Curio_anndata.h5ad"
+known_hash = "sha256:8d9b4d884a578023d4f729a9df9c28c2791f448939156c806fd15aa01924d81c"
+
+# Unmodified Vizgen VPT test files at one revision. Include the repository
+# licence and copyright notice with the files. Stage under reader input names.
+# https://github.com/Vizgen/vizgen-postprocessing/tree/43858195547c68d6589e003ab3cc39d3ea2a4dd6/tests/vpt/data/smallset
+[[datasets]]
+key = "merscope_vpt_u2os"
+group = "merscope"
+extracted_dir = "merscope_vpt_u2os"
+source = "Vizgen, Inc., VPT smallset U2OS (43858195), Apache-2.0 repository licence"
+opt_in = true
+
+[[datasets.assets]]
+url = "https://raw.githubusercontent.com/Vizgen/vizgen-postprocessing/43858195547c68d6589e003ab3cc39d3ea2a4dd6/LICENSE.md"
+target = "LICENSE.md"
+known_hash = "sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+
+[[datasets.assets]]
+url = "https://raw.githubusercontent.com/Vizgen/vizgen-postprocessing/43858195547c68d6589e003ab3cc39d3ea2a4dd6/README.md"
+target = "README.md"
+known_hash = "sha256:7243d63893771819bd26192699cae4f9849583c6095fa5dc52df86267265ad0a"
+
+[[datasets.assets]]
+url = "https://raw.githubusercontent.com/Vizgen/vizgen-postprocessing/43858195547c68d6589e003ab3cc39d3ea2a4dd6/tests/vpt/data/smallset/cell_by_gene.csv"
+target = "cell_by_gene.csv"
+known_hash = "sha256:7e1804f5f406f523283daaf755b643543368feff8d286df6d16d685c688c5429"
+
+[[datasets.assets]]
+url = "https://raw.githubusercontent.com/Vizgen/vizgen-postprocessing/43858195547c68d6589e003ab3cc39d3ea2a4dd6/tests/vpt/data/smallset/cell_metadata.csv"
+target = "cell_metadata.csv"
+known_hash = "sha256:ae7e4014284004b982d29adfb79ce97fc4d42db543e2f934e868b478a6c3023f"
+
+[[datasets.assets]]
+url = "https://raw.githubusercontent.com/Vizgen/vizgen-postprocessing/43858195547c68d6589e003ab3cc39d3ea2a4dd6/tests/vpt/data/smallset/cell_micron_space.parquet"
+target = "cell_boundaries.parquet"
+known_hash = "sha256:467d96c92290a254250b911663344e8aab1e562744a3983429a47f58460dee23"
+
+[[datasets.assets]]
+url = "https://raw.githubusercontent.com/Vizgen/vizgen-postprocessing/43858195547c68d6589e003ab3cc39d3ea2a4dd6/tests/vpt/data/smallset/images/mosaic_DAPI_z0.tif"
+target = "images/mosaic_DAPI_z0.tif"
+known_hash = "sha256:6c823ab75d5ae589970f85e7b3afedc1bc74985c78bd5e922cabd35f7dc7c8a2"
+
+[[datasets.assets]]
+url = "https://raw.githubusercontent.com/Vizgen/vizgen-postprocessing/43858195547c68d6589e003ab3cc39d3ea2a4dd6/tests/vpt/data/smallset/micron_to_mosaic_pixel_transform.csv"
+target = "images/micron_to_mosaic_pixel_transform.csv"
+known_hash = "sha256:7c46528f35aaf11956c382a3be30bd76fd63598213084556e5acdad4f8cf6f23"
+
+# He et al., Nature Biotechnology, Data and Code availability (public domain).
+# https://doi.org/10.1038/s41587-022-01483-z
+# https://nanostring-public-share.s3.us-west-2.amazonaws.com/SMI/Lung5_Rep2/SMI-ReadMe.html
+# Each CSV contains the header and all rows before the first record of field 2.
+[[datasets]]
+key = "cosmx_lung5_rep2_fov1"
+group = "cosmx"
+extracted_dir = "cosmx_lung5_rep2_fov1"
+source = "NanoString CosMx prototype NSCLC, Lung5 Rep2 field 1, He et al., public domain"
+opt_in = true
+
+[[datasets.assets]]
+url = "https://nanostring-public-share.s3.amazonaws.com/SMI/Lung5_Rep2/Lung5_Rep2_metadata_file.csv"
+target = "Lung5_Rep2_metadata_file.csv"
+prefix_bytes = 236702
+known_hash = "sha256:378b86e0cfa7fe0e69727df8b1198972ab5fe2c3679e44d23879d0e14411ce24"
+
+[[datasets.assets]]
+url = "https://nanostring-public-share.s3.amazonaws.com/SMI/Lung5_Rep2/Lung5_Rep2_exprMat_file.csv"
+target = "Lung5_Rep2_exprMat_file.csv"
+prefix_bytes = 4547224
+known_hash = "sha256:f7f3e400758abe8e3fda3c10ef464ec8cb8811b95770dd6171ced108095060ad"
+
+[[datasets.assets]]
+url = "https://nanostring-public-share.s3.amazonaws.com/SMI/Lung5_Rep2/Lung5_Rep2_fov_positions_file.csv"
+target = "Lung5_Rep2_fov_positions_file.csv"
+prefix_bytes = 44
+known_hash = "sha256:35b8d6f6b352200b09580261bb572f29f6be6a147da08131f4a7a7cfd54bde14"
+
+[[datasets.assets]]
+url = "https://nanostring-public-share.s3.amazonaws.com/SMI/Lung5_Rep2/CellLabels/CellLabels_F001.tif"
+target = "CellLabels/CellLabels_F001.tif"
+known_hash = "sha256:745bace8043f74b6028f5dca77cc56ee672d6e9d1ef4db4b9b13cd5a4be1b127"
+
+[[datasets.assets]]
+url = "https://nanostring-public-share.s3.amazonaws.com/SMI/Lung5_Rep2/CellComposite/CellComposite_F001.jpg"
+target = "CellComposite/CellComposite_F001.jpg"
+known_hash = "sha256:b3eab97ff9086df0a27ded54139b7682f31ed68cd39df3974970ad025e0ef630"
+
+[[datasets.assets]]
+url = "https://nanostring-public-share.s3.amazonaws.com/SMI/Lung5_Rep2/Lung5_Rep2_tx_file.csv"
+target = "Lung5_Rep2_tx_file.csv"
+prefix_bytes = 52123175
+known_hash = "sha256:429931adce533001e8da24011007d7a0992d785e4c39f48b85abc53ea34d945a"

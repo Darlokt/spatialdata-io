@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import sys
 import tarfile
 import tempfile
 import zipfile
+from functools import partial
+from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -211,11 +214,46 @@ def _fetch_assets(dataset: TestDataset, temporary_path: Path, extracted_path: Pa
         retry_if_failed=DOWNLOAD_RETRIES,
     )
     for index, asset in enumerate(dataset.assets):
-        fetched = manager.fetch(f"asset-{index}")
+        downloader = None if asset.prefix_bytes is None else partial(_fetch_prefix, size=asset.prefix_bytes)
+        fetched = manager.fetch(f"asset-{index}", downloader=downloader)
         if not isinstance(fetched, str):
             msg = f"Pooch returned an unexpected path collection for dataset asset {index}."
             raise TypeError(msg)
         _install_asset(Path(fetched), asset, extracted_path)
+
+
+def _fetch_prefix(url: str, output: str, _manager: pooch.Pooch, *, size: int) -> None:
+    """Stream a single file prefix into Pooch's temporary file for hash verification."""
+    span = f"0-{size - 1}"
+    headers = {"Range": f"bytes={span}", "Accept-Encoding": "identity"}
+    with requests.get(url, headers=headers, stream=True, timeout=60) as response:
+        response.raise_for_status()
+        # A server ignoring Range may send several gigabytes. Check the
+        # response before consuming any body, even if the hash would fail.
+        received = response.headers.get("Content-Range", "")
+        match = re.fullmatch(rf"bytes {span}/([0-9]+)", received)
+        if response.status_code != HTTPStatus.PARTIAL_CONTENT or match is None or int(match[1]) < size:
+            msg = f"Expected HTTP 206 for bytes {span} from {url}, got {response.status_code} and {received!r}."
+            raise ValueError(msg)
+        if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            msg = f"Expected an unencoded byte range from {url}."
+            raise ValueError(msg)
+        length = response.headers.get("Content-Length")
+        if length is not None and length != str(size):
+            msg = f"Expected Content-Length {size} from {url}, got {length!r}."
+            raise ValueError(msg)
+
+        remaining = size
+        with Path(output).open("wb") as file:
+            for chunk in response.iter_content(chunk_size=min(size, 1024 * 1024)):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    msg = f"Received more than {size} bytes from {url}."
+                    raise ValueError(msg)
+                file.write(chunk)
+        if remaining:
+            msg = f"Expected {size} bytes from {url}, received {size - remaining}."
+            raise ValueError(msg)
 
 
 def _install_asset(downloaded: Path, asset: DatasetAsset, extracted_path: Path) -> None:

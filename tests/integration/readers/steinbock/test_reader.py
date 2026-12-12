@@ -17,6 +17,7 @@ from spatialdata.transformations import get_transformation
 from spatialdata_io import steinbock
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration._guides import run_guide
 from tests.integration.readers.steinbock._fixtures import write_project
 
 if TYPE_CHECKING:
@@ -24,6 +25,29 @@ if TYPE_CHECKING:
 
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
+
+
+def test_guide_checks_measurements_against_one_mask(tmp_path: Path) -> None:
+    root = write_project(tmp_path, staged=True)
+    mask_path = root / "masks_deepcell/b.tiff"
+    mask = tifffile.imread(mask_path)
+    mask[0, 0] = 9  # An unmeasured object is allowed.
+    tifffile.imwrite(mask_path, mask)
+
+    def check(directory: str) -> None:
+        data = steinbock(
+            root, elements=("table",), mask_directory=directory, table_file="cells.h5ad", scale_factors=(2,)
+        )
+        run_guide("readers/steinbock.md", {"sdata": data}, heading="Check a mask against the measurements")
+
+    check("masks_deepcell")
+    # The other segmentation has the same IDs and areas but shifted centroids.
+    with pytest.raises(AssertionError, match="Centroids differ in cell_labels_b"):
+        check("masks")
+    mask[mask == 7] = 0
+    tifffile.imwrite(mask_path, mask)
+    with pytest.raises(ValueError, match="cell_labels_b is missing 1 measured IDs, including 7"):
+        check("masks_deepcell")
 
 
 def test_full_project(tmp_path: Path) -> None:

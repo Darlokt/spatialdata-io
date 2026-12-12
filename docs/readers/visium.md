@@ -175,7 +175,10 @@ select the TIFF series with the same level-zero grid and orientation.
 
 The reader checks the width and height of each preview against the original using the declared scale, regardless of image format or calibration. When only the previews are available, it compares their dimensions using the ratio of their scales. Each preview can differ by one pixel per axis through rounding or padding. When comparing two previews this yields a tolerance of `1 + lowres_scale / hires_scale` lowres pixels. A single preview without an original has no independent reference. The transforms always use the declared factors.
 
-When `PhysicalSizeX` and `PhysicalSizeY` describe the selected spatial axes and agree within a relative tolerance of `1e-12` after conversion from µm, nm or mm, the reader adds `global`. Calibrated spot centres must be finite. The transforms and the table's micrometre positions persist when written and reopened as SpatialData Zarr.
+The reader adds `global` when `PhysicalSizeX` and `PhysicalSizeY` describe the
+selected spatial axes and agree within a relative tolerance of `1e-12` in
+micrometres. Calibrated spot centres must be finite. The transforms and the
+table's micrometre positions persist when written and reopened as SpatialData Zarr.
 
 Ordinary Space Ranger outputs, missing or unequal OME spacings, and reassignments of the OME spatial axes use the pixel frames. Anisotropic spacing would turn the pixel circles into ellipses. Space Ranger's estimated display diameter supplies the circle radii and OME supplies physical calibration. You can attach a known isotropic calibration to a pixel-frame dataset with `spatialdata.transformations.set_transformation` as shown below. This changes the image and shape transforms. The stored table coordinates remain unchanged.
 

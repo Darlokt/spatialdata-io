@@ -213,9 +213,9 @@ The published mosaics have one `DAPI` channel. Labels require only the
 registered grid and accept any valid source dtype without reading mosaic
 pixels or channel names.
 
-Each image level has its own origin and voxel spacing. At array index `i`,
-the voxel centre is `origin + i * spacing` in global micrometres.
-The public crops use micrometres even where the axis unit is implicit.
+Each selected level has its own origin and voxel spacing. At array index
+`i`, the voxel centre is `origin + i * spacing` in global micrometres.
+If the mosaic omits an axis unit, the reader assumes micrometres for that axis.
 The image can exclude parts of retained cells.
 [Stellaromics crop coordinates](https://huggingface.co/datasets/Stellaromics/demo/blob/4f1fae7db120a0f8f98fa4173832740e3213e148/scripts/make_xsmall.py)
 

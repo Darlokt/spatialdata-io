@@ -83,7 +83,8 @@ def write_markers(path: Path) -> NDArray[np.uint16]:
             "Channel": {"Name": ["Zn", "A", "F"]},
             "PhysicalSizeX": 500,
             "PhysicalSizeXUnit": "nm",
-            "PhysicalSizeY": 2.0,
+            "PhysicalSizeY": 0.0002,
+            "PhysicalSizeYUnit": "cm",
         },
     )
     return values

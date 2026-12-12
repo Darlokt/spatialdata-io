@@ -116,7 +116,7 @@ def _validate_selection(
 def _segmentation(layout: XeniumLayout, requested: frozenset[Element]) -> Segmentation:
     """Read mask metadata, adding cell IDs for cross-checks and summary columns for tables."""
     if layout.cells_store is None:
-        return Segmentation({}, None)
+        return Segmentation(None, None)
     mode: Literal["masks", "identities", "table"] = "masks"
     if "table" in requested:
         mode = "table"
@@ -221,8 +221,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
           dtype. A matrix or H&E keypoints register the image to ``global``.
           Otherwise it has an ``Identity()`` transform to its own full-resolution
           pixel frame, ``he_image_pixels`` or ``if_image_pixels``.
-        - Labels ``cell_labels`` and ``nucleus_labels``: lazy uint32 masks,
-          ``Scale(pixel_size)``.
+        - Labels ``cell_labels`` and ``nucleus_labels``: lazy uint32 masks
+          scaled by the inverse XY gains from ``masks/homogeneous_transform``.
+          These can differ slightly from the nominal morphology pixel size.
         - Shapes ``cell_boundaries`` (index ``cell_id``) and
           ``nucleus_boundaries`` (index ``label_id``, column ``cell_id``):
           source vertices traced through pixel centres, registered by a

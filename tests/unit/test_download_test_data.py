@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import sys
 import tarfile
@@ -14,6 +15,7 @@ import requests
 if TYPE_CHECKING:
     from types import ModuleType
 
+    from pytest_mock import MockerFixture
     from scripts.test_data_downloader.manifest import TestDataset as TestDatasetType
 
 
@@ -181,7 +183,8 @@ class TestFetchDataset:
         seen_create: dict[str, object] = {}
 
         class Manager:
-            def fetch(self, file_name: str) -> str:
+            def fetch(self, file_name: str, *, downloader: None) -> str:
+                assert downloader is None
                 return str(first if file_name == "asset-0" else second)
 
         def create(**kwargs: object) -> Manager:
@@ -199,6 +202,64 @@ class TestFetchDataset:
         }
         assert (extracted / "filtered_feature_bc_matrix.h5").read_bytes() == b"counts"
         assert (extracted / "spatial" / "tissue_positions.csv").read_text(encoding="utf-8") == "positions"
+
+
+class TestFilePrefix:
+    """Check HTTP boundaries independently of any public dataset."""
+
+    @pytest.mark.parametrize(
+        ("status", "headers", "reason"),
+        [
+            (200, {"Content-Range": "bytes 0-3/10"}, "HTTP 206"),
+            (206, {}, "HTTP 206"),
+            (206, {"Content-Range": "bytes 1-4/10"}, "HTTP 206"),
+            (206, {"Content-Range": "bytes 0-3/3"}, "HTTP 206"),
+            (206, {"Content-Range": "bytes 0-3/10", "Content-Length": "10"}, "Content-Length"),
+            (206, {"Content-Range": "bytes 0-3/10", "Content-Encoding": "gzip"}, "unencoded"),
+        ],
+    )
+    def test_invalid_headers_stop_before_body(
+        self, tmp_path: Path, mocker: MockerFixture, status: int, headers: dict[str, str], reason: str
+    ) -> None:
+        response = mocker.MagicMock(status_code=status, headers=headers)
+        response.__enter__.return_value = response
+        mocker.patch.object(requests, "get", return_value=response)
+
+        with pytest.raises(ValueError, match=reason):
+            download_test_data._fetch_prefix("https://example.com/data", str(tmp_path / "out"), None, size=4)
+        response.iter_content.assert_not_called()
+        response.__exit__.assert_called_once()
+
+    @pytest.mark.parametrize("body", [b"data", b"dat", b"data!", b"oops"])
+    def test_only_exact_verified_prefix_replaces_a_download(
+        self, tmp_path: Path, mocker: MockerFixture, body: bytes
+    ) -> None:
+        url = "https://example.com/full.csv"
+        digest = "sha256:" + hashlib.sha256(b"data").hexdigest()
+        asset = manifest.DatasetAsset(url, digest, "field.csv", prefix_bytes=4)
+        dataset = manifest.TestDataset(
+            key="fields", group="test", extracted_dir="fields", source="test", assets=(asset,)
+        )
+        target = tmp_path / "fields/field.csv"
+        target.parent.mkdir()
+        target.write_bytes(b"old")
+        response = mocker.MagicMock(status_code=206, headers={"Content-Range": "bytes 0-3/10"})
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [body[:2], body[2:]]
+        get = mocker.patch.object(requests, "get", return_value=response)
+        mocker.patch.object(download_test_data, "DOWNLOAD_RETRIES", 0)
+
+        if body == b"data":
+            download_test_data.download_dataset(dataset, tmp_path, force=True)
+            assert target.read_bytes() == body
+        else:
+            with pytest.raises(download_test_data.DatasetDownloadError):
+                download_test_data.download_dataset(dataset, tmp_path, force=True)
+            assert target.read_bytes() == b"old"
+        get.assert_called_once_with(
+            url, headers={"Range": "bytes=0-3", "Accept-Encoding": "identity"}, stream=True, timeout=60
+        )
+        response.__exit__.assert_called_once()
 
 
 class TestDatasetManifest:
@@ -411,6 +472,15 @@ extract = true
         )
 
         with pytest.raises(ValueError, match="duplicate asset target"):
+            manifest.validate_datasets((dataset,))
+
+    @pytest.mark.parametrize(
+        ("size", "extract"), [(True, False), (0, False), (-1, False), (2.5, False), ("4", False), (4, True)]
+    )
+    def test_rejects_invalid_prefix(self, size: float | str, *, extract: bool) -> None:
+        asset = manifest.DatasetAsset("https://example.com/file", SHA256, "file", prefix_bytes=size, extract=extract)
+        dataset = manifest.TestDataset(key="test", group="test", extracted_dir="data", source="test", assets=(asset,))
+        with pytest.raises(ValueError, match="prefix_bytes"):
             manifest.validate_datasets((dataset,))
 
     def test_rejects_non_boolean_asset_extract(self) -> None:

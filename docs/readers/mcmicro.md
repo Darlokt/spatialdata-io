@@ -190,9 +190,9 @@ for intentionally staged external symlinks.
 
 ## Coordinates and transformations
 
-Every raster begins at the corner of pixel (0, 0). Complete OME XY sizes in
-µm, nm or mm determine a scale into micrometres. Missing or partial sizes
-retain an identity in the pixel frame.
+Every raster begins at the corner of pixel (0, 0). A grid uses micrometres
+when the OME metadata gives both X and Y pixel sizes. Otherwise it keeps
+pixel coordinates.
 
 | Grid | Micrometre frame | Pixel frame |
 | --- | --- | --- |

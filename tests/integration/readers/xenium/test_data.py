@@ -8,6 +8,7 @@ windows through tifffile and alignment matrices as text.
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import tarfile
 from dataclasses import dataclass
@@ -22,15 +23,17 @@ import shapely
 import tifffile
 import zarr
 from click.testing import CliRunner
+from ome_types import from_xml
 from scipy import sparse
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 from spatialdata.transformations import Affine, Identity, Scale, Translation, get_transformation
 from xarray import DataArray, DataTree
+from zarr.storage import ZipStore
 
 from spatialdata_io._cli.commands.xenium import xenium_command
 from spatialdata_io.readers.xenium import xenium
-from tests.integration.readers.xenium._assertions import expression, global_transform
+from tests.integration.readers.xenium._assertions import expression, global_transform, mask_gain
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -159,10 +162,18 @@ def _raw_matrix(root: Path, types: tuple[str, ...] = DEFAULT_TYPES) -> RawMatrix
     return RawMatrix(matrix, [name for name, keep in zip(names, selected, strict=True) if keep], barcodes)
 
 
+def _source_gain(root: Path) -> NDArray[np.float64]:
+    with ZipStore(root / "cells.zarr.zip", mode="r") as store:
+        archive = zarr.open_group(store=store, mode="r")
+        transform = archive["masks/homogeneous_transform"]
+        assert isinstance(transform, zarr.Array)
+        return np.asarray(transform[:], dtype=np.float64).diagonal()[:2]
+
+
 def _window_bounds(vertices: NDArray[np.float64], shape: tuple[int, ...]) -> tuple[int, int, int, int]:
     """Return a mask window around a polygon with a margin, clipped to the raster."""
-    low = np.floor(vertices.min(axis=0) / PIXEL_SIZE).astype(np.int64) - WINDOW_MARGIN
-    high = np.ceil(vertices.max(axis=0) / PIXEL_SIZE).astype(np.int64) + WINDOW_MARGIN + 1
+    low = np.floor(vertices.min(axis=0)).astype(np.int64) - WINDOW_MARGIN
+    high = np.ceil(vertices.max(axis=0)).astype(np.int64) + WINDOW_MARGIN + 1
     left, top = (int(value) for value in np.maximum(low, 0))
     right, bottom = (int(value) for value in np.minimum(high, (shape[1], shape[0])))
     return left, top, right, bottom
@@ -232,7 +243,11 @@ class TestXeniumData:
     ) -> None:
         root = require_test_dataset(dataset.key)
         result = xenium(root, elements=("table", "cell_labels", "nucleus_labels", "cell_boundaries"))
-        labels = _native_grid(result.labels["cell_labels"]).data
+        raster = _native_grid(result.labels["cell_labels"])
+        labels = raster.data
+        gain = mask_gain(raster)
+        np.testing.assert_array_equal(gain, _source_gain(root))
+        np.testing.assert_array_equal(mask_gain(_native_grid(result.labels["nucleus_labels"])), gain)
         obs = _obs(result.tables["table"])
         shapes = result.shapes["cell_boundaries"]
         translation = global_transform(shapes)
@@ -245,7 +260,7 @@ class TestXeniumData:
         vertices_seen = 0
         for row in range(min(25, len(obs))):
             vertices = shapely.get_coordinates(shapes.geometry.iloc[row])
-            left, top, right, bottom = _window_bounds(vertices, labels.shape)
+            left, top, right, bottom = _window_bounds(vertices * gain, labels.shape)
             window = labels[top:bottom, left:right].compute()
             label = obs["label_id"].iloc[row]
             # The window holds the whole cell: its label never touches an inner border.
@@ -264,7 +279,7 @@ class TestXeniumData:
                 int((window == label).sum()) * dataset.pixel_area, obs["cell_area"].iloc[row], rtol=1e-15
             )
             for name, offset in offsets.items():
-                pixels = np.floor((vertices + offset) / PIXEL_SIZE).astype(np.int64)
+                pixels = np.floor((vertices + offset) * gain).astype(np.int64)
                 hits[name] += int((window[pixels[:, 1] - top, pixels[:, 0] - left] == label).sum())
             vertices_seen += len(vertices)
 
@@ -447,9 +462,26 @@ class TestXeniumData:
             pixels, mask = image[key]["image"], labels[key]["image"]
             assert pixels.shape[1:] == mask.shape
             assert pixels.data.chunks[1:] == mask.data.chunks
-            axes = ("y", "x")
-            np.testing.assert_array_equal(
-                global_transform(pixels).to_affine_matrix(axes, axes),
-                global_transform(mask).to_affine_matrix(axes, axes),
-            )
-        assert _native_grid(image).coords["c"].to_numpy().tolist() == list(PROTEIN_KIT)
+
+        pixels = _native_grid(image)
+        mask = _native_grid(labels)
+        pitch = json.loads((root / "experiment.xenium").read_text())["pixel_size"]
+        focus = next((root / "morphology_focus").glob("*.ome.tif"))
+        with tifffile.TiffFile(focus) as tiff:
+            xml = tiff.ome_metadata
+            assert xml is not None
+            ome = from_xml(xml).images[0].pixels
+        assert ome.physical_size_x == ome.physical_size_y == pitch
+        spacing = global_transform(pixels)
+        assert isinstance(spacing, Scale)
+        np.testing.assert_array_equal(spacing.to_scale_vector(("x", "y")), [pitch, pitch])
+        gain = _source_gain(root)
+        np.testing.assert_array_equal(mask_gain(mask), gain)
+
+        # Both grids have the same indices but independently rounded calibrations.
+        h, w = mask.shape
+        xy = np.array([[0.5, 0.5], [w - 0.5, 0.5], [0.5, h - 0.5], [w - 0.5, h - 0.5], [w / 2, h / 2]])
+        axes = ("x", "y")
+        to_image = spacing.inverse().to_affine_matrix(axes, axes) @ global_transform(mask).to_affine_matrix(axes, axes)
+        np.testing.assert_allclose(xy @ to_image[:2, :2].T - xy, xy / gain / pitch - xy, atol=1e-11, rtol=0)
+        assert pixels.coords["c"].to_numpy().tolist() == list(PROTEIN_KIT)

@@ -21,10 +21,11 @@ https://www.openmicroscopy.org/Schemas/OME/2016-06
 
 from __future__ import annotations
 
-from math import isclose, isfinite
+from math import isclose
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.image.units import OME_LENGTHS_UM, length_um
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -32,11 +33,6 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
-
-# (multiplier, divisor) to micrometres. Integer factors make each conversion
-# one correctly rounded operation: 9 nm becomes exactly the float nearest
-# 0.009 µm, which multiplying by the inexact 0.001 does not guarantee.
-_TO_MICROMETERS: dict[str, tuple[int, int]] = {"µm": (1, 1), "nm": (1, 1000), "mm": (1000, 1)}
 
 # Declarations of one pixel size reach a reader through different arithmetic
 # (an exact extent/width ratio, a producer's float division, decimal OME text,
@@ -82,8 +78,8 @@ def ome_pixel_sizes_um(
 
     Notes
     -----
-    Sizes in µm, nm and mm are supported; each conversion is one correctly
-    rounded operation, so 9 nm gives exactly ``0.009``. The reader decides whether a partial
+    All physical OME length units are supported. Neither pixels nor reference
+    frames define a physical distance. The reader decides whether a partial
     declaration calibrates anything and owns axis association, dimensions,
     agreement between artifacts, registration and transformation assembly.
     No source metadata is changed and no pixel data is read.
@@ -105,18 +101,18 @@ def ome_pixel_sizes_um(
             result.append(None)
             continue
 
-        factors = _TO_MICROMETERS.get(unit.value)
-        # A NaN, infinite or nonpositive size, or one overflowing or
-        # underflowing on conversion, fails the single check on the result.
-        micrometres = None if factors is None else value * factors[0] / factors[1]
-        if micrometres is None or not isfinite(micrometres) or micrometres <= 0:
+        try:
+            size = length_um(value, OME_LENGTHS_UM[unit.value])
+        except (KeyError, ValueError, OverflowError):
+            size = None
+        if size is None or size <= 0:
             raise ReaderFormatError(
                 context=context,
                 path=metadata.path,
                 found=f"PhysicalSize{axis.upper()}={value!r} {unit.value}",
-                expected="finite positive physical sizes in µm, nm or mm, representable in µm",
+                expected="finite positive physical sizes in an OME physical length unit, representable in µm",
             )
-        result.append(micrometres)
+        result.append(size)
     return tuple(result)
 
 

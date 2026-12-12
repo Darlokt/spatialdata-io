@@ -154,6 +154,21 @@ def write_mosaic(
     }
 
 
+def set_mixed_mosaic_units(path: Path) -> None:
+    """Express both native grids in nm along Z, implicit µm along Y and Å along X."""
+    header = path / "zarr.json"
+    group = json.loads(header.read_text())
+    mosaic = group["attributes"]["ome"]["multiscales"][0]
+    mosaic["axes"][2]["unit"] = "nanometer"
+    mosaic["axes"][4]["unit"] = "angstrom"
+    for level in mosaic["datasets"]:
+        scale, translation = level["coordinateTransformations"]
+        for vector in (scale["scale"], translation["translation"]):
+            vector[2] *= 1000
+            vector[4] *= 10_000
+    header.write_text(json.dumps(group))
+
+
 def append_invalid_plane(path: Path, *, row: int = 0) -> None:
     """Append a self-intersecting slice beyond the sampled grid."""
     table = pq.read_table(path)

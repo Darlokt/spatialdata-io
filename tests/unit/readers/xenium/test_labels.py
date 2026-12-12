@@ -20,6 +20,7 @@ from tests.integration.readers.xenium import _fixtures as fx
 if TYPE_CHECKING:
     from pathlib import Path
 
+SPACING_XY = (0.25, 0.125)
 CONTEXT = ReaderErrorContext("xenium", "cell labels")
 
 
@@ -39,7 +40,7 @@ class TestReadLabels:
         tasks: list[object] = []
 
         with Callback(posttask=lambda *args: tasks.append(args)):
-            labels = read_labels(source, pixel_size=fx.PIXEL_SIZE, raster=make_raster_options(), context=CONTEXT)
+            labels = read_labels(source, spacing_xy=SPACING_XY, raster=make_raster_options(), context=CONTEXT)
 
         assert tasks == []
         assert isinstance(labels, DataArray)
@@ -49,15 +50,15 @@ class TestReadLabels:
         assert labels.data.chunksize == fx.SHAPE
         transformation = get_transformation(labels, to_coordinate_system="global")
         assert isinstance(transformation, Scale)
-        np.testing.assert_array_equal(transformation.scale, [fx.PIXEL_SIZE, fx.PIXEL_SIZE])
-        assert transformation.axes == ("y", "x")
+        np.testing.assert_array_equal(transformation.scale, SPACING_XY)
+        assert transformation.axes == ("x", "y")
         np.testing.assert_array_equal(labels.data.compute(), bundle.cell_mask)
 
     def test_raster_options(self, tmp_path: Path) -> None:
         source, bundle = _source(tmp_path)
 
         labels = read_labels(
-            source, pixel_size=fx.PIXEL_SIZE, raster=make_raster_options((2,), (1, 4, 16)), context=CONTEXT
+            source, spacing_xy=SPACING_XY, raster=make_raster_options((2,), (1, 4, 16)), context=CONTEXT
         )
 
         assert isinstance(labels, DataTree)
@@ -71,4 +72,4 @@ class TestReadLabels:
 
         # 24 rows cannot be halved three times and then quartered.
         with pytest.raises(ValueError, match=r"exceed the spatial extent of cell labels \(24 x 32 pixels\)"):
-            read_labels(source, pixel_size=fx.PIXEL_SIZE, raster=make_raster_options((2, 2, 2, 4)), context=CONTEXT)
+            read_labels(source, spacing_xy=SPACING_XY, raster=make_raster_options((2, 2, 2, 4)), context=CONTEXT)

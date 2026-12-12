@@ -33,9 +33,7 @@ if TYPE_CHECKING:
 def pixel_scale(metadata: TiffMetadata, *, context: ReaderErrorContext) -> Scale:
     """Return explicit Y/X pixel sizes converted to micrometres.
 
-    Only micrometre, nanometre and millimetre calibrations are supported;
-    missing, nonfinite or nonpositive sizes cannot define the physical ROI
-    coordinate system.
+    Both axes must declare finite positive lengths. Their OME units may differ.
     """
     ome = metadata.ome
     if ome is None or len(ome.images) != 1:
@@ -52,7 +50,7 @@ def pixel_scale(metadata: TiffMetadata, *, context: ReaderErrorContext) -> Scale
             context=context,
             path=metadata.path,
             found=f"physical Y/X sizes {(y, x)!r}",
-            expected="finite positive physical X/Y sizes in µm, nm or mm",
+            expected="finite positive physical X/Y sizes in OME length units",
         )
     pixels = ome.images[0].pixels
     for axis, size, spacing in (("x", pixels.size_x, x), ("y", pixels.size_y, y)):

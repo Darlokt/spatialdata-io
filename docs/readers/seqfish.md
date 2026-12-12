@@ -22,12 +22,15 @@ row numbers. To link counts to shapes using just these two files, select
 [cell circles](#selecting-elements).
 
 ```{warning}
-Check the coordinate convention before reading polygons. The reader expects
-**DAPI pixel indices for polygons**, physical XY in µm for cells and
-transcripts, and areas in µm². Some GenePS workflows use the same filenames
-for polygons already in µm. Reading those boundaries here would apply the
-pixel scale twice. Neither filenames nor coordinate ranges reliably identify
-the units.
+Check units even when reading just the two cell files. Cell centres and
+transcript XY must be in µm, and cell areas in µm². For example, ROI2 in
+the [developing kidney dataset](https://zenodo.org/records/17479514) uses
+9.71 cell-coordinate units per µm. A separation of 971 units represents
+100 µm. Renaming files alone would make the reader interpret it as 971 µm.
+
+Verify the units of areas and transcripts separately. Polygon vertices
+must be **DAPI pixel indices**. Some GenePS exports use the same filenames
+for polygons already in µm, which would apply the pixel scale twice.
 ```
 
 The default `seqfish("dataset")` requires the two cell CSVs, DAPI image,
@@ -142,12 +145,11 @@ named `global`. Selecting an ROI alone changes its frame to `global` and
 keeps the keys stable. Separate acquisitions have no inferred registration.
 
 DAPI must provide one OME image with finite positive X and Y physical sizes.
-Accepted units are µm (also the OME default), nm and mm. Both TIFFs must
-have a single series, named XY axes and top-left orientation (tag 274 absent
-or 1). The reader uses level zero. The mask must match the DAPI grid and
-inherits missing spacing independently on each axis. Declared sizes must
-agree. Only the emitted image requires axes convertible to CYX and valid
-channel metadata.
+Both TIFFs must have a single series, named XY axes and top-left orientation
+(tag 274 absent or 1). The reader uses level zero. The mask must match the
+DAPI grid and inherits missing spacing independently on each axis. Declared
+sizes must agree. Only the emitted image requires axes convertible to CYX
+and valid channel metadata.
 
 For spacings `sx` and `sy` in µm the raster transform maps intrinsic
 `(x, y)` to `((x - 0.5) * sx, (y - 0.5) * sy)`. Thus the centre of pixel

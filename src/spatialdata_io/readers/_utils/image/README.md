@@ -371,15 +371,19 @@ Reader modules must not:
 ## OME physical pixel sizes and channel identities
 
 `ome_pixel_sizes_um(metadata, series=..., axes=..., context=...)` returns one
-entry per requested axis: the declared OME length converted from µm, nm or mm
-to finite positive micrometres with one correctly rounded operation (9 nm is
-exactly `0.009`), or `None` when that size is absent. Every entry
+entry per requested axis. It converts each physical OME-XML length to finite
+positive micrometres with a single rounding (9 nm gives exactly `0.009`).
+The result is `None` when that size is absent. Every entry
 is `None` without OME metadata. A malformed present value or unsupported unit
 fails even when other sizes are absent, so partial declarations can still be
 compared between linked artifacts.
 
-Generic base images, ISS aligned pairs, MACSima channels, MCMICRO local grids,
-seqFISH and Steinbock exports share this normalization. Readers decide whether an incomplete set
+The `units` module separates OME-XML symbols from the OME-Zarr 0.5 spatial
+unit names. Pixels and reference frames have no physical conversion.
+Pyxa converts both ZYX spacing and signed origin before registering a level.
+MACSima further restricts OME sizes to µm and nm.
+
+Readers decide whether an incomplete set
 calibrates anything and continue to own axis association, selected
 series/levels, dimensions, registration and transformations. The helper
 assigns no frame and reads no pixels.

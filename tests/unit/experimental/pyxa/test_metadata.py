@@ -94,13 +94,38 @@ class TestInspectMosaic:
             inspect_mosaic(source)
 
     @pytest.mark.parametrize(
+        ("unit", "spacing", "origin", "needle"),
+        [
+            ("nm", 1, 0, "NGFF 0.5 spatial unit"),
+            (None, 1, 0, "NGFF 0.5 spatial unit"),
+            ("nanometer", 5e-324, 0, "representable"),
+            ("meter", 1, -1e305, "representable"),
+        ],
+    )
+    def test_invalid_spatial_lengths(
+        self, store: Path, unit: str | None, spacing: float, origin: float, needle: str
+    ) -> None:
+        file = store / "zarr.json"
+        group = json.loads(file.read_text())
+        mosaic = group["attributes"]["ome"]["multiscales"][0]
+        mosaic["axes"][2]["unit"] = unit
+        scale, translation = mosaic["datasets"][0]["coordinateTransformations"]
+        scale["scale"][2] = spacing
+        translation["translation"][2] = origin
+        file.write_text(json.dumps(group))
+        with pytest.raises(ReaderFormatError, match=needle):
+            inspect_mosaic(
+                MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=None, label_level=0)
+            )
+
+    @pytest.mark.parametrize(
         ("selection", "needle"),
         [
             ("negative_scale", "TCZYX numeric"),
             ("invalid_transform", "scale then translation"),
             ("multi_transform", "additional multiscale"),
             ("escaping_key", "relative array key"),
-            ("units", "in micrometres"),
+            ("axis", "t,c,z,y,x"),
             ("no_image", "missing level"),
             ("wrong_profile", "NGFF 0.5"),
             ("multi_record", "one multiscale record"),
@@ -121,8 +146,8 @@ class TestInspectMosaic:
             ms["coordinateTransformations"] = [{"type": "identity"}]
         elif selection == "escaping_key":
             level["path"] = "../foreign"
-        elif selection == "units":
-            ms["axes"][-1]["unit"] = "nanometer"
+        elif selection == "axis":
+            ms["axes"][3]["name"] = "x"
         elif selection == "no_image":
             ms["datasets"] = []
         elif selection == "multi_record":

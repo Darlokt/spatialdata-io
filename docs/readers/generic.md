@@ -87,14 +87,15 @@ base grid, including linked TIFF files. This check also applies when you
 override the axes or select a smaller pyramid level. The smaller level
 itself can have different dimensions.
 
-For the selected level-zero OME series, complete positive physical sizes in
-µm, nm or mm calibrate all retained spatial axes into micrometres. Anisotropy
-is preserved as a transformation. Pixels are never resampled. The existing
-raster origin is retained, without stage registration or a half-pixel shift.
-Absent or incomplete calibration, nonzero stored levels, and caller
-reinterpretations of spatial axes retain source pixels. Invalid declared
-sizes or unsupported units fail when used for calibration. In particular,
-XY spacing without Z spacing leaves an entire 3D image in pixels.
+At level zero, the image uses micrometres when the OME metadata gives
+a positive physical size for every retained spatial axis. The transform
+preserves unequal spacing and the original raster origin. It does not
+resample pixels or apply a stage offset.
+
+Incomplete calibration leaves the whole image in pixels. For example, a 3D
+image with XY spacing alone stays in pixels along all three axes. Stored
+levels above zero and images with reinterpreted spatial axes also use pixels.
+Invalid physical sizes or units raise an error when used for calibration.
 
 Channel coordinates follow the file's own declarations, never the channel
 count or dtype.

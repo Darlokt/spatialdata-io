@@ -155,7 +155,7 @@ class TestReadImage:
             path,
             np.ones((16, 20), np.uint16),
             ome=True,
-            metadata={"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 0.75},
+            metadata={"axes": "YX", "PhysicalSizeX": 0.00005, "PhysicalSizeXUnit": "cm", "PhysicalSizeY": 0.75},
         )
         image = codex(path).images["fullres_image"]
         registration = get_transformation(image, "global")

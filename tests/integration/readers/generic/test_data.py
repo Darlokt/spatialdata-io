@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 import tifffile
 from dask.callbacks import Callback
-from spatialdata.transformations import Scale, get_transformation
+from spatialdata import read_zarr
+from spatialdata.transformations import Identity, Scale, get_transformation
 
-from spatialdata_io import geojson, image
+from spatialdata_io import generic_to_zarr, geojson, image
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
@@ -43,6 +44,35 @@ def test_linked_markers(
     for path, plane in zip(files, crop, strict=True):
         with tifffile.TiffFile(path) as tiff:
             np.testing.assert_array_equal(plane, tiff.pages.first.asarray()[y : y + 7, x : x + 11])
+
+
+def test_ome_file_set_from_either_channel(require_test_dataset: Callable[[str], Path], tmp_path: Path) -> None:
+    root = require_test_dataset("generic_tubhiswt")
+    files = [root / f"tubhiswt_C{i}.ome.tif" for i in range(2)]
+    planes = []
+    for path in files:
+        with tifffile.TiffFile(path) as tiff:
+            planes.append(tiff.pages.first.asarray())
+    expected = np.stack(planes)
+    assert expected.shape == (2, 512, 512)
+    channels = ["Channel:0:0", "Channel:0:1"]
+
+    tasks: list[object] = []
+    for path in files:
+        with Callback(pretask=lambda key, *_: tasks.append(key)):
+            raster = image(path, coordinate_system="pixels", data_axes="cyx", scale_factors=())
+        assert not tasks
+        assert raster.dims == ("c", "y", "x")
+        assert raster.c.to_numpy().tolist() == channels
+        assert get_transformation(raster, get_all=True) == {"pixels": Identity()}
+        np.testing.assert_array_equal(raster.to_numpy(), expected, strict=True)
+
+    out = tmp_path / "linked.zarr"
+    generic_to_zarr(files[1], output=out, coordinate_system="pixels", data_axes="cyx", scale_factors=())
+    saved = read_zarr(out).images["image"]
+    assert saved.c.to_numpy().tolist() == channels
+    assert get_transformation(saved, get_all=True) == {"pixels": Identity()}
+    np.testing.assert_array_equal(saved.to_numpy(), expected, strict=True)
 
 
 def test_properties_are_separate_from_feature_ids(require_test_dataset: Callable[[str], Path]) -> None:

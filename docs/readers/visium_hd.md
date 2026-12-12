@@ -12,6 +12,11 @@ Pass the directory containing `binned_outputs/`. Keep the native
 when you only need larger bins. See [supported layouts](#supported-layouts)
 for the Space Ranger 3.0, 3.1, 4.0 and 4.1 file trees.
 
+An 8 µm export alone cannot establish the exact slide extent. The last bin
+can contain fewer than four native sites along an axis. Obtain the matching
+2 µm spatial files from the same run, even for `bin_geometry="squares"`.
+You can omit the 2 µm matrix when reading only larger bins.
+
 To start with 8 and 16 µm bins, supply `filtered_feature_bc_matrix.h5`,
 `spatial/tissue_positions.parquet` and `spatial/scalefactors_json.json`
 in both `square_008um/` and `square_016um/`.

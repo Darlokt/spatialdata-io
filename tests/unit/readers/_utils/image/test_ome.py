@@ -34,24 +34,72 @@ def _metadata(*pixels: Pixels) -> TiffMetadata:
 class TestOmePixelSizesUm:
     """Keep absence distinct from invalid declared metadata, without mutation."""
 
-    @pytest.mark.parametrize("axis", ["x", "y", "z"])
-    @pytest.mark.parametrize(("unit", "value", "expected"), [("µm", 0.3, 0.3), ("nm", 300.0, 0.3), ("mm", 0.03, 30.0)])
-    def test_axis_order_units_and_partial_declarations(
-        self, axis: str, unit: str, value: float, expected: float
-    ) -> None:
+    def test_all_physical_ome_units(self) -> None:
+        # One unit of each length, using the OME model's approximate parsec.
+        lengths = {
+            "Ym": 1e30,
+            "Zm": 1e27,
+            "Em": 1e24,
+            "Pm": 1e21,
+            "Tm": 1e18,
+            "Gm": 1e15,
+            "Mm": 1e12,
+            "km": 1e9,
+            "hm": 1e8,
+            "dam": 1e7,
+            "m": 1e6,
+            "dm": 1e5,
+            "cm": 1e4,
+            "mm": 1e3,
+            "µm": 1,
+            "nm": 1e-3,
+            "pm": 1e-6,
+            "fm": 1e-9,
+            "am": 1e-12,
+            "zm": 1e-15,
+            "ym": 1e-18,
+            "Å": 1e-4,
+            "thou": 25.4,
+            "li": 6350 / 3,
+            "in": 25400,
+            "ft": 304800,
+            "yd": 914400,
+            "mi": 1609344000,
+            "ua": 1.495978707e17,
+            "ly": 9.4607304725808e21,
+            "pc": 3.0856776e22,
+            "pt": 3175 / 9,
+        }
+        assert set(lengths) == {unit.value for unit in UnitsLength} - {"pixel", "reference frame"}
         pixels = _pixels()
-        setattr(pixels, f"physical_size_{axis}", value)
-        setattr(pixels, f"physical_size_{axis}_unit", unit)
+        pixels.physical_size_x = 1
+        for symbol, expected in lengths.items():
+            pixels.physical_size_x_unit = UnitsLength(symbol)
+            assert ome_pixel_sizes_um(_metadata(pixels), series=0, axes=("x",), context=_CONTEXT) == (expected,), symbol
+
+    @pytest.mark.parametrize("axis", ["x", "y", "z"])
+    def test_axis_order_and_partial_declarations(self, axis: str) -> None:
+        pixels = _pixels()
+        setattr(pixels, f"physical_size_{axis}", 300)
+        setattr(pixels, f"physical_size_{axis}_unit", "nm")
         metadata = _metadata(pixels)
         before = pixels.model_dump()
 
         actual = ome_pixel_sizes_um(metadata, series=0, axes=("z", "y", "x"), context=_CONTEXT)
 
-        assert actual == tuple(expected if other == axis else None for other in "zyx")
+        assert actual == tuple(0.3 if other == axis else None for other in "zyx")
         assert pixels.model_dump() == before
 
     @pytest.mark.parametrize(
-        ("unit", "value", "expected"), [("nm", 9.0, 0.009), ("nm", 170.0, 0.17), ("mm", 0.017, 17.0)]
+        ("unit", "value", "expected"),
+        [
+            ("nm", 9.0, 0.009),
+            ("pt", 72.0, 25400.0),
+            ("pt", 3.6e305, 1.2699999999999999e308),
+            ("nm", 170.0, 0.17),
+            ("mm", 0.017, 17.0),
+            ("cm", 5.065161017163349e-5, 0.5065161017163349),
+        ],
     )
     def test_conversion_is_correctly_rounded(self, unit: str, value: float, expected: float) -> None:
         pixels = _pixels()
@@ -90,8 +138,10 @@ class TestOmePixelSizesUm:
             (float("inf"), "µm"),
             (float("nan"), "µm"),
             (1e308, "mm"),
+            (1e305, "cm"),
             (5e-324, "nm"),
             (1.0, "pixel"),
+            (1.0, "reference frame"),
         ],
     )
     def test_malformed_even_with_missing_other_axis(self, value: float, unit: str) -> None:

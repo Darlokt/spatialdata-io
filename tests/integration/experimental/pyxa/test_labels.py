@@ -22,7 +22,12 @@ from xarray import DataArray, DataTree
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.experimental.pyxa import _labels
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests.integration.experimental.pyxa._fixtures import append_invalid_plane, write_export, write_mosaic
+from tests.integration.experimental.pyxa._fixtures import (
+    append_invalid_plane,
+    set_mixed_mosaic_units,
+    write_export,
+    write_mosaic,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -176,6 +181,7 @@ class TestPyxaLabels:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
     ) -> None:
         root = write_export(tmp_path / "input", split=True)
+        set_mixed_mosaic_units(root / "Region/mosaic/mosaic_3d.ome.zarr")
         parquet = root / "ag_output" / "segmentation_geometries_v1.parquet"
         expected = _finest_oracle(parquet)
         destination = tmp_path / "combined.zarr"
@@ -230,6 +236,11 @@ class TestPyxaLabels:
         assert isinstance(image, DataArray)
         assert image.dims == ("c", "z", "y", "x")
         assert image.shape == (1, 3, 3, 4)
+        registered = get_transformation(image, "global")
+        assert isinstance(registered, BaseTransformation)
+        matrix = registered.to_affine_matrix(_AXES, _AXES)
+        assert_array_equal(matrix @ [0.5, 0.5, 0.5, 1], [-0.25, 0.25, 0.75, 1])
+        assert_array_equal(matrix @ [2.5, 1.5, 3.5, 1], [3.75, 1.25, 3.75, 1])
         assert image.isel(c=0, z=0, y=0, x=0).compute().item() == 41
 
     @pytest.mark.parametrize(

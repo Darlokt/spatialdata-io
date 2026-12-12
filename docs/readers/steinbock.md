@@ -134,13 +134,58 @@ sdata.write("deepcell-python.zarr")
 For a linked read, supply both overrides or omit both, even if one of
 them uses its default name. A selection without a table accepts
 `mask_directory` alone. The reader checks the ID range without scanning
-mask pixels. To verify membership, look up each ID in the
-[native grid](../user/rasters.md) of its own mask.
+mask pixels. You can [check a mask against the measurements](#check-a-mask-against-the-measurements) after reading.
 
 Relative overrides resolve under the project independently of the working
 directory. Absolute overrides may point elsewhere. Strict containment applies
 to children of an absolute mask directory at its canonical root. For staged
 links to external files use `path_policy="relaxed"`. See [dataset paths](../user/paths.md).
+
+### Check a mask against the measurements
+
+Two segmentations can reuse the same IDs. For the DeepCell example above,
+check that every measured cell in one field has a label, then compare its
+pixel count and centroid with the exported measurements. This loads one
+full-resolution mask into memory. Choose a different `region` to check
+another field.
+
+```python
+import numpy as np
+import pandas as pd
+import xarray as xr
+from scipy.ndimage import center_of_mass
+
+table = sdata.tables["table"]
+region = table.obs["region"].iloc[0]
+cells = table[table.obs["region"] == region]
+ids = cells.obs["cell_id"].to_numpy()
+labels = sdata.labels[region]
+if isinstance(labels, xr.DataTree):
+    labels = labels["scale0"]["image"]
+mask = labels.to_numpy()
+
+objects, counts = np.unique(mask, return_counts=True)
+areas = pd.Series(counts, index=objects).drop(0, errors="ignore")
+missing = np.setdiff1d(ids, areas.index)
+if missing.size:
+    message = f"{region} is missing {missing.size} measured IDs, including {missing[0]}"
+    raise ValueError(message)
+
+if "area" in cells.obs:
+    np.testing.assert_array_equal(areas.loc[ids], cells.obs["area"])
+if "spatial_pixels" in cells.obsm:
+    yx = center_of_mass(mask > 0, mask, ids)
+    np.testing.assert_allclose(
+        yx, cells.obsm["spatial_pixels"][:, ::-1], rtol=0, atol=1e-9, err_msg=f"Centroids differ in {region}"
+    )
+```
+
+Extra labels are fine when the table contains only a subset of cells.
+Use the area check only for areas in pixels and the centroid check for
+zero-based regionprops coordinates. SciPy returns YX and `spatial_pixels`
+stores XY. Sampling just the centroid can be misleading because a centroid
+may fall outside its object. If a check fails, confirm the segmentation
+and measurement units before using the table.
 
 ## Coordinates and transformations
 
@@ -152,13 +197,10 @@ is inferred.
 
 The reader prefers acquisition extents in `images.csv`, then those embedded
 in the selected H5AD, then complete `PhysicalSizeX` and `PhysicalSizeY` in
-the selected OME image. It divides width and height in µm by their pixel
-dimensions in float64. Supported OME units include µm, nm and mm.
-All overlapping declarations, even partial OME sizes and mask sizes, must
-agree within relative tolerance `1e-12`. Mask OME can confirm a scale but
-cannot supply it. Partial sources are never joined. The first pixel centre
-and far edge must be positive and finite on each calibrated axis. Omitting
-a product can remove its calibration evidence.
+the selected OME image. If more than one source gives a size for an axis,
+the values must agree within a relative tolerance of `1e-12`. Mask metadata
+can confirm a scale but cannot supply it. Keep both dimensions from the same
+source. Omitting an image or table can remove the only available calibration.
 
 The optional regionprops columns are a pair. When present, `centroid-1`
 is X and `centroid-0` is Y. They must be finite numeric indices within

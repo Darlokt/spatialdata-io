@@ -43,6 +43,7 @@ class TestPixelScale:
         [
             (UnitsLength.MICROMETER, 0.2, 0.5),
             (UnitsLength.NANOMETER, 200.0, 500.0),
+            (UnitsLength.METER, 2e-7, 5e-7),
             (UnitsLength.MILLIMETER, 0.0002, 0.0005),
         ],
     )
@@ -98,12 +99,12 @@ class TestPixelScale:
             pixel_scale(metadata, context=_CONTEXT)
         assert caught.value.context is _CONTEXT
 
-    @pytest.mark.parametrize("unit", [UnitsLength.PIXEL, UnitsLength.METER, UnitsLength.REFERENCEFRAME])
+    @pytest.mark.parametrize("unit", [UnitsLength.PIXEL, UnitsLength.REFERENCEFRAME])
     def test_unsupported_units(self, tmp_path: Path, unit: UnitsLength) -> None:
         metadata = _metadata(tmp_path / "DAPI.tiff")
         assert metadata.ome is not None
         metadata.ome.images[0].pixels.physical_size_x_unit = unit
-        with pytest.raises(ReaderFormatError, match="µm, nm or mm") as caught:
+        with pytest.raises(ReaderFormatError, match="physical length unit") as caught:
             pixel_scale(metadata, context=_CONTEXT)
         assert caught.value.context is _CONTEXT
 

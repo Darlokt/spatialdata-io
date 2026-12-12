@@ -6,12 +6,12 @@ unpacked, at the root of a stored-member ZIP, or beneath one ``.ome.zarr/``
 wrapper. The supported axes are TCZYX with one time point. Image selection
 also validates unsigned sample dtype and ordered OMERO channel names.
 
-Each level declares its own scale and translation in ZYX micrometres.
+Each level declares its own scale and translation. Convert both to
+micrometres using each spatial axis's NGFF unit.
 For this profile the reader interprets translation as the physical centre
 of voxel zero and assumes micrometres for omitted spatial units, as in the
-public crops. SpatialData's first
-centre is at intrinsic coordinate 0.5, so the transform applies the
-stored scale followed by ``translation - scale / 2``.
+public crops. SpatialData's first centre is at intrinsic coordinate 0.5,
+so the transform applies the converted scale followed by ``translation - scale / 2``.
 
 The returned grids contain paths and validated metadata. Directory files
 and ZIP archives are closed before return. Inspecting a grid never reads
@@ -19,6 +19,7 @@ array samples.
 
 References
 ----------
+https://ngff.openmicroscopy.org/0.5/#axes-md
 https://huggingface.co/datasets/Stellaromics/demo/blob/4f1fae7db120a0f8f98fa4173832740e3213e148/scripts/make_xsmall.py
 """
 
@@ -34,11 +35,13 @@ from zarr.core.metadata import ArrayV3Metadata
 
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.image.units import NGFF_LENGTHS_UM, length_um
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
 if TYPE_CHECKING:
+    from fractions import Fraction
     from pathlib import Path
 
     from zarr.core.common import JSON
@@ -73,8 +76,30 @@ def _invalid(path: Path, expected: str, found: str) -> ReaderFormatError:
     return ReaderFormatError(context=MOSAIC_CONTEXT, path=path, expected=expected, found=found)
 
 
-def _vector(value: object, path: Path, *, scale: bool) -> tuple[float, float, float]:
-    """Validate neutral T and C entries and return the spatial components of a transform."""
+def _spatial_factors(axes: object, path: Path) -> tuple[Fraction, Fraction, Fraction]:
+    """Validate TCZYX order and resolve the three NGFF spatial units once per mosaic."""
+    expected = "t,c,z,y,x axes with time, channel and three space dimensions"
+    if not isinstance(axes, list) or len(axes) != len(_ARRAY_AXES):
+        raise _invalid(path, expected, repr(axes))
+
+    factors = []
+    kinds = ("time", "channel", "space", "space", "space")
+    for axis, name, kind in zip(axes, _ARRAY_AXES, kinds, strict=True):
+        if not isinstance(axis, dict) or axis.get("name") != name or axis.get("type") != kind:
+            raise _invalid(path, expected, repr(axes))
+        if kind == "space":
+            unit = axis.get("unit", "micrometer")
+            if not isinstance(unit, str) or unit not in NGFF_LENGTHS_UM:
+                raise _invalid(path, f"an NGFF 0.5 spatial unit on axis {name}", repr(unit))
+            factors.append(NGFF_LENGTHS_UM[unit])
+    z, y, x = factors
+    return z, y, x
+
+
+def _vector(
+    value: object, path: Path, factors: tuple[Fraction, Fraction, Fraction], *, scale: bool
+) -> tuple[float, float, float]:
+    """Check neutral T and C entries and return ZYX spacing or origin in micrometres."""
     neutral = 1 if scale else 0
     if not (
         isinstance(value, list)
@@ -84,7 +109,11 @@ def _vector(value: object, path: Path, *, scale: bool) -> tuple[float, float, fl
         and (not scale or all(v > 0 for v in value))
     ):
         raise _invalid(path, "a TCZYX numeric transform with neutral time/channel and positive scale", repr(value))
-    return float(value[2]), float(value[3]), float(value[4])
+    try:
+        z, y, x = (length_um(v, factor) for v, factor in zip(value[2:], factors, strict=True))
+    except (ValueError, OverflowError) as error:
+        raise _invalid(path, "a spatial transform representable in micrometres", repr(value)) from error
+    return z, y, x
 
 
 def _channel_names(omero: object, path: Path) -> tuple[str, ...]:
@@ -121,19 +150,7 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
         case _:
             raise _invalid(selected.path, "one multiscale record", "incompatible image profile")
 
-    axes = multiscale.get("axes")
-    if (
-        not isinstance(axes, list)
-        or len(axes) != len(_ARRAY_AXES)
-        or not all(
-            isinstance(a, dict)
-            and a.get("name") == name
-            and a.get("type") == kind
-            and (kind != "space" or a.get("unit", "micrometer") == "micrometer")
-            for a, name, kind in zip(axes, _ARRAY_AXES, ("time", "channel", "space", "space", "space"), strict=True)
-        )
-    ):
-        raise _invalid(selected.path, "t,c,z,y,x axes in micrometres", repr(axes))
+    factors = _spatial_factors(multiscale.get("axes"), selected.path)
     if "coordinateTransformations" in multiscale:
         raise _invalid(
             selected.path, "registration at each stored level", "additional multiscale coordinate transformations"
@@ -149,13 +166,13 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
             continue
         if index >= len(datasets):
             raise _invalid(selected.path, f"an entry for native {option} {index}", "missing level")
-        levels[index] = _level(datasets[index], selected.path)
+        levels[index] = _level(datasets[index], selected.path, factors)
 
     channels = _channel_names(ome.get("omero"), selected.path) if selected.image_level is not None else ()
     return levels, channels
 
 
-def _level(entry: object, path: Path) -> _Level:
+def _level(entry: object, path: Path, factors: tuple[Fraction, Fraction, Fraction]) -> _Level:
     """Parse one contained array key and its ordered scale and translation."""
     if isinstance(entry, dict):
         match entry:
@@ -173,7 +190,9 @@ def _level(entry: object, path: Path) -> _Level:
                     or any(part in {"", ".", ".."} for part in key.split("/"))
                 ):
                     raise _invalid(path, "a relative array key inside the mosaic", repr(key))
-                return _Level(key, _vector(scale, path, scale=True), _vector(translation, path, scale=False))
+                return _Level(
+                    key, _vector(scale, path, factors, scale=True), _vector(translation, path, factors, scale=False)
+                )
     raise _invalid(path, "a level with an array path, scale then translation", "unsupported level metadata")
 
 

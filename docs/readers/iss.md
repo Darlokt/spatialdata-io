@@ -123,7 +123,7 @@ raster files, equal YX extents and agreement on every shared OME physical
 size, even when only one axis is available.
 
 A complete OME XY declaration on the image, or otherwise on the selected
-mask, calibrates the grid. Sizes in µm, nm and mm are converted to micrometres.
+mask, calibrates the grid in micrometres.
 A `Scale` maps XY from the local upper-left pixel edge to `global`. At
 spacing (0.3, 0.7) µm, the centre of row 2, column 3 is (3.5, 2.5) pixels,
 or (1.05, 1.75) µm. No stage offset or crop translation is inferred.

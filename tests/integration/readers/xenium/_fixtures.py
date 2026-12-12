@@ -52,6 +52,8 @@ type TableFormat = Literal["parquet", "csv", "csv_gz"]
 type CountFormat = Literal["h5", "mtx", "mtx_archive"]
 
 PIXEL_SIZE = 0.2125
+# Use the two observed float32 gains on different axes to expose XY swaps.
+MASK_GAIN_XY = (4.7058820724487305, 4.705882549285889)
 SHAPE = (24, 32)
 MASK_CHUNKS = (8, 8)
 Z_STEP = 3.0
@@ -165,6 +167,7 @@ class Options:
     counts: tuple[CountFormat, ...] = ("h5",)
     transcripts: TableFormat | None = "parquet"
     transcript_row_group: int | None = None
+    mask_edges: bool = False
     cells_store: bool = True
     images: bool = True
     mip: bool = True
@@ -300,6 +303,25 @@ def _transcripts(nuclei: tuple[tuple[int, Rect], ...], n_features: int) -> Trans
         z=(np.round(rng.uniform(8.0, 20.0, size=len(rows)) * 64) / 64).astype(np.float32),
         qv=np.array([row[4] for row in rows], dtype=np.float32),
         overlaps_nucleus=np.array(overlaps, dtype=np.uint8),
+    )
+
+
+def _edge_transcripts() -> Transcripts:
+    """Place two float32 events on opposite corners of the existing cell masks.
+
+    The stored gains put the first in cell 3 at (13, 12) and the second in
+    cell 1 at (9, 7). Using nominal pitch or multiplying in float32 moves
+    both into background.
+    """
+    return Transcripts(
+        transcript_id=np.array([1, 2], dtype=np.uint64),
+        cell_index=np.array([2, 0], dtype=np.int64),
+        feature_index=np.array([0, 0], dtype=np.int64),
+        x=np.array([2.9750001430511475, 2.125], dtype=np.float32),
+        y=np.array([2.549999952316284, 1.6999999284744263], dtype=np.float32),
+        z=np.array([0, 3], dtype=np.float32),
+        qv=np.full(2, 30, dtype=np.float32),
+        overlaps_nucleus=np.zeros(2, dtype=np.uint8),
     )
 
 
@@ -715,7 +737,7 @@ def _write_cells_store(root: Path, profile: Profile, options: Options, fixture: 
         masks = group.require_group("masks")
         masks.create_array("0", data=fixture.nucleus_mask, chunks=MASK_CHUNKS, compressors=None)
         masks.create_array("1", data=fixture.cell_mask, chunks=MASK_CHUNKS, compressors=None)
-        transform = np.diag([1 / PIXEL_SIZE, 1 / PIXEL_SIZE, 1.0, 1.0]).astype(np.float32)
+        transform = np.diag([*MASK_GAIN_XY, 1.0, 1.0]).astype(np.float32)
         masks.create_array("homogeneous_transform", data=transform, chunks=(4, 4), compressors=None)
 
     zip_tree(tree, root / "cells.zarr.zip")
@@ -916,7 +938,10 @@ def write_xenium_bundle(root: Path, profile: Profile, options: Options | None = 
     cell_ids = _ids(profile)
     cell_labels = tuple(range(1, len(CELL_RECTS) + 1))
     cell_mask, nucleus_mask = _masks(nuclei, nucleus_labels)
-    transcripts = _transcripts(nuclei, sum(kind != "Protein Expression" for *_, kind in features))
+    if options.mask_edges:
+        transcripts = _edge_transcripts()
+    else:
+        transcripts = _transcripts(nuclei, sum(kind != "Protein Expression" for *_, kind in features))
     counts = _counts(transcripts, features)
     focus = _focus_pixels(len(profile.channels))
 

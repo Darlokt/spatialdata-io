@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 from scipy import sparse
-from spatialdata.transformations import BaseTransformation, get_transformation
+from spatialdata.transformations import BaseTransformation, Scale, get_transformation
 from xarray import DataArray, DataTree
 
 if TYPE_CHECKING:
     from anndata import AnnData
     from dask.dataframe import DataFrame as DaskDataFrame
     from geopandas import GeoDataFrame
+    from numpy.typing import NDArray
 
 
 def expression(table: AnnData) -> sparse.csr_array:
@@ -36,3 +38,10 @@ def global_transform(element: DataArray | DataTree | GeoDataFrame | DaskDataFram
     transformation = get_transformation(element, to_coordinate_system="global")
     assert isinstance(transformation, BaseTransformation)
     return transformation
+
+
+def mask_gain(labels: DataArray) -> NDArray[np.float64]:
+    """Return the native physical-to-pixel gains in XY order."""
+    scale = global_transform(labels).inverse()
+    assert isinstance(scale, Scale)
+    return np.asarray(scale.to_scale_vector(("x", "y")), dtype=np.float64)

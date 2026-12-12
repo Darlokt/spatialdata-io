@@ -98,6 +98,14 @@ datasets, and opt-in datasets still require an explicit selection.
 | DOI repository | Set `doi` to the bare version DOI. Pooch fetches every file and verifies it using the repository's published registry. | `macsima_omap10` uses `10.5281/zenodo.18196366`. |
 | Selected files | Add one `[[datasets.assets]]` per URL with its own `known_hash` and unique relative `target`. By default this names a file. With `extract = true` it names the extraction directory for a tar archive. Use `target = "."` to extract at the dataset root. | `xenium_mouse_brain_subset` keeps selected outs members. `visium_v2_1_mouse_brain` combines individual downloads with an extracted tar archive. |
 
+For direct assets that start with a complete field, `prefix_bytes = N`
+selects the first `N` bytes of the upstream file. Use a positive integer and
+hash exactly those bytes. The server must return an unencoded HTTP 206
+response for bytes 0 through `N - 1`. A prefix cannot use `extract`.
+Confirm the licence permits sharing the subset, verify the last record is
+complete and test the field population. For example, `cosmx_lung5_rep2_fov1`
+uses four CSV prefixes and two complete rasters for the same field.
+
 For example, the registration for the small Xenium ZIP is complete with these fields:
 
 ```toml

@@ -199,13 +199,24 @@ Xenium measurements share the `global` coordinate system in micrometres, with it
 
 | Element | Transformation to `global` |
 | --- | --- |
-| morphology images, labels | `Scale([pixel_size, pixel_size])` |
+| morphology images | `Scale([pixel_size, pixel_size])` |
+| `cell_labels`, `nucleus_labels` | `Scale([1 / gain_x, 1 / gain_y], axes=("x", "y"))` |
 | `cell_boundaries`, `nucleus_boundaries` | `Translation([pixel_size / 2, pixel_size / 2])` |
 | `cell_circles`, `transcripts` | `Identity()` |
 | `he_image`, `if_image` | `Affine(diag(pixel_size, pixel_size, 1) @ M)` with a matrix or H&E keypoint fit. Without registration, the image has only an identity transform to `he_image_pixels` or `if_image_pixels`. |
 | Explorer selections | `Identity()` for CSV, the selected image's transform for GeoJSON |
 
 `pixel_size` comes from `experiment.xenium` (0.2125 µm in the public bundles).
+The [mask transform](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr)
+in `cells.zarr.zip` stores the X and Y gains in pixels per micrometre.
+Rounding can put an event near a cell edge on a different pixel if you
+divide by the nominal morphology pixel size.
+
+To sample a native mask, apply the inverse of its `global` transform to
+the transcript XY coordinates in float64. Round each result down and index
+the mask in YX order. For a pyramid, use `scale0`. Use the transcript's
+supplied `cell_id` for assignment.
+
 10x traces polygon vertices through boundary pixel centres, half a pixel up
 and left of the corner frame shared by masks, centroids and transcripts.
 The translation registers the unchanged vertices. Transcript Z is also in µm.

@@ -86,10 +86,18 @@ class CellStore:
 
 
 @dataclass(frozen=True, slots=True)
+class MaskGrid:
+    """Lazy YX mask sources sharing one calibrated XY spacing in micrometres."""
+
+    sources: Mapping[MaskRole, ZarrArraySource]
+    spacing_xy: tuple[float, float]
+
+
+@dataclass(frozen=True, slots=True)
 class Segmentation:
     """Lazy mask descriptors and any requested identity arrays from one closed store."""
 
-    masks: Mapping[MaskRole, ZarrArraySource]
+    masks: MaskGrid | None
     cells: CellStore | None
 
 
@@ -255,10 +263,10 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
     return centroids, counts_column.to_numpy()
 
 
-def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
+def _masks(store: _Store, pixel_size: float) -> MaskGrid | None:
     """Check mask grids and the micrometre-to-pixel transform without decoding labels.
 
-    The stored transform divides XY coordinates by pixel size. All
+    The stored transform maps physical XY to pixel indices. All
     available masks must agree on their YX shape. Return paths and chunk
     metadata so tasks can reopen the ZIP after discovery.
     """
@@ -280,7 +288,7 @@ def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
         )
 
     if not masks:
-        return masks
+        return None
     if len({mask.shape for mask in masks.values()}) != 1:
         raise store.error(
             found=f"mask shapes {[m.shape for m in masks.values()]}", expected="equal nucleus and cell masks"
@@ -291,12 +299,17 @@ def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
         raise store.error(found=f"transform {matrix!r}", expected="a floating 4x4 masks/homogeneous_transform")
     transform = np.asarray(matrix[:], dtype=np.float64)
     expected = np.diag([1 / pixel_size, 1 / pixel_size, 1.0, 1.0])
-    if not np.allclose(transform, expected, rtol=_TRANSFORM_RTOL, atol=0):
+    if not np.isfinite(transform).all() or not np.allclose(transform, expected, rtol=_TRANSFORM_RTOL, atol=0):
         raise store.error(
             found=f"masks/homogeneous_transform {transform.tolist()}",
             expected=f"diag(1/pixel_size, 1/pixel_size, 1, 1) for pixel_size {pixel_size}",
         )
-    return masks
+    # A nominal reciprocal can move an event across a label edge. Invert the
+    # stored coefficients in float64 to preserve the producer's lookup grid.
+    spacing_xy = (1 / float(transform[0, 0]), 1 / float(transform[1, 1]))
+    if not np.isfinite(spacing_xy).all():
+        raise store.error(found=f"mask spacing {spacing_xy}", expected="finite inverse mask scales in micrometres")
+    return MaskGrid(masks, spacing_xy)
 
 
 def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, table: bool) -> CellStore:
@@ -352,7 +365,7 @@ def read_cells_store(
             roles = _polygon_set_roles(store) if family == "polygon_sets" else {}
             masks = _masks(store, pixel_size)
             if roles and "nucleus" not in roles:
-                masks.clear()
+                masks = None
 
             cells = None if mode == "masks" else _identities(store, family, roles, table=mode == "table")
             return Segmentation(masks, cells)

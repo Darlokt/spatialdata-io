@@ -14,7 +14,7 @@ COMMON_REQUIRED_FIELDS = ("key", "group", "extracted_dir", "source")
 STRING_SOURCE_FIELDS = ("test_path", "url", "known_hash", "doi")
 ALLOWED_FIELDS = frozenset(COMMON_REQUIRED_FIELDS) | frozenset(STRING_SOURCE_FIELDS) | {"assets", "opt_in"}
 ASSET_REQUIRED_FIELDS = frozenset({"url", "known_hash", "target"})
-ASSET_OPTIONAL_FIELDS = frozenset({"extract"})
+ASSET_OPTIONAL_FIELDS = frozenset({"extract", "prefix_bytes"})
 ASSET_ALLOWED_FIELDS = ASSET_REQUIRED_FIELDS | ASSET_OPTIONAL_FIELDS
 KNOWN_HASH_PATTERN = re.compile(r"sha256:[0-9a-fA-F]{64}")
 IDENTIFIER_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -37,12 +37,16 @@ class DatasetAsset:
     extract
         Whether to treat the downloaded file as a tar archive and safely
         extract it below ``target``.
+    prefix_bytes
+        For a direct file, fetch only the first N bytes and verify their
+        digest against ``known_hash``. Omit to fetch the complete file.
     """
 
     url: str
     known_hash: str
     target: str
     extract: bool = False
+    prefix_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +262,22 @@ def _validate_dataset_source(dataset: TestDataset) -> None:
         _validate_assets(dataset)
 
 
+def _validate_asset_options(asset: DatasetAsset, *, key: str, index: int) -> None:
+    """Reserve byte prefixes for unextracted files."""
+    if not isinstance(asset.extract, bool):
+        msg = f"Dataset {key!r} asset {index} extract must be a boolean."
+        raise ValueError(msg)
+    size = asset.prefix_bytes
+    if size is None:
+        return
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        msg = f"Dataset {key!r} asset {index} prefix_bytes must be a positive integer."
+        raise ValueError(msg)
+    if asset.extract:
+        msg = f"Dataset {key!r} asset {index} cannot combine prefix_bytes with extraction."
+        raise ValueError(msg)
+
+
 def _validate_assets(dataset: TestDataset) -> None:
     seen_targets: set[str] = set()
     for index, asset in enumerate(dataset.assets):
@@ -273,9 +293,7 @@ def _validate_assets(dataset: TestDataset) -> None:
         if not isinstance(asset.target, str):
             msg = f"Dataset {dataset.key!r} asset {index} target must be a string."
             raise ValueError(msg)
-        if not isinstance(asset.extract, bool):
-            msg = f"Dataset {dataset.key!r} asset {index} extract must be a boolean."
-            raise ValueError(msg)
+        _validate_asset_options(asset, key=dataset.key, index=index)
         if not asset.url.strip():
             msg = f"Dataset {dataset.key!r} asset {index} has empty url."
             raise ValueError(msg)

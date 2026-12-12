@@ -13,15 +13,22 @@ import pyarrow.parquet as pq
 import pytest
 import shapely
 from dask.callbacks import Callback
+from spatialdata import read_zarr, transform
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
-from spatialdata.transformations import Identity, Scale, Translation
+from spatialdata.transformations import Identity, Scale, Translation, get_transformation_between_coordinate_systems
 
 from spatialdata_io import __version__
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers.xenium import xenium
 from tests.integration.readers.xenium import _fixtures as fx
-from tests.integration.readers.xenium._assertions import annotations_frame, expression, global_transform, single_scale
+from tests.integration.readers.xenium._assertions import (
+    annotations_frame,
+    expression,
+    global_transform,
+    mask_gain,
+    single_scale,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -111,10 +118,9 @@ class TestXenium:
         image = single_scale(result.images["morphology_focus"])
         assert image.coords["c"].to_numpy().tolist() == list(profile.channels)
         np.testing.assert_array_equal(image.data.compute(), bundle.focus)
-        for raster in (cell_labels, nucleus_labels, image):
-            scale = global_transform(raster)
-            assert isinstance(scale, Scale)
-            np.testing.assert_array_equal(scale.scale, [fx.PIXEL_SIZE, fx.PIXEL_SIZE])
+        for raster in (cell_labels, nucleus_labels):
+            np.testing.assert_array_equal(mask_gain(raster), fx.MASK_GAIN_XY)
+        assert global_transform(image) == Scale([fx.PIXEL_SIZE, fx.PIXEL_SIZE], axes=("y", "x"))
 
         cells = result.shapes["cell_boundaries"]
         nuclei = result.shapes["nucleus_boundaries"]
@@ -140,10 +146,30 @@ class TestXenium:
         assert "images" not in experiment
         assert "xenium_explorer_files" not in experiment
 
+    def test_mask_edges_survive_point_conversion_and_storage(self, tmp_path: Path) -> None:
+        root = tmp_path / "input"
+        fx.write_xenium_bundle(root, fx.XOA_3_0, fx.Options(mask_edges=True, images=False))
+        result = xenium(root, elements=("cell_labels", "transcripts"), scale_factors=())
+        labels_only = xenium(root, elements=("cell_labels",), scale_factors=())
+        np.testing.assert_array_equal(mask_gain(single_scale(labels_only.labels["cell_labels"])), fx.MASK_GAIN_XY)
+
+        destination = tmp_path / "edges.zarr"
+        result.write(destination)
+        for data in (result, read_zarr(destination)):
+            points = data.points["transcripts"]
+            labels = single_scale(data.labels["cell_labels"])
+            mapping = get_transformation_between_coordinate_systems(data, points, labels)
+            pixels = transform(points, transformation=mapping, maintain_positioning=True).compute()
+            xy = np.floor(pixels[["x", "y"]].to_numpy()).astype(np.int64)
+            np.testing.assert_array_equal(xy, [[13, 12], [9, 7]])
+            np.testing.assert_array_equal(pixels["z"], [0, 3])
+            np.testing.assert_array_equal(labels.to_numpy()[xy[:, 1], xy[:, 0]], [3, 1])
+
     def test_registered_vertices_fall_on_their_mask_pixels(self, tmp_path: Path) -> None:
         # The half-pixel translation moves boundary coordinates onto pixel centres.
         result = xenium(fx.write_xenium_bundle(tmp_path, fx.XOA_3_0).root)
-        mask = single_scale(result.labels["cell_labels"]).data.compute()
+        raster = single_scale(result.labels["cell_labels"])
+        mask = raster.data.compute()
         labels = annotations_frame(result.tables["table"].obs)["label_id"]
         shapes = result.shapes["cell_boundaries"]
         translation = global_transform(shapes)
@@ -151,7 +177,7 @@ class TestXenium:
 
         for label, geometry in zip(labels, shapes.geometry, strict=True):
             registered = shapely.get_coordinates(geometry) + translation.translation
-            pixels = np.floor(registered / fx.PIXEL_SIZE).astype(np.int64)
+            pixels = np.floor(registered * mask_gain(raster)).astype(np.int64)
             assert (mask[pixels[:, 1], pixels[:, 0]] == label).all()
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_3, fx.XOA_4_0], ids=["integer", "binary", "protein"])
@@ -159,11 +185,12 @@ class TestXenium:
         result = xenium(fx.write_xenium_bundle(tmp_path, profile).root, feature_types=("Gene Expression",))
         table = result.tables["table"]
         points = result.points["transcripts"].compute()
-        mask = single_scale(result.labels["cell_labels"]).data.compute()
+        raster = single_scale(result.labels["cell_labels"])
+        mask = raster.data.compute()
         labels = annotations_frame(table.obs).set_index("cell_id")["label_id"]
 
         assigned = points[points["cell_id"].isin(labels.index)]
-        pixels = np.floor(assigned[["x", "y"]].to_numpy() / fx.PIXEL_SIZE).astype(np.int64)
+        pixels = np.floor(assigned[["x", "y"]].to_numpy(dtype=np.float64) * mask_gain(raster)).astype(np.int64)
         assert len(assigned) == 24
         np.testing.assert_array_equal(mask[pixels[:, 1], pixels[:, 0]], labels[assigned["cell_id"]].to_numpy())
 

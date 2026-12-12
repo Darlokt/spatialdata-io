@@ -6,6 +6,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- OME-TIFF calibration supports all physical OME-XML length units, including
+  centimetres. Format-specific requirements still apply. Pyxa converts
+  [OME-Zarr 0.5 spatial units](docs/readers/pyxa.md) for both voxel spacing
+  and origin.
+
 - Xenium recognizes H&E landmark tables published as `*_he_imagealignment.csv`
   and matching `*_he_alignment.csv` matrices from 10x preview exports.
   [Xenium alignment files](docs/readers/xenium.md#aligned-images-and-selections)
@@ -267,6 +272,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   use Ruff and Pyrefly. [Contributing](docs/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)
 
 ### Fixed
+
+- Xenium uses the calibration stored with cell and nucleus masks. This
+  corrects pixel lookups near label edges while preserving transcript
+  positions and cell assignments. Re-read the original export to update
+  the transforms in existing stores.
 
 - Atera records the source of physical cell centroids so `to_legacy_anndata`
   can export them even when the ROI has no images or pixel size. Re-read the

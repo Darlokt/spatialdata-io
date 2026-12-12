@@ -359,6 +359,15 @@ class TestReadCellsStore:
         with pytest.raises(ReaderFormatError, match="diag\\(1/pixel_size"):
             _read(bundle, pixel_size=0.2)
 
+    def test_inverse_mask_spacing_must_be_representable(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
+        pixel_size = float(np.finfo(np.float64).max)
+        gain = 1 / pixel_size
+        matrix = np.diag([gain, gain, 1.0, 1.0])
+        _rewrite(bundle.root / "cells.zarr.zip", lambda group: _replace(group, "masks/homogeneous_transform", matrix))
+        with pytest.raises(ReaderFormatError, match="finite inverse mask scales"):
+            _read(bundle, pixel_size=pixel_size)
+
     def test_corrupt_zip_reports_the_store(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "cells.zarr.zip")
         path.write_bytes(b"broken")
@@ -447,12 +456,14 @@ class TestMaskProjection:
             context=CONTEXT,
             mode="masks",
         ).masks
-        assert set(masks) == {"cell", "nucleus"}
-        assert masks["cell"].shape == fx.SHAPE
-        assert masks["cell"].chunks == fx.MASK_CHUNKS
-        assert masks["cell"].dtype == np.uint32
-        assert masks["cell"].key == "masks/1"
-        assert masks["nucleus"].key == "masks/0"
+        assert masks is not None
+        assert set(masks.sources) == {"cell", "nucleus"}
+        np.testing.assert_array_equal(np.reciprocal(masks.spacing_xy), fx.MASK_GAIN_XY)
+        assert masks.sources["cell"].shape == fx.SHAPE
+        assert masks.sources["cell"].chunks == fx.MASK_CHUNKS
+        assert masks.sources["cell"].dtype == np.uint32
+        assert masks.sources["cell"].key == "masks/1"
+        assert masks.sources["nucleus"].key == "masks/0"
         assert [call.args[0].path for call in reads.call_args_list] == ["masks/homogeneous_transform"]
         assert close.call_count >= 1
 
@@ -470,7 +481,8 @@ class TestMaskProjection:
         path = ArtifactFile(bundle.root / "cells.zarr.zip")
         _rewrite(path, remove)
         masks = read_cells_store(path, profile.family, pixel_size=fx.PIXEL_SIZE, context=CONTEXT, mode="masks").masks
-        assert set(masks) == {"cell", "nucleus"}
+        assert masks is not None
+        assert set(masks.sources) == {"cell", "nucleus"}
         with pytest.raises(ReaderFormatError, match="cell_id"):
             _read(bundle)
 
@@ -484,4 +496,8 @@ class TestMaskProjection:
             context=CONTEXT,
             mode="masks",
         ).masks
-        assert set(masks) == (set() if import_kind == "transcripts" else {"cell", "nucleus"})
+        if import_kind == "transcripts":
+            assert masks is None
+        else:
+            assert masks is not None
+            assert set(masks.sources) == {"cell", "nucleus"}
