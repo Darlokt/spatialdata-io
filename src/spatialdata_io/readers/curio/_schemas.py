@@ -1,204 +1,128 @@
-"""Column contracts of the Curio H5AD and its four text enrichments.
+"""Validate Seeker's decoded H5AD and the supported analysis fields.
 
-The H5AD supplies bead observations, feature IDs and expression in their final
-order. The four text files are aligned to it by exact identifier:
-
-- ``*_cluster_assignment.txt``: headerless TSV with exactly two positional
-  fields, bead ID and cluster label, one row per H5AD observation in any order.
-- ``*_Metrics.csv``: CSV whose first two columns are the metric name and its
-  value under arbitrary header names, followed by a named ``Category`` column
-  and optional further columns, which are ignored. Metric names are unique
-  within a category.
-- ``*_variable_features_clusters.txt``: TSV of named columns, kept whole.
-- ``*_variable_features_spatial_moransi.txt``: TSV whose first column holds
-  feature IDs (its header may be empty, as R writes row names) and whose other
-  named columns hold one statistic each. Listed IDs are unique H5AD features.
-
-Every header name must be nonempty and unique so that pandas cannot rename
-columns silently. Cells are kept as exact strings, without type inference;
-only Moran statistics are typed, as finite float64. NUL characters are
-rejected in every text field because they would let two distinct identifiers
-compare equal after truncation.
+The reader treats bead and feature IDs as literal strings. It preserves
+the defining-feature report as text because its relationship to the H5AD
+feature axis is unknown. Only Moran statistics are numerical. The roles
+below describe the supported file profile, without inferring a release.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers.curio._layout import CLUSTERS, COUNTS, METRICS, MORAN_FEATURES
+from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, CLUSTERS, H5AD, METRICS, MORAN
 
 if TYPE_CHECKING:
     import anndata as ad
+    import pandas as pd
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-STRING_DTYPE = pd.ArrowDtype(pa.string())
 CLUSTER_TYPES = pa.schema([("bead_id", pa.string()), ("cluster", pa.string())])
-DEFINING_FEATURES_KEY = "Top_cluster_defining_features"
-
-RESERVED_OBS = ("cluster", "region", "instance_id")
-# uns keys the reader writes; metric categories become uns keys too.
-RESERVED_UNS = frozenset({DEFINING_FEATURES_KEY, POSITIONS_KEY, TableModel.ATTRS_KEY})
-_MIN_METRIC_FIELDS = 3
-
-
-def schema_error(artifact: str, path: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
-    """Describe a malformed Curio artifact."""
-    return ReaderFormatError(context=ReaderErrorContext("curio", artifact), path=path, found=found, expected=expected)
+METRIC_COLUMNS = ("Metric", "Value", "Category")
+METRICS_KEY = "curio_metrics"
+FEATURES_KEY = "curio_cluster_features"
+LINK_COLUMNS = ("region", "bead_id")
+LINK_METADATA = (POSITIONS_KEY, TableModel.ATTRS_KEY)
 
 
-def validate_counts(table: ad.AnnData, path: ArtifactFile) -> None:
-    """Require expression, unambiguous identifiers and free reader destinations."""
-    if table.X is None:
-        raise schema_error(
-            COUNTS,
-            path,
-            found="missing expression in AnnData.X",
-            expected="an observation-by-feature expression array in AnnData.X",
-        )
-
-    if table.n_obs == 0 or any(
-        not identifiers.is_unique or identifiers.hasnans or identifiers.isin([""]).any()
-        for identifiers in (table.obs_names, table.var_names)
-    ):
-        raise schema_error(
-            COUNTS,
-            path,
-            found="empty observations or missing, empty, or duplicate identifiers",
-            expected="nonempty unique observation and feature identifiers",
-        )
-
-    if any(not frame.columns.is_unique or frame.columns.hasnans for frame in (table.obs, table.var)):
-        raise schema_error(
-            COUNTS,
-            path,
-            found="duplicate or missing annotation column names",
-            expected="unique non-null H5AD annotation names",
-        )
-
-    conflicts = sorted(set(RESERVED_OBS).intersection(table.obs.columns))
-    if conflicts or DEFINING_FEATURES_KEY in table.uns:
-        raise schema_error(
-            COUNTS,
-            path,
-            found=f"reserved output annotations {conflicts!r} or {DEFINING_FEATURES_KEY!r}",
-            expected="H5AD annotations distinct from reader-created output fields",
-        )
+def _error(context: ReaderErrorContext, path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
+    return ReaderFormatError(context=context, path=path, found=found, expected=expected)
 
 
-def validate_header(columns: list[str], artifact: str, path: ArtifactFile, *, feature_ids: bool = False) -> None:
-    """Reject empty or NUL-containing names after ``csv_header`` establishes uniqueness.
+def validate_h5ad(table: ad.AnnData, path: ArtifactFile) -> None:
+    """Check decoded axes and direct storage keys without traversing nested metadata."""
+    if table.X is None or not table.n_obs or not table.n_vars:
+        raise _error(H5AD, path, f"shape {table.shape}, X present: {table.X is not None}", "nonempty bead-by-feature X")
+    for slot, frame in (("obs", table.obs), ("var", table.var)):
+        ids = frame.index
+        if ids.inferred_type != "string" or not ids.is_unique or ids.hasnans or "" in ids:
+            raise _error(H5AD, path, f"invalid {slot} index", "unique nonempty string IDs")
+        if not frame.columns.is_unique or frame.columns.hasnans:
+            raise _error(H5AD, path, f"invalid {slot} columns", "unique non-null annotation names")
+        if ids.name == "zarr.json" or "zarr.json" in frame.columns:
+            raise _error(H5AD, path, f"zarr.json in {slot}", "names distinct from Zarr group metadata")
+    for slot in ("uns", "obsm", "varm", "obsp", "varp", "layers"):
+        if "zarr.json" in getattr(table, slot):
+            raise _error(H5AD, path, f"zarr.json in {slot}", "keys distinct from Zarr group metadata")
 
-    With ``feature_ids``, the first column is positional and its name may be empty.
-    """
-    named = columns[1:] if feature_ids else columns
-    if not columns or any(not column for column in named) or any("\x00" in column for column in columns):
-        raise schema_error(
-            artifact, path, found=f"invalid header {columns!r}", expected="nonempty unique named columns"
-        )
+
+def validate_destinations(
+    table: ad.AnnData, obs_keys: tuple[str, ...], uns_keys: tuple[str, ...], path: ArtifactFile
+) -> None:
+    """Reject exact overwrites before shared sanitization handles case variants."""
+    conflicts = set(obs_keys).intersection(table.obs.columns) | set(uns_keys).intersection(table.uns)
+    if table.obs_names.name in obs_keys and table.obs_names.name != "bead_id":
+        conflicts.add(table.obs_names.name)
+    if conflicts:
+        raise _error(H5AD, path, f"occupied destinations {sorted(conflicts)}", "free reader-owned fields")
 
 
-def text_types(columns: list[str]) -> pa.Schema:
-    """Declare literal strings for the validated named enrichment header."""
+def validate_index_name(frame: pd.DataFrame, names: list[str], slot: str, path: ArtifactFile) -> None:
+    """Prevent a repaired annotation from taking the H5AD index's storage key."""
+    if frame.index.name in names and frame.index.name not in frame.columns:
+        raise _error(H5AD, path, f"{slot} name repaired to {frame.index.name!r}", "a column distinct from the index")
+
+
+def _check_header(columns: tuple[str, ...], context: ReaderErrorContext, path: ArtifactFile) -> None:
+    if not columns or not all(columns) or any("\x00" in name for name in columns):
+        raise _error(context, path, f"invalid header {columns!r}", "nonempty named fields without NUL")
+
+
+def metric_types(columns: tuple[str, ...], path: ArtifactFile) -> pa.Schema:
+    """Read every field as text, even when only three will be stored."""
+    _check_header(columns, METRICS, path)
+    if not set(METRIC_COLUMNS).issubset(columns):
+        raise _error(METRICS, path, f"columns {columns!r}", f"named columns {METRIC_COLUMNS!r}")
     return pa.schema([(name, pa.string()) for name in columns])
 
 
-def moran_types(columns: list[str]) -> pa.Schema:
-    """Declare literal feature IDs followed by float64 statistics for the validated Moran header."""
+def cluster_feature_types(columns: tuple[str, ...], path: ArtifactFile) -> pa.Schema:
+    """Retain the complete text report with its original storage keys."""
+    _check_header(columns, CLUSTER_FEATURES, path)
+    for name in columns:
+        if name in {"_index", ".", "..", "zarr.json"} or "/" in name:
+            raise _error(CLUSTER_FEATURES, path, f"unsafe column {name!r}", "storable AnnData report headers")
+    return pa.schema([(name, pa.string()) for name in columns])
+
+
+def moran_types(columns: tuple[str, ...], path: ArtifactFile) -> pa.Schema:
+    """Treat the first field as feature IDs even when unnamed."""
+    _check_header(columns[1:], MORAN, path)
+    if "\x00" in columns[0]:
+        raise _error(MORAN, path, "NUL in feature ID header", "text without NUL characters")
+    if "zarr.json" in columns[1:]:
+        raise _error(MORAN, path, "zarr.json", "statistics distinct from Zarr group metadata")
     return pa.schema([(columns[0], pa.string()), *((name, pa.float64()) for name in columns[1:])])
 
 
-def validate_text(frame: pd.DataFrame, artifact: str, path: ArtifactFile) -> None:
-    """Reject NUL characters in string cells."""
-    for column in frame:
-        if frame[column].dtype == STRING_DTYPE and frame[column].str.contains("\x00", regex=False).any():
-            raise schema_error(
-                artifact, path, found=f"NUL character in {column!r}", expected="text fields without NUL characters"
-            )
+def validate_fields(data: pa.Table, context: ReaderErrorContext, path: ArtifactFile) -> None:
+    """Validate all supplied text and numeric values before projection or alignment."""
+    for name, column in zip(data.column_names, data.columns, strict=True):
+        if pa.types.is_string(column.type):
+            matches = pc.call_function("match_substring", [column], options=pc.MatchSubstringOptions("\x00"))
+            if pc.call_function("any", [matches]).as_py():
+                raise _error(context, path, f"NUL in {name!r}", "text without NUL characters")
+        elif column.null_count or pc.call_function("all", [pc.call_function("is_finite", [column])]).as_py() is False:
+            raise _error(context, path, f"nonfinite statistic {name!r}", "finite float64 Moran statistics")
 
 
-def validate_clusters(clusters: pd.DataFrame, observations: pd.Index, path: ArtifactFile) -> None:
-    """Require exactly one nonempty cluster label per H5AD observation."""
-    if clusters.isin([""]).any(axis=None):
-        raise schema_error(
-            CLUSTERS, path, found="empty bead ID or cluster label", expected="nonempty bead IDs and cluster labels"
+def validate_clusters(ids: pd.Index, labels: pd.Series, path: ArtifactFile) -> None:
+    """Check headerless assignment fields before looking up the H5AD population."""
+    if not ids.is_unique or "" in ids or labels.eq("").any():
+        raise _error(CLUSTERS, path, "empty field or duplicate bead ID", "unique bead IDs and nonempty cluster labels")
+
+
+def validate_metrics(frame: pd.DataFrame, path: ArtifactFile) -> None:
+    """Require one value per category and metric, permitting an empty value."""
+    keys = ["Category", "Metric"]
+    if frame.empty or frame[keys].isin([""]).any(axis=None) or frame.duplicated(keys).any():
+        raise _error(
+            METRICS, path, "missing or repeated metric keys", "at least one nonempty unique category/metric pair"
         )
-
-    identifiers = pd.Index(clusters["bead_id"])
-    if not identifiers.is_unique or set(identifiers) != set(observations):
-        raise schema_error(
-            CLUSTERS,
-            path,
-            found="duplicate or mismatched bead IDs",
-            expected="exactly one cluster assignment per H5AD observation",
-        )
-
-
-def validate_metrics(metrics: pd.DataFrame, path: ArtifactFile, uns_keys: set[str]) -> None:
-    """Require positional metric and value columns, a named Category and unique metric keys."""
-    if len(metrics.columns) < _MIN_METRIC_FIELDS or "Category" not in metrics.columns[2:]:
-        raise schema_error(
-            METRICS,
-            path,
-            found=f"columns {metrics.columns.tolist()!r}",
-            expected="metric and value columns followed by Category",
-        )
-
-    key = metrics.columns[0]
-    identifiers = metrics[[key, "Category"]]
-    if identifiers.isin([""]).any(axis=None) or metrics.duplicated(["Category", key]).any():
-        raise schema_error(
-            METRICS,
-            path,
-            found="empty or duplicate metric identifiers",
-            expected="nonempty categories and unique metric names within each category",
-        )
-
-    conflicts = sorted(set(metrics["Category"]).intersection(uns_keys | RESERVED_UNS))
-    if conflicts:
-        raise schema_error(
-            METRICS,
-            path,
-            found=f"conflicting metric categories {conflicts!r}",
-            expected="categories distinct from H5AD and reader-created uns keys",
-        )
-
-
-def validate_moran(moran: pd.DataFrame, features: pd.DataFrame, path: ArtifactFile) -> None:
-    """Require finite statistics for unique known feature IDs in columns new to ``var``."""
-    if moran.shape[1] == 0:
-        raise schema_error(
-            MORAN_FEATURES, path, found="missing Moran statistics", expected="feature IDs followed by Moran statistics"
-        )
-
-    identifiers = moran.index
-    if not identifiers.is_unique or identifiers.isin([""]).any() or not identifiers.isin(features.index).all():
-        raise schema_error(
-            MORAN_FEATURES,
-            path,
-            found="duplicate, empty, or unknown feature IDs",
-            expected="unique feature IDs contained in H5AD var_names",
-        )
-
-    if len(moran.columns.intersection(features.columns)):
-        raise schema_error(
-            MORAN_FEATURES,
-            path,
-            found="overlapping H5AD variable columns",
-            expected="Moran statistic columns distinct from existing variable metadata",
-        )
-
-    # Arrow parses nan and inf as float64 values; the statistics must be finite.
-    for name in moran:
-        column = pa.array(moran[name])
-        if column.null_count or pc.call_function("all", [pc.call_function("is_finite", [column])]).as_py() is False:
-            raise schema_error(
-                MORAN_FEATURES, path, found="nonfinite Moran statistics", expected="finite float64 Moran statistics"
-            )

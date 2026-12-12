@@ -77,7 +77,7 @@ downstream tools support GeoArrow.
 ```bash
 python -m spatialdata_io xenium -i xenium_run -o xenium.zarr --raster-compressor zstd 3
 python -m spatialdata_io xenium -i xenium_run -o cells.zarr --elements table --elements cell_labels
-python -m spatialdata_io curio -i curio_run -o curio.zarr --shapes-geometry-encoding geoarrow
+python -m spatialdata_io curio -i curio_run -o curio.zarr --analysis --shapes-geometry-encoding geoarrow
 ```
 
 With `generic`, the compression flag applies to images and the geometry flag

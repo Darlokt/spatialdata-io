@@ -1,9 +1,15 @@
-"""Build Seeker bead circles in native pixels with a transform to global micrometres.
+"""Calibrate primary Seeker XY positions and build nominal capture circles.
 
-Takara's Seeker FAQ gives a nominal 10 µm bead diameter
-(https://www.takarabio.com/learning-centers/spatial-omics/seeker-resources/seeker-faqs).
-Shapely stores the circle centres as float64. The bead radius in pixels uses
-the same calibration as the physical positions in the table.
+The supported embedding stores signed pixel pairs in source order. The
+manufacturer's approximate pixel size relates that frame to micrometres.
+The nominal bead diameter determines a display radius. No tissue image,
+segmentation or common registration across samples is implied.
+
+References
+----------
+Takara Bio USA, Seeker coordinate units and bead resolution.
+https://help.takarabio.com/36168/kb/article/137541/what-is-the-unit-of-the-spatial-coordinates-from-the-seeker-primary-analysis-pipeline-how-do-i-convert-them-to-m
+https://help.takarabio.com/36168/kb/article/135263/what-is-the-spatial-resolution-of-the-curio-seeker-tile
 """
 
 from __future__ import annotations
@@ -11,26 +17,104 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import geopandas as gpd
+import numpy as np
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers.curio._positions import MICROMETRES_PER_PIXEL
+from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
-    import numpy as np
+    import anndata as ad
     import pandas as pd
     from numpy.typing import NDArray
 
-BEAD_DIAMETER_MICROMETRES = 10.0
-BEAD_RADIUS_PIXELS = BEAD_DIAMETER_MICROMETRES / 2 / MICROMETRES_PER_PIXEL
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+
+CIRCLES = "spot_circles"
+_MICROMETRES_PER_PIXEL = 0.647
+_RADIUS_PIXELS = 5.0 / _MICROMETRES_PER_PIXEL
+_EXACT_INTEGER_LIMIT = 2**53
+_COORDINATES = ReaderErrorContext("curio", "spatial coordinates")
 
 
-def make_shapes(xy: NDArray[np.integer | np.floating], bead_ids: pd.Index[str]) -> gpd.GeoDataFrame:
-    """Build bead circles from validated native positions and borrow their identifiers."""
+def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer | np.floating]:
+    """Require one pair per bead representable exactly as a Shapely centre."""
+    xy = table.obsm.get(key)
+    if not isinstance(xy, np.ndarray) or xy.shape != (table.n_obs, 2):
+        raise ReaderFormatError(
+            context=_COORDINATES,
+            path=path,
+            found=f"{key} with shape {getattr(xy, 'shape', None)}",
+            expected=f"obsm[{key!r}] as a ({table.n_obs}, 2) XY array",
+        )
+    if xy.dtype.kind in "iu":
+        # Convert the extrema to Python ints to avoid unsigned or floating promotion.
+        if int(xy.min()) >= -_EXACT_INTEGER_LIMIT and int(xy.max()) <= _EXACT_INTEGER_LIMIT:
+            return xy
+    elif xy.dtype.kind == "f" and xy.dtype.itemsize <= np.dtype(np.float64).itemsize and np.isfinite(xy).all():
+        return xy
+    raise ReaderFormatError(
+        context=_COORDINATES,
+        path=path,
+        found=f"invalid {key} coordinates of dtype {xy.dtype}",
+        expected="finite floating XY up to float64 or integers in [-2**53, 2**53]",
+    )
+
+
+def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integer | np.floating]:
+    """Validate the source and move its native buffer before adding calibrated XY."""
+    conflicts = {"spatial_pixels", "X_SPATIAL"}.intersection(table.obsm)
+    if conflicts:
+        raise ReaderFormatError(
+            context=_COORDINATES,
+            path=path,
+            found=f"unexpected obsm keys {sorted(conflicts)}",
+            expected="primary X_spatial with optional agreeing spatial and a free spatial_pixels destination",
+        )
+    xy = _xy(table, "X_spatial", path)
+    if "spatial" in table.obsm and not np.array_equal(xy, _xy(table, "spatial", path)):
+        raise ReaderFormatError(
+            context=_COORDINATES,
+            path=path,
+            found="disagreeing X_spatial and spatial",
+            expected="exactly equal native pixel coordinates",
+        )
+    table.obsm["spatial_pixels"] = table.obsm.pop("X_spatial")
+    table.obsm["spatial"] = np.multiply(xy, _MICROMETRES_PER_PIXEL, dtype=np.float64)
+    description: PositionsMetadata = {
+        "schema_version": 1,
+        "coordinates": {
+            "spatial_pixels": {
+                "axes": ["x", "y"],
+                "units": "pixel",
+                "frame": "seeker_pixels",
+                "position": "source bead reference position",
+            },
+            "spatial": {
+                "axes": ["x", "y"],
+                "units": "micrometer",
+                "frame": "global",
+                "position": "source bead reference position",
+                "calibration": {
+                    "global": (
+                        f"Approximate manufacturer calibration: {_MICROMETRES_PER_PIXEL} µm per Seeker pixel "
+                        "(https://help.takarabio.com/36168/kb/article/137541)"
+                    )
+                },
+            },
+        },
+    }
+    table.uns[POSITIONS_KEY] = description
+    return xy
+
+
+def make_circles(xy: NDArray[np.integer | np.floating], bead_ids: pd.Index[str]) -> gpd.GeoDataFrame:
+    """Build circles in native pixels with a scale to global micrometres."""
     shapes = gpd.GeoDataFrame(
-        {"geometry": gpd.points_from_xy(xy[:, 0], xy[:, 1]), "radius": BEAD_RADIUS_PIXELS},
-        # A separate Index object: ShapesModel keeps it, and its mutable name must not alias obs_names.
+        {"geometry": gpd.points_from_xy(xy[:, 0], xy[:, 1]), "radius": _RADIUS_PIXELS},
+        # ShapesModel keeps the index, whose mutable name must be independent of obs_names.
         index=bead_ids.copy(),
     )
-    scale = Scale([MICROMETRES_PER_PIXEL, MICROMETRES_PER_PIXEL], axes=("x", "y"))
+    scale = Scale([_MICROMETRES_PER_PIXEL, _MICROMETRES_PER_PIXEL], axes=("x", "y"))
     return ShapesModel.parse(shapes, transformations={"global": scale})

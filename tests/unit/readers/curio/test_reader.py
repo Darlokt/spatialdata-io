@@ -1,7 +1,8 @@
-"""Curio final normalization, failure context, and table linkage."""
+"""Public options, successful assembly and warning ownership."""
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import anndata as ad
@@ -9,58 +10,40 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-import spatialdata_io.readers.curio._reader as curio_reader
+from spatialdata_io import curio
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.curio import curio
-from tests.integration.readers.curio._fixtures import write_curio
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pytest_mock import MockerFixture
+
+def test_invalid_options_precede_io(tmp_path: Path) -> None:
+    absent = tmp_path / "absent"
+    with pytest.raises(TypeError, match="analysis"):
+        curio(absent, analysis=1)  # pyrefly: ignore[bad-argument-type]  # Deliberately pass a truthy non-bool.
+    with pytest.raises(ValueError, match="path_policy"):
+        curio(absent, path_policy="invalid")  # pyrefly: ignore[bad-argument-type]  # Runtime validation of untyped callers.
 
 
-class TestCurio:
-    """Exercise final normalization and contextual parser failures."""
-
-    @pytest.mark.parametrize(
-        ("suffix", "artifact"),
-        [
-            ("cluster_assignment.txt", "cluster assignments"),
-            ("Metrics.csv", "metrics"),
-            ("variable_features_clusters.txt", "cluster features"),
-            ("variable_features_spatial_moransi.txt", "Moran features"),
-        ],
+def test_duplicate_warning_only_after_success(tmp_path: Path) -> None:
+    path = tmp_path / "run_anndata.h5ad"
+    table = ad.AnnData(
+        sparse.csc_array((np.array([100, 100], dtype=np.int8), np.array([0, 0]), np.array([0, 2])), shape=(1, 1))
     )
-    def test_empty_enrichment_context(self, tmp_path: Path, suffix: str, artifact: str) -> None:
-        write_curio(tmp_path)
-        path = tmp_path / f"sample_{suffix}"
-        path.write_text("", encoding="utf-8")
-
-        with pytest.raises(ReaderFormatError) as raised:
+    table.write_h5ad(path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ReaderFormatError, match="X_spatial"):
             curio(tmp_path)
-
-        assert raised.value.context.artifact == artifact
-        assert raised.value.path == path
-
-    def test_dense_expression_becomes_sparse(self, tmp_path: Path) -> None:
-        write_curio(tmp_path)
-        path = tmp_path / "sample_anndata.h5ad"
-        table = ad.read_h5ad(path)
-        table.X = np.eye(3, dtype=np.float32)
-        table.write_h5ad(path)
-
+    table.obsm["X_spatial"] = np.array([[1, 2]])
+    table.write_h5ad(path)
+    with pytest.warns(UserWarning, match="run_anndata.h5ad.*combined.*X.*promoted") as caught:
         result = curio(tmp_path).tables["table"]
-
-        assert isinstance(result.X, sparse.csr_array)
-        assert result.X.dtype == np.dtype(np.float32)
-        np.testing.assert_array_equal(result.X.data, [1, 1, 1])
-
-    def test_final_linkage_once_uses_materialized_shape_ids(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        write_curio(tmp_path)
-        parse = mocker.spy(curio_reader, "parse_linked_table")
-
-        result = curio(tmp_path)
-
-        parse.assert_called_once()
-        assert parse.call_args.kwargs["expected_instance_ids"]["cells"] is result.shapes["cells"].index
+    assert len(caught) == 1
+    assert caught[0].filename == __file__
+    assert isinstance(result.X, sparse.csr_array)
+    assert result.X.dtype == np.dtype(np.float32)
+    assert result.X[0, 0] == 200
+    source = ad.read_h5ad(path).X
+    assert isinstance(source, (sparse.csc_matrix, sparse.csc_array))
+    np.testing.assert_array_equal(source.data, [100, 100])

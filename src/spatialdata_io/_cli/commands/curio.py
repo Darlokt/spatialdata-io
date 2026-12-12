@@ -15,11 +15,14 @@ if TYPE_CHECKING:
 
 @click.command(name="curio")
 @dataset_io_options
+@click.option("--analysis", is_flag=True, show_default="off", help="Add all four external Seeker analysis reports.")
 @shapes_geometry_encoding_option
 @path_policy_option
 def curio_command(
+    *,
     input_path: Path,
     output_path: Path,
+    analysis: bool,
     path_policy: Literal["strict", "relaxed"],
     shapes_geometry_encoding: Literal["WKB", "geoarrow"] | None,
 ) -> None:
@@ -27,4 +30,6 @@ def curio_command(
     # Keep top-level CLI help independent of scientific reader imports.
     from spatialdata_io.readers.curio import curio  # noqa: PLC0415, RUF100
 
-    curio(input_path, path_policy=path_policy).write(output_path, shapes_geometry_encoding=shapes_geometry_encoding)
+    curio(input_path, analysis=analysis, path_policy=path_policy).write(
+        output_path, shapes_geometry_encoding=shapes_geometry_encoding
+    )

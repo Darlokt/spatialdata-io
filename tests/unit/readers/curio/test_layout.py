@@ -1,95 +1,78 @@
-"""Curio sample discovery and artifact containment."""
+"""Identify the staged primary file and resolve only the requested sample's reports."""
 
 from __future__ import annotations
 
+import errno
 from typing import TYPE_CHECKING
 
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.curio._layout import discover_layout
-from tests.integration.readers.curio._fixtures import write_curio
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
 class TestDiscoverLayout:
-    """Discover one complete sample deterministically."""
+    def test_logical_identity_and_selection(self, tmp_path: Path) -> None:
+        target = tmp_path / "opaque"
+        target.touch()
+        (tmp_path / "a_b_anndata.h5ad").symlink_to(target)
+        (tmp_path / "a_b_anndata.h5ad.backup").touch()
+        (tmp_path / "other_Metrics.csv").touch()
+        (tmp_path / "a_b_Metrics.csv").symlink_to(tmp_path / "missing")
+        layout = discover_layout(tmp_path, analysis=False, path_policy="strict")
+        assert layout.sample_id == "a_b"
+        assert layout.h5ad == target
+        assert layout.analysis is None
+        for suffix in (
+            "cluster_assignment.txt",
+            "variable_features_clusters.txt",
+            "variable_features_spatial_moransi.txt",
+        ):
+            (tmp_path / f"a_b_{suffix}").touch()
+        with pytest.raises(FileNotFoundError) as raised:
+            discover_layout(tmp_path, analysis=True, path_policy="strict")
+        assert raised.value.errno == errno.ENOENT
+        assert raised.value.filename == str(tmp_path / "a_b_Metrics.csv")
+        (tmp_path / "missing").touch()
+        selected = discover_layout(tmp_path, analysis=True, path_policy="strict")
+        assert selected.analysis is not None
+        assert selected.analysis.metrics == tmp_path / "missing"
 
-    def test_exact_suffixes_and_immutable_paths(self, tmp_path: Path) -> None:
-        write_curio(tmp_path)
-        (tmp_path / "old_anndata.h5ad.backup").touch()
+    def test_missing_and_wrong_kind(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError, match=r"anndata\.h5ad"):
+            discover_layout(tmp_path, analysis=False, path_policy="strict")
+        directory = tmp_path / "run_anndata.h5ad"
+        directory.mkdir()
+        with pytest.raises(IsADirectoryError) as error:
+            discover_layout(tmp_path, analysis=False, path_policy="strict")
+        assert error.value.errno == errno.EISDIR
+        assert error.value.filename == str(directory)
 
-        layout = discover_layout(tmp_path)
+    @pytest.mark.parametrize(("prefixes", "message"), [([""], "nonempty sample prefix"), (["a", "b"], "2 candidates")])
+    def test_ambiguous_identity(self, tmp_path: Path, prefixes: list[str], message: str) -> None:
+        for prefix in prefixes:
+            (tmp_path / f"{prefix}_anndata.h5ad").touch()
+        with pytest.raises(ReaderFormatError, match=message):
+            discover_layout(tmp_path, analysis=False, path_policy="strict")
 
-        assert layout.counts == (tmp_path / "sample_anndata.h5ad").resolve()
-        assert not hasattr(layout, "__dict__")
-
-    @pytest.mark.parametrize(
-        ("suffix", "artifact"),
-        [
-            ("anndata.h5ad", "counts"),
-            ("cluster_assignment.txt", "cluster assignments"),
-            ("Metrics.csv", "metrics"),
-            ("variable_features_clusters.txt", "cluster features"),
-            ("variable_features_spatial_moransi.txt", "Moran features"),
-        ],
-    )
-    def test_missing_artifact(self, tmp_path: Path, suffix: str, artifact: str) -> None:
-        """Name the missing artifact and the file pattern that was searched for."""
-        write_curio(tmp_path)
-        (tmp_path / f"sample_{suffix}").unlink()
-
-        with pytest.raises(FileNotFoundError, match="curio") as raised:
-            discover_layout(tmp_path)
-
-        assert f"{artifact} (*_{suffix})" in str(raised.value)
-
-    def test_ambiguity(self, tmp_path: Path) -> None:
-        write_curio(tmp_path)
-        (tmp_path / "second_anndata.h5ad").touch()
-
-        with pytest.raises(ReaderFormatError, match="2 candidates") as raised:
-            discover_layout(tmp_path)
-
-        assert raised.value.context.artifact == "counts (*_anndata.h5ad)"
-
-    def test_conflicting_prefix(self, tmp_path: Path) -> None:
-        write_curio(tmp_path)
-        (tmp_path / "sample_Metrics.csv").rename(tmp_path / "other_Metrics.csv")
-
-        with pytest.raises(ReaderFormatError, match="prefix") as raised:
-            discover_layout(tmp_path)
-
-        assert raised.value.context.artifact == "dataset layout"
-        assert raised.value.path == tmp_path.resolve()
-
-    def test_empty_prefix(self, tmp_path: Path) -> None:
-        write_curio(tmp_path)
-        for path in tmp_path.iterdir():
-            path.rename(tmp_path / path.name.removeprefix("sample"))
-
-        with pytest.raises(ReaderFormatError, match="prefix"):
-            discover_layout(tmp_path)
-
-    def test_artifact_directory(self, tmp_path: Path) -> None:
-        write_curio(tmp_path)
-        path = tmp_path / "sample_Metrics.csv"
-        path.unlink()
-        path.mkdir()
-
-        with pytest.raises(IsADirectoryError):
-            discover_layout(tmp_path)
-
-    def test_artifact_escape(self, tmp_path: Path) -> None:
-        dataset = tmp_path / "dataset"
-        dataset.mkdir()
-        write_curio(dataset)
-        artifact = dataset / "sample_Metrics.csv"
-        outside = tmp_path / "metrics.csv"
-        artifact.rename(outside)
-        artifact.symlink_to(outside)
-
+    def test_only_selected_links_follow_policy(self, tmp_path: Path, link_outside_root: Callable[[Path], Path]) -> None:
+        for suffix in (
+            "anndata.h5ad",
+            "cluster_assignment.txt",
+            "Metrics.csv",
+            "variable_features_clusters.txt",
+            "variable_features_spatial_moransi.txt",
+        ):
+            (tmp_path / f"run_{suffix}").touch()
+        metrics = tmp_path / "run_Metrics.csv"
+        link_outside_root(metrics)
+        assert discover_layout(tmp_path, analysis=False, path_policy="strict").analysis is None
         with pytest.raises(ReaderFormatError, match="outside"):
-            discover_layout(dataset)
+            discover_layout(tmp_path, analysis=True, path_policy="strict")
+        staged = discover_layout(tmp_path, analysis=True, path_policy="relaxed")
+        assert staged.analysis is not None
+        assert staged.analysis.metrics == metrics

@@ -39,7 +39,7 @@ the reader and frame. [SpatialData unit support](https://github.com/scverse/spat
 | [Classic Visium](../readers/visium.md#coordinates-and-transformations) | Spots and images share the full-resolution pixel frame. A matching original OME-TIFF with equal X and Y pixel sizes adds a micrometre frame for the spots and images. |
 | [Visium HD](../readers/visium_hd.md) | The manufactured 2 µm grid establishes the slide's physical frame. |
 | [Xenium](../readers/xenium.md) | Vendor cell centroids and transcripts use micrometres. Morphology pixels map into the same frame. |
-| [Curio Seeker](../readers/curio.md) | Supported primary exports use the manufacturer's approximate 0.647 µm/pixel scale. |
+| [Curio Seeker](../readers/curio.md) | `spot_circles` and `spatial_pixels` preserve native XY. The approximate 0.647 µm/pixel scale maps the circles to `global` and gives `spatial` in micrometres. |
 | [DBiT](../readers/dbit.md) | Barcode positions use the barcode grid. Image spacing alone cannot establish barcode pitch or orientation. |
 | [Stereo-seq](../readers/stereoseq.md) | Chip pitch maps native grid references to micrometres. Image-only reads without a matching pitch use pixels. |
 | [PhenoCycler](../readers/phenocycler.md) | Calibrated QPTIFF pixels map to micrometres. A shared slide frame also requires matching slide identity and stage positions. |

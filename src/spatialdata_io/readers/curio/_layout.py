@@ -1,19 +1,14 @@
-"""Discover one Curio Seeker sample export: five sample-prefixed files in one directory.
+"""Resolve one Seeker primary export and its requested analysis files.
 
-The Seeker Primary Analysis Pipeline writes one output directory per sample::
+The sample directory contains one ``<sample>_anndata.h5ad``. Its logical
+prefix identifies the companions even when files are staged via links.
+The manual lists the files without an artifact-level version marker.
+Requiring the complete quartet for analysis is reader policy.
 
-    <sample>/
-    ├── <sample>_anndata.h5ad                           # counts, bead XY pixels, annotations
-    ├── <sample>_cluster_assignment.txt                 # headerless TSV: bead ID, cluster label
-    ├── <sample>_Metrics.csv                            # metric, value, ..., Category
-    ├── <sample>_variable_features_clusters.txt         # TSV of cluster-defining features
-    └── <sample>_variable_features_spatial_moransi.txt  # TSV: feature ID, Moran's I statistics
-
-Each suffix must match exactly one entry, every match must be a regular file
-inside the directory (subject to the root's path policy), and all five must
-share one nonempty ``<sample>`` prefix. Other entries, such as reports, images
-or backups like ``<sample>_anndata.h5ad.backup``, are ignored. The export
-carries no format-version marker, so no version is detected or recorded.
+References
+----------
+Takara Bio USA, Cloud Analysis of Seeker and Trekker Data (050525), pp. 13-14.
+https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13
 """
 
 from __future__ import annotations
@@ -30,58 +25,54 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
-# Stable artifact names for error contexts; file names vary with the sample.
-COUNTS = "counts"
-CLUSTERS = "cluster assignments"
-METRICS = "metrics"
-CLUSTER_FEATURES = "cluster features"
-MORAN_FEATURES = "Moran features"
+H5AD = ReaderErrorContext("curio", "primary H5AD")
+CLUSTERS = ReaderErrorContext("curio", "cluster assignments")
+METRICS = ReaderErrorContext("curio", "metrics")
+CLUSTER_FEATURES = ReaderErrorContext("curio", "cluster features")
+MORAN = ReaderErrorContext("curio", "Moran features")
+_SUFFIX = "_anndata.h5ad"
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisFiles:
+    """The four reports from the selected sample."""
+
+    clusters: ArtifactFile
+    metrics: ArtifactFile
+    cluster_features: ArtifactFile
+    moran: ArtifactFile
 
 
 @dataclass(frozen=True, slots=True)
 class CurioLayout:
-    """The five validated files of one sample export."""
+    """Validated sources with the sample identity from the staged filename."""
 
-    counts: ArtifactFile
-    clusters: ArtifactFile
-    metrics: ArtifactFile
-    cluster_features: ArtifactFile
-    moran_features: ArtifactFile
+    root: DatasetRoot
+    sample_id: str
+    h5ad: ArtifactFile
+    analysis: AnalysisFiles | None
 
 
-def discover_layout(path: str | Path, *, path_policy: PathPolicy = "strict") -> CurioLayout:
-    """Resolve exactly one file per suffix, all sharing one sample prefix."""
+def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy) -> CurioLayout:
+    """Resolve the primary file once and only inspect companions when requested."""
     context = ReaderErrorContext("curio", "dataset layout")
     root = DatasetRoot.open(path, context=context, path_policy=path_policy)
-    candidates = list_directory(root.path, context=context)
-
-    prefixes: set[str] = set()
-
-    def resolve(artifact: str, suffix: str) -> ArtifactFile:
-        """Resolve the unique artifact for this suffix and record its sample prefix."""
-        artifact_context = ReaderErrorContext("curio", f"{artifact} (*_{suffix})")
-        candidate = require_unique_path(
-            (item for item in candidates if item.name.endswith(f"_{suffix}")),
-            context=artifact_context,
-            search_path=root.path,
-        )
-        prefixes.add(candidate.name.removesuffix(f"_{suffix}"))
-        return root.file(candidate, context=artifact_context)
-
-    layout = CurioLayout(
-        counts=resolve(COUNTS, "anndata.h5ad"),
-        clusters=resolve(CLUSTERS, "cluster_assignment.txt"),
-        metrics=resolve(METRICS, "Metrics.csv"),
-        cluster_features=resolve(CLUSTER_FEATURES, "variable_features_clusters.txt"),
-        moran_features=resolve(MORAN_FEATURES, "variable_features_spatial_moransi.txt"),
+    entries = list_directory(root.path, context=context)
+    primary = require_unique_path(
+        (entry for entry in entries if entry.name.endswith(_SUFFIX)),
+        context=ReaderErrorContext("curio", f"primary H5AD (*{_SUFFIX})"),
+        search_path=root.path,
     )
-
-    if len(prefixes) != 1 or "" in prefixes:
-        raise ReaderFormatError(
-            context=context,
-            path=root.path,
-            found=f"sample prefixes {sorted(prefixes)!r}",
-            expected="one nonempty sample prefix shared by all five artifacts",
+    sample_id = primary.name.removesuffix(_SUFFIX)
+    if not sample_id:
+        raise ReaderFormatError(context=context, path=primary, found=primary.name, expected="a nonempty sample prefix")
+    h5ad = root.file(primary, context=H5AD)
+    reports = None
+    if analysis:
+        reports = AnalysisFiles(
+            clusters=root.file(f"{sample_id}_cluster_assignment.txt", context=CLUSTERS),
+            metrics=root.file(f"{sample_id}_Metrics.csv", context=METRICS),
+            cluster_features=root.file(f"{sample_id}_variable_features_clusters.txt", context=CLUSTER_FEATURES),
+            moran=root.file(f"{sample_id}_variable_features_spatial_moransi.txt", context=MORAN),
         )
-
-    return layout
+    return CurioLayout(root, sample_id, h5ad, reports)

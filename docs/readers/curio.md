@@ -1,60 +1,59 @@
 # Curio Seeker
 
-{func}`spatialdata_io.curio` reads one sample produced by the Curio Seeker
-Primary Analysis Pipeline. The export has no pipeline version marker.
-Trekker, merged or reprocessed samples, and the uppercase `X_SPATIAL`
-coordinate profile are outside the supported layout.
+{func}`spatialdata_io.curio` reads one sample from the Seeker Primary
+Analysis Pipeline. Each expression row describes a capture bead.
 
 ## Input
 
-Pass one Primary Analysis Pipeline sample directory with five files sharing a
-sample prefix. Look for `_anndata.h5ad`, `_cluster_assignment.txt`,
-`_Metrics.csv`, `_variable_features_clusters.txt` and
-`_variable_features_spatial_moransi.txt`. See [Dataset layout](#dataset-layout)
-for the contents of each file.
+Pass the sample directory containing one `<sample>_anndata.h5ad`. The
+default read keeps the analysis embedded in the H5AD and ignores external
+reports, even if they are present or malformed.
 
 ```python
 from spatialdata_io import curio
 
 sdata = curio("sample")
 table = sdata.tables["table"]
-beads_by_cluster = table.obs["cluster"].value_counts()
+first_bead = sdata.shapes["spot_circles"].loc[table.obs["bead_id"].iloc[0]]
 ```
+
+Use the primary export with its original pixel coordinates. The reader
+cannot tell whether a later processing step changed the units or origin
+while retaining the same embedding name.
 
 ## Output
 
-- `shapes["cells"]` contains one circle per bead, indexed by the original
-  bead ID. The circle is centred at the source XY position and has the
-  nominal 5 µm radius (about 7.73 source pixels). The Seeker calibration
-  of 0.647 µm per source pixel maps the circles to `global` in micrometres.
-- `tables["table"]` contains bead expression and annotations linked to the
-  circles.
+The reader always returns a linked pair.
+
+| Element | Contents |
+| --- | --- |
+| `tables["table"]` | Bead-by-feature AnnData in the original H5AD row and feature order |
+| `shapes["spot_circles"]` | One nominal capture circle per bead, indexed by the same bead IDs in the same order |
+
+`sdata.attrs["curio"]["sample_id"]` records the nonempty filename prefix.
+Reader provenance includes the package version. These files supply no
+reliable pipeline version marker.
 
 ### AnnData tables
 
-| AnnData field | Contents |
+| Field | Contents |
 | --- | --- |
-| `X`, `obs_names`, `var_names` | Finite CSR expression, with the original H5AD bead and feature IDs in source order. |
-| `obs["region"]`, `obs["instance_id"]` | Categorical target name `cells` and source bead ID matching the circle index. |
-| `obs["cluster"]` | Categorical cluster assignment matched by bead ID, with categories in first-appearance order. |
-| `obsm["spatial_pixels"]`, `obsm["spatial"]` | Original XY pixels and float64 XY micrometres in `global`, described in `uns["spatialdata_io_positions"]`. |
-| `var` | Source feature annotations and the Moran statistics columns from the TSV, joined by feature ID. Unlisted features have NaN statistics. |
-| `uns["Top_cluster_defining_features"]`, `uns[category]` | The cluster-defining features DataFrame and one metrics dictionary per source category. |
+| `X` | Imported expression as a finite, canonical SciPy CSR array. The reader makes no assumption about prior normalization. |
+| `obs["region"]`, `obs["bead_id"]` | Categorical target `spot_circles` and the original `obs_names` matching the circle index |
+| `obsm["spatial_pixels"]`, `obsm["spatial"]` | Native XY pixels and float64 XY micrometres in `global`, described in `uns["spatialdata_io_positions"]` |
+| `obs["cluster"]` with analysis | Categorical assignments matched by bead ID, with categories in first appearance order after alignment |
+| `var` with analysis | Additional float64 Moran statistics in report column order. Unlisted features have NaN values. |
+| `uns["curio_metrics"]` with analysis | Ordered DataFrame of `Metric`, `Value` and `Category` strings |
+| `uns["curio_cluster_features"]` with analysis | Complete defining-feature report as an ordered text DataFrame |
 
-Existing layers, `raw`, embeddings and annotations are retained. Duplicate
-sparse entries are summed with a warning. Integer sums that overflow their
-source dtype promote to float32 or float64 if exact, and fail otherwise.
-Conflicting enrichments raise. Invalid SpatialData annotation names are
-sanitized with a warning, including case-insensitive collisions.
+Other H5AD annotations, embeddings, layers, pairwise arrays and `raw` are
+retained. Imported clusterings such as `seurat_clusters` remain independent
+of the external assignments.
 
-The result is eager and source files are unchanged. Malformed artifacts and
-disagreements raise a contextual `ReaderFormatError`. Discovered paths use
-the [dataset path policy](../user/paths.md).
+## Supported layouts
 
-## Dataset layout
-
-All five files are required, with exactly one file per suffix and the same
-nonempty sample prefix. Additional files are ignored.
+The first file is required. Select `analysis=True` to require the other four
+files from the same sample and run.
 
 ```text
 sample/
@@ -65,26 +64,130 @@ sample/
 └── sample_variable_features_spatial_moransi.txt
 ```
 
-| File | Contract |
+Only the immediate directory is searched. Multiple matching H5ADs are
+ambiguous. The staged H5AD filename determines the exact companion names,
+even when it is a symbolic link. Files with other prefixes cannot satisfy
+a missing report. The default [path policy](../user/paths.md) confines
+resolved files to the sample directory. Use `path_policy="relaxed"` for
+staged links to external files.
+
+Trekker, merged or reprocessed samples, uppercase `X_SPATIAL` exports,
+standalone matrices and raw bead maps are outside this profile.
+
+## Selecting elements
+
+The table and circles always describe the same population. The optional
+`analysis` flag adds annotations to the table. Use it when the four reports
+follow the [schemas below](#external-reports) and come from the same run.
+Matching filenames alone cannot establish that relationship.
+
+```python
+from spatialdata_io import curio
+
+sdata = curio("sample", analysis=True)
+table = sdata.tables["table"]
+assert table.obs["bead_id"].tolist() == sdata.shapes["spot_circles"].index.tolist()
+print(table.uns["curio_metrics"])
+```
+
+## Coordinates and transformations
+
+The primary `obsm["X_spatial"]` must contain one finite `(x, y)` pair per
+bead in a dense array of shape `(n_obs, 2)`. Floating types through float64
+are supported. Integer coordinates must lie in the inclusive range
+[−2⁵³, 2⁵³] so circle centres can represent every integer in that range.
+An optional `obsm["spatial"]` must contain exactly the same native values.
+An existing `spatial_pixels` or `X_SPATIAL` key raises an error.
+
+The native array moves to `obsm["spatial_pixels"]` in the `seeker_pixels`
+frame, preserving dtype, axis order, signs and origin. The manufacturer's
+approximate calibration of **0.647 µm per pixel** maps both axes to
+`global`. For example, (−9253.7, 14319.3) pixels gives approximately
+(−5987.1439, 9264.5871) µm in `obsm["spatial"]`.
+
+Circle centres use native pixels. The radius is `5 / 0.647` pixels, based
+on the nominal 10 µm bead diameter. The XY scale to `global` therefore
+gives a radius of 5 µm. Distinct beads may share a centre. These circles
+represent capture sites. They provide no cell segmentation or registration
+between samples.
+
+## Format-specific behavior
+
+### Expression and IDs
+
+`X` must have at least one bead and one feature. Both indexes must contain
+unique, nonempty string IDs as decoded by AnnData, which may convert numeric
+indexes to strings. Dense input is accepted. Duplicate sparse entries are
+summed with a warning. Integer sums retain the original dtype when possible,
+promote to an exact float32 or float64 representation when necessary, and
+fail if neither can preserve the values.
+
+### External reports
+
+The manufacturer lists the four files. The following field conventions
+are tested with synthetic exports. They have yet to be verified together
+on a complete manufacturer export.
+
+| Report | Required fields and interpretation |
 | --- | --- |
-| H5AD | Expression in `X`, unique nonempty bead and feature IDs, finite real XY coordinates in `obsm["X_spatial"]`. The optional source `obsm["spatial"]` must agree exactly. |
-| Cluster assignments | Headerless TSV with bead ID and nonempty cluster label in that order, one row per H5AD bead. |
-| Metrics | CSV with metric name and value as the first two columns, then `Category`. Metric names are unique within each category. Additional columns are ignored. |
-| Cluster-defining features | TSV with named columns, kept in full. Empty fields become missing values. |
-| Moran statistics | TSV with unique known feature IDs in the first column, whose header may be empty. Remaining columns are finite float64 statistics. |
+| Cluster assignments | Headerless TSV with exactly two nonempty fields, bead ID then cluster label. Each H5AD bead must appear exactly once. |
+| Metrics | CSV with `Metric`, `Value` and `Category` in any order. Additional fields are validated and discarded. Require at least one row and a unique pair of nonempty category and metric names per row. Empty values remain empty strings. |
+| Defining features | Named TSV. Retain all fields, repeated rows and original order. Empty fields become missing values. A header alone is valid. The feature and cluster namespaces are unverified, so this report is stored without a join. |
+| Moran statistics | TSV with feature IDs in the first field, whose header may be empty. IDs must be a unique, nonempty-string subset of `var_names`. Gene symbols in other fields are ignored for matching. Require at least one named statistic. A header alone leaves all statistics missing. |
 
-### Text field reference
+Files use UTF-8 with an optional BOM, LF or CRLF and no NUL characters.
+Named headers occupy one physical line and must be unique and nonempty
+apart from the Moran exception. Records must match the full width.
+Quoted data may span lines. Empty physical records are skipped. Strings
+retain literal spellings such as `007`, `NA` and `TRUE`.
 
-Named headers occupy one physical line and have unique, nonempty names except
-for the optional empty Moran ID header. Records match the full header width.
-Quoted data fields may span lines. Text values preserve their spelling,
-including leading zeros, `NA` and `TRUE`. NUL characters are rejected.
-Moran statistics must be present, and numbers round directly to float64.
-Spaces and tabs around a number are accepted. Hexadecimal, booleans and digit
-separators are rejected. Parsed `nan` and `inf` fail the finiteness check.
+Every supplied statistic must parse to a finite float64 value. Decimal
+numbers, exponents and surrounding spaces or tabs follow Arrow parsing,
+including rounding and underflow to zero. Empty statistics, NaN, infinity,
+hexadecimal, booleans and digit separators are rejected.
 
-## Command line
+### Names and failures
+
+An observation index named `bead_id` is supported. Existing columns or
+metadata occupying generated fields raise an error. Analysis fields are
+reserved only when selected. Moran names must avoid both the original and
+repaired feature columns and the feature index name. Invalid SpatialData
+names and case-only collisions in annotations or top-level `uns` keys
+are repaired with a warning.
+
+Direct annotation and index names, top-level mapping keys and stored
+report columns cannot be `zarr.json`. Defining-feature headers also exclude
+`_index`, `.`, `..` and names containing `/`. Metric labels are values, so
+`median reads/UMI` is valid. Nested inherited metadata and `raw` remain
+subject to AnnData's storage restrictions.
+
+Missing files and wrong path kinds raise filesystem errors. Ambiguous
+layouts, malformed reports and inconsistent IDs raise contextual
+`ReaderFormatError` exceptions. A failed read returns no partial result.
+
+## Performance and memory
+
+The reader loads the H5AD, selected reports and circles eagerly. Allow
+memory for all imported slots, sparse conversion, annotation alignment
+and one geometry per bead. Sparse expression stays sparse. The reader
+owns the loaded table and leaves input files unchanged.
+
+## CLI examples
+
+Read the primary H5AD alone, or include all four matching reports as in
+the Python selection above.
 
 ```bash
-python -m spatialdata_io curio --input sample --output sample.zarr
+python -m spatialdata_io curio --input sample --output primary.zarr
+python -m spatialdata_io curio --input sample --output sample.zarr --analysis
 ```
+
+## References
+
+- Takara Bio, [Cloud Analysis of Seeker and Trekker Data, pages 13–14](https://knowledgebase.curiobioscience.com/wp-content/uploads/2025/05/Cloud-Analysis-of-Seeker-and-Trekker-Data-User-Manual-050525cb.pdf#page=13)
+- Takara Bio, [Seeker coordinate units and conversion](https://help.takarabio.com/36168/kb/article/137541/what-is-the-unit-of-the-spatial-coordinates-from-the-seeker-primary-analysis-pipeline-how-do-i-convert-them-to-m)
+  and [nominal spatial resolution](https://help.takarabio.com/36168/kb/article/135263/what-is-the-spatial-resolution-of-the-curio-seeker-tile)
+- Public samples [GSM9057740](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM9057740)
+  and [GSM8970260](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM8970260)
+  illustrate differing embedding conventions. Only the former's `X_spatial`
+  convention is covered here.

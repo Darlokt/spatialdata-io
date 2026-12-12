@@ -1,177 +1,195 @@
-"""Load the Curio H5AD and align the four text enrichments to it by identifier.
+"""Build the owned Seeker table and its linked circles in H5AD order.
 
-``read_h5ad`` loads the whole H5AD eagerly; the reader owns the result and
-enriches it in place. Observation and feature order, ``X`` and every imported
-slot stay as stored. The text files add:
-
-- ``obs["cluster"]``: categorical cluster labels aligned by bead ID, with
-  categories in order of first occurrence along the H5AD rows;
-- ``uns[<Category>]``: one ``{metric: value}`` dictionary per metric category;
-  a category that is not a valid ``uns`` key (``Run Metrics``) or equals an
-  H5AD ``uns`` key ignoring letter case is sanitized with one warning;
-- ``uns["Top_cluster_defining_features"]``: the cluster-features table, with
-  empty cells as missing values;
-- one ``var`` column per Moran statistic, joined by feature ID, missing for
-  features the file does not list. Statistic names that a SpatialData table
-  does not accept (``MoransI observed``) are sanitized with one warning.
-
-H5AD ``obs`` and ``var`` column names and top-level ``uns`` keys that a
-SpatialData table does not accept (``my note``) are sanitized with one warning
-per frame or mapping before the reader adds its own columns and keys, which
-keep their names; ``uns`` values, their order and nested keys stay as stored.
-Metric categories are then sanitized against the sanitized ``uns`` keys.
-
-Text files are UTF-8, optionally with a byte-order mark. Arrow reads them with
-explicit types (literal strings, and float64 Moran statistics) and validates
-full record widths. One helper owns each eager read; NUL characters in text
-are rejected before alignment. The files are small (one row per bead, metric or
-listed feature).
+Read expression and selected analysis eagerly. Cluster assignments enumerate
+the entire bead axis. Moran rows describe a subset of feature IDs. Metrics
+and defining features retain report order independently. Only the completed
+table is normalized and linked to its materialized circle index.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import anndata as ad
+import numpy as np
 import pandas as pd
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
-from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, CLUSTERS, COUNTS, METRICS, MORAN_FEATURES
+from spatialdata_io.readers._utils.table.linkage import parse_linked_table
+from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary, normalize_owned_anndata
+from spatialdata_io.readers.curio._geometry import CIRCLES, make_circles, prepare_positions
+from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, CLUSTERS, H5AD, METRICS, MORAN
 from spatialdata_io.readers.curio._schemas import (
     CLUSTER_TYPES,
-    DEFINING_FEATURES_KEY,
-    RESERVED_OBS,
-    RESERVED_UNS,
+    FEATURES_KEY,
+    LINK_COLUMNS,
+    LINK_METADATA,
+    METRIC_COLUMNS,
+    METRICS_KEY,
+    cluster_feature_types,
+    metric_types,
     moran_types,
-    text_types,
     validate_clusters,
-    validate_counts,
-    validate_header,
+    validate_destinations,
+    validate_fields,
+    validate_h5ad,
+    validate_index_name,
     validate_metrics,
-    validate_moran,
-    validate_text,
 )
 
 if TYPE_CHECKING:
     import pyarrow as pa
+    from geopandas import GeoDataFrame
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.curio._layout import CurioLayout
 
 
-def read_table(layout: CurioLayout) -> ad.AnnData:
-    """Load the H5AD and attach clusters, metrics, defining features and Moran statistics."""
-    try:
-        table = ad.read_h5ad(layout.counts)
-    except (OSError, ValueError) as error:
-        add_reader_context(error, context=ReaderErrorContext("curio", COUNTS), path=layout.counts)
-        raise
-    validate_counts(table, layout.counts)
-    # read_h5ad returns eager DataFrames; AnnData's annotation also includes backed Dataset2D.
-    obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
-    obs.columns = sanitize_column_names(list(obs.columns), source="curio: the H5AD obs", reserved=RESERVED_OBS)
-    var.columns = sanitize_column_names(list(var.columns), source="curio: the H5AD var")
-    sanitize_uns_keys(table, source="curio: the H5AD uns", reserved=RESERVED_UNS)
-
-    clusters = _read_clusters(layout.clusters)
-    validate_clusters(clusters, table.obs_names, layout.clusters)
-    labels = clusters.set_index("bead_id")["cluster"].reindex(table.obs_names)
-    table.obs["cluster"] = pd.Categorical(labels, categories=labels.unique())
-
-    _add_metrics(table, layout.metrics)
-
-    defining = _read_defining_features(layout.cluster_features)
-    prepare_anndata_dataframe(defining, context=ReaderErrorContext("curio", CLUSTER_FEATURES))
-    table.uns[DEFINING_FEATURES_KEY] = defining
-
-    table.var = _join_moran(var, layout.moran_features)
-    return table
-
-
-def _read_text(  # noqa: PLR0913 - each enrichment file states its own explicit Arrow read options.
+def _read_report(
     path: ArtifactFile,
-    artifact: str,
-    types: pa.Schema,
+    context: ReaderErrorContext,
+    schema: pa.Schema,
     *,
-    delimiter: str,
-    headerless: bool = False,
-    empty_is_missing: bool = False,
-) -> pd.DataFrame:
-    """Read one enrichment file with explicit Arrow types and reject NUL characters in its text.
+    dialect: Literal["csv", "tsv", "headerless_tsv"] = "tsv",
+    nullable: bool = False,
+) -> pa.Table:
+    """Decode and validate every supplied field before any projection."""
+    with open_csv_stream(path, context=context, compressed=False) as source, csv_errors(context=context, path=path):
+        data = pacsv.read_csv(
+            source,
+            read_options=pacsv.ReadOptions(
+                column_names=schema.names if dialect == "headerless_tsv" else None, use_threads=False
+            ),
+            parse_options=pacsv.ParseOptions(delimiter="," if dialect == "csv" else "\t", newlines_in_values=True),
+            convert_options=pacsv.ConvertOptions(
+                column_types=schema,
+                include_columns=schema.names,
+                null_values=[""] if nullable else [],
+                strings_can_be_null=nullable,
+            ),
+        )
+    validate_fields(data, context, path)
+    return data
 
-    Named files are read after ``csv_header`` has validated their header, so
-    ``types`` names every column in source order. Empty fields are kept as
-    empty strings unless ``empty_is_missing``.
-    """
-    context = ReaderErrorContext("curio", artifact)
-    try:
-        with path.open("rb") as source, csv_errors(context=context, path=path):
-            frame = pacsv.read_csv(
-                source,
-                read_options=pacsv.ReadOptions(column_names=types.names if headerless else None, use_threads=False),
-                parse_options=pacsv.ParseOptions(delimiter=delimiter, newlines_in_values=True),
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types,
-                    include_columns=types.names,
-                    null_values=[""] if empty_is_missing else [],
-                    strings_can_be_null=empty_is_missing,
-                ),
-            ).to_pandas(types_mapper=pd.ArrowDtype)
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
-    validate_text(frame, artifact, path)
+
+def _read_metrics(path: ArtifactFile) -> pd.DataFrame:
+    columns = csv_header(path, context=METRICS)
+    data = _read_report(path, METRICS, metric_types(columns, path), dialect="csv")
+    frame = data.select(METRIC_COLUMNS).to_pandas(types_mapper=pd.ArrowDtype)
+    validate_metrics(frame, path)
     return frame
 
 
-def _read_clusters(path: ArtifactFile) -> pd.DataFrame:
-    """Read the two positional cluster-assignment fields as literal strings."""
-    return _read_text(path, CLUSTERS, CLUSTER_TYPES, delimiter="\t", headerless=True)
+def _read_cluster_features(path: ArtifactFile) -> pd.DataFrame:
+    columns = csv_header(path, context=CLUSTER_FEATURES, delimiter="\t")
+    data = _read_report(path, CLUSTER_FEATURES, cluster_feature_types(columns, path), nullable=True)
+    return data.to_pandas(types_mapper=pd.ArrowDtype)
 
 
-def _add_metrics(table: ad.AnnData, path: ArtifactFile) -> None:
-    """Store each metric category as a ``{metric: value}`` dictionary in source order."""
-    columns = list(csv_header(path, context=ReaderErrorContext("curio", METRICS)))
-    validate_header(columns, METRICS, path)
-    metrics = _read_text(path, METRICS, text_types(columns), delimiter=",")
-    validate_metrics(metrics, path, set(table.uns))
+def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
+    """Gather exactly one assignment per bead without sorting the H5AD."""
+    data = _read_report(path, CLUSTERS, CLUSTER_TYPES, dialect="headerless_tsv")
+    frame = data.to_pandas(types_mapper=pd.ArrowDtype)
+    ids = pd.Index(frame["bead_id"])
+    validate_clusters(ids, frame["cluster"], path)
+    order = ids.get_indexer(beads)
+    if len(ids) != len(beads) or (order < 0).any():
+        raise ReaderFormatError(
+            context=CLUSTERS,
+            path=path,
+            found=f"{len(ids)} assignments, missing IDs {beads[order < 0][:5].tolist()}",
+            expected=f"one assignment for each of the {len(beads)} H5AD beads",
+        )
+    labels = frame["cluster"].array.take(order)
+    return pd.Categorical(labels, categories=labels.unique())
 
-    # Categories become top-level uns keys, which SpatialData checks like element names.
-    categories = list(dict.fromkeys(metrics["Category"].tolist()))
-    keys = sanitize_column_names(
-        categories,
-        source="curio: the Category column of the metrics file",
-        reserved=[*table.uns.keys(), *RESERVED_UNS],
-        kind="uns",
+
+def _add_moran(var: pd.DataFrame, original: pd.Index, path: ArtifactFile) -> None:
+    """Attach statistics by exact feature ID without replacing imported variable annotations."""
+    columns = csv_header(path, context=MORAN, delimiter="\t")
+    data = _read_report(path, MORAN, moran_types(columns, path))
+    report = data.to_pandas(types_mapper=pd.ArrowDtype)
+    stats = report.set_index(report.columns[0])
+    ids = stats.index
+    if not ids.is_unique or "" in ids or not ids.isin(var.index).all():
+        raise ReaderFormatError(
+            context=MORAN,
+            path=path,
+            found="duplicate, empty or unknown feature IDs",
+            expected="a unique subset of H5AD var_names",
+        )
+    # The shared sanitizer preserves exact reserved names. Check both spellings first.
+    conflicts = set(stats.columns).intersection(original.union(var.columns, sort=False))
+    if conflicts:
+        raise ReaderFormatError(
+            context=MORAN,
+            path=path,
+            found=f"overlapping H5AD var fields {sorted(conflicts)}",
+            expected="statistics distinct from original and sanitized annotations",
+        )
+    names = sanitize_column_names(list(stats.columns), source="curio: Moran statistics", reserved=list(var.columns))
+    if var.index.name in names:
+        raise ReaderFormatError(
+            context=MORAN,
+            path=path,
+            found=f"statistic matches var index {var.index.name!r}",
+            expected="a statistic distinct from the H5AD index name",
+        )
+    aligned = stats.reindex(var.index)
+    for name, column in zip(names, aligned.columns, strict=True):
+        var[name] = aligned[column].array
+
+
+def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[SparseDuplicateSummary]]:
+    """Read, enrich and link one owned expression table and its complete target."""
+    path = layout.h5ad
+    try:
+        table = ad.read_h5ad(path)
+    except (OSError, ValueError, KeyError) as error:
+        add_reader_context(error, context=H5AD, path=path)
+        raise
+    validate_h5ad(table, path)
+    reports = layout.analysis
+    obs_keys = (*LINK_COLUMNS, "cluster") if reports else LINK_COLUMNS
+    uns_keys = (*LINK_METADATA, METRICS_KEY, FEATURES_KEY) if reports else LINK_METADATA
+    validate_destinations(table, obs_keys, uns_keys, path)
+    # Eager read_h5ad excludes the backed Dataset2D alternative in AnnData's annotations.
+    obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
+    original = var.columns
+    for slot, frame, reserved in (("obs", obs, obs_keys), ("var", var, ())):
+        names = sanitize_column_names(list(frame.columns), source=f"curio: H5AD {slot}", reserved=reserved)
+        validate_index_name(frame, names, slot, path)
+        frame.columns = names
+    sanitize_uns_keys(table, source="curio: H5AD uns", reserved=uns_keys)
+    xy = prepare_positions(table, path)
+
+    if reports:
+        obs["cluster"] = _cluster_labels(table.obs_names, reports.clusters)
+        metrics = _read_metrics(reports.metrics)
+        table.uns[METRICS_KEY] = prepare_anndata_dataframe(metrics, context=METRICS)
+        features = _read_cluster_features(reports.cluster_features)
+        table.uns[FEATURES_KEY] = prepare_anndata_dataframe(features, context=CLUSTER_FEATURES)
+        _add_moran(var, original, reports.moran)
+
+    circles = make_circles(xy, table.obs_names)
+    obs["region"] = pd.Categorical.from_codes(np.zeros(table.n_obs, dtype=np.int8), categories=pd.Index([CIRCLES]))
+    # AnnData requires dtype-sensitive equality when the index is itself named bead_id.
+    obs["bead_id"] = table.obs_names
+    prepare_anndata_dataframe(obs, context=H5AD)
+    prepare_anndata_dataframe(var, context=H5AD, allow_float_nulls=reports is not None)
+    duplicates: list[SparseDuplicateSummary] = []
+    normalize_owned_anndata(table, context=H5AD, path=path, duplicate_sums=duplicates)
+    linked = parse_linked_table(
+        table,
+        TableLinkage((CIRCLES,), *LINK_COLUMNS),
+        context=H5AD,
+        path=path,
+        expected_instance_ids={CIRCLES: circles.index},
     )
-    key_of = dict(zip(categories, keys, strict=True))
-    name, value = metrics.columns[:2]
-    for category, group in metrics.groupby("Category", sort=False):
-        table.uns[key_of[category]] = dict(zip(group[name], group[value], strict=True))
-
-
-def _read_defining_features(path: ArtifactFile) -> pd.DataFrame:
-    """Read every named defining-feature field literally, retaining source column order."""
-    columns = list(csv_header(path, context=ReaderErrorContext("curio", CLUSTER_FEATURES), delimiter="\t"))
-    validate_header(columns, CLUSTER_FEATURES, path)
-    return _read_text(path, CLUSTER_FEATURES, text_types(columns), delimiter="\t", empty_is_missing=True)
-
-
-def _join_moran(features: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
-    """Join the float64 Moran statistics onto ``var`` by feature ID, keeping feature order."""
-    columns = list(csv_header(path, context=ReaderErrorContext("curio", MORAN_FEATURES), delimiter="\t"))
-    validate_header(columns, MORAN_FEATURES, path, feature_ids=True)
-    moran = _read_text(path, MORAN_FEATURES, moran_types(columns), delimiter="\t")
-    moran = moran.set_index(moran.columns[0])
-    validate_moran(moran, features, path)
-    moran.columns = sanitize_column_names(
-        list(moran.columns), source=f"curio: the {MORAN_FEATURES} header", reserved=list(features.columns)
-    )
-
-    # Match the H5AD index representation so the join keeps it.
-    moran.index = moran.index.astype(features.index.dtype)
-    return features.join(moran, how="left", validate="one_to_one")
+    return linked, circles, duplicates

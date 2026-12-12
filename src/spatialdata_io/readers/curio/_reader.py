@@ -1,212 +1,103 @@
-"""Read one Curio Seeker sample export into a linked bead table and bead circles."""
+"""Read one Seeker primary sample and record its logical identity and provenance."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal
 
-import pandas as pd
 from spatialdata import SpatialData
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
+from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
-from spatialdata_io.readers._utils.table.linkage import parse_linked_table
-from spatialdata_io.readers._utils.table.membership import TableLinkage
-from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
-from spatialdata_io.readers.curio._geometry import make_shapes
-from spatialdata_io.readers.curio._layout import COUNTS, discover_layout
-from spatialdata_io.readers.curio._positions import prepare_positions
-from spatialdata_io.readers.curio._schemas import STRING_DTYPE
-from spatialdata_io.readers.curio._tables import read_table
+from spatialdata_io.readers.curio._geometry import CIRCLES
+from spatialdata_io.readers.curio._layout import discover_layout
+from spatialdata_io.readers.curio._tables import build_beads
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
 
-
-def curio(path: str | Path, *, path_policy: Literal["strict", "relaxed"] = "strict") -> SpatialData:
-    """Read a Curio Seeker sample export.
-
-    The Seeker Primary Analysis Pipeline writes five files per sample, all
-    named with the same nonempty ``<sample>_`` prefix::
-
-        <sample>/
-        ├── <sample>_anndata.h5ad
-        ├── <sample>_cluster_assignment.txt
-        ├── <sample>_Metrics.csv
-        ├── <sample>_variable_features_clusters.txt
-        └── <sample>_variable_features_spatial_moransi.txt
-
-    Each suffix must match exactly one file; other files are ignored. The
-    export has no version marker, so no pipeline version is detected.
+def curio(
+    path: str | Path, *, analysis: bool = False, path_policy: Literal["strict", "relaxed"] = "strict"
+) -> SpatialData:
+    """Read expression and capture bead circles from a Curio Seeker primary export.
 
     Parameters
     ----------
     path
-        Sample directory containing the five files.
+        One sample directory containing exactly one ``<sample>_anndata.h5ad``
+        from the Seeker Primary Analysis Pipeline. The prefix identifies the sample.
+    analysis
+        Add the four external reports from that sample and run. By default
+        only the H5AD is read, including any embedded analysis.
     path_policy
-        How symlinks inside the dataset directory are treated. ``"strict"``
-        requires every discovered artifact and relative file option to resolve
-        inside the directory. ``"relaxed"`` also accepts symlinks to targets
-        stored elsewhere, as in git-annex or DVC datasets. Relative paths may
-        not leave the directory with ``..`` in either mode, and absolute file
-        options may point anywhere. File options keep the name the caller
-        gave, and relaxed reads keep each artifact's own name rather than that
-        of its link target.
+        ``"strict"`` requires resolved artifacts to stay within the sample
+        directory. ``"relaxed"`` permits external symlink targets for staged inputs.
 
     Returns
     -------
     SpatialData
-        One table and one shapes element; no images, labels or points.
+        ``tables["table"]`` contains the imported expression as finite canonical
+        CSR array ``X`` in source bead and feature order. Its categorical
+        ``obs["region"]`` links to ``shapes["spot_circles"]`` through the
+        original bead IDs in ``obs["bead_id"]``. The sample prefix is stored in
+        ``attrs["curio"]["sample_id"]`` alongside shared reader provenance.
 
-        ``tables["table"]`` is the H5AD with its beads and features in source
-        order:
+        Native XY pixels move from ``obsm["X_spatial"]`` to ``obsm["spatial_pixels"]``.
+        The source origin, signs and dtype are retained. The approximate scale
+        of 0.647 µm/pixel maps the native circles to ``global`` and gives
+        float64 XY micrometres in ``obsm["spatial"]``. The nominal radius is
+        5 µm. Circles depict capture locations.
 
-        - ``X``, dense or sparse in the H5AD, becomes a finite, canonical
-          ``scipy.sparse.csr_array`` with the source dtype. Duplicate sparse
-          entries are summed. If an integer sum
-          overflows, the matrix becomes float32 when every value stays exact,
-          otherwise float64, and the read fails if neither is exact.
-        - Other layers, ``raw``, ``varm``, ``obsp``, ``varp``, other
-          ``obsm`` and ``uns`` entries and the imported ``obs`` and ``var``
-          columns are kept as stored. An imported column name or top-level
-          ``uns`` key that a SpatialData table does not accept (``my note``)
-          is sanitized with a warning (``my_note``; a name that then
-          collides, ignoring letter case, with another one or a reader-owned
-          one such as ``cluster`` or ``spatialdata_io_positions`` gets a
-          ``_1``, ``_2``, ... suffix). ``uns`` values, their order and nested
-          keys stay as stored; SpatialData checks only top-level keys.
-        - ``obs["cluster"]``: categorical cluster labels, matched by bead ID,
-          with categories in order of first appearance along the rows.
-        - ``obs["region"]`` (categorical, always ``"cells"``) and
-          ``obs["instance_id"]`` (the bead IDs) link the table to
-          ``shapes["cells"]``.
-        - One float64 ``var`` column per Moran statistic, matched by feature
-          ID; unlisted features are NaN. A statistic name that a SpatialData
-          table does not accept (``MoransI observed``) is sanitized with a
-          warning (``MoransI_observed``; a name that then equals another
-          ``var`` column ignoring letter case gets a ``_1``, ``_2``, ...
-          suffix).
-        - ``uns["Top_cluster_defining_features"]``: the cluster-features file
-          as a DataFrame of strings, with empty cells missing.
-        - ``uns[<Category>]``: one ``{metric: value}`` dictionary of strings
-          per metric category. A category that is not a valid ``uns`` key
-          (``Run Metrics``) is sanitized with a warning (``Run_Metrics``), as
-          is one equal to a sanitized H5AD ``uns`` key ignoring letter case
-          (``QC`` next to ``qc`` becomes ``QC_1``); an exact match still
-          fails.
-        - ``obsm["spatial_pixels"]``: the source ``X_spatial`` array
-          unchanged; ``obsm["spatial"]``: float64 micrometres;
-          ``uns["spatialdata_io_positions"]`` describes both.
-
-        ``shapes["cells"]`` has one circle per bead, indexed by bead ID in
-        table order, centred at its ``X_spatial`` position in Seeker pixels
-        with a radius of half the nominal 10 µm bead diameter (5 / 0.647,
-        about 7.73 pixels). ``Scale(0.647)`` maps it to the ``global``
-        coordinate system in micrometres.
-
-        Provenance in ``attrs`` records the reader and package version.
-
-    Warns
-    -----
-    UserWarning
-        Once per call if duplicate sparse entries in ``X`` were summed,
-        naming the H5AD and any dtype change; once each if H5AD ``obs`` or
-        ``var`` column names, top-level H5AD ``uns`` keys, Moran statistic
-        names or metric categories were sanitized.
+        With analysis, ``obs["cluster"]`` is categorical in first-appearance
+        order and ``var`` gains float64 Moran statistics with NaN for unlisted
+        features. ``uns["curio_metrics"]`` and ``uns["curio_cluster_features"]``
+        are ordered text DataFrames.
 
     Raises
     ------
     TypeError
-        If ``path_policy`` is not a string.
+        If analysis is not a bool or path_policy is not a string.
     ValueError
-        If ``path_policy`` is not ``"strict"`` or ``"relaxed"``, or if final
-        normalization finds nonfinite or malformed sparse expression.
-    FileNotFoundError
-        If the directory or one of the five files is missing.
-    NotADirectoryError
-        If ``path`` is not a directory.
-    IsADirectoryError
-        If a matched file name is a directory.
-    ReaderFormatError
-        A ``ValueError`` naming the artifact and path if files are ambiguous
-        or, under the strict policy, resolve outside the directory, prefixes
-        differ, a text file is not
-        UTF-8 or violates its column contract, identifiers do not match the
-        H5AD, coordinates are invalid or disagree, or an enrichment would
-        overwrite an existing H5AD annotation.
+        For an invalid policy, invalid expression or unsupported table storage.
     OSError
-        If a file cannot be read; the error names the artifact.
+        For missing, unreadable or wrong-kind paths.
+    ReaderFormatError
+        For ambiguous inputs, containment violations, invalid coordinates,
+        malformed reports, conflicting annotations or unmatched identifiers.
+
+    Warns
+    -----
+    UserWarning
+        When imported annotation names are repaired or duplicate sparse
+        entries are combined, including any lossless integer sum promotion.
 
     Notes
     -----
-    **Coordinates.** Takara's coordinate-unit FAQ gives approximately
-    0.647 µm per Seeker pixel for primary-pipeline output. The calibration
-    registers no image. ``X_spatial`` must be a finite real ``(n_obs, 2)`` XY
-    array; an optional ``obsm["spatial"]`` in the source must equal it
-    exactly. The uppercase
-    ``X_SPATIAL`` profile, Trekker and merged or reprocessed objects are not
-    supported.
+    All data are eager. The reader owns the loaded table and preserves other
+    layers, raw and embeddings. The optional source ``spatial`` must equal
+    ``X_spatial`` exactly. Only primary Seeker pixels have the stated calibration.
+    See the reader guide for the supported analysis schemas and storage limits.
 
-    **Text files.** Values are kept as exact strings: numeric-looking labels,
-    leading zeros, ``NA`` and ``TRUE`` stay literal. Header names must be
-    nonempty and unique, every row needs one field per column, and NUL
-    characters are rejected.
+    References
+    ----------
+    Takara Bio USA, Seeker coordinate units and spatial resolution.
+    https://help.takarabio.com/36168/kb/article/137541/what-is-the-unit-of-the-spatial-coordinates-from-the-seeker-primary-analysis-pipeline-how-do-i-convert-them-to-m
+    https://help.takarabio.com/36168/kb/article/135263/what-is-the-spatial-resolution-of-the-curio-seeker-tile
 
-    - Cluster assignments: headerless, exactly two tab-separated fields, bead
-      ID and cluster label, one row per H5AD bead.
-    - Metrics: the first two columns are metric name and value under any
-      header names, followed by a ``Category`` column; further columns are
-      ignored. Metric names are unique within a category.
-    - Cluster features: tab-separated with named columns, kept in full.
-    - Moran statistics: tab-separated; the first column holds known, unique
-      feature IDs and may have an empty header. Every other column is a
-      finite float64 statistic, also when its values look like integers.
-
-    Statistics follow Arrow's float64 grammar: surrounding spaces are trimmed,
-    values are correctly rounded to float64 (an integer above ``2**53`` may
-    round, ``1e-400`` reads as 0), ``nan`` and ``inf`` parse but fail
-    finiteness, and booleans, hexadecimal and ``1_0`` fail. Numeric
-    statistics cannot be empty; defining-feature empty fields become
-    missing after parsing, and other string fields preserve empty strings and
-    ``NA`` literally. Every record must have its header's full width, including
-    ignored metric columns. Named headers occupy one newline-terminated
-    physical line. Quoted multiline data fields are accepted; Arrow may
-    accept some malformed quoting without a separate strict-syntax pass.
-
-    **Ownership.** Everything is read eagerly. Source files are never
-    modified.
+    Examples
+    --------
+    >>> from spatialdata_io import curio
+    >>> sdata = curio("sample")
+    >>> sdata.tables["table"].obs["bead_id"].head()
     """
-    layout = discover_layout(path, path_policy=path_policy)
-    table = read_table(layout)
-    xy = prepare_positions(table, layout.counts)
-    shapes = make_shapes(xy, table.obs_names)
-
-    # Bead IDs link the table rows to the circles built from the same rows.
-    table.obs["region"] = pd.Categorical(["cells"] * table.n_obs)
-    table.obs["instance_id"] = pd.Series(table.obs_names, index=table.obs_names, dtype=STRING_DTYPE)
-
-    # read_h5ad returns eager DataFrames; AnnData's annotation also includes backed Dataset2D.
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.obs), context=ReaderErrorContext("curio", "observations"))
-    # Unlisted features have intentionally missing Moran statistics.
-    prepare_anndata_dataframe(
-        cast("pd.DataFrame", table.var), context=ReaderErrorContext("curio", "features"), allow_float_nulls=True
-    )
-    duplicate_sums: list[SparseDuplicateSummary] = []
-    normalize_owned_anndata(
-        table, context=ReaderErrorContext("curio", COUNTS), path=layout.counts, duplicate_sums=duplicate_sums
-    )
-    table = parse_linked_table(
-        table,
-        TableLinkage(("cells",), "region", "instance_id"),
-        context=ReaderErrorContext("curio", COUNTS),
-        path=layout.counts,
-        expected_instance_ids={"cells": shapes.index},
-    )
-
-    result = SpatialData(tables={"table": table}, shapes={"cells": shapes})
+    if not isinstance(analysis, bool):
+        message = "curio: analysis must be a bool."
+        raise TypeError(message)
+    layout = discover_layout(path, analysis=analysis, path_policy=path_policy)
+    table, circles, duplicates = build_beads(layout)
+    result = SpatialData(tables={"table": table}, shapes={CIRCLES: circles})
+    result.attrs["curio"] = {"sample_id": layout.sample_id}
     set_reader_provenance(result.attrs, reader="curio")
-    if duplicate_sums:
-        warn_user(f"curio {layout.counts.name}: " + "; ".join(map(str, duplicate_sums)))
+    if duplicates:
+        warn_user(f"curio {layout.sample_id}_anndata.h5ad: " + "; ".join(map(str, duplicates)))
     return result

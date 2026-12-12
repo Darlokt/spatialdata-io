@@ -105,6 +105,12 @@ class TestCliAlignment:
                 marks=pytest.mark.cosmx,
             ),
             pytest.param(
+                "curio",
+                "test_defaults_match_the_reader",
+                "test_reader.py::test_staged_cli_matches_python",
+                marks=pytest.mark.curio,
+            ),
+            pytest.param(
                 "macsima",
                 "test_defaults_match_the_reader",
                 "test_reader.py::test_staged_selection_matches_python",

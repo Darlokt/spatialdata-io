@@ -1,0 +1,232 @@
+"""Public Seeker workflows, staged commands and persistence of native and physical positions."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+from anndata.tests.helpers import assert_equal
+from scipy import sparse
+from spatialdata import SpatialData
+from spatialdata.models import get_table_keys
+from spatialdata.transformations import Scale, get_transformation
+
+from spatialdata_io import __version__, curio
+from spatialdata_io._cli import cli
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration.readers.curio._fixtures import write_curio
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from click.testing import CliRunner
+
+
+def _check_table(table: ad.AnnData, *, analysis: bool) -> None:
+    assert table.obs_names.name == "bead_id"
+    assert table.obs_names.tolist() == table.obs["bead_id"].tolist() == ["002", "NA", "001"]
+    assert table.obs["region"].tolist() == ["spot_circles"] * 3
+    assert isinstance(table.obs["region"].dtype, pd.CategoricalDtype)
+    assert get_table_keys(table) == ("spot_circles", "region", "bead_id")
+    assert table.obs["seurat_clusters"].tolist() == ["2", "0007", "2"]
+    assert table.obs["quality"].tolist() == [3, 2, 1]
+    assert table.var_names.tolist() == ["b", "a", "c", "d"]
+    assert table.var["name"].tolist() == ["a", "c", "d", "b"]
+    assert table.uns["QC"] == {"note": "from H5AD"}
+    assert isinstance(table.X, (sparse.csr_array, sparse.csr_matrix))
+    assert table.X.shape == (3, 4)
+    assert table.X.has_canonical_format
+    assert table.X.dtype == np.dtype(np.int32)
+    np.testing.assert_array_equal(table.X.data, [1, 2, 3, 4, 5])
+    np.testing.assert_array_equal(table.X.indices, [0, 2, 1, 0, 3])
+    np.testing.assert_array_equal(table.X.indptr, [0, 2, 3, 5])
+    assert set(table.obsm) == {"spatial_pixels", "spatial", "X_pca"}
+    np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[-9253.7, 14319.3], [-10400, 1860], [20, -2]])
+    physical = table.obsm["spatial"]
+    assert isinstance(physical, np.ndarray)
+    assert physical.dtype == np.float64
+    np.testing.assert_allclose(
+        physical, [[-5987.1439, 9264.5871], [-6728.8, 1203.42], [12.94, -1.294]], rtol=0, atol=2e-12
+    )
+    coords = table.uns["spatialdata_io_positions"]["coordinates"]
+    assert list(coords["spatial"]["axes"]) == ["x", "y"]
+    assert coords["spatial"]["frame"] == "global"
+    assert coords["spatial"]["units"] == "micrometer"
+    assert "0.647" in coords["spatial"]["calibration"]["global"]
+    assert coords["spatial_pixels"]["units"] == "pixel"
+    assert coords["spatial_pixels"]["frame"] == "seeker_pixels"
+
+    if not analysis:
+        assert "cluster" not in table.obs
+        assert list(table.var.columns) == ["name"]
+        assert set(table.uns) == {"QC", "spatialdata_io_positions", "spatialdata_attrs"}
+        return
+    assert table.obs["cluster"].tolist() == ["10", "2", "0007"]
+    assert table.obs["cluster"].cat.categories.tolist() == ["10", "2", "0007"]
+    assert list(table.var.columns[-2:]) == ["MoransI_observed", "MoransI_p.value"]
+    np.testing.assert_array_equal(table.var["MoransI_observed"], [0.4, np.nan, 0.8, np.nan])
+    np.testing.assert_array_equal(table.var["MoransI_p.value"], [0.05, np.nan, 0.01, np.nan])
+    metrics = table.uns["curio_metrics"]
+    assert list(metrics.columns) == ["Metric", "Value", "Category"]
+    assert list(metrics.itertuples(index=False, name=None)) == [
+        ("median reads/UMI", "007", "QC"),
+        ("Reads, total", "", "Run Metrics"),
+    ]
+    report = table.uns["curio_cluster_features"]
+    assert list(report.columns) == ["gene", "cluster", "note"]
+    assert report["gene"].tolist() == ["other"] * 3
+    assert report["cluster"].tolist() == ["9", "9", "10"]
+    assert report["note"].iloc[:2].tolist() == ["NA", "NA"]
+    assert pd.isna(report["note"].iloc[2])
+
+
+def _check_result(result: SpatialData, *, analysis: bool) -> None:
+    assert list(result.shapes) == ["spot_circles"]
+    assert list(result.tables) == ["table"]
+    assert not result.images
+    assert not result.labels
+    assert not result.points
+    table = result.tables["table"]
+    _check_table(table, analysis=analysis)
+    circles = result.shapes["spot_circles"]
+    assert circles.index.equals(table.obs_names)
+    np.testing.assert_array_equal(
+        np.column_stack((circles.geometry.x, circles.geometry.y)), table.obsm["spatial_pixels"]
+    )
+    transform = get_transformation(circles, "global")
+    assert transform == Scale([0.647, 0.647], axes=("x", "y"))
+    np.testing.assert_allclose(circles["radius"] * 0.647, [5.0] * 3)
+    assert result.attrs == {
+        "curio": {"sample_id": "sample"},
+        "spatialdata_io_reader": "curio",
+        "spatialdata_io_software_version": __version__,
+    }
+
+
+def test_primary_only(tmp_path: Path) -> None:
+    write_curio(tmp_path)
+    (tmp_path / "sample_Metrics.csv").write_bytes(b"\xff")
+    table = curio(tmp_path).tables["table"]
+    assert isinstance(table.X, sparse.csr_array)
+    assert not isinstance(table.X, sparse.spmatrix)
+    _check_table(table, analysis=False)
+    assert "X_spatial" in ad.read_h5ad(tmp_path / "sample_anndata.h5ad").obsm
+
+
+@pytest.mark.parametrize("storage", ["h5ad", "anndata_zarr", "spatialdata_zarr"])
+def test_named_index_and_reports_persist(tmp_path: Path, storage: str) -> None:
+    write_curio(tmp_path, analysis=True)
+    path = tmp_path / "sample_anndata.h5ad"
+    original = ad.read_h5ad(path)
+    original.obs["nullable"] = pd.array([1, None, 3], dtype="Int16")
+    original.var["large"] = np.array([2**53 + 1, 0, 1, 2], dtype=np.int64)
+    original.varm["embedding"] = np.arange(8).reshape(4, 2)
+    original.obsp["graph"] = sparse.eye_array(3, format="csr")
+    original.varp["graph"] = sparse.eye_array(4, format="csc")
+    original.layers["sparse"] = sparse.eye_array(3, 4, format="csc")
+    original.write_h5ad(path)
+    original = ad.read_h5ad(path)
+    result = curio(tmp_path, analysis=True)
+    table = result.tables["table"]
+    assert isinstance(table.X, sparse.csr_array)
+    _check_result(result, analysis=True)
+    target = tmp_path / storage
+    if storage == "h5ad":
+        table.write_h5ad(target)
+        restored = ad.read_h5ad(target)
+    elif storage == "anndata_zarr":
+        table.write_zarr(target)
+        restored = ad.read_zarr(target)
+    else:
+        result.write(target)
+        opened = SpatialData.read(target)
+        _check_result(opened, analysis=True)
+        restored = opened.tables["table"]
+    _check_table(restored, analysis=True)
+    for actual in (table, restored):
+        assert_equal(actual.raw, original.raw, exact=True)
+        for slot in ("layers", "obsp", "varp", "varm"):
+            assert_equal(getattr(actual, slot), getattr(original, slot), exact=True)
+        assert_equal(actual.obsm["X_pca"], original.obsm["X_pca"], exact=True)
+        assert isinstance(actual.obs, pd.DataFrame)
+        assert isinstance(original.obs, pd.DataFrame)
+        assert isinstance(actual.var, pd.DataFrame)
+        assert isinstance(original.var, pd.DataFrame)
+        pd.testing.assert_series_equal(actual.obs["nullable"], original.obs["nullable"])
+        pd.testing.assert_series_equal(actual.var["large"], original.var["large"], check_exact=True)
+    assert_equal(ad.read_h5ad(path), original, exact=True)
+
+
+def test_annotation_names_stable_across_modes(tmp_path: Path) -> None:
+    write_curio(tmp_path, analysis=True)
+    path = tmp_path / "sample_anndata.h5ad"
+    source = ad.read_h5ad(path)
+    source.obs["my note"] = ["x", "y", "z"]
+    source.var["Moran score"] = [9, 8, 7, 6]
+    source.uns["my key"] = {"nested key": "kept"}
+    source.write_h5ad(path)
+    (tmp_path / "sample_variable_features_spatial_moransi.txt").write_text(
+        "id\tMORAN_SCORE\tcustom field\nc\t1\t2\n", encoding="utf-8"
+    )
+    with pytest.warns(UserWarning, match="curio:") as warnings:
+        default = curio(tmp_path).tables["table"]
+    assert any("Moran_score" in str(w.message) for w in warnings)
+    with pytest.warns(UserWarning, match="curio:") as warnings:
+        result = curio(tmp_path, analysis=True)
+    assert any("MORAN_SCORE_1" in str(w.message) for w in warnings)
+    result.write(tmp_path / "out.zarr")
+    restored = SpatialData.read(tmp_path / "out.zarr").tables["table"]
+    assert restored.obs["my_note"].tolist() == ["x", "y", "z"]
+    assert restored.uns["my_key"] == {"nested key": "kept"}
+    assert restored.var["Moran_score"].tolist() == default.var["Moran_score"].tolist() == [9, 8, 7, 6]
+    np.testing.assert_array_equal(restored.var["MORAN_SCORE_1"], [np.nan, np.nan, 1, np.nan])
+    np.testing.assert_array_equal(restored.var["custom_field"], [np.nan, np.nan, 2, np.nan])
+
+
+@pytest.mark.cli
+def test_staged_cli_matches_python(
+    tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, link_outside_root: Callable[[Path], Path]
+) -> None:
+    source = tmp_path / "sample"
+    source.mkdir()
+    write_curio(source, analysis=True)
+    monkeypatch.chdir(tmp_path)
+    for analysis in (False, True):
+        output = "analysis.zarr" if analysis else "default.zarr"
+        args = ["curio", "--input", "sample", "--output", output]
+        if analysis:
+            args.append("--analysis")
+        run = runner.invoke(cli, args)
+        assert run.exit_code == 0, run.exception
+        restored = SpatialData.read(tmp_path / output)
+        _check_result(restored, analysis=analysis)
+        expected = curio("sample", analysis=analysis)
+        _check_result(expected, analysis=analysis)
+        assert_equal(restored.tables["table"].var, expected.tables["table"].var)
+
+    link_outside_root(source / "sample_anndata.h5ad")
+    args = ["curio", "-i", "sample", "-o", "linked.zarr", "--analysis"]
+    rejected = runner.invoke(cli, args)
+    assert rejected.exit_code != 0
+    assert isinstance(rejected.exception, ReaderFormatError)
+    assert not (tmp_path / "linked.zarr").exists()
+    staged = runner.invoke(cli, [*args, "--path-policy", "relaxed"])
+    assert staged.exit_code == 0, staged.exception
+    _check_result(SpatialData.read(tmp_path / "linked.zarr"), analysis=True)
+
+
+@pytest.mark.cli
+def test_missing_analysis_fails_before_write(tmp_path: Path, runner: CliRunner) -> None:
+    write_curio(tmp_path, analysis=True)
+    missing = tmp_path / "sample_variable_features_clusters.txt"
+    missing.unlink()
+    target = tmp_path / "out.zarr"
+    result = runner.invoke(cli, ["curio", "-i", str(tmp_path), "-o", str(target), "--analysis"])
+    assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
+    assert result.exception.filename == str(missing)
+    assert not target.exists()

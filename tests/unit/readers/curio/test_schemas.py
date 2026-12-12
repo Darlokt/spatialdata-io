@@ -1,4 +1,4 @@
-"""Curio positional exceptions, extensible annotations, and exact Arrow schemas."""
+"""Seeker H5AD validity, direct storage keys and named analysis fields."""
 
 from __future__ import annotations
 
@@ -12,152 +12,66 @@ import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.curio._schemas import (
-    CLUSTER_TYPES,
-    DEFINING_FEATURES_KEY,
-    STRING_DTYPE,
-    moran_types,
-    text_types,
-    validate_clusters,
-    validate_counts,
-    validate_header,
-    validate_metrics,
-    validate_moran,
-    validate_text,
-)
+from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, MORAN
+from spatialdata_io.readers.curio._schemas import cluster_feature_types, metric_types, moran_types, validate_h5ad
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-class TestValidateHeader:
-    """Reject repaired or unnamed schema fields at the raw header boundary."""
+class TestH5ad:
+    @pytest.mark.parametrize("shape", [(3, 0), (0, 3), None])
+    def test_requires_expression(self, tmp_path: Path, shape: tuple[int, int] | None) -> None:
+        table = ad.AnnData(shape=(2, 2)) if shape is None else ad.AnnData(np.zeros(shape))
+        with pytest.raises(ReaderFormatError, match="nonempty bead-by-feature"):
+            validate_h5ad(table, ArtifactFile(tmp_path / "sample.h5ad"))
 
-    @pytest.mark.parametrize("columns", [[], ["gene", ""], ["gene", "null\x00field"]])
-    def test_invalid_names(self, tmp_path: Path, columns: list[str]) -> None:
-        """Reject ambiguous annotation headers before parser name repair."""
-        with pytest.raises(ReaderFormatError, match="header"):
-            validate_header(columns, "features", ArtifactFile(tmp_path / "enrichment.tsv"))
+    @pytest.mark.parametrize("bad_index", [["", "x"], ["x", "x"], [None, "x"], [7, 8]])
+    def test_decoded_ids(self, tmp_path: Path, bad_index: list[str | None] | list[int]) -> None:
+        table = ad.AnnData(np.ones((2, 2)))
+        assert isinstance(table.var, pd.DataFrame)
+        table.var.index = pd.Index(bad_index)
+        with pytest.raises(ReaderFormatError, match="var index"):
+            validate_h5ad(table, ArtifactFile(tmp_path / "sample.h5ad"))
 
-    def test_moran_row_name_header_is_positional(self, tmp_path: Path) -> None:
-        """Accept the empty first field emitted for R row names."""
-        validate_header(
-            ["", "arbitrary_statistic"], "Moran features", ArtifactFile(tmp_path / "moran.tsv"), feature_ids=True
+    def test_duplicate_annotation_names(self, tmp_path: Path) -> None:
+        table = ad.AnnData(np.ones((2, 2)), obs=pd.DataFrame({"a": [1, 2], "b": [2, 1]}, index=["x", "y"]))
+        assert isinstance(table.obs, pd.DataFrame)
+        table.obs.columns = ["x", "x"]
+        with pytest.raises(ReaderFormatError, match="obs columns"):
+            validate_h5ad(table, ArtifactFile(tmp_path / "sample.h5ad"))
+
+    @pytest.mark.parametrize("slot", ["obs", "var", "uns", "layers", "obsm"])
+    def test_reserved_storage_name(self, tmp_path: Path, slot: str) -> None:
+        table = ad.AnnData(np.ones((2, 2)))
+        if slot == "obs":
+            table.obs_names.name = "zarr.json"
+        elif slot == "var":
+            table.var["zarr.json"] = [1, 2]
+        else:
+            getattr(table, slot)["zarr.json"] = np.ones((2, 2))
+        with pytest.raises(ReaderFormatError, match=f"zarr.json in {slot}"):
+            validate_h5ad(table, ArtifactFile(tmp_path / "sample.h5ad"))
+
+
+class TestReportTypes:
+    def test_positional_moran_header(self, tmp_path: Path) -> None:
+        assert moran_types(("", "I", "rank"), ArtifactFile(tmp_path / "stats")) == pa.schema(
+            [("", pa.string()), ("I", pa.float64()), ("rank", pa.float64())]
         )
 
+    @pytest.mark.parametrize("columns", [("gene",), ("gene", ""), ("id", "I\0x"), ("i\0d", "I"), ("id", "zarr.json")])
+    def test_missing_or_unstorable_statistics(self, tmp_path: Path, columns: tuple[str, ...]) -> None:
+        with pytest.raises(ReaderFormatError) as error:
+            moran_types(columns, ArtifactFile(tmp_path / "stats"))
+        assert error.value.context == MORAN
 
-class TestTextTypes:
-    """The positional and dynamic text schemas have one source of names and types."""
+    @pytest.mark.parametrize("name", ["", "_index", ".", "..", "p/q", "zarr.json"])
+    def test_unstorable_report_headers(self, tmp_path: Path, name: str) -> None:
+        with pytest.raises(ReaderFormatError) as error:
+            cluster_feature_types(("gene", "cluster", name), ArtifactFile(tmp_path / "report"))
+        assert error.value.context == CLUSTER_FEATURES
 
-    def test_cluster_fields(self) -> None:
-        assert pa.schema([("bead_id", pa.string()), ("cluster", pa.string())]) == CLUSTER_TYPES
-
-    def test_named_field_order_and_empty_row_name(self) -> None:
-        assert text_types(["", "arbitrary", "001"]) == pa.schema(
-            [("", pa.string()), ("arbitrary", pa.string()), ("001", pa.string())]
-        )
-
-    def test_moran_feature_ids_and_float_statistics(self) -> None:
-        assert moran_types(["", "MoransI_observed", "rank"]) == pa.schema(
-            [("", pa.string()), ("MoransI_observed", pa.float64()), ("rank", pa.float64())]
-        )
-
-
-class TestValidateText:
-    """Validate lexical fields without interpreting their spellings."""
-
-    def test_preserves_lexical_values_and_missingness(self, tmp_path: Path) -> None:
-        frame = pd.DataFrame({"note": ["0007", "TRUE", "1e999", "NA", "", None]}, dtype=STRING_DTYPE)
-        expected = frame.copy()
-
-        assert validate_text(frame, "features", ArtifactFile(tmp_path / "features.tsv")) is None
-
-        pd.testing.assert_frame_equal(frame, expected)
-
-    def test_nul_identifier_is_rejected(self, tmp_path: Path) -> None:
-        """Reject embedded NUL before it can change identifier meaning."""
-        with pytest.raises(ReaderFormatError, match="NUL") as raised:
-            validate_text(
-                pd.DataFrame({"gene": ["gene\x00suffix"]}, dtype=STRING_DTYPE),
-                "features",
-                ArtifactFile(tmp_path / "features.tsv"),
-            )
-
-        assert raised.value.context.artifact == "features"
-
-
-class TestValidateCounts:
-    """Preserved annotations must not collide with reader-owned destinations."""
-
-    @pytest.mark.parametrize("column", ["cluster", "region", "instance_id"])
-    def test_reserved_observation_column(self, tmp_path: Path, column: str) -> None:
-        """Prevent reader enrichment from overwriting preserved observation annotations."""
-        table = ad.AnnData(np.ones((1, 1)), obs=pd.DataFrame({column: ["source"]}, index=["bead"]))
-
-        with pytest.raises(ReaderFormatError, match="reserved"):
-            validate_counts(table, ArtifactFile(tmp_path / "counts.h5ad"))
-
-    def test_reserved_uns_frame(self, tmp_path: Path) -> None:
-        """Prevent defining-feature metadata from replacing an imported uns value."""
-        table = ad.AnnData(np.ones((1, 1)), uns={DEFINING_FEATURES_KEY: "source"})
-
-        with pytest.raises(ReaderFormatError, match="reserved"):
-            validate_counts(table, ArtifactFile(tmp_path / "counts.h5ad"))
-
-
-class TestValidateClusters:
-    """One nonempty cluster label per H5AD observation."""
-
-    @pytest.mark.parametrize(("bead", "cluster"), [("", "1"), ("bead", "")])
-    def test_empty_field(self, tmp_path: Path, bead: str, cluster: str) -> None:
-        with pytest.raises(ReaderFormatError, match="empty bead ID or cluster label") as raised:
-            validate_clusters(
-                pd.DataFrame({"bead_id": [bead], "cluster": [cluster]}, dtype=STRING_DTYPE),
-                pd.Index(["bead"]),
-                ArtifactFile(tmp_path / "clusters.tsv"),
-            )
-
-        assert raised.value.context.artifact == "cluster assignments"
-
-    @pytest.mark.parametrize("beads", [["bead", "bead"], ["other"], []])
-    def test_bead_population_must_match(self, tmp_path: Path, beads: list[str]) -> None:
-        with pytest.raises(ReaderFormatError, match="mismatched bead IDs"):
-            validate_clusters(
-                pd.DataFrame({"bead_id": beads, "cluster": ["1"] * len(beads)}, dtype=STRING_DTYPE),
-                pd.Index(["bead"]),
-                ArtifactFile(tmp_path / "clusters.tsv"),
-            )
-
-
-class TestValidateMetrics:
-    """Metric categories cannot replace preserved H5AD uns or generated metadata."""
-
-    @pytest.mark.parametrize(
-        "category", ["existing", DEFINING_FEATURES_KEY, "spatialdata_io_positions", "spatialdata_attrs"]
-    )
-    def test_category_collision(self, tmp_path: Path, category: str) -> None:
-        """Prevent metric categories from overwriting imported or generated uns annotations."""
-        frame = pd.DataFrame({"arbitrary": ["Reads"], "result": ["1"], "Category": [category]}, dtype=STRING_DTYPE)
-
-        with pytest.raises(ReaderFormatError, match="conflicting"):
-            validate_metrics(frame, ArtifactFile(tmp_path / "metrics.csv"), {"existing"})
-
-
-class TestValidateMoran:
-    """Supplied dynamic statistics require known IDs and finite nonmissing values."""
-
-    @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf, None])
-    def test_nonfinite_statistic(self, tmp_path: Path, value: float | None) -> None:
-        """Reject missing values and the nan and inf spellings that Arrow parses as float64 values."""
-        # pa.array keeps NaN a value, as Arrow's CSV parser does, rather than a null.
-        frame = pd.DataFrame({"I": pd.arrays.ArrowExtensionArray(pa.array([0.5, value]))}, index=["a", "b"])
-
-        with pytest.raises(ReaderFormatError, match="nonfinite Moran statistics"):
-            validate_moran(frame, pd.DataFrame(index=["a", "b"]), ArtifactFile(tmp_path / "moran.tsv"))
-
-    def test_missing_feature_id(self, tmp_path: Path) -> None:
-        """Reject null feature identifiers before alignment."""
-        frame = pd.DataFrame({"I": [1]}, index=pd.Index([None], dtype=STRING_DTYPE))
-
-        with pytest.raises(ReaderFormatError, match="feature IDs"):
-            validate_moran(frame, pd.DataFrame(index=["gene"]), ArtifactFile(tmp_path / "moran.tsv"))
+    def test_no_positional_metric_fallback(self, tmp_path: Path) -> None:
+        with pytest.raises(ReaderFormatError, match="Value"):
+            metric_types(("Metric", "Description", "Category"), ArtifactFile(tmp_path / "metrics"))

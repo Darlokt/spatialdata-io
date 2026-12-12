@@ -83,6 +83,15 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Changed
 
+- [Curio Seeker](docs/readers/curio.md) reads the primary H5AD alone by
+  default. Use `analysis=True` or `--analysis` for all four matching reports.
+  The linked shapes and instance column change from `cells` and `instance_id`
+  to `spot_circles` and `bead_id`. Ordered `uns["curio_metrics"]` and
+  `uns["curio_cluster_features"]` DataFrames replace per-category dictionaries
+  and `Top_cluster_defining_features`. Metrics use named columns. Empty
+  feature axes, conflicting storage names and integer XY outside the
+  continuous exact float64 integer range now raise errors.
+
 - Atera now uses `elements` in Python and repeatable `--elements` on the CLI.
   The default requires `morphology_focus` and `cell_labels`. Select H&E and IF
   independently and include the target of a linked `table`. Use
@@ -286,7 +295,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   nominal microscopy pixel size in `sdata.attrs["visium_hd"]["microns_per_pixel"]`
   and exposes a calibrated transformation on each registered image.
   [#223](https://github.com/scverse/spatialdata-io/issues/223), [#286](https://github.com/scverse/spatialdata-io/issues/286)
-- Curio aligns Moran statistics to features by ID and retains them in `var`.
+- With `analysis=True`, Curio aligns Moran statistics to feature IDs in `var`.
   CODEX resolves the selected processor CSV or FCS relative to the dataset
   directory. [Curio](docs/readers/curio.md), [CODEX](docs/readers/codex.md)
 - Visium HD provides a named `global` frame even for files without a sample
