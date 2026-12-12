@@ -58,13 +58,19 @@ if TYPE_CHECKING:
 
 
 def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData:
-    """Load once, reconcile declarations and prepare annotations in source order."""
+    """Reconcile an eager H5AD with each selected acquisition in export order.
+
+    Embedded declarations can refine the calibration of the supplied grids.
+    Prepare the imported annotations and positions in place, deferring final
+    linkage until every raster target exists.
+    """
     try:
         table = ad.read_h5ad(path)
     except Exception as error:
         # AnnData also raises registry and missing-key errors for malformed H5AD groups.
         add_reader_context(error, context=CELL_TABLE_CONTEXT, path=path)
         raise
+
     obs, var = validate_table(table, path)
     # pandas-stubs also covers non-string group keys and non-DataFrame groupers.
     groups = cast("dict[str, NDArray[np.intp]]", obs.groupby("Image", observed=True, sort=False).indices)
@@ -72,6 +78,7 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
     ids = instance_identifiers(obs, maxima, path)
     native = centroid_xy(obs, path)
     calibrated = all(item.grid.calibration is not None for item in rasters.values())
+
     generated = ["cell_id", "region"]
     if native is not None and len(groups) > 1:
         generated.append("spatial_pixel_frame")
@@ -80,12 +87,15 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
     keys = list(table.uns)
     obs_names, var_names = _prepare_names(table, obs, var, path, generated)
     palette_keys = keys, list(table.uns)
+
     if native is not None:
         _positions(table, native, groups, rasters, path, calibrated=calibrated)
+    # Use one unsigned dtype that can represent labels from every selected mask.
     largest = max(maxima.values())
     dtype = next(t for t in (pa.uint16(), pa.uint32(), pa.uint64()) if largest < 1 << t.bit_width)
     obs["cell_id"] = pd.Series(ids, index=obs.index, dtype=pd.ArrowDtype(dtype))
     obs["region"] = pd.Categorical(obs["Image"].map(regions))
+
     for frame, names in ((obs, obs_names), (var, var_names)):
         validate_categorical_palettes(frame, names, palette_keys, context=CELL_TABLE_CONTEXT, path=path)
         prepare_anndata_dataframe(frame, context=CELL_TABLE_CONTEXT)
@@ -107,6 +117,7 @@ def _reconcile_acquisitions(
             f"unexpected {sorted(groups.keys() - rasters.keys())[:5]}",
             "at least one observation for each selected mask and no other owners",
         )
+
     metadata = embedded_metadata(obs, groups, path)
     panel = measured_channels(var, path)
     maxima = {}
@@ -132,10 +143,15 @@ def _reconcile_acquisitions(
 def _prepare_names(
     table: ad.AnnData, obs: pd.DataFrame, var: pd.DataFrame, path: ArtifactFile, generated: list[str]
 ) -> tuple[list[str], list[str]]:
-    """Reserve destinations and return the retained source names in frame order."""
+    """Check storage destinations before renaming the owned annotations.
+
+    Keep the original retained names for palette validation. Preserve the
+    imported spatial embedding separately from the computed centroids.
+    """
     occupied = set(generated).intersection(obs.columns)
     if occupied:
         raise table_error(path, f"occupied obs columns {sorted(occupied)}", "free generated observation columns")
+
     columns = [name for name in obs.columns if name != "image"]
     obs_names = sanitize_column_names(
         columns,
@@ -154,6 +170,7 @@ def _prepare_names(
             )
     if obs.index.name in generated:
         raise table_error(path, f"obs index {obs.index.name!r} matches a generated column", "a distinct index name")
+
     if "image" in obs:
         del obs["image"]
     obs.columns = obs_names
@@ -173,11 +190,16 @@ def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row grou
     *,
     calibrated: bool,
 ) -> None:
-    """Validate centroids on each native grid and store the results in original observation order."""
+    """Store centroids and their coordinate frames in the original observation order.
+
+    Retain zero-based pixel centres in ``spatial_pixels``. For calibrated
+    acquisitions, also store micrometres from the raster corner in ``spatial``.
+    """
     physical = np.empty_like(native) if calibrated else None
     evidence = {}
     frames = {}
     pixels = {}
+
     for name, rows in groups.items():
         grid = rasters[name].grid
         xy = native[rows]
@@ -188,9 +210,10 @@ def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row grou
             calibration = grid.calibration
             frames[name] = grid.frame
             evidence[grid.frame] = f"{calibration.source} XY {calibration.spacing} micrometer/pixel"
-            # Integer indexing produced an owned gather. Scatter into original row order.
+            # Scaling this indexed copy leaves the native pixel coordinates intact.
             scale_regionprops_centroids(xy, calibration.spacing, frame=grid.frame, path=path, context=POSITIONS_CONTEXT)
             physical[rows] = xy
+
     table.obsm["spatial_pixels"] = native
     descriptions = {
         "spatial_pixels": _describe_frames(
@@ -201,6 +224,7 @@ def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row grou
             position="source_regionprops_centroid_zero_based_pixel_index_centres",
         )
     }
+
     if physical is not None:
         table.obsm["spatial"] = physical
         descriptions["spatial"] = _describe_frames(
@@ -235,6 +259,7 @@ def link_table(table: ad.AnnData, path: ArtifactFile) -> ad.AnnData:
         duplicate_sums=duplicates,
         expression_layers=("counts",) if "counts" in table.layers else (),
     )
+
     result = parse_linked_table(
         table,
         TableLinkage(tuple(table.obs["region"].unique()), "region", "cell_id"),

@@ -53,6 +53,7 @@ def validate_h5ad(table: ad.AnnData, path: ArtifactFile) -> None:
             raise _error(H5AD, path, f"invalid {slot} columns", "unique non-null annotation names")
         if ids.name == "zarr.json" or "zarr.json" in frame.columns:
             raise _error(H5AD, path, f"zarr.json in {slot}", "names distinct from Zarr group metadata")
+
     for slot in ("uns", "obsm", "varm", "obsp", "varp", "layers"):
         if "zarr.json" in getattr(table, slot):
             raise _error(H5AD, path, f"zarr.json in {slot}", "keys distinct from Zarr group metadata")
@@ -61,10 +62,16 @@ def validate_h5ad(table: ad.AnnData, path: ArtifactFile) -> None:
 def validate_destinations(
     table: ad.AnnData, obs_keys: tuple[str, ...], uns_keys: tuple[str, ...], path: ArtifactFile
 ) -> None:
-    """Reject exact overwrites before shared sanitization handles case variants."""
+    """Reject exact overwrites before shared sanitization handles case variants.
+
+    The index may itself be named ``bead_id`` because the new column will
+    contain exactly those same values. Other reserved names must be free,
+    including the report destinations when analysis is enabled.
+    """
     conflicts = set(obs_keys).intersection(table.obs.columns) | set(uns_keys).intersection(table.uns)
     if table.obs_names.name in obs_keys and table.obs_names.name != "bead_id":
         conflicts.add(table.obs_names.name)
+
     if conflicts:
         raise _error(H5AD, path, f"occupied destinations {sorted(conflicts)}", "free reader-owned fields")
 

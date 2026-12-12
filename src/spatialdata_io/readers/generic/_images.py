@@ -96,6 +96,7 @@ def prepare_image(  # noqa: PLR0913
         message = "data_axes must be provided for image inputs."
         raise ValueError(message)
     axes = _source_axes(data_axes)
+
     validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
     validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
     if image_format != "tiff" and (tiff_series is not None or tiff_level != 0):
@@ -121,7 +122,12 @@ def _spatial_positions(axes: tuple[str, ...]) -> tuple[str | None, ...]:
 
 
 def _physical_transform(raster: LazyRaster | TiffRaster, axes: tuple[str, ...]) -> Identity | Scale:
-    """Calibrate retained spatial axes from complete level-zero OME sizes, otherwise keep pixels."""
+    """Map native pixels to micrometres when every retained axis has an OME size.
+
+    A stored level above zero or a reinterpretation of a spatial axis breaks
+    the association with base-level OME sizes. In either case keep the whole
+    image in a single pixel frame.
+    """
     if (
         not isinstance(raster, TiffRaster)
         or not isinstance(selection := raster.selection, TiffLevelSelection)
@@ -131,6 +137,7 @@ def _physical_transform(raster: LazyRaster | TiffRaster, axes: tuple[str, ...]) 
     metadata, series = selection.metadata, selection.series
     if metadata.ome is None:
         return Identity()
+
     # An explicit reinterpretation of spatial axes breaks their OME association.
     declared = tuple(axis.lower() for axis in raster.axes)
     if _spatial_positions(declared) != _spatial_positions(axes):
@@ -145,7 +152,12 @@ def _physical_transform(raster: LazyRaster | TiffRaster, axes: tuple[str, ...]) 
 
 @dataclass(frozen=True, slots=True)
 class ImageInput:
-    """Validated decoder and scientific choices, independent of store management."""
+    """Validated image options shared by direct reads and store conversion.
+
+    The supplied axes describe decoded storage order. The chunk sizes
+    describe the final channel-first array. Keeping those orders distinct
+    lets a TIFF row read use the chunk size of the correct output axis.
+    """
 
     coordinate_system: str
     image_format: _ImageFormat
@@ -166,11 +178,17 @@ class ImageInput:
         return read_jpeg(file, context=_CONTEXT)
 
     def read(self, file: ArtifactFile) -> DataArray | DataTree:
-        """Build a lazy CYX or CZYX image with channel labels and a pixel or micrometre transform."""
+        """Build a lazy CYX or CZYX image from the caller's decoded storage axes.
+
+        Normalize axes before generating levels. Resolve physical spacing and
+        channel labels against the original storage order, where the source
+        metadata can still be matched to the caller's interpretation.
+        """
         source_axes = self.axes
         target_axes = _CANONICAL_AXES[frozenset(source_axes)]
         chunks_by_axis = self.options.image_chunks(volume="z" in source_axes)
         raster = self._read_raster(file, chunks_by_axis)
+
         try:
             normalized = normalize_raster_axes(
                 raster.data,
@@ -182,6 +200,7 @@ class ImageInput:
             # The axes are the caller's, so a mismatch with the file is a caller error.
             add_reader_context(error, context=_CONTEXT, path=file)
             raise
+
         factors = self.options.image_scale_factors(normalized, element="the image")
         transform = _physical_transform(raster, source_axes)
         channels = channel_names(raster, source_axes, count=int(normalized.shape[0]), context=_CONTEXT)

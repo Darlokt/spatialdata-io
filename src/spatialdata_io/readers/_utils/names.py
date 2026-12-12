@@ -135,7 +135,8 @@ def sanitize_column_names(
         message = f"{source} has duplicate {'column names' if kind == 'column' else 'names'} {duplicates!r}."
         raise ValueError(message)
 
-    # SpatialData forbids "_index" only as an obs or var column name.
+    # Reserve valid source names before assigning suffixes. A repaired name
+    # must not displace a valid column appearing later in the header.
     forbidden = _INDEX_COLUMN if kind == "column" else None
     taken = {name.lower() for name in reserved}
     reserved_names = frozenset(reserved)
@@ -152,6 +153,7 @@ def sanitize_column_names(
         if keep:
             result.append(name)
             continue
+
         repaired = _repair(name)
         candidate = "index" if repaired == forbidden else repaired
         # "_" plus a suffix would start with "__", so "_" is numbered "_1", "_2", ...

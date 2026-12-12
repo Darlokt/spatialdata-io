@@ -50,7 +50,11 @@ HUBMAP_CHANNEL_FIELDS = pa.schema(
 def channel_schema(
     header: tuple[str, ...], *, context: ReaderErrorContext, path: Path
 ) -> tuple[Literal["hubmap", "markers"], pa.Schema]:
-    """Resolve panel fields by name, rejecting ambiguous case or whitespace variants."""
+    """Return a panel dialect and an Arrow projection using the source field names.
+
+    Match required fields after trimming whitespace and folding case.
+    Multiple matches for one field make the header ambiguous.
+    """
     names = {column.strip().casefold() for column in header}
     hubmap = bool(names.intersection(HUBMAP_CHANNEL_FIELDS.names[1:])) or (
         "channel id" in names and "marker" not in names
@@ -94,6 +98,7 @@ def hubmap_annotations(
             found="null channel annotations",
             expected="a channel identifier and three Yes/No values in every row",
         )
+
     identifiers = rows.column(0).to_pylist()
     if len(set(identifiers)) != channel_count or any(portable_text(name) is None for name in identifiers):
         raise ReaderFormatError(

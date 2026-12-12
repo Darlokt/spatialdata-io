@@ -86,7 +86,12 @@ def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int
 def _channels_csv(
     path: ArtifactFile, context: ReaderErrorContext, names: set[str], channel_count: int
 ) -> Mapping[str, object]:
-    """Read a bounded marker list or HuBMAP panel and project its supported fields."""
+    """Read one bounded panel and preserve its meaning.
+
+    HuBMAP rows describe individual measured channels, including repeats.
+    A marker list instead describes a set of names for comparison with the
+    scan, so repeated names count only once.
+    """
     with open_csv_stream(path, context=context, compressed=False) as source:
         data = source.read(_SIDECAR_BYTES + 1)
     _check_size(data, path, context)

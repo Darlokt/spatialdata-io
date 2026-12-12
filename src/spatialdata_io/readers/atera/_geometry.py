@@ -132,7 +132,12 @@ def _decode(
 
 
 def _polygon_arrays(polygons: Group, source: BoundarySource, context: ReaderErrorContext) -> _PolygonArrays:
-    """Validate that the padded vertex matrix and its three annotations share a polygon row axis."""
+    """Validate that the padded vertex matrix and its three annotations share a polygon row axis.
+
+    Inspect shapes and dtypes while the archive is open. The vertex
+    width counts individual values in XY pairs. The row count bounds
+    the largest one-based label, including empty polygon records.
+    """
     vertices = array(polygons, "vertices")
     counts = array(polygons, "num_vertices")
     owners = array(polygons, "cell_index")
@@ -150,11 +155,13 @@ def _polygon_arrays(polygons: Group, source: BoundarySource, context: ReaderErro
             expected="float32 vertices in a matrix of padded XY pairs",
             found=f"vertices with shape {vertices.shape} and dtype {vertices.dtype}",
         )
+
     rows = vertices.shape[0]
     if rows > _MAX_ORDINAL:
         raise ReaderFormatError(
             context=context, path=source.path, expected="polygon ordinals representable as uint32", found=f"{rows} rows"
         )
+
     for column, dtype in ((counts, np.int32), (owners, np.uint32), (methods, np.uint32)):
         if column.shape != (rows,) or np.dtype(column.dtype) != dtype:
             raise ReaderFormatError(
@@ -185,7 +192,13 @@ def read_boundaries(
     cell_ids: pd.Index,
     policy: Literal["keep", "drop", "raise"],
 ) -> GeoDataFrame:
-    """Build the selected shapes from bounded batches of full-resolution rings."""
+    """Build the selected shapes from bounded batches of full-resolution rings.
+
+    Check every owner, including rows with no outline. Cells follow
+    mask order. A nucleus retains its one-based source label even when
+    other nuclei lack outlines or fail the geometry policy. Several
+    nuclei may refer to a single packed cell ID.
+    """
     context = ReaderErrorContext("atera", f"{kind} boundaries", source.version)
     polygons = _polygon_set(group, source, kind, context)
     arrays = _polygon_arrays(polygons, source, context)
@@ -198,6 +211,7 @@ def read_boundaries(
             expected="a source polygon record for every cell",
             found=f"{rows} records for {len(cell_ids)} cells",
         )
+
     geometry = np.empty(rows, dtype=np.object_)
     owner_rows = np.empty(rows, dtype=np.uint32)
     codes = np.empty(rows, dtype=np.uint32)
@@ -233,6 +247,7 @@ def read_boundaries(
                 expected=f"num_vertices to be zero or between {_MIN_RING_VERTICES} and {width // 2}",
                 found=f"an unrepresentable ring in the batch starting at row {start}",
             )
+
         active_codes = np.asarray(arrays.methods[start:stop], dtype=np.uint32)[present]
         if (active_codes >= len(source.methods)).any():
             raise ReaderFormatError(
@@ -262,6 +277,7 @@ def read_boundaries(
             context=context,
             policy=policy,
         )
+
     frame = GeoDataFrame(
         {
             "cell_id": cell_ids.take(owner_rows[:size]),

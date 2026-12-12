@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
 
 def _names[T: str](values: Sequence[T] | None, option: str) -> tuple[T, ...] | None:
+    """Keep portable identifiers in caller order and reject empty or repeated entries."""
     if values is None:
         return None
     if (
@@ -65,6 +66,7 @@ def _names[T: str](values: Sequence[T] | None, option: str) -> tuple[T, ...] | N
 
 
 def _check_mapping(values: Mapping[str, object], option: str) -> None:
+    """Require nonempty mappings keyed by portable scan stems."""
     if not isinstance(values, Mapping):
         message = f"{option} must be a mapping keyed by region."
         raise TypeError(message)
@@ -74,6 +76,7 @@ def _check_mapping(values: Mapping[str, object], option: str) -> None:
 
 
 def _check_files(files: Mapping[str, str | Path], chosen: tuple[str, ...] | None) -> None:
+    """Check each mask path and its membership in any explicit region selection."""
     _check_mapping(files, "label_files")
     if any(not isinstance(file, str | Path) for file in files.values()):
         message = "label_files values must be paths."
@@ -93,7 +96,12 @@ def _selection(
     registrations: Mapping[str, Affine] | None,
     channel_names: Sequence[str] | None,
 ) -> tuple[tuple[Element, ...], tuple[str, ...] | None]:
-    """Use the supplied mask keys as the full region selection for labels-only reads."""
+    """Resolve requested products and the regions that need reference grids.
+
+    Labels alone select exactly the supplied mask keys. With intensity
+    images, the same mapping may cover a subset of selected regions.
+    Each registration must refer to a supplied mask.
+    """
     selected: tuple[Element, ...] = _names(elements, "elements") or ("fullres_image",)
     chosen = _names(regions, "regions")
     if unknown := set(selected).difference(get_args(Element)):
@@ -102,6 +110,7 @@ def _selection(
     if ("instance_labels" in selected) != (files is not None):
         message = "instance_labels and label_files must be supplied together."
         raise ValueError(message)
+
     if files is not None:
         _check_files(files, chosen)
         if selected == ("instance_labels",):
@@ -112,6 +121,7 @@ def _selection(
                 message = "A labels-only read requires a mask for every requested region."
                 raise ValueError(message)
             chosen = tuple(files)
+
     if registrations is not None:
         _check_mapping(registrations, "labels_to_image")
         if files is None or registrations.keys() - files.keys():
@@ -144,6 +154,7 @@ def _region_attributes(region: Region, grid: Placement) -> dict[str, object]:
         reference["pixel_size_um"] = list(scan.pixel_size_um)
     if scan.stage_position_um is not None:
         reference["stage_position_um"] = list(scan.stage_position_um)
+
     marker_names = {ch.marker for ch in scan.channels if ch.marker is not None}
     return {
         "reference": reference,
@@ -162,17 +173,24 @@ def _region_attributes(region: Region, grid: Placement) -> dict[str, object]:
 def _assemble(
     regions: tuple[Region, ...], elements: tuple[Element, ...], names: tuple[str, ...] | None, raster: RasterOptions
 ) -> SpatialData:
-    """Place each region's requested encodings and masks in the reference scan's frame."""
+    """Place the requested images and masks in their acquisition frames.
+
+    Compute placements across references before building individual lazy
+    images. Preserve measured channel identities separately from any
+    display labels supplied by the caller.
+    """
     grids = scan_placements({region.prefix.removesuffix("_"): region.reference for region in regions})
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
     attrs: dict[str, dict[str, object]] = {}
     versions = set()
+
     for region in regions:
         grid = grids[region.prefix.removesuffix("_")]
         products: dict[str, dict[str, object]] = {}
         versions.add(region.reference.format_version)
         attrs[region.name] = _region_attributes(region, grid) | {"products": products}
+
         for product, scan in _intensities(region, elements).items():
             key = region.prefix + product
             coordinates = display_names(scan, names)
@@ -185,6 +203,7 @@ def _assemble(
             )
             products[product] = {"key": key, **scan_attributes(scan, coordinates)}
             versions.add(scan.format_version)
+
         if region.mask is not None:
             key = region.prefix + "instance_labels"
             labels[key] = read_mask(
@@ -192,6 +211,7 @@ def _assemble(
             )
             matrix = region.mask.to_image or ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
             products["instance_labels"] = {"key": key, "labels_to_image": [list(row) for row in matrix]}
+
     result = SpatialData(images=images, labels=labels, attrs={"akoya": {"regions": attrs}})
     set_reader_provenance(
         result.attrs, reader="phenocycler", format_version=next(iter(versions)) if len(versions) == 1 else None
@@ -307,6 +327,7 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
     selected, chosen = _selection(elements, regions, label_files, labels_to_image, channel_names)
     names = _names(channel_names, "channel_names")
     raster = make_raster_options(scale_factors, chunks)
+
     layout = discover_layout(
         path,
         elements=selected,
@@ -315,6 +336,7 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
         labels_to_image=labels_to_image or {},
         path_policy=path_policy,
     )
+
     keys = [
         validate_element_name(region.prefix + product, parameter="elements")
         for region in layout.regions

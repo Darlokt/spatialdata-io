@@ -86,7 +86,12 @@ class ZarrArraySource:
 
 
 class _ContainedLocalStore(LocalStore):
-    """Validate metadata and pixel keys when the decoder requests them."""
+    """Apply the reader's path policy to each local Zarr key at read time.
+
+    A missing chunk may represent fill data. A dangling symlink or an
+    existing entry of the wrong kind must fail even when fill is allowed.
+    Lazy reads repeat these checks because files can change after discovery.
+    """
 
     def __init__(self, path: Path, *, path_policy: PathPolicy, context: ReaderErrorContext) -> None:
         """Open a read-only local store with the reader's key containment policy."""
@@ -108,6 +113,7 @@ class _ContainedLocalStore(LocalStore):
                 if entry == self.root:
                     raise
                 entry = entry.parent
+
         try:
             target = entry.resolve(strict=True)
             if stat.S_ISLNK(mode):
@@ -116,6 +122,7 @@ class _ContainedLocalStore(LocalStore):
             raise ReaderFormatError(
                 context=self._context, path=entry, found="a dangling Zarr member", expected="an existing target"
             ) from error
+
         if entry == path and not stat.S_ISREG(mode):
             raise ReaderFormatError(
                 context=self._context, path=path, found="a non-file Zarr member", expected="a regular file"
@@ -178,7 +185,12 @@ class _ContainedLocalStore(LocalStore):
 def _read_selection(
     source: ZarrArraySource, selection: tuple[slice, ...], *, context: ReaderErrorContext
 ) -> NDArray[np.generic]:
-    """Open a task-owned store and verify one decoded chunk against inspection metadata."""
+    """Open the selected directory or ZIP store for one chunk and close it on every exit.
+
+    A missing Zarr v2 chunk with no fill value has no defined pixels.
+    Require that chunk to exist. For all sources, check the returned shape
+    and dtype against the metadata used to build the graph.
+    """
     expected_shape = tuple(part.stop - part.start for part in selection)
     if 0 in expected_shape:
         return np.empty(expected_shape, dtype=source.dtype)

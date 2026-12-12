@@ -136,7 +136,12 @@ def bin_centers(
 def fit_homography(
     source: NDArray[np.float64], target: NDArray[np.float64], *, context: ReaderErrorContext
 ) -> NDArray[np.float64]:
-    """Fit a normalized projective map from well-spread validated correspondences."""
+    """Fit a normalized projective map from well-spread validated correspondences.
+
+    Pair native (column, row) sites with full-resolution image (x, y)
+    pixels. Normalize both axes for the least-squares solve and return the
+    map in the original units. Reject degenerate samples and singular maps.
+    """
     source_mean, target_mean = source.mean(axis=0), target.mean(axis=0)
     source_scale, target_scale = source.std(axis=0), target.std(axis=0)
     if np.any(source_scale == 0) or np.any(target_scale == 0):

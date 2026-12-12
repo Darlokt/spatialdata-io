@@ -75,6 +75,7 @@ def count_types(header: Sequence[str], path: ArtifactFile) -> pa.Schema:
             found="no feature columns",
             expected="a cell-ID field and at least one count feature",
         )
+
     if header[0] not in ("", "label"):
         raise ReaderFormatError(
             context=COUNTS_CONTEXT,
@@ -153,7 +154,13 @@ def validate_cell_ids(ids: pa.Array | pa.ChunkedArray, *, context: ReaderErrorCo
 
 
 def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[list[BoundaryFeature], pd.Index]:
-    """Validate the Feature schema and cast the independent top-level feature IDs to the cell-ID type."""
+    """Validate the Feature schema and cast the independent top-level feature IDs to the cell-ID type.
+
+    The top-level ``id`` establishes identity, even when ``properties.id``
+    has a different value. Normalize absent properties to ``None`` in the
+    owned document. Check IDs after conversion so numerically equivalent
+    spellings cannot identify two cells.
+    """
     features = document.get("features")
     if document.get("type") != "FeatureCollection" or not isinstance(features, list) or not features:
         raise ReaderFormatError(
@@ -219,6 +226,7 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
             found=f"feature ids that are not integers ({error})",
             expected=expected,
         ) from error
+
     index = validate_cell_ids(identifiers, context=BOUNDARIES_CONTEXT, path=path)
     # The schema above validates feature identity and properties. Geometry
     # structure belongs to the shared GeoJSON polygon constructor.
@@ -228,7 +236,11 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
 def boundary_properties(
     features: list[BoundaryFeature], path: ArtifactFile
 ) -> dict[str, pd.arrays.ArrowExtensionArray]:
-    """Preserve nullable integer properties without rounding through floating point."""
+    """Preserve nullable integer properties without rounding through floating point.
+
+    Infer one type per property across the original features. Missing
+    keys stay null and a geometry drop cannot hide an incompatible value.
+    """
     rows = [feature["properties"] or {} for feature in features]
     columns = {}
     for name in dict.fromkeys(key for row in rows for key in row):

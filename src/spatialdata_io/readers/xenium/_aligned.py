@@ -156,6 +156,7 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     if not math.isfinite(pixel_size) or pixel_size <= 0:
         message = "pixel_size must be a finite positive number of micrometres."
         raise ValueError(message)
+
     if not isinstance(already_registered, bool):
         message = "already_registered must be a boolean."
         raise TypeError(message)
@@ -165,6 +166,7 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     if keypoint_model not in (None, "similarity", "affine"):
         message = "keypoint_model must be 'similarity', 'affine' or None."
         raise ValueError(message)
+
     axes = validate_data_axes(data_axes)
     raster = make_raster_options(scale_factors, chunks)
     if sum((alignment_file is not None, keypoints_file is not None, already_registered)) != 1:
@@ -173,6 +175,7 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     if keypoint_model is not None and keypoints_file is None:
         message = "An explicit keypoint_model requires keypoints_file."
         raise ValueError(message)
+
     image = require_file(Path(image_file).expanduser(), context=_CONTEXT)
     alignment: ArtifactFile | AlignmentKeypoints | None = None
     if keypoints_file is not None:
@@ -184,6 +187,7 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         )
     elif alignment_file is not None:
         alignment = require_file(Path(alignment_file).expanduser(), context=_CONTEXT)
+
     transformation: BaseTransformation = (
         Scale([pixel_size, pixel_size], axes=("y", "x"))
         if alignment is None

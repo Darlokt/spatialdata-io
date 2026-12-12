@@ -104,11 +104,14 @@ def curio(
     if not isinstance(analysis, bool):
         message = "curio: analysis must be a bool."
         raise TypeError(message)
+
     layout = discover_layout(path, analysis=analysis, path_policy=path_policy)
     table, circles, duplicates = build_beads(layout)
+
     result = SpatialData(tables={"table": table}, shapes={CIRCLES: circles})
     result.attrs["curio"] = {"sample_id": layout.sample_id}
     set_reader_provenance(result.attrs, reader="curio")
+
     if duplicates:
         warn_user(f"curio {layout.sample_id}_anndata.h5ad: " + "; ".join(map(str, duplicates)))
     return result

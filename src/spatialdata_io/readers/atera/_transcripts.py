@@ -108,7 +108,12 @@ class _Vocabulary:
 
 @dataclass(frozen=True, slots=True)
 class _TileSlice:
-    """Tile-local physical ranges and expected (length, feature index) pairs."""
+    """Tile-local physical ranges and expected (length, feature index) pairs.
+
+    Ranges are half-open offsets within one tile. Adding ``offset`` gives
+    archive-wide row ordinals. Contiguous ranges can cover several
+    features, so keep each expected feature span separately.
+    """
 
     tile: str
     tile_rows: int
@@ -159,7 +164,12 @@ def _integers(archive: _Archive, name: str, values: JSON, length: int, maximum: 
 
 
 def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, ...] | None) -> _Vocabulary:
-    """Validate the molecule coordinate frame and map codewords to source feature categories."""
+    """Validate the molecule coordinate frame and map codewords to source feature categories.
+
+    Multiple source indices may have the same display name, but an
+    explicit name selection must resolve to one index. Keep categories
+    in first-occurrence order across the full source vocabulary.
+    """
     attrs = root.attrs
     for name, value in (
         ("name", "RnaDataset"),
@@ -184,6 +194,7 @@ def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, .
             raise archive.error(
                 name="codeword_gene_names", expected="names matching codeword_gene_mapping", value=declared
             )
+
     selected: tuple[int, ...] | None = None
     if features is not None:
         counts = Counter(names)
@@ -476,7 +487,13 @@ def _read_rows[T: np.generic](
 def _read_tile(
     archive: _Archive, tile: zarr.Group, partition: _TileSlice, vocabulary: _Vocabulary, cell_ids: pd.Index | None
 ) -> pd.DataFrame:
-    """Decode and validate selected molecules, retaining their original row ordinals."""
+    """Decode and validate selected molecules, retaining their original row ordinals.
+
+    Within a borrowed tile, check feature intervals against decoded
+    codewords and assigned IDs against the complete population when
+    available. Unassigned molecules keep their rows with a missing cell
+    ID. Return an in-memory frame independent of the archive.
+    """
     # Select tile-local rows while retaining archive-wide ordinals as the point index.
     rows: slice | NDArray[np.intp]
     index: pd.Index
@@ -506,6 +523,7 @@ def _read_tile(
         raise archive.error(
             name=f"grid/{partition.tile}/overlaps_nucleus", expected="flags 0 or 1", value="a flag outside that domain"
         )
+
     if (codewords >= len(vocabulary.codeword_features)).any():
         raise archive.error(
             name=f"grid/{partition.tile}/codeword_identity",
@@ -523,6 +541,7 @@ def _read_tile(
                 value="inconsistent codeword",
             )
         first += width
+
     packed = pack_ids(cells)
     unassigned = packed == -1
     if cell_ids is not None:
@@ -534,6 +553,7 @@ def _read_tile(
                 expected="assigned cells in the complete population",
                 value=assigned[unknown][:5],
             )
+
     return _frame(vocabulary, coordinates, qv, codewords, features, packed, unassigned, overlaps != 0, index)
 
 

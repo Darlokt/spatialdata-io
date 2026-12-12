@@ -172,11 +172,13 @@ def normalize_metadata(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
     if not identifiers.is_unique:
         raise schema_error(path, METADATA, found="duplicate metadata identities", expected="one metadata row per cell")
     frame.index = pd.Index(identifiers.array, name=None)
+
     for column in frame.columns:
         if column in _METADATA_FLOATS:
             require_finite(frame[column], path, METADATA, column)
         elif column in _METADATA_INTEGERS:
             frame[column] = _metadata_integers(frame[column], path, column)
+
     if "volume" in frame and frame["volume"].lt(0).any():
         raise schema_error(path, METADATA, found="negative volume", expected="nonnegative cell volumes")
     if "anisotropy" in frame and frame["anisotropy"].lt(1).any():
@@ -194,6 +196,7 @@ def _metadata_integers(series: pd.Series, path: ArtifactFile, name: str) -> pd.S
             found=f"invalid {name!r}",
             expected="empty or nonnegative decimal integers with optional zero fraction",
         )
+
     digits = numbers.str.replace(r"[.]0+$", "", regex=True)
     try:
         values = pc.cast(pa.array(digits), pa.uint64(), safe=True)
@@ -234,7 +237,12 @@ def validate_output_annotations(frame: pd.DataFrame, expected: Mapping[str, str]
 
 
 def boundary_columns(schema: pa.Schema, path: ArtifactFile, *, include_z_level: bool) -> tuple[str, ...]:
-    """Validate boundary footer fields and choose the projected physical columns."""
+    """Validate boundary footer fields and choose the projected physical columns.
+
+    Always require cell identity, stack index and WKB geometry. Optional
+    ``Type`` identifies cell boundaries. Only plane shapes consume the
+    physical height ``ZLevel``, which is independent of the stack index.
+    """
     names = schema.names
     _validate_columns(names, path, BOUNDARIES)
     # Unlike csv_header, a Parquet schema may repeat a field name.
@@ -347,14 +355,15 @@ def validate_transcript_columns(columns: Sequence[str], path: ArtifactFile) -> t
 
 def transcript_types(columns: Sequence[str], path: ArtifactFile) -> dict[str, pa.DataType]:
     """Declare the projected transcript fields without decoding textual identities."""
-    return {
-        name: pa.float64()
-        if name in {"global_x", "global_y", "global_z"}
-        else pa.uint64()
-        if name in {"fov", "barcode_id"}
-        else pa.string()
-        for name in validate_transcript_columns(columns, path)
-    }
+    types: dict[str, pa.DataType] = {}
+    for name in validate_transcript_columns(columns, path):
+        if name in {"global_x", "global_y", "global_z"}:
+            types[name] = pa.float64()
+        elif name in {"fov", "barcode_id"}:
+            types[name] = pa.uint64()
+        else:
+            types[name] = pa.string()
+    return types
 
 
 def validate_transcript_fields(frame: pd.DataFrame, path: ArtifactFile) -> None:

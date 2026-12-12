@@ -132,7 +132,12 @@ def _paths(
     adjusted: str | Path | None,
     analyses: Sequence[str | Path] | None,
 ) -> tuple[dict[CountRole, Path], tuple[Path, ...]]:
-    """Validate path syntax and product dependencies without consulting the working directory."""
+    """Validate path syntax and product dependencies without consulting the working directory.
+
+    Each explicit GEF path requires its own population. Analyses always
+    need an explicit list of distinct H5AD paths. Leave relative paths
+    unresolved until the dataset root is known.
+    """
     overrides: dict[CountRole, Path] = {}
     options: tuple[tuple[CountRole, str, str | Path | None], ...] = (
         ("bins", "square_counts_file", square),
@@ -140,11 +145,13 @@ def _paths(
         ("adjusted_cells", "adjusted_cell_counts_file", adjusted),
     )
     for role, option, file in options:
-        if file is not None:
-            if role not in elements:
-                message = f"{option} requires {role}."
-                raise ValueError(message)
-            overrides[role] = Path(_path(file, option))
+        if file is None:
+            continue
+        if role not in elements:
+            message = f"{option} requires {role}."
+            raise ValueError(message)
+        overrides[role] = Path(_path(file, option))
+
     files = (
         ()
         if analyses is None
@@ -285,6 +292,7 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     serial = _dataset_id(dataset_id)
     bins = _bin_selection(bin_sizes, selected="bins" in selected)
     overrides, files = _paths(selected, square_counts_file, cell_counts_file, adjusted_cell_counts_file, analysis_files)
+
     _choice(cell_geometry, "cell_geometry", ("centroid", "polygon"))
     policy = validate_invalid_geometry_policy(invalid_geometries)
     if cell_geometry == "polygon" and selected.isdisjoint({"cells", "adjusted_cells"}):
@@ -293,6 +301,7 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     if cell_geometry != "polygon" and policy != "keep":
         message = "invalid_geometries requires polygon cell_geometry."
         raise ValueError(message)
+
     raster = make_raster_options(scale_factors, chunks)
     if selected.issubset({"bins", "cells", "adjusted_cells", "analyses"}) and (
         raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
@@ -310,11 +319,15 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
         borders=cell_geometry == "polygon",
         path_policy=path_policy,
     )
+
     squares = read_square(layout.square) if layout.square is not None else ()
     cells = tuple(read_cells(source) for source in layout.cells)
     populations: dict[Population, SquareCounts | CellCounts] = {s.bin_size: s for s in squares}
     populations.update((c.source.population, c) for c in cells)
+
+    # A contour drop must never hide an analysis row with an unknown owner.
     analyses, pitch = read_analyses(layout.analyses, counts=populations, resolution=layout.pitch)
+
     frame = transformations(pitch)
     points, shapes, tables = _raw_elements(populations, frame, policy)
     duplicates: list[tuple[Path, list[SparseDuplicateSummary]]] = []
@@ -328,6 +341,7 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
         )
         if sums:
             duplicates.append((analysis.source.file, sums))
+
     image_frame = transformations(pitch, raster=True)
     images = {}
     labels = {}
@@ -336,6 +350,7 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
             images[image.name] = read_image(image, raster=raster, transformations=image_frame)
         else:
             labels[image.name] = read_mask(image, raster=raster, transformations=image_frame)
+
     result = SpatialData(images=images, labels=labels, points=points, shapes=shapes, tables=tables)
     if layout.dataset_id is not None:
         result.attrs["stereoseq"] = {"dataset_id": layout.dataset_id}
@@ -350,16 +365,24 @@ def _raw_elements(
     frame: dict[str, BaseTransformation],
     policy: InvalidGeometryPolicy,
 ) -> tuple[dict[str, dd.DataFrame], dict[str, gpd.GeoDataFrame], dict[str, ad.AnnData]]:
-    """Build raw targets in native order after analysis membership is established."""
+    """Build raw targets in native order after analysis membership is established.
+
+    Square sites use consecutive row numbers. Cell targets use source
+    IDs, which can have gaps. Only polygon selection can remove cells.
+    Apply the retained IDs to the corresponding table before converting
+    its reference positions to micrometres and validating the link.
+    """
     points: dict[str, dd.DataFrame] = {}
     shapes: dict[str, gpd.GeoDataFrame] = {}
     tables: dict[str, ad.AnnData] = {}
+
     for population, product in populations.items():
         name = population_stem(population)
         source = product.source
         context = ReaderErrorContext("stereoseq", f"{name} counts", source.version)
         table = product.table
         table.obsm["spatial"] = product.coordinates
+
         if isinstance(product, SquareCounts):
             target = name + "_points"
             index = pd.RangeIndex(table.n_obs)
@@ -379,6 +402,7 @@ def _raw_elements(
                 shapes[target] = geometry
                 index = geometry.index
                 table = select_cells(table, index, context=context, path=source.file)
+
         finalize_positions(
             table,
             source.grid.resolution,

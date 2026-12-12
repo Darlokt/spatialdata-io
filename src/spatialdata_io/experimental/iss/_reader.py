@@ -36,7 +36,11 @@ def _selection(
     make_var_names_unique: bool,
     data_axes: str | None,
 ) -> frozenset[Element]:
-    """Resolve the required products and reject inactive scientific options."""
+    """Resolve required products and reject options that would have no effect.
+
+    Table rows refer to segmentation labels. An explicit table selection
+    must therefore include the mask, even when intensities are omitted.
+    """
     if elements is None:
         elements = get_args(Element)
     if (
@@ -52,9 +56,11 @@ def _selection(
             f"elements must contain distinct names from {get_args(Element)} and cannot be empty, found {elements!r}."
         )
         raise ValueError(message)
+
     if "table" in selected and LABELS not in selected:
         message = "table requires cell_labels in elements."
         raise ValueError(message)
+
     if not isinstance(make_var_names_unique, bool):
         message = "make_var_names_unique must be a boolean."
         raise TypeError(message)
@@ -188,6 +194,7 @@ def iss(  # noqa: PLR0913, RUF100
     )
     axes = validate_data_axes(data_axes)
     raster = make_raster_options(scale_factors, chunks)
+
     layout = discover_layout(
         path,
         elements=selected,
@@ -199,6 +206,7 @@ def iss(  # noqa: PLR0913, RUF100
     image, mask = read_rasters(
         layout.image, layout.labels if isinstance(layout, SegmentedField) else None, data_axes=axes, raster=raster
     )
+
     tables = {}
     warning = None
     if isinstance(layout, SegmentedField) and layout.table is not None:
@@ -214,12 +222,14 @@ def iss(  # noqa: PLR0913, RUF100
         )
         if duplicates:
             warning = f"iss {layout.table.name}: " + "; ".join(map(str, duplicates))
+
     result = SpatialData(
         images={"fullres_image": image} if image is not None else {},
         labels={LABELS: mask.model} if mask is not None else {},
         tables=tables,
     )
     set_reader_provenance(result.attrs, reader="iss")
+    # Only report merged sparse entries after the linked result is complete.
     if warning:
         warn_user(warning)
     return result

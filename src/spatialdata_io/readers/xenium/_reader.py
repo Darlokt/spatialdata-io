@@ -94,6 +94,7 @@ def _validate_selection(
     if table_target not in (None, "cell_labels", "cell_boundaries", "cell_circles"):
         message = f"Invalid table_target {table_target!r}."
         raise ValueError(message)
+
     if "table" not in requested:
         if analysis or features is not None or table_target not in (None, "cell_labels"):
             message = "analysis, feature_types and shape table_target options require the table element."
@@ -101,6 +102,7 @@ def _validate_selection(
     elif table_target is not None and table_target not in requested:
         message = f"Select table_target={table_target!r} in elements, or pass table_target=None."
         raise ValueError(message)
+
     if not isinstance(he_alignment, str):
         message = "he_alignment must be a string."
         raise TypeError(message)
@@ -318,6 +320,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     context = experiment.context
     source = layout.expression
     attrs, genes, proteins = read_metadata(layout, features, table=isinstance(source, TableSource))
+
     native = _segmentation(layout, requested)
     labels = build_labels(layout, native.masks, requested, raster)
     images = build_images(layout, raster, labels)
@@ -342,6 +345,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     shapes, keep = read_shapes(
         layout, native.cells, population, cells, circles="cell_circles" in requested, policy=policy
     )
+
+    # Transcripts keep their original assignments, including cells removed by the geometry policy.
     points = {}
     if source is not None and source.transcripts is not None and axes is not None and population is not None:
         points["transcripts"] = read_transcripts(
@@ -351,6 +356,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
             cells=population,
             context=context("transcripts"),
         )
+
     tables = {}
     if table_data is not None:
         tables["table"] = table_data.assemble(experiment, native.cells, keep, target=table_target, shapes=shapes)

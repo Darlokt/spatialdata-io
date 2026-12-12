@@ -352,6 +352,7 @@ def normalize_ids(
         if text.index("").as_py() >= 0:
             raise ReaderFormatError(context=context, path=path, found="empty cell_id", expected="nonempty cell IDs")
         return text
+
     if not pa.types.is_integer(column.type) or column.null_count:
         raise ReaderFormatError(
             context=context,
@@ -447,7 +448,12 @@ def require_finite(
 def normalize_cell_table(
     table: pa.Table, declared: pa.Schema, *, required: Sequence[str], path: Path, context: ReaderErrorContext
 ) -> tuple[pa.Table, pd.Index]:
-    """Normalize cell fields in source order, treating null nucleus areas as NaN."""
+    """Normalize cell fields in source order, treating null nucleus areas as NaN.
+
+    Return the normalized table and a unique index of cell IDs. Apply
+    domain checks to the required projection so circle-only reads need
+    no unrelated annotations.
+    """
     for field in declared:
         index = table.schema.get_field_index(field.name)
         if index == -1 or field.name == CELL_ID:
@@ -467,6 +473,7 @@ def normalize_cell_table(
         raise ReaderFormatError(
             context=context, path=path, found="missing required values", expected="complete cell records"
         )
+
     for name in CELL_FLOATS:
         if name not in required:
             continue

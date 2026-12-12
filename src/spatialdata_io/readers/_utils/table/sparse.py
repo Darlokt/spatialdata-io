@@ -126,38 +126,48 @@ def _validate_compressed_sparse(
 
 
 def _sparse_expression(data: sparse.sparray | sparse.spmatrix) -> sparse.csr_array:
-    """Validate borrowed storage before any conversion can combine coordinates."""
+    """Return canonical CSR without modifying the caller's sparse buffers.
+
+    Compressed inputs can already be canonical. Other formats first need
+    rows grouped without adding values. Send duplicates from either path
+    to the same exact reducer before SciPy can sum in the source dtype.
+    """
     # scipy-stubs omits shape, ndim and dtype from the abstract sparse bases.
     metadata = cast("_ShapedArray", data)
     _validate_value_dtype(metadata.dtype, parameter="data")
+
     if isinstance(data, (sparse.csr_array, sparse.csc_array, sparse.csr_matrix, sparse.csc_matrix)):
         compressed = _validate_compressed_sparse(data)
-        if compressed.has_canonical_format:
-            if (
-                isinstance(data, sparse.csr_array)
-                and data.has_canonical_format
-                and data.data.size == compressed.data.size
-                and data.indices.dtype == compressed.indices.dtype
-                and data.indptr.dtype == compressed.indptr.dtype
-            ):
-                return data
-            return sparse.csr_array(compressed)
-    else:
-        _validate_two_dimensions(metadata)
-        # Coordinate-form construction of CSR would sum duplicates in the input dtype.
-        # Group by row without arithmetic, preserving entries for the exact reducer.
-        # scipy-stubs omits the constructor overload for the abstract sparse bases.
-        coo = sparse.coo_array(data)  # pyrefly: ignore[no-matching-overload]
-        values, indices = coo.data, coo.col
-        if np.any(coo.row[1:] < coo.row[:-1]):
-            order = np.argsort(coo.row, kind="stable")
-            values, indices = values[order], indices[order]
-        pointers = np.empty(coo.shape[0] + 1, dtype=np.intp)
-        pointers[0] = 0
-        np.cumsum(np.bincount(coo.row, minlength=coo.shape[0]), out=pointers[1:])
-        compressed = sparse.csr_array((values, indices, pointers), shape=coo.shape)
-        if compressed.has_canonical_format:
-            return compressed
+        if not compressed.has_canonical_format:
+            return reduce_duplicates(compressed)
+
+        # A fresh wrapper can reveal stale flags, spare capacity or index
+        # widths that make it unsafe to return the caller's array directly.
+        if (
+            isinstance(data, sparse.csr_array)
+            and data.has_canonical_format
+            and data.data.size == compressed.data.size
+            and data.indices.dtype == compressed.indices.dtype
+            and data.indptr.dtype == compressed.indptr.dtype
+        ):
+            return data
+        return sparse.csr_array(compressed)
+
+    _validate_two_dimensions(metadata)
+
+    # scipy-stubs omits the constructor overload for the abstract sparse bases.
+    coo = sparse.coo_array(data)  # pyrefly: ignore[no-matching-overload]
+    values, indices = coo.data, coo.col
+    if np.any(coo.row[1:] < coo.row[:-1]):
+        order = np.argsort(coo.row, kind="stable")
+        values, indices = values[order], indices[order]
+
+    pointers = np.empty(coo.shape[0] + 1, dtype=np.intp)
+    pointers[0] = 0
+    np.cumsum(np.bincount(coo.row, minlength=coo.shape[0]), out=pointers[1:])
+    compressed = sparse.csr_array((values, indices, pointers), shape=coo.shape)
+    if compressed.has_canonical_format:
+        return compressed
     return reduce_duplicates(compressed)
 
 

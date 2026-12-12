@@ -71,12 +71,18 @@ def _read_channel(path: ArtifactFile) -> Array:
 
 
 def read_images(mosaics: Mosaics, *, options: RasterOptions) -> dict[str, DataArray | DataTree]:
-    """Build one image ``mosaic_z<index>`` per selected plane on a common source grid."""
+    """Build one image ``mosaic_z<index>`` per selected plane on a common source grid.
+
+    All selected grayscale channels must agree on native YX dimensions
+    and dtype. The inverse instrument transform applies to every mosaic.
+    Without this calibration, the common frame stays in mosaic pixels.
+    """
     transformations: dict[str, BaseTransformation] = (
         {"mosaic_pixels": Identity()} if mosaics.transform is None else {"global": read_transform(mosaics.transform)}
     )
 
     images: dict[str, DataArray | DataTree] = {}
+
     reference: tuple[tuple[int, ...], np.dtype[np.generic]] | None = None
     for layer in mosaics.layers:
         arrays = [_read_channel(channel.path) for channel in layer.channels]

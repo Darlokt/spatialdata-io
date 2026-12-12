@@ -127,6 +127,40 @@ def _mapping_batches(path: ArtifactFile, context: ReaderErrorContext) -> Generat
         raise
 
 
+def _mapping_rows(  # noqa: PLR0913 - Batch barcodes, source axis, shared coverage and diagnostics.
+    barcodes: pd.Index,
+    raw_names: pd.Index,
+    offset: int,
+    seen: NDArray[np.bool_],
+    *,
+    path: ArtifactFile,
+    context: ReaderErrorContext,
+) -> NDArray[np.int64]:
+    """Match one mapping batch to raw 2 µm rows and mark them in the shared coverage mask.
+
+    A batch matching the corresponding matrix slice already has distinct
+    barcodes. Reordered batches need both an internal duplicate check and
+    the cross-batch check against ``seen``.
+    """
+    end = offset + len(barcodes)
+    if raw_names[offset:end].equals(barcodes):
+        indices = np.arange(offset, end, dtype=np.int64)
+        invalid = seen[offset:end].any()
+    else:
+        indices = raw_names.get_indexer(barcodes)
+        invalid = np.any(indices < 0) or np.unique(indices).size != indices.size or np.any(seen[indices])
+
+    if invalid:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found="unknown or repeated 2 µm barcode",
+            expected="one mapping per raw 2 µm bin",
+        )
+    seen[indices] = True
+    return indices
+
+
 def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction.
     raw: Counts,
     mapping_file: ArtifactFile,
@@ -144,6 +178,7 @@ def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction
     """
     context = ReaderErrorContext("visium_hd", "nucleus aggregation", version)
     mapping_context = ReaderErrorContext("visium_hd", "barcode mappings", version)
+
     cell_var = population.var
     validate_nucleus_feature_columns(cell_var, population.path, context=context)
     counts, obs, var, raw_file = raw.X, raw.obs, raw.var, raw.path
@@ -168,24 +203,8 @@ def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction
         for batch in batches:
             validate_mappings(batch, mapping_file, context=mapping_context)
             barcodes = pd.Index(batch.column("square_002um"), dtype=raw_names.dtype)
-            end = offset + len(barcodes)
-            # Space Ranger commonly writes both populations in the same order.
-            # Verify every literal barcode before using its ordinal row.
-            if raw_names[offset:end].equals(barcodes):
-                indices = np.arange(offset, end, dtype=np.int64)
-                invalid = seen[offset:end].any()
-            else:
-                indices = raw_names.get_indexer(barcodes)
-                invalid = np.any(indices < 0) or np.unique(indices).size != indices.size or np.any(seen[indices])
-            offset = end
-            if invalid:
-                raise ReaderFormatError(
-                    context=context,
-                    path=mapping_file,
-                    found="unknown or repeated 2 µm barcode",
-                    expected="one mapping per raw 2 µm bin",
-                )
-            seen[indices] = True
+            indices = _mapping_rows(barcodes, raw_names, offset, seen, path=mapping_file, context=context)
+            offset += len(barcodes)
 
             members = batch.column("in_nucleus").to_numpy(zero_copy_only=False)
             assigned: pd.Index[str] = pd.Index(batch.column("cell_id"), dtype=population_names.dtype)
@@ -314,12 +333,14 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
     ids = pd.Index(population.obs["instance_id"])
     if isinstance(target, CountedNuclei) and nuclei is not None:
         _check_ids(ids, nuclei.shapes.index, target.path, version=version, kind="matrix")
+
     kept = None
     if isinstance(source, Cells):
         cells = read_boundaries(source.boundaries, frame, kind="cell", version=version)
         _check_ids(ids, cells.shapes.index, source.boundaries, version=version, kind="matrix")
         if nuclei is not None and target is not None:
             _check_ids(nuclei.shapes.index, cells.shapes.index, target.path, version=version, kind="nucleus owner")
+
         kept = _retained(cells, source.boundaries, "cell", policy, version)
         ids = ids[ids.isin(kept.index)]
         if not len(ids):
@@ -331,6 +352,7 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
             )
         geometry = kept.loc[ids]
         shapes["cell_boundaries"] = geometry
+
         selected = population.obs["instance_id"].isin(ids).to_numpy()
         # Only a second table needs an independent feature axis. Keep the
         # source axes untouched until aggregation has checked their order.
@@ -355,6 +377,7 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
     geometry = _select_nuclei(nuclei, target, ids, kept, policy=policy, version=version)
     ids = geometry.index
     shapes["nucleus_boundaries"] = geometry
+
     if isinstance(target, CountedNuclei):
         if raw is None:
             message = "Missing raw native counts for nuclei"

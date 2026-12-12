@@ -99,7 +99,13 @@ class MatrixSource:
 def read_matrix_source(
     root: zarr.Group, artifact: ArtifactFile, shape: tuple[int, int], *, axis: Literal["cell", "feature"]
 ) -> MatrixSource:
-    """Check matrix encoding, exact shape, integer metadata and pointer bounds."""
+    """Check matrix encoding, exact shape, integer metadata and pointer bounds.
+
+    The shape always follows cell and feature order. A CSC archive
+    indexes features through its pointers, while CSR indexes cells.
+    Materialize the pointer array and borrow the values and index arrays
+    until the caller closes the archive.
+    """
     properties = root.attrs.get("matrix_properties")
     if not _matches_matrix_properties(properties, axis, shape):
         raise matrix_error(
@@ -107,6 +113,7 @@ def read_matrix_source(
             found="matrix_properties inconsistent with matrix axes",
             expected=f"major axis {axis!r}, shape {shape}",
         )
+
     group = group_at(root, "X")
     encoding = CSR_ENCODING if axis == "cell" else CSC_ENCODING
     stored_encoding = anndata_encoding(group)
@@ -132,6 +139,7 @@ def read_matrix_source(
                 found=f"{node.path} with shape {node.shape}, dtype {node.dtype} and encoding {stored_encoding!r}",
                 expected="a one-dimensional integer AnnData array (0.2.0)",
             )
+
     major_size, minor_size = shape if axis == "cell" else shape[::-1]
     if data.shape != indices.shape or indptr.shape != (major_size + 1,):
         raise matrix_error(
@@ -254,10 +262,17 @@ def _row_entries(
 
 
 def _project_csr(source: MatrixSource, selected: NDArray[np.intp] | None, rows: NDArray[np.intp] | None) -> csr_array:
-    """Project selected rows and features through the native CSR in two bounded passes."""
+    """Project selected rows and features through the native CSR in two bounded passes.
+
+    Row and column positions refer to the original axes. Validate all
+    entries of each selected row before counting retained columns, so a
+    feature projection cannot hide duplicate source coordinates. Return
+    an owned, sorted CSR array in the selected axis order.
+    """
     pointers = source.pointers
     if rows is not None:
         pointers = np.concatenate(([0], np.cumsum(pointers[rows + 1] - pointers[rows])))
+
     column_map = None
     if selected is not None:
         column_map = np.full(source.shape[1], -1, dtype=np.intp)
@@ -308,6 +323,7 @@ def _project_csc(source: MatrixSource, selected: NDArray[np.intp] | None) -> csr
         source_starts, source_stops = source.pointers[:-1], source.pointers[1:]
     else:
         source_starts, source_stops = source.pointers[selected], source.pointers[selected + 1]
+
     pointers = np.empty(len(source_starts) + 1, dtype=np.int64)
     pointers[0] = 0
     np.cumsum(source_stops - source_starts, out=pointers[1:])
@@ -377,6 +393,7 @@ def read_column(
         codes, categories, ordered = category_arrays(node, source.artifact)
         if size is not None and codes.shape != (size,):
             raise matrix_error(source.artifact, found=f"unequal lengths at {codes.path}", expected=f"{size} codes")
+
         # The schema checks the integer family before passing codes to pandas.
         raw = cast(
             "NDArray[np.integer]",
@@ -389,6 +406,7 @@ def read_column(
             raise matrix_error(
                 source.artifact, found=f"{node.path}: {error}", expected="valid categorical codes and unique categories"
             ) from error
+
     if (
         isinstance(node, zarr.Array)
         and node.ndim == 1
@@ -397,10 +415,12 @@ def read_column(
         node = checked_array(node)
         if size is not None and node.shape != (size,):
             raise matrix_error(source.artifact, found=f"unequal lengths at {node.path}", expected=f"{size} values")
+
         if selected is not None and node.dtype.kind in "biuf":
             return np.asarray(node.oindex[selected])
         values = array_values(node, source.artifact)
         return values if selected is None else values[selected]
+
     raise matrix_error(
         source.artifact,
         found=f"missing or unsupported annotation {source.group.path}/{name}",
@@ -462,7 +482,12 @@ def _select_features(
 
 @contextmanager
 def open_counts(source: CountSource) -> Generator[Counts]:
-    """Bind the primary axes before consulting segmentation or decoding count values."""
+    """Bind the primary axes before consulting segmentation or decoding count values.
+
+    The yielded annotations, matrix sources and analysis metadata share
+    the primary ZIP. Finish table construction within this context. The
+    complete cell index can be retained for later transcript validation.
+    """
     query = source.query
     with _open_matrix(source.csr) as (root, context):
         obs = _axis(root, source.csr, "obs", TABLE_OBS_REQUIRED)
@@ -480,6 +505,7 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
     artifact = counts.csc
     if artifact is None:
         return read_expression(counts.csr, counts.columns, rows=rows)
+
     with _open_matrix(artifact) as (root, context):
         obs = _axis(root, artifact, "obs", TABLE_OBS_REQUIRED)
         var = _axis(root, artifact, "var", ("feature_id",))
@@ -495,6 +521,7 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
                     found=f"CSC {name} axis differs from CSR",
                     expected=f"identical IDs and order to {counts.csr.artifact}",
                 )
+
         source = read_matrix_source(root, artifact, counts.csr.shape, axis="feature")
         if source.dtype != counts.csr.dtype:
             raise matrix_error(

@@ -52,7 +52,11 @@ def discover_layout(  # noqa: PLR0913, RUF100
     table_file: str | Path | None,
     path_policy: PathPolicy,
 ) -> ImageOnly | SegmentedField:
-    """Validate overrides for the selected roles and resolve paths without opening payloads."""
+    """Resolve selected file roles for a single ISS field.
+
+    A direct override must match its selected role. An intensity image
+    can stand alone, but an expression table needs a separate mask file.
+    """
     for role, value in (("fullres_image", fullres_image_file), (LABELS, cell_labels_file), ("table", table_file)):
         if value is None:
             continue
@@ -71,6 +75,7 @@ def discover_layout(  # noqa: PLR0913, RUF100
     root = DatasetRoot.open(path, context=context, path_policy=path_policy)
 
     def source(role: Element, override: str | Path | None, default: str) -> ArtifactFile:
+        """Resolve a caller override against the field root or require the published filename."""
         artifact = ReaderErrorContext("iss", role)
         if override is None:
             return root.file(default, context=artifact)
@@ -79,6 +84,7 @@ def discover_layout(  # noqa: PLR0913, RUF100
     image = source("fullres_image", fullres_image_file, "raw.ome.tif") if "fullres_image" in elements else None
     if image is not None and LABELS not in elements:
         return ImageOnly(image)
+
     labels = source(LABELS, cell_labels_file, "label.ome.tif")
     if image is not None and labels.samefile(image):
         raise ReaderFormatError(
@@ -87,5 +93,6 @@ def discover_layout(  # noqa: PLR0913, RUF100
             found=f"the same file as fullres_image {image}",
             expected="distinct image and cell label files",
         )
+
     table = source("table", table_file, "iss.h5ad") if "table" in elements else None
     return SegmentedField(labels, image, table)

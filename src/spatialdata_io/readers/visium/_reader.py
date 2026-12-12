@@ -175,6 +175,7 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         if ("fullres_image" in selected) != (fullres_image_file is not None):
             message = "Select fullres_image and supply fullres_image_file together."
             raise ValueError(message)
+
     original = None if fullres_image_file is None else (fullres_image_file, image_kind(fullres_image_file))
     options = make_image_options(
         original[1] if original else None,
@@ -183,6 +184,7 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         scale_factors=scale_factors,
         chunks=chunks,
     )
+
     layout = discover_layout(
         path,
         elements=selected,
@@ -193,6 +195,7 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     )
     spots = layout.spots if isinstance(layout, SpatialLayout) else None
     version = spots.version if spots else None
+
     images = {}
     shapes = {}
     tables = {}
@@ -201,6 +204,7 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         images["fullres_image"], fullres_shape, spacing = read_fullres(
             layout.fullres_image, options=options, frame=pixel_frame(layout.dataset_id), version=version
         )
+
     if isinstance(layout, SpatialLayout):
         grid = Grid(layout.dataset_id, read_scale_factors(layout.scale_factors, version=version), spacing)
         images.update(read_previews(layout, grid, fullres_shape=fullres_shape, raster=options.raster))

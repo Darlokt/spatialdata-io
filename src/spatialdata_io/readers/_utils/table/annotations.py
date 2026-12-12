@@ -151,7 +151,12 @@ def _convert_arrow_values(
     location: str,
     allow_float_nulls: bool,
 ) -> ExtensionArray | np.ndarray:
-    """Map one Arrow column or index to supported storage with exact semantics."""
+    """Convert one Arrow annotation to a dtype that AnnData can persist.
+
+    Nullable integers and booleans retain their missing values. Floating
+    storage cannot distinguish null from NaN, so callers must opt in to
+    that conversion when nulls occur. Keep text in Arrow-backed strings.
+    """
     arrow_type = dtype.pyarrow_dtype
 
     if pa.types.is_integer(arrow_type):

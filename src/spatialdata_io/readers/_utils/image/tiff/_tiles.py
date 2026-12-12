@@ -34,6 +34,7 @@ def read_single_tile(
         or keyframe.jpegheader is not None
     ):
         return None
+
     plane_ndim = len(shape) - keyframe.ndim
     prefix, pixels = selection[:plane_ndim], selection[plane_ndim:]
     rows, columns = pixels[:2]
@@ -41,6 +42,7 @@ def read_single_tile(
     tile_y, tile_x = rows.start // tile_height, columns.start // tile_width
     if (rows.stop - 1) // tile_height != tile_y or (columns.stop - 1) // tile_width != tile_x:
         return None
+
     if isinstance(image, tifffile.TiffPage):
         page = image
     else:
@@ -55,7 +57,8 @@ def read_single_tile(
         plane = int(np.ravel_multi_index(tuple(part.start for part in prefix), shape[:plane_ndim]))
         page = image[plane]
 
-    tile_index = tile_y * ((keyframe.imagewidth + tile_width - 1) // tile_width) + tile_x
+    tiles_per_row = (keyframe.imagewidth + tile_width - 1) // tile_width
+    tile_index = tile_y * tiles_per_row + tile_x
     if (
         page is None
         or page.parent is not tiff
@@ -64,14 +67,17 @@ def read_single_tile(
         or tile_index >= min(len(page.dataoffsets), len(page.databytecounts))
     ):
         return None
+
     offset, count = page.dataoffsets[tile_index], page.databytecounts[tile_index]
     if offset == 0 or count == 0:
         # Preserve the Zarr fill behavior for empty or missing tiles.
         return None
+
     handle = tiff.filehandle
     if offset + count > handle.size:
         message = f"TIFF tile {tile_index} of IFD {page.index} extends past the end of the file."
         raise RasterFormatError(message)
+
     # Read the payload before decoder initialization can seek for codec metadata.
     handle.seek(offset)
     encoded = handle.read(count)
@@ -79,6 +85,7 @@ def read_single_tile(
     if tile is None:
         message = f"TIFF tile {tile_index} of IFD {page.index} has a payload but decoded no pixels."
         raise RasterFormatError(message)
+
     y_offset, x_offset = tile_y * tile_height, tile_x * tile_width
     # Decoded tiles have dimensions (depth, rows, columns, samples). Edge
     # tiles may omit padding beyond the image.

@@ -78,7 +78,13 @@ class Counts:
 
 
 def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matrix"]) -> Counts:
-    """Read the feature header alone, the original ID column or the full sparse matrix."""
+    """Read the feature header alone, the original ID column or the full sparse matrix.
+
+    All three modes validate the positional ID header and preserve feature
+    order. Row reads additionally require unique positive IDs. Only the
+    matrix mode parses expression, converting complete rows to sparse
+    storage as each batch arrives.
+    """
     ids: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
     with open_csv_stream(path, context=COUNTS_CONTEXT, compressed=False) as stream:
@@ -90,11 +96,13 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
                 found="oversized count header",
                 expected=f"at most {_BATCH_BYTES} bytes including the line ending",
             )
+
         header = csv_header(path, context=COUNTS_CONTEXT, source=BytesIO(raw))
         types = count_types(header, path)
         features = header[1:]
         if projection == "features":
             return Counts(features)
+
         # Rewind so Arrow only treats a BOM at the start of the file as metadata.
         stream.seek(0)
         with (
@@ -119,6 +127,7 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
                     blocks.append(
                         count_batch_to_csr(batch.select(range(1, batch.num_columns)), context=COUNTS_CONTEXT, path=path)
                     )
+
     if not ids:
         raise ReaderFormatError(
             context=COUNTS_CONTEXT, path=path, found="no count rows", expected="a nonempty cell population"
@@ -142,9 +151,11 @@ def read_cells(path: ArtifactFile, *, ids: pd.Index | None, align: bool) -> pd.D
                     column_types=CELL_TYPES, include_columns=list(CELL_TYPES), null_values=[], strings_can_be_null=False
                 ),
             )
+
     validate_cell_values(source, path)
     index = validate_cell_ids(source["label"], context=CELLS_CONTEXT, path=path)
     cells = source.drop_columns(["label"]).to_pandas(types_mapper=pd.ArrowDtype).set_axis(index)
+
     if ids is not None and not index.equals(ids):
         positions = index.get_indexer(ids)
         if len(index) != len(ids) or (positions < 0).any():
@@ -170,15 +181,23 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
     region: str | None,
     target: pd.Index | None,
 ) -> ad.AnnData:
-    """Keep original observation numbers after filtering and link only the chosen target."""
+    """Keep original observation numbers after filtering and link only the chosen target.
+
+    The caller supplies filtered cells and XY centroids in micrometres.
+    The matrix still has all rows, so apply the same mask to counts and
+    original observation numbers. A shape index permits a membership
+    check. A label target stays lazy.
+    """
     expression = counts.expression
     if expression is None:
         message = "A table requires the matrix projection."
         raise TypeError(message)
+
     rows = np.arange(expression.shape[0])
     if keep is not None:
         rows = rows[keep]
         (expression,) = finalize_count_arrays((expression[keep],), context=COUNTS_CONTEXT, path=path)
+
     observations = pd.DataFrame(
         {"area": cells["area"].array, "instance_id": cells.index.array}, index=pd.Index(rows.astype(str))
     )
@@ -197,6 +216,7 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
             }
         },
     }
+
     table = ad.AnnData(
         X=expression,
         obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
@@ -204,6 +224,7 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
         uns={POSITIONS_KEY: positions},
     )
     table.obsm["spatial"] = xy
+
     if region is None:
         return table
     return parse_linked_table(

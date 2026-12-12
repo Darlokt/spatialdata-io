@@ -171,6 +171,7 @@ def metadata_types(
         if points:
             common.add(CELL)
         columns = [name for name in columns if name in common]
+
     for name in (REGION_KEY, FRAME_KEY):
         if name in columns:
             raise schema_error(
@@ -199,9 +200,16 @@ def cell_keys(fovs: pd.Index, identifiers: pd.Index, path: ArtifactFile, artifac
 
 
 def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.DataFrame, pd.MultiIndex]:
-    """Validate cell identities and return typed observation annotations and their exact keys."""
+    """Validate cell identities and return typed observation annotations and their exact keys.
+
+    Input rows must describe one acquisition and at most one segmentation
+    per FOV. Keep the original row order and literal vendor IDs. A repeated
+    ``cell_id`` annotation may be discarded only when it exactly matches
+    ``cell`` across the complete population.
+    """
     for name in (FOV, CELL_ID):
         require_positive(records[name], path, METADATA, name)
+
     numeric = [field.name for field in records.schema if pa.types.is_floating(field.type)]
     text = [field.name for field in records.schema if pa.types.is_string(field.type) and field.name not in CENTERS]
     for name in numeric:
@@ -214,6 +222,7 @@ def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.D
             raise schema_error(path, METADATA, found=f"{name} minimum {minimum}", expected=f"nonnegative {name}")
     for name in text:
         require_text(records[name], path, METADATA, name)
+
     obs = records.select([FOV, CELL_ID, *numeric, *text]).to_pandas(types_mapper=pd.ArrowDtype)
     keys = cell_keys(pd.Index(obs[FOV].array), pd.Index(obs[CELL_ID].array), path, METADATA)
 
@@ -229,6 +238,7 @@ def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.D
         raise schema_error(
             path, METADATA, found="missing or repeated vendor cell IDs", expected="unique nonempty 'cell' values"
         )
+
     # AtoMx can repeat the exact vendor ID. Independent spellings remain annotations.
     if "cell_id" in obs and CELL in obs and obs["cell_id"].equals(obs[CELL]):
         obs = obs.drop(columns="cell_id")
@@ -240,7 +250,12 @@ def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.D
 
 
 def fov_position_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema | None:
-    """Return the pixel coordinate schema or ``None`` for a stage-only header."""
+    """Return the pixel coordinate schema or ``None`` for a stage-only header.
+
+    A complete stage pair may accompany pixel coordinates but supplies no
+    pixel calibration. Reject incomplete or competing pairs even if another
+    pair would suffice for registration.
+    """
     _validate_columns(columns, path, POSITIONS)
     identifiers = [name for name in (FOV, "FOV") if name in columns]
     if len(identifiers) != 1:
@@ -256,6 +271,7 @@ def fov_position_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema 
             raise schema_error(
                 path, POSITIONS, found=f"incomplete position pair {pair!r}", expected="both x and y fields"
             )
+
     if len(pixels) > 1:
         raise schema_error(path, POSITIONS, found="two pixel-position conventions", expected="one x/y pixel pair")
     if len(stage) > 1:

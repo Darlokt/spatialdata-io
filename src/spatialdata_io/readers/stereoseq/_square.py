@@ -61,7 +61,12 @@ def _aggregate_counts(
     observations: int,
     path: ArtifactFile,
 ) -> csr_array:
-    """Use floating addition only when every nonnegative partial sum is exact."""
+    """Use floating addition only when every nonnegative partial sum is exact.
+
+    Repeated site-feature records contribute to a single count. If the
+    largest feature span and record value cannot establish a safe floating
+    dtype, retain integers until the completed sums are known.
+    """
     # Native GEF records are grouped by gene, so CSC directly expresses their
     # spans without allocating a feature index for every expression record.
     maximum_records = int(np.diff(feature_indptr).max(initial=0))
@@ -72,6 +77,7 @@ def _aggregate_counts(
         return as_csr_array(
             csc_array((values.astype(dtype, copy=False), observation_indices, feature_indptr), shape=shape)
         )
+
     # Exceptional wide inputs retain exact integers until completed coordinate
     # sums are known. The shared fallback never rounds source integers first.
     try:

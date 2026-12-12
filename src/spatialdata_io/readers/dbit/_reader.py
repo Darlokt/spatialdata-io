@@ -54,12 +54,14 @@ def _validate_options(dataset_id: str | None, image_alignment: str, spot_inset: 
     """Check the frame identifier and alignment mode and return the validated grid inset."""
     if dataset_id is not None:
         validate_element_name(dataset_id, parameter="dataset_id")
+
     if not isinstance(image_alignment, str):
         message = "image_alignment must be a string."
         raise TypeError(message)
     if image_alignment not in ("unregistered", "grid_extent"):
         message = "image_alignment must be 'unregistered' or 'grid_extent'."
         raise ValueError(message)
+
     if isinstance(spot_inset, bool) or not isinstance(spot_inset, Real):
         message = "spot_inset must be a real number."
         raise TypeError(message)
@@ -187,6 +189,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     override = validate_overrides(table_file, barcode_positions_file, tissue_image_file)
     validate_image_options(data_axes, tiff_series, tiff_level, kind=override[1] if override else None)
     raster = make_raster_options(scale_factors, chunks)
+
     align = image_alignment == "grid_extent"
     image_requested = (
         override is not None
@@ -195,6 +198,8 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         or raster.chunks != DEFAULT_CHUNKS
     )
     spots_requested = table_file is not None or barcode_positions_file is not None or inset != _DEFAULT_INSET or align
+
+    # An explicit image option makes the otherwise optional default image required.
     if selected is None and image_requested:
         selected = frozenset[Element](get_args(Element))
     if selected is not None and image_requested and "tissue_image" not in selected:
@@ -213,6 +218,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         image_override=override,
         path_policy=path_policy,
     )
+
     images = {}
     shapes = {}
     tables = {}
@@ -230,6 +236,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         metadata.update(image_frame=grid.frame, image_width=grid.width, image_height=grid.height)
         if grid.tiff is not None:
             metadata.update(tiff_series=grid.tiff[0], tiff_level=grid.tiff[1])
+
     duplicates: list[SparseDuplicateSummary] = []
     if isinstance(layout, SpotsLayout):
         tables["table"], shapes[SQUARES], side, duplicates = read_spots(
@@ -238,6 +245,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         metadata.update(grid_side=side, grid_axes=["B", "A"], spot_inset=inset)
         if grid is not None:
             metadata["image_alignment"] = image_alignment
+
     result = SpatialData(images=images, shapes=shapes, tables=tables)
     result.attrs["dbit"] = metadata
     set_reader_provenance(result.attrs, reader="dbit")

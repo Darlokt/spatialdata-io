@@ -62,17 +62,23 @@ def _next_marker(stream: BinaryIO) -> int:
 
 
 def _sof_metadata(path: Path, marker: int, payload: bytes) -> _EncodedHeader:
-    """Validate a start-of-frame segment and return the decoded shape, dtype, axes and colours."""
+    """Predict the decoded array from a supported JPEG start-of-frame segment.
+
+    Accept one grayscale or three colour components at 8 bits per sample.
+    Describe the expected three-component output as interleaved RGB.
+    """
     if marker not in _SUPPORTED_SOF:
         message = f"JPEG {path} uses unsupported SOF marker 0xFF{marker:02X}."
         raise RasterFormatError(message)
     if len(payload) < _SOF_FIXED_BYTES:
         message = f"JPEG {path} has a truncated SOF segment."
         raise RasterFormatError(message)
+
     precision = payload[0]
     height = int.from_bytes(payload[1:3], "big")
     width = int.from_bytes(payload[3:5], "big")
     components = payload[5]
+
     if precision != _SUPPORTED_PRECISION:
         message = f"JPEG {path} has unsupported sample precision {precision}; expected {_SUPPORTED_PRECISION}."
         raise RasterFormatError(message)
@@ -82,6 +88,7 @@ def _sof_metadata(path: Path, marker: int, payload: bytes) -> _EncodedHeader:
     if len(payload) != _SOF_FIXED_BYTES + 3 * components:
         message = f"JPEG {path} has inconsistent SOF component metadata."
         raise RasterFormatError(message)
+
     if components == 1:
         metadata = _EncodedHeader(shape=(height, width), dtype=np.dtype(np.uint8), axes=("y", "x"), color=None)
     else:

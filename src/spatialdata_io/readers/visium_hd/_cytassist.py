@@ -47,27 +47,37 @@ _ROUNDING = 16 * np.finfo(np.float64).eps
 def _warp_grid(
     source_shape: tuple[int, int], source_to_global: NDArray[np.float64], *, context: ReaderErrorContext
 ) -> tuple[tuple[int, int], NDArray[np.float64], Polygon]:
-    """Derive the axis-aligned output grid and its projected source footprint."""
+    """Derive the axis-aligned output grid and its projected source footprint.
+
+    Choose a square output pixel with the same area as a source pixel
+    at the image centre. Return the YX extent, the output-pixel to global
+    micrometre affine and the source footprint in output XY pixels. A
+    projective horizon crossing the source makes this grid undefined.
+    """
     height, width = source_shape
     corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64)
 
     check_footprint(source_to_global, corners, context=context)
     with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
         footprint = apply_projective(source_to_global, corners, context=context)
-        # The Jacobian determinant gives local pixel area; its square root sets isotropic pitch.
+
+        # The absolute Jacobian determinant gives area in µm² even for a reflected image.
         center = np.array([[width / 2, height / 2]], dtype=np.float64)
         denominator = float(center[0] @ source_to_global[2, :2] + source_to_global[2, 2])
         mapped = apply_projective(source_to_global, center, context=context)[0]
         jacobian = (source_to_global[:2, :2] - np.outer(mapped, source_to_global[2, :2])) / denominator
         step = float(np.sqrt(abs(np.linalg.det(jacobian))))
+
         origin = footprint.min(axis=0)
         output_footprint = (footprint - origin) / step
         extent = output_footprint.max(axis=0)
+
         # Subtracting a translated origin can lose precision at either end.
         # Propagate the absolute coordinate error into output pixel units.
         error = _ROUNDING * (np.abs(footprint).max(axis=0) + np.abs(origin)) / step
         nearest = np.rint(extent)
         dimensions = np.where((nearest >= 1) & (np.abs(extent - nearest) <= error), nearest, np.ceil(extent))
+
     if (
         not np.isfinite(step)
         or step <= 0
@@ -130,7 +140,12 @@ def _warp_tile(
     source_origin: tuple[int, int],
     source_shape: tuple[int, int],
 ) -> NDArray[np.generic]:
-    """Sample one output tile bilinearly from its bounded source window."""
+    """Sample one output tile bilinearly from its bounded source window.
+
+    The source and output arrays use CYX order. Project pixel centres in
+    XY and convert to window-relative YX before interpolation. Locations
+    outside the source footprint receive zero in every channel.
+    """
     y0, y1, x0, x1 = output_slice
     yy, xx = np.indices((y1 - y0, x1 - x0), dtype=np.float64)
 
@@ -144,6 +159,7 @@ def _warp_tile(
     # Its undefined pixels sample background, just like other out-of-source positions.
     coordinates[~np.isfinite(coordinates)] = -1
     coordinates -= 0.5
+
     # Resolve roundoff only at the two outer pixel centres in each axis.
     # A tile boundary is internal to the image and must never extrapolate.
     limit = np.array([source_shape[1] - 1, source_shape[0] - 1])
@@ -153,6 +169,7 @@ def _warp_tile(
     tolerance[~np.isfinite(tolerance)] = 0
     coordinates = np.where(np.abs(coordinates) <= tolerance, 0, coordinates)
     coordinates = np.where(np.abs(coordinates - limit) <= tolerance, limit, coordinates)
+
     coordinates -= np.array([source_origin[1], source_origin[0]], dtype=np.float64)
     scipy_coordinates = np.stack((coordinates[:, 1], coordinates[:, 0])).reshape(2, y1 - y0, x1 - x0)
 
@@ -193,6 +210,7 @@ def warp_cytassist(
             found=f"{tile_count} CytAssist tiles for {shape}",
             expected=f"at most {MAX_WARP_TILES} tiles. Check the registration or increase the spatial chunks",
         )
+
     rows: list[da.Array] = []
     for y0 in range(0, shape[0], chunks["y"]):
         columns: list[da.Array] = []

@@ -140,6 +140,7 @@ def read_bin_scale_factors(path: ArtifactFile, size_um: int, *, version: str | N
         raise ReaderFormatError(
             context=context, path=path, found="unrepresentable preview scale", expected="finite inverse preview scales"
         )
+
     diameter = _positive(values, "spot_diameter_fullres", path=path, context=context)
     bin_size = _positive(values, "bin_size_um", path=path, context=context)
     if bin_size != size_um:
@@ -158,7 +159,13 @@ def read_bin_scale_factors(path: ArtifactFile, size_um: int, *, version: str | N
 
 
 def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identity:
-    """Read the selected HDF5 artifact's run identity and format declaration."""
+    """Read the selected HDF5 artifact's run identity and format declaration.
+
+    Keep the original software label alongside the normalized release.
+    Accept at most one library ID. The optional schema version is text
+    for feature slices and a positive integer for count matrices.
+    Return these values independently of the open file.
+    """
     artifact = "feature slice identity" if feature_slice else "count identity"
     context = ReaderErrorContext("visium_hd", artifact)
     try:
@@ -183,9 +190,11 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
             library_id = (
                 None if raw is None else decode_hdf5_text(raw, attribute="library_ids", context=context, path=path)
             )
+
             declared: object = source.attrs.get("version")
             if declared is None:
                 return Identity(version, library_id, software)
+
             if feature_slice:
                 return Identity(
                     version,
@@ -195,6 +204,7 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
                         declared, attribute="version", context=context, path=path
                     ),
                 )
+
             if isinstance(declared, bool) or not isinstance(declared, int | np.integer) or declared <= 0:
                 raise ReaderFormatError(
                     context=context,
@@ -209,7 +219,12 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
 
 
 def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: ArtifactFile | None = None) -> Identity:
-    """Reconcile declared run identities across the selected HDF5 artifacts."""
+    """Reconcile declared run identities across the selected HDF5 artifacts.
+
+    Read a shared matrix once, even when it supplies both bins and
+    nucleus counts. Known library IDs and normalized producer versions
+    must agree. Keep the two artifact types' schema versions separate.
+    """
     paths = dict.fromkeys(counts)
     if feature_slice is not None:
         paths[feature_slice] = None
@@ -230,6 +245,7 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
         candidate = read_identity(path, feature_slice=is_feature_slice)
         artifact = "feature slice identity" if is_feature_slice else "count identity"
         context = ReaderErrorContext("visium_hd", artifact, candidate.spaceranger_version or version)
+
         if candidate.spaceranger_version is not None:
             if version is not None and candidate.spaceranger_version != version:
                 raise ReaderFormatError(
@@ -240,6 +256,7 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
                 )
             version = candidate.spaceranger_version
             software_versions.update(candidate.source_software_versions)
+
         if candidate.library_id is not None:
             if library_id is not None and candidate.library_id != library_id:
                 raise ReaderFormatError(
@@ -331,7 +348,12 @@ def _matrix_pair(
 
 
 def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMetadata:
-    """Validate feature metadata, retaining dimensions and the forward registration maps."""
+    """Validate feature metadata, retaining dimensions and the forward registration maps.
+
+    Require the manufactured 2 µm pitch. For each camera, check that
+    both transform keys are present and hold two nulls or mutual inverses.
+    Keep the grid-to-pixel maps for image placement.
+    """
     context = ReaderErrorContext("visium_hd", "feature slice metadata", version)
     try:
         with h5py.File(path, "r") as source:

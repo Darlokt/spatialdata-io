@@ -37,9 +37,15 @@ _MAX_ARROW_BLOCK_BYTES = 2**31 - 1  # ReadOptions.block_size is a signed 32-bit 
 
 
 def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: ReaderErrorContext) -> bytes:
-    """Read wide LF/CRLF headers incrementally and stop promptly on CR-delimited files."""
+    """Read one LF or CRLF header, leaving the stream at the first data record.
+
+    A bare CR is invalid. Check each piece as it arrives so a CR-delimited
+    file cannot be mistaken for one wide header. Arrow must be able to
+    represent the complete header length as a block size.
+    """
     pieces: list[bytes] = []
     size = 0
+
     while part := source.readline(_HEADER_READ_BYTES):
         carriage_return = part.find(b"\r")
         if carriage_return >= 0:
@@ -53,6 +59,7 @@ def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: Rea
                     found="a bare carriage return in the CSV header",
                     expected="LF or CRLF line endings",
                 )
+
         size += len(part)
         if size > _MAX_ARROW_BLOCK_BYTES:
             raise ReaderFormatError(
@@ -61,9 +68,11 @@ def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: Rea
                 found=f"a CSV header exceeding {_MAX_ARROW_BLOCK_BYTES} bytes",
                 expected="a header fitting an Arrow parser block",
             )
+
         pieces.append(part)
         if part.endswith(b"\n"):
             break
+
     return b"".join(pieces)
 
 

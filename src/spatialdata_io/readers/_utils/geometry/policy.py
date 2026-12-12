@@ -78,6 +78,8 @@ def invalid_geometry_mask(geometries: NDArray[np.object_], /) -> NDArray[np.bool
 
 
 class _PositionalIdentifiers(Protocol):
+    """Report invalid rows by source ID even when index labels differ from row offsets."""
+
     def __len__(self) -> int:
         """Return the number of identifiers aligned with the geometry mask."""
         ...

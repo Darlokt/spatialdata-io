@@ -111,7 +111,12 @@ def memory_groups(
 
 
 def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySource) -> gpd.GeoDataFrame:
-    """Union each retained cell independently and order the footprints by first source row."""
+    """Union each retained cell independently and order the footprints by first source row.
+
+    Groups can contain decoded shapes or staged WKB. Unions are independent
+    between cells, but the order of slices within each cell is significant.
+    Omit metadata cells with no retained segmentation planes.
+    """
 
     def union(group: _Group) -> tuple[int, int, shapely.Polygon | shapely.MultiPolygon]:
         """Decode staged bytes in the worker that owns the union."""
@@ -121,6 +126,7 @@ def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySou
 
     polygons = np.empty(len(cell_ids), dtype=object)
     first_rows = np.full(len(cell_ids), -1, dtype=np.int64)
+
     for code, row, polygon in _ordered_unions(union, groups, parallel=len(cell_ids) >= _PARALLEL_FOOTPRINT_CELLS):
         first_rows[code] = row
         polygons[code] = polygon
@@ -164,10 +170,13 @@ def _union_footprint(
 
 
 def _balanced_union(geometry: NDArray[np.object_]) -> shapely.Geometry:
-    # A cascaded unary union can introduce holes in closely aligned
-    # floating-point boundaries. Combine source-adjacent pairs in balanced
-    # rounds, without rounding or shifting native coordinates.
-    """Combine adjacent source planes in balanced pairwise rounds."""
+    """Combine adjacent source planes in balanced pairwise rounds.
+
+    A cascaded unary union can introduce holes in closely aligned
+    floating-point boundaries. Pair adjacent source rows without rounding
+    or shifting native coordinates. Carry an odd final slice to the next
+    round unchanged.
+    """
     while len(geometry) > 1:
         paired = len(geometry) - len(geometry) % 2
         merged = shapely.union(geometry[:paired:2], geometry[1:paired:2])
@@ -217,6 +226,7 @@ def _ordered_unions[Group, Result](
     if not parallel:
         yield from map(union, groups)
         return
+
     with ThreadPoolExecutor(max_workers=_FOOTPRINT_WORKERS) as executor:
         while pending := list(islice(groups, 2 * _FOOTPRINT_WORKERS)):
             yield from executor.map(union, pending)

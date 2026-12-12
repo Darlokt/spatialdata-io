@@ -136,7 +136,12 @@ def read_image(dapi: DapiGrid, *, frame: str, options: RasterOptions) -> DataArr
 
 
 def inspect_labels(path: ArtifactFile, reference: DapiGrid) -> TiffLevelSelection:
-    """Require integer labels, matching spatial extent and compatible declared spacing."""
+    """Require integer labels, matching spatial extent and compatible declared spacing.
+
+    Use DAPI as the reference for extent and spacing. A segmentation
+    may omit either physical pixel size, but any value it declares must
+    agree with DAPI. Read only TIFF metadata at this stage.
+    """
     selection, shape = _inspect(path, _SEGMENTATION_CONTEXT)
     metadata = selection.metadata
     if shape != reference.shape:
@@ -153,6 +158,7 @@ def inspect_labels(path: ArtifactFile, reference: DapiGrid) -> TiffLevelSelectio
             found=str(selection.storage.dtype),
             expected="integer label pixels with zero reserved for background",
         )
+
     require_matching_pixel_sizes(
         ome_pixel_sizes_um(metadata, series=0, axes=("y", "x"), context=_SEGMENTATION_CONTEXT),
         [float(size) for size in reference.scale.to_scale_vector(("y", "x"))],

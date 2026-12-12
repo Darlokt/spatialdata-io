@@ -65,7 +65,11 @@ _CONTEXT = ReaderErrorContext("merscope", BOUNDARIES)
 
 @dataclass(frozen=True, slots=True)
 class CellFootprints:
-    """Returned footprints and the complete source population, including dropped cells."""
+    """Returned footprints and the complete source population, including dropped cells.
+
+    Use ``shapes.index`` to link retained count rows. Transcript assignments
+    still refer to ``source_ids``, even when some footprints were dropped.
+    """
 
     shapes: gpd.GeoDataFrame
     source_ids: pd.Index
@@ -114,7 +118,13 @@ def _selected_batches(
     include_footprints: bool,
     boundary_z_layers: tuple[int, ...],
 ) -> Iterator[tuple[pa.RecordBatch, pa.Array]]:
-    """Keep the original rows needed for the requested products, before WKB decoding."""
+    """Keep the original rows needed for the requested products, before WKB decoding.
+
+    Footprints require all planes, including rows without a stack index.
+    For plane products, validate optional physical heights only on the
+    requested planes. Null out other heights when the same scan must
+    also supply the full footprint population.
+    """
     available: set[int] = set()
     selector = pc.SetLookupOptions(pa.array(boundary_z_layers, type=pa.uint64()))
     for batch in source.iter_batches(batch_size=_BOUNDARY_BATCH_ROWS, columns=list(columns)):
@@ -124,6 +134,7 @@ def _selected_batches(
         if include_footprints and "ZLevel" not in columns:
             yield batch, planes
             continue
+
         mask = pc.call_function("is_in", [planes], options=selector)
         if include_footprints:
             # Keep one height slot per footprint row. Mask unrelated heights
@@ -149,11 +160,17 @@ def _selected_batches(
 def _read_slices(
     path: ArtifactFile, *, include_footprints: bool, boundary_z_layers: tuple[int, ...]
 ) -> gpd.GeoDataFrame:
-    """Decode projected batches once into an eager geometry frame in source row order."""
+    """Decode projected batches once into an eager geometry frame in source row order.
+
+    A footprint scan needs every source geometry. Plane-only reads
+    keep just the requested rows. The returned frame owns all decoded
+    geometry and annotations after the Parquet file closes.
+    """
     identifiers: list[pd.Index] = []
     plane_batches: list[pa.Array] = []
     level_batches: list[pa.Array] = []
     geometry_batches: list[NDArray[np.object_]] = []
+
     try:
         with pq.ParquetFile(path) as source:
             columns = boundary_columns(source.schema_arrow, path, include_z_level=bool(boundary_z_layers))
@@ -184,6 +201,7 @@ def _read_slices(
         # Parquet access and decoding failures; ReaderFormatError already names the source.
         add_reader_context(error, context=_CONTEXT, path=path)
         raise
+
     frame = gpd.GeoDataFrame(
         {"EntityID": pd.Series(identifiers[0].append(identifiers[1:]), dtype=STRING_DTYPE)},
         geometry=np.concatenate(geometry_batches) if geometry is None else geometry,
@@ -245,7 +263,13 @@ def _footprints(
     source_ids: pd.Index,
     policy: InvalidGeometryPolicy,
 ) -> CellFootprints:
-    """Union valid-cell slices and apply whole-cell invalid-geometry semantics."""
+    """Union valid-cell slices and apply whole-cell invalid-geometry semantics.
+
+    One invalid slice affects its whole cell. With ``keep``, preserve all
+    components from that cell in source order because union could change
+    the invalid topology. Restore the original cell order after combining
+    these cells with the valid unions.
+    """
     identifiers = pd.Index(slices["EntityID"])
     invalid_ids = identifiers[invalid].unique()
     invalid_cells = source_ids.isin(invalid_ids)
@@ -264,7 +288,6 @@ def _footprints(
     if invalid_ids.empty:
         footprints = _union_footprints(slices, path)
     else:
-        # One invalid slice affects every slice of its cell.
         invalid_rows = identifiers.isin(invalid_ids)
         parts: list[gpd.GeoDataFrame] = []
         if len(invalid_ids) < len(source_ids):
@@ -299,6 +322,7 @@ def _plane_shapes(
                 found=f"no occupied outlines at polygon z layer {plane}",
                 expected="at least one occupied slice on each requested plane",
             )
+
         rows = np.asarray(plane_rows)
         if policy == "drop":
             rows = rows[~invalid[rows]]
@@ -309,9 +333,40 @@ def _plane_shapes(
                     found=f"all slices dropped at polygon z layer {plane}",
                     expected="at least one retained slice on each requested plane",
                 )
+
         frame = slices.iloc[rows].reset_index(drop=True)
         planes[plane] = ShapesModel.parse(frame, transformations={"global": Identity()})
     return planes
+
+
+def _footprint_owners(
+    slices: gpd.GeoDataFrame, path: ArtifactFile, *, include_footprints: bool, table_ids: pd.Index | None
+) -> pd.Index | None:
+    """Check all slice owners and return the original footprint IDs in first-appearance order.
+
+    An owner's first source row can be empty, ahead of other cells' occupied
+    slices. Footprint reads therefore establish the full population here.
+    Plane-only reads need a subset check only when a table is present.
+    """
+    if not include_footprints and table_ids is None:
+        return None
+
+    owners = pd.Index(slices["EntityID"]).unique()
+    if table_ids is not None:
+        foreign = owners[~owners.isin(table_ids)]
+        missing = table_ids[~table_ids.isin(owners)] if include_footprints else table_ids[:0]
+        if len(foreign) or len(missing):
+            raise schema_error(
+                path,
+                BOUNDARIES,
+                found=f"different original count and boundary populations, "
+                f"foreign owners {foreign[:10].tolist()!r}, missing owners {missing[:10].tolist()!r}",
+                expected="identical count and original boundary IDs"
+                if include_footprints
+                else "selected slice owners belonging to the table",
+            )
+
+    return owners if include_footprints else None
 
 
 def read_boundaries(
@@ -328,22 +383,8 @@ def read_boundaries(
     planes may contain a subset. Plane filtering never removes a table row.
     """
     slices = _read_slices(path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers)
-    # An owner's first source row can be empty, ahead of other cells' occupied slices.
-    owners = pd.Index(slices["EntityID"]).unique() if include_footprints or table_ids is not None else None
-    if owners is not None and table_ids is not None:
-        foreign = owners[~owners.isin(table_ids)]
-        missing = table_ids[~table_ids.isin(owners)] if include_footprints else table_ids[:0]
-        if len(foreign) or len(missing):
-            raise schema_error(
-                path,
-                BOUNDARIES,
-                found=f"different original count and boundary populations, "
-                f"foreign owners {foreign[:10].tolist()!r}, missing owners {missing[:10].tolist()!r}",
-                expected="identical count and original boundary IDs"
-                if include_footprints
-                else "selected slice owners belonging to the table",
-            )
-    source_ids = owners if include_footprints else None
+    source_ids = _footprint_owners(slices, path, include_footprints=include_footprints, table_ids=table_ids)
+
     empty = shapely.is_empty(slices.geometry.to_numpy())
     if empty.any():
         slices = slices.loc[~empty]
@@ -356,6 +397,7 @@ def read_boundaries(
                     found=f"{len(unoccupied)} cell IDs without occupied slices, e.g. {unoccupied[:10].tolist()!r}",
                     expected="at least one occupied slice for every footprint cell",
                 )
+
     invalid = invalid_geometry_mask(slices.geometry.to_numpy())
     footprints = None
     if source_ids is not None:

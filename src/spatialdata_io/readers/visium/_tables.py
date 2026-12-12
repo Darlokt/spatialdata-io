@@ -77,8 +77,14 @@ if TYPE_CHECKING:
 
 
 def read_positions(layout: SpotSource) -> pd.DataFrame:
-    """Read and validate all six position fields, including rows absent from the count matrix."""
+    """Read and validate all six position fields, including rows absent from the count matrix.
+
+    For headerless records use the original Space Ranger column order.
+    Named headers allow reordered or extra fields. Keep barcodes as
+    literal text and return the validated rows in file order.
+    """
     context = ReaderErrorContext("visium", "tissue positions", layout.version)
+
     try:
         with layout.positions.open("rb") as source, csv_errors(context=context, path=layout.positions):
             table = pacsv.read_csv(
@@ -114,7 +120,12 @@ def read_positions(layout: SpotSource) -> pd.DataFrame:
 
 
 def align_positions(positions: pd.DataFrame, barcodes: pd.Index, *, source: SpotSource) -> pd.DataFrame:
-    """Gather exactly one position per matrix row and enforce the source's population."""
+    """Gather exactly one position per matrix row and enforce the source's population.
+
+    Positions can cover more spots than the matrix. Filtered matrices must
+    contain only in-tissue barcodes. Raw and custom matrices keep every
+    matched row, including those outside tissue.
+    """
     context = ReaderErrorContext("visium", "count matrix", source.version)
     counts = source.counts
     path = counts.path if isinstance(counts, H5Counts) else counts.barcodes.file
@@ -153,7 +164,12 @@ def align_positions(positions: pd.DataFrame, barcodes: pd.Index, *, source: Spot
 
 
 def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Grid, source: SpotSource) -> None:
-    """Store each XY snapshot together with its units, frame and calibration."""
+    """Store each XY snapshot together with its units, frame and calibration.
+
+    Always retain full-resolution pixel centres on the owned table.
+    Add global micrometre coordinates only when the original image
+    supplies a verified spacing. Preview scales alone relate pixel grids.
+    """
     table.obsm["spatial_pixels"] = pixel_centres
     microns_per_pixel = grid.microns_per_pixel
     description: PositionsMetadata = {
@@ -167,6 +183,7 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
             }
         },
     }
+
     if microns_per_pixel is not None:
         with np.errstate(over="ignore"):
             physical_centres = pixel_centres * microns_per_pixel
@@ -177,6 +194,7 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
                 found=f"spot centre overflow at {microns_per_pixel:g} µm per pixel",
                 expected="finite spot centres in micrometres",
             )
+
         table.obsm["spatial"] = physical_centres
         description["coordinates"]["spatial"] = {
             "axes": ["x", "y"],
@@ -185,11 +203,17 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
             "position": "spot centre",
             "calibration": {"global": "Full-resolution TIFF OME PhysicalSizeX and PhysicalSizeY"},
         }
+
     table.uns[POSITIONS_KEY] = description
 
 
 def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) -> tuple[GeoDataFrame, AnnData]:
-    """Return the count table and barcode-indexed circles in the same matrix order."""
+    """Return barcode-indexed circles and their linked table in matrix order.
+
+    Align positions only after validating the count axes. Use the same
+    full-resolution XY array for the circle centres and the table's
+    pixel coordinates. The source barcode links each row to its circle.
+    """
     positions = read_positions(source)
     context = ReaderErrorContext("visium", "count matrix", source.version)
     matrix = source.counts
@@ -203,6 +227,7 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     else:
         path, feature_path = matrix.matrix.file, matrix.features.file
         counts, obs, var = read_10x_mtx(matrix, context=context)
+
     validate_axis(var.index, "feature names", path=feature_path, context=context)
     for field in ("gene_ids", "probe_ids", "feature_types"):
         if field in var:
@@ -215,8 +240,10 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
         obs[column] = aligned[column].array
     obs[INSTANCE_KEY] = pd.Series(obs.index, dtype=SPOT_ID_DTYPE).array
     obs[REGION_KEY] = pd.Categorical(np.repeat(CIRCLES, len(obs)), categories=[CIRCLES])
+
     pixel_centres = aligned[list(XY_COLUMNS)].to_numpy(dtype=np.float64)
     circles = make_circles(aligned.index, pixel_centres, grid)
+
     prepare_anndata_dataframe(obs, context=context)
     prepare_anndata_dataframe(var, context=context)
     adata = AnnData(counts, obs=obs, var=var)
@@ -224,6 +251,7 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     adata.uns["spatial"] = {
         grid.dataset_id: {"metadata": metadata, "scalefactors": grid.scales.values}  # noqa: PD011 - Vendor mapping.
     }
+
     table = parse_linked_table(
         adata,
         TableLinkage(regions=(CIRCLES,), region_key=REGION_KEY, instance_key=INSTANCE_KEY),

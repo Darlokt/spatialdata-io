@@ -89,10 +89,12 @@ class CellTableSource:
 
     @property
     def table_key(self) -> str:
+        """Derive the table key from the export's own region, independent of image selection."""
         return "table" if self.region == "flat" else f"{self.region}_table"
 
     @property
     def circle_key(self) -> str:
+        """Use the table's region prefix for its centroid circles."""
         return "cell_circles" if self.region == "flat" else f"{self.region}_cell_circles"
 
 
@@ -247,6 +249,7 @@ def _table(
             found=f"table candidates {paths}",
             expected=f"a table with the {signal!r} suffix for {region} in the selected export or {signal}/",
         )
+
     if len(matches) == 2:  # noqa: PLR2004 - Exactly one CSV/FCS pair.
         first, second = matches
         if (
@@ -255,6 +258,7 @@ def _table(
             and {p.suffix.lower() for p in matches} == {".csv", ".fcs"}
         ):
             matches = [p for p in matches if p.suffix.lower() == ".csv"]
+
     logical = require_unique_path(matches, context=_CELL_CONTEXT, search_path=root.path)
     file = (
         root.file(logical, context=_CELL_CONTEXT)
@@ -299,6 +303,7 @@ def _selected_tables(
 
 
 def _portable_name(name: str) -> bool:
+    """Accept portable scan stems containing at least one character other than a space or dot."""
     return bool(name.strip(" .") and re.fullmatch(r"[\w.+ ()-]+", name))
 
 
@@ -388,6 +393,7 @@ def _images(
     explicit = None if override is None else root.path / Path(override).expanduser()
     if explicit is not None:
         entries = _explicit_image_entries(explicit, entries)
+
     for path in _image_entries(root, entries, selected, images):
         if _MASK.search(path.name):
             continue
@@ -404,6 +410,7 @@ def _images(
             path == explicit or (path.parent == root.path and path not in masks)
         ):
             images["flat"].files.append(path)
+
     _rank_images(images, scans, explicit)
     names = tuple(sidecars) if explicit is None else None
     for choices in images.values():
@@ -492,7 +499,12 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
     data_axes: str | None,
     tiff_series: int | None,
 ) -> RasterSource:
-    """Bind the whole selected group before reading its declarations."""
+    """Resolve one region to a scan, ordered marker planes or a single image.
+
+    Claim the physical files before inspection to catch reuse across
+    regions. A mask-only read still needs the reference grid. Look for an
+    optional channel-name file only when returning a montage without labels.
+    """
     if bool(choices.markers) + bool(choices.files) + len(choices.scans) > 1:
         raise ReaderFormatError(
             context=_IMAGE_CONTEXT,
@@ -500,9 +512,11 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
             found=f"multiple image layouts for {region}",
             expected="one marker set, montage or scan",
         )
+
     stem = None
     markers: tuple[tuple[int, int, str], ...] = ()
     sidecar = None
+
     if choices.scans:
         if data_axes is not None or tiff_series is not None:
             msg = "data_axes and tiff_series cannot be used with a CIM QPTIFF."
@@ -514,6 +528,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
         paths, markers = _marker_planes(root, choices)
     else:
         paths = [require_unique_path(choices.files, context=_IMAGE_CONTEXT, search_path=root.path)]
+
     files = (
         (root.caller_file(override, context=_IMAGE_CONTEXT),)
         if override is not None
@@ -521,6 +536,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
     )
     for file in files:
         _claim(file, used)
+
     if stem is not None:
         image = inspect_cim(files[0], grid_only=not emit)
     else:
@@ -535,6 +551,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
         )
         if emit and isinstance(image.source, Montage) and image.source.labels is None:
             sidecar = _sidecar(root, paths[0], choices.sidecars)
+
     prefix = choices.prefix
     return RasterSource(
         region, prefix + "fullres_image" if emit else None, prefix + "cell_labels", image, mask, sidecar, stem
@@ -544,10 +561,16 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
 def _bind(
     root: DatasetRoot, own: set[str], other: set[str], requested: tuple[str, ...] | None, *, explicit: bool
 ) -> dict[str, str]:
-    """Map bound regions to their source selectors without renaming products."""
+    """Associate a flat artifact with its sole possible owner.
+
+    Map output regions to original selectors so a named counterpart can
+    establish identity without changing the flat artifact's product key.
+    Ambiguous owners require an explicit choice.
+    """
     result = {name: name for name in own}
     if "flat" not in own:
         return result
+
     owners = other - {"flat"}
     if explicit and requested:
         owners = set(requested) - {"flat"}
@@ -629,6 +652,7 @@ def _order(
 def _require_family(
     order: tuple[str, ...], bindings: dict[str, str], root: DatasetRoot, context: ReaderErrorContext, role: str
 ) -> None:
+    """Require a source of the requested kind for every output region."""
     for name in order:
         if name not in bindings:
             raise ReaderFormatError(
@@ -647,7 +671,12 @@ def _association(
     automatic: bool,
     explicit: bool,
 ) -> str | None:
-    """Preserve numbered constraints even for caller-bound generic counterparts."""
+    """Determine which region identifier the cell records must carry.
+
+    An unnumbered scan explicitly paired with a table imposes no region
+    constraint. Automatic pairings must also agree on any sample prefixes
+    preceding their region numbers.
+    """
     if raster and raster.stem:
         if explicit and not _REGION.fullmatch(name):
             return None
@@ -718,7 +747,12 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
     tiff_series: int | None = None,
     path_policy: PathPolicy = "strict",
 ) -> CodexLayout:
-    """Resolve selected regions and inspect their reference grids without loading pixels."""
+    """Resolve the table, reference grid and optional mask for each requested region.
+
+    Reserve masks before considering anonymous TIFFs as intensities. Bind flat
+    products to their regional counterparts before checking explicit coverage.
+    The returned regions follow the requested order and own no open files.
+    """
     cells = elements is None or bool(elements & {"cell_circles", "table"})
     emit = elements is None or "fullres_image" in elements
     supplied = Path(path).expanduser()
@@ -733,11 +767,13 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
         images=emit or bool(label_files),
         compensation=compensation,
     )
+
     used: set[tuple[int, int]] = set()
     masks, excluded = _masks(root, label_files, labels_to_image, used)
     tables = _tables(root, entries, cell_table_file, compensation) if cells else {}
     refs = regions if emit else tuple(masks)
     images = _images(root, entries, fullres_image_file, refs, excluded) if emit or masks else {}
+
     table_ids = _bind(root, set(tables), set(images), regions, explicit=cell_table_file is not None)
     if not emit:
         images = {key: v for key, v in images.items() if key in masks}
@@ -748,11 +784,13 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
         set(table_ids) | set(image_ids) if emit or not cells else set(table_ids),
         scalar=bool(cell_table_file or fullres_image_file),
     )
+
     _check_references(root, order, image_ids, images, masks)
     if cell_table_file is not None or (elements is not None and cells):
         _require_family(order, table_ids, root, _CELL_CONTEXT, "a cell table")
     if fullres_image_file is not None or (elements is not None and emit):
         _require_family(order, image_ids, root, _IMAGE_CONTEXT, "an image")
+
     target = table_target if elements is None or "table" in elements else None
     circles = elements is None or "cell_circles" in elements
     sources: list[CellRegion | ImageRegion] = []
@@ -765,6 +803,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
     )
     for table, _ in selected_tables.values():
         _claim(table.path, used)
+
     for name in order:
         image_id = image_ids.get(name)
         raster = None
@@ -780,6 +819,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
                 data_axes=data_axes,
                 tiff_series=tiff_series,
             )
+
         if name not in selected_tables:
             if raster is None:
                 raise ReaderFormatError(
@@ -787,6 +827,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
                 )
             sources.append(ImageRegion(name, raster))
             continue
+
         table, logical = selected_tables[name]
         expected = _association(
             name,
@@ -796,5 +837,6 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
             explicit=bool(cell_table_file and (regions or direct)),
         )
         sources.append(CellRegion(name, table, expected, target, circles, raster))
+
     experiment = None if experiment_file is None else root.caller_file(experiment_file, context=_EXPERIMENT_CONTEXT)
     return CodexLayout(root, tuple(sources), experiment)

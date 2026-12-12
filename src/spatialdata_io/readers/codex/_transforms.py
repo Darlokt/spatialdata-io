@@ -84,7 +84,11 @@ def validate_calibration(pixel_size_um: float | None, image_to_table: Affine | N
 
 
 def read_experiment(path: ArtifactFile) -> Calibration:
-    """Read the pixel size declared by a supported Akoya experiment JSON."""
+    """Read native pixel spacing and the optional producer release.
+
+    Require the acquisition fields that identify an Akoya experiment and
+    convert its positive finite XY resolution from nanometres to micrometres.
+    """
     context = ReaderErrorContext("codex", "experiment calibration")
     metadata = read_json_object(path, context=context)
 

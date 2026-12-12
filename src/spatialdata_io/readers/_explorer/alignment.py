@@ -87,6 +87,7 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
     expected = "a 3 x 3 comma-separated finite invertible matrix with last row 0,0,1"
     matrix = np.empty(_MATRIX_SHAPE, dtype=np.float64)
     rows = 0
+
     with (
         open_csv_stream(path, context=context, compressed=False) as source,
         csv_errors(context=context, path=path),
@@ -109,6 +110,7 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
                 raise ReaderFormatError(
                     context=context, path=path, found="more than three matrix rows", expected=expected
                 )
+
             matrix[rows:end] = np.column_stack([column.to_numpy() for column in batch.columns])
             rows = end
 
@@ -125,6 +127,7 @@ def _read_keypoints(
     """Read finite XY pairs in fixed morphology and moving image pixel coordinates."""
     names = csv_header(path, context=context)
     validate_keypoint_header(names, path=path, context=context)
+
     with csv_errors(context=context, path=path):
         table = pacsv.read_csv(
             path,
@@ -136,6 +139,7 @@ def _read_keypoints(
                 strings_can_be_null=False,
             ),
         )
+
     xy = np.column_stack([column.to_numpy() for column in table.columns])
     if len(xy) < _MIN_KEYPOINTS or not np.isfinite(xy).all():
         raise ReaderFormatError(

@@ -89,7 +89,12 @@ class BoundaryBatch:
 
 
 def _validate_geoparquet(schema: pa.Schema, source: BoundarySource) -> None:
-    """Require the explicit planar, CRS-free WKB profile."""
+    """Require the explicit planar, CRS-free WKB profile.
+
+    Native segmentation pixels have no geographic reference. Require
+    an explicit null CRS because an omitted GeoParquet CRS can imply
+    geographic coordinates.
+    """
     data = (schema.metadata or {}).get(b"geo", b"")
     expected = "GeoParquet 1.x metadata declaring primary WKB geometry with planar edges and null CRS"
     if not data or len(data) > _MAX_GEO_METADATA_BYTES:
@@ -112,6 +117,7 @@ def _validate_geoparquet(schema: pa.Schema, source: BoundarySource) -> None:
     encoding = fields.get("encoding")
     edges = fields.get("edges", "planar")
     crs = fields.get("crs", "missing")
+
     if not (
         isinstance(version, str)
         and _GEOPARQUET_VERSION.fullmatch(version)
@@ -242,7 +248,12 @@ def _plane_frame(
 
 @dataclass(slots=True)
 class _Planes:
-    """Keys for global pair validation and optional eager plane data."""
+    """Keys for global pair validation and optional eager plane data.
+
+    Parallel arrays retain metadata row positions and signed plane
+    indices in Parquet order. Only requested shapes need decoded geometry.
+    A footprint alone does not need the per-plane annotation batches.
+    """
 
     codes: NDArray[np.intp]
     slabs: NDArray[np.int64]
@@ -271,14 +282,21 @@ def _memory_shapes(  # noqa: PLR0913 - validate keys even when neither shape is 
     *,
     footprints: bool,
 ) -> dict[str, gpd.GeoDataFrame]:
-    """Validate all owner/slab pairs before filtering any output."""
+    """Validate all owner/slab pairs before filtering any output.
+
+    A label-only scan retains keys without polygons. When shapes are
+    requested, use the same exclusion mask for all source rows of each
+    cell. Only plane shapes need the original per-row annotations.
+    """
     order = np.lexsort((data.slabs, data.codes))
     _check_plane_pairs(order, data.codes, data.slabs, cell_ids, source)
     if data.geometry is None:
         return {}
+
     retained = ~excluded[data.codes]
     if not retained.any():
         raise _footprints.no_retained_planes(source)
+
     transforms = calibration.xy_transformations()
     shapes = {}
     if data.annotations:
@@ -302,9 +320,20 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
     policy: InvalidGeometryPolicy,
     label_tiles: LabelTileBuilder | None = None,
 ) -> tuple[dict[str, gpd.GeoDataFrame], NDArray[np.bool_]]:
-    """Apply whole-cell exclusions across requested plane shapes, footprints and labels."""
+    """Apply whole-cell exclusions across requested plane shapes, footprints and labels.
+
+    Scan the requested columns once. Every row must have a known cell
+    and a unique plane within that cell, even outside the sampling grid.
+    Labels require valid polygons. With ``drop``, return a mask in metadata
+    order so a late invalid slice also excludes earlier label candidates.
+
+    The Parquet file can close after the scan. A temporary grouping store
+    for large footprints must stay open until the last cell union finishes.
+    """
     classify_topology = policy != "keep" or label_tiles is not None
+    require_valid_labels = label_tiles is not None and policy != "drop"
     excluded = np.zeros(len(cell_ids), dtype=bool)
+
     with ExitStack() as scratch:
         with open_boundary_batches(source, include_annotations=planes) as (rows, records):
             if footprints and not planes and _footprints.needs_staging(rows, source):
@@ -316,31 +345,37 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
                     np.empty(rows, dtype=object) if planes or footprints else None,
                     [],
                 )
+
             for record in records:
                 batch = decode_boundary_batch(record, cell_ids, source, classify_topology=classify_topology)
                 excluded[batch.invalid_codes] = True
+                if require_valid_labels and len(batch.invalid_codes):
+                    examples = cell_ids.take(batch.invalid_codes[:_INVALID_ID_EXAMPLES]).tolist()
+                    raise ReaderFormatError(
+                        context=source.context,
+                        path=source.path,
+                        found=f"{len(batch.invalid_codes)} invalid geometries, e.g. {examples!r}",
+                        expected="valid source polygons or invalid_geometries='drop' to remove affected cells",
+                    )
+
                 if label_tiles is not None:
-                    if policy != "drop" and len(batch.invalid_codes):
-                        examples = cell_ids.take(batch.invalid_codes[:_INVALID_ID_EXAMPLES]).tolist()
-                        raise ReaderFormatError(
-                            context=source.context,
-                            path=source.path,
-                            found=f"{len(batch.invalid_codes)} invalid geometries, e.g. {examples!r}",
-                            expected="valid source polygons or invalid_geometries='drop' to remove affected cells",
-                        )
                     label_tiles.add(batch.codes, batch.planes, batch.geometry, record.column("geometry"), excluded)
+
                 if isinstance(data, _Planes):
                     data.append(batch, planes=planes)
                 else:
                     _footprints.stage_batch(data, batch.codes, batch.planes, batch.wkb)
+
         if policy == "raise":
             raise_invalid_geometries(excluded, cell_ids, context=source.context, path=source.path)
         if isinstance(data, _Planes):
             return _memory_shapes(data, cell_ids, source, excluded, calibration, footprints=footprints), excluded
+
         duplicate = _footprints.index_planes(data)
         if duplicate is not None:
             code, slab = duplicate
             raise _duplicate_plane(cell_ids[code], slab, source)
+
         groups = _footprints.staged_groups(data, excluded)
         frame = _footprints.footprints(groups, cell_ids, source)
         return {"cell_footprints": ShapesModel.parse(frame, transformations=calibration.xy_transformations())}, excluded

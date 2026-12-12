@@ -54,12 +54,19 @@ if TYPE_CHECKING:
 def read_boundaries(
     path: ArtifactFile, *, instance_ids: pd.Index | None, scale: Scale, align: bool
 ) -> gpd.GeoDataFrame:
-    """Check all original IDs and transformed bounds before a topology drop."""
+    """Check all original IDs and transformed bounds before a topology drop.
+
+    The returned vertices stay in DAPI pixels. Use the calibration only
+    to check that the physical bounds are finite. Match IDs against any
+    available cell population, reordering only for aligned coordinates.
+    """
     features, identifiers = boundary_features(read_json_object(path, context=BOUNDARIES_CONTEXT), path)
+
     geometries = geojson_polygons([feature["geometry"] for feature in features], context=BOUNDARIES_CONTEXT, path=path)
     shapes = gpd.GeoDataFrame(
         boundary_properties(features, path), geometry=geometries, index=identifiers.rename("instance_id")
     )
+
     with np.errstate(over="ignore"):
         bounds = shapes.total_bounds.reshape(2, 2) * scale.to_scale_vector(("x", "y"))
     if not np.isfinite(bounds).all():
@@ -69,6 +76,7 @@ def read_boundaries(
             found="nonfinite transformed bounds",
             expected="finite boundary coordinates in micrometres",
         )
+
     if instance_ids is not None and not shapes.index.equals(instance_ids):
         positions = shapes.index.get_indexer(instance_ids)
         if len(shapes) != len(instance_ids) or (positions < 0).any():

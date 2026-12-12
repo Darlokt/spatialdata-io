@@ -83,6 +83,7 @@ def _validate_options(
     if rois is not None and any(r in (".", "..") or any(c in r for c in "/\\\x00") for r in rois):
         message = "rois must be literal filename prefixes without paths or NUL."
         raise ValueError(message)
+
     if table_target is not None:
         if not isinstance(table_target, str):
             message = "table_target must be a string or None."
@@ -96,6 +97,7 @@ def _validate_options(
         if "table" not in elements and table_target != "cell_labels":
             message = "A shape table_target requires the table element."
             raise ValueError(message)
+
     if policy != "keep" and "cell_boundaries" not in elements:
         message = "invalid_geometries requires cell_boundaries."
         raise ValueError(message)
@@ -234,6 +236,7 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     policy = validate_invalid_geometry_policy(invalid_geometries)
     options = make_raster_options(scale_factors=scale_factors, chunks=chunks)
     _validate_options(selected, prefixes, table_target, policy, options)
+
     layout = discover_layout(path, selected, rois=prefixes, path_policy=path_policy)
     output = _Elements()
     records = []
@@ -247,6 +250,7 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
         if features is not None:
             record["features"] = list(features)
         records.append(record)
+
     result = SpatialData(
         images=output.images, labels=output.labels, shapes=output.shapes, points=output.points, tables=output.tables
     )
@@ -264,7 +268,13 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
     policy: InvalidGeometryPolicy,
     table_target: Literal["cell_labels", "cell_boundaries", "cell_circles"] | None,
 ) -> tuple[str, ...] | None:
-    """Reconcile complete populations before selecting rows or linking a table."""
+    """Reconcile complete populations before selecting rows or linking a table.
+
+    Add one acquisition to ``output`` and return the feature vocabulary
+    when transcripts are requested. Use original IDs for event ownership
+    and label capacity. Only the aligned table, circles and polygons share
+    the geometry filter.
+    """
     files = roi.expression
     pixels = roi.pixels
     grid = None
@@ -274,47 +284,57 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
         labels = inspect_labels(pixels.labels, grid) if pixels.labels is not None else None
         if "dapi_image" in selected:
             output.images[roi.key("dapi_image")] = read_image(grid, frame=roi.frame, options=options)
+
     counts = _read_expression(roi, files, output) if files is not None else None
-    ids = counts.ids if counts is not None else None
-    path = files.cells if isinstance(files, TableFiles) else roi.standalone_cells
+    original_ids = counts.ids if counts is not None else None
+    cell_path = files.cells if isinstance(files, TableFiles) else roi.standalone_cells
     cells = None
-    if path is not None:
-        cells = read_cells(path, ids=ids, align=isinstance(files, TableFiles))
-        ids = cells.index
+    if cell_path is not None:
+        cells = read_cells(cell_path, ids=original_ids, align=isinstance(files, TableFiles))
+        original_ids = cells.index
+
     keep = None
-    if pixels is not None and grid is not None:
-        if pixels.boundaries is not None:
-            shapes = read_boundaries(pixels.boundaries, instance_ids=ids, scale=grid.scale, align=cells is not None)
-            ids = shapes.index
-            keep = retained_rows(shapes, policy, pixels.boundaries)
-            shapes = shapes if keep is None else shapes.loc[keep]
-            output.shapes[roi.key("cell_boundaries")] = ShapesModel.parse(
-                shapes, transformations={roi.frame: grid.scale}
-            )
-        if labels is not None:
-            output.labels[roi.key("cell_labels")] = read_labels(
-                labels,
-                scale=grid.scale,
-                frame=roi.frame,
-                options=options,
-                max_instance_id=int(ids.max()) if ids is not None and len(ids) else 0,
-            )
-    if cells is not None and path is not None:
+    if grid is not None and pixels is not None and pixels.boundaries is not None:
+        shapes = read_boundaries(
+            pixels.boundaries, instance_ids=original_ids, scale=grid.scale, align=cells is not None
+        )
+        original_ids = shapes.index
+        keep = retained_rows(shapes, policy, pixels.boundaries)
+        shapes = shapes if keep is None else shapes.loc[keep]
+        output.shapes[roi.key("cell_boundaries")] = ShapesModel.parse(shapes, transformations={roi.frame: grid.scale})
+
+    if grid is not None and labels is not None:
+        output.labels[roi.key("cell_labels")] = read_labels(
+            labels,
+            scale=grid.scale,
+            frame=roi.frame,
+            options=options,
+            max_instance_id=int(original_ids.max()) if original_ids is not None and len(original_ids) else 0,
+        )
+
+    if cells is not None and cell_path is not None:
         cells = cells if keep is None else cells.loc[keep]
         xy = cells[["center_x", "center_y"]].to_numpy(dtype=np.float64)
         if "cell_circles" in selected:
-            output.shapes[roi.key("cell_circles")] = make_circles(cells, xy, frame=roi.frame, path=path)
+            output.shapes[roi.key("cell_circles")] = make_circles(cells, xy, frame=roi.frame, path=cell_path)
+
         if isinstance(files, TableFiles) and counts is not None:
             region = roi.key(table_target) if table_target is not None else None
             target = output.shapes[region].index if region is not None and region in output.shapes else None
             output.tables[roi.key("table")] = make_table(
                 counts, cells, xy, path=files.counts, frame=roi.frame, keep=keep, region=region, target=target
             )
+
     return counts.features if counts is not None and "transcripts" in selected else None
 
 
 def _read_expression(roi: RoiLayout, files: TableFiles | EventFiles, output: _Elements) -> Counts:
-    """Read the full matrix for tables, otherwise only features and any required owner IDs."""
+    """Read the full matrix for tables, otherwise only features and any required owner IDs.
+
+    A transcript file with a ``cell`` column requires the complete ID
+    projection even when every event happens to be unassigned. The header
+    alone supplies the ordered feature vocabulary in the other case.
+    """
     events = inspect_transcripts(files.events) if files.events is not None else None
     if isinstance(files, TableFiles):
         counts = read_counts(files.counts, "matrix")
@@ -322,6 +342,7 @@ def _read_expression(roi: RoiLayout, files: TableFiles | EventFiles, output: _El
         counts = read_counts(files.counts, "ids")
     else:
         counts = read_counts(files.counts, "features")
+
     if events is not None:
         output.points[roi.key("transcripts")] = read_transcripts(
             events, features=counts.features, ids=counts.ids, counts=files.counts, frame=roi.frame

@@ -137,7 +137,12 @@ def _member_planes(path: Path, block: TiffData, members: dict[Path, tuple[int, s
 
 
 def validate_ome_mappings(root: Path, tiff: tifffile.TiffFile, ome: OME) -> None:
-    """Validate linked files before series discovery and compare IFD ranges per image."""
+    """Check linked files and the mapping between logical planes and physical IFDs.
+
+    A single block only needs file and range checks. For multiple blocks,
+    permit overlaps only if both directions of the mapping agree. Keep the
+    runs as intervals so large plane counts do not require one entry per plane.
+    """
     root = root.resolve()
     paths_by_uuid: dict[str, Path] = {}
     members: dict[Path, tuple[int, str | None]] = {root: (len(tiff.pages), ome.uuid)}
@@ -152,6 +157,7 @@ def validate_ome_mappings(root: Path, tiff: tifffile.TiffFile, ome: OME) -> None
                 # tifffile interprets zero as an omitted count and would expose undeclared pixels.
                 message = f"OME image {image_number} declares PlaneCount=0 for {linked}."
                 raise RasterFormatError(message)
+
             start, total = _logical_plane_range(image.pixels, block)
             file_planes = _member_planes(linked, block, members)
             if count is None:
@@ -166,6 +172,7 @@ def validate_ome_mappings(root: Path, tiff: tifffile.TiffFile, ome: OME) -> None
 
             if len(ome.images) == 1 and len(image.pixels.tiff_data_blocks) == 1:
                 continue
+
             # Within a block the IFD and the logical plane increase together.
             # Equal offsets and owners give identical assignments over an overlap.
             delta = start - block.ifd

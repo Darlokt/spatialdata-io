@@ -118,7 +118,12 @@ def _matches(entries: tuple[Path, ...], roles: dict[str, str]) -> dict[str, str]
 def _rna_files(
     root: DatasetRoot, entries: tuple[Path, ...], roles: dict[str, str]
 ) -> tuple[str, dict[str, ArtifactFile], Literal["flat", "instrument"]]:
-    """Choose one table root and require a common suffix across selected roles."""
+    """Choose one table root and require a common suffix across selected roles.
+
+    Look for the selected roles at the root and under ``ag_output``.
+    Mixing the two locations or multiple revision suffixes is ambiguous.
+    Ignore revisions belonging only to unrequested products.
+    """
     versions = _matches(entries, roles)
     tables = root.path
     instrument = root.path / "ag_output"
@@ -134,6 +139,7 @@ def _rna_files(
         if nested:
             versions = nested
             tables = instrument
+
     if not versions:
         reason = _LAYOUT.describe_failure(found="no selected RNA artifacts", expected="cell_metadata_v<digits>.csv")
         raise FileNotFoundError(errno.ENOENT, reason, str(tables))
@@ -145,6 +151,7 @@ def _rna_files(
             expected="the same export profile for all selected artifacts",
             found=f"mixed versions in {names}",
         )
+
     version = next(iter(versions.values()))
     files = {
         role: root.file(tables / f"{role}_{version}{suffix}", context=ReaderErrorContext("pyxa", role, version))
@@ -160,7 +167,12 @@ def _mosaic_store(
     *,
     location: Literal["flat", "instrument"] | None,
 ) -> DatasetRoot | ArtifactFile:
-    """Search both locations only when no RNA root fixes the layout."""
+    """Search both locations only when no RNA root fixes the layout.
+
+    An override may name a ZIP file or an unpacked directory. A directory
+    becomes the root for subsequent metadata and chunk access under the
+    original path policy. A ZIP remains a single file for later range reads.
+    """
     if override is not None:
         try:
             directory = root.caller_directory(override, context=_MOSAIC)
@@ -177,6 +189,7 @@ def _mosaic_store(
         if mosaic_directory is not None:
             # Keep the logical member name when a staged parent is a symlink.
             candidates.extend(nested / entry.name for entry in list_directory(mosaic_directory, context=_MOSAIC))
+
         matches = [entry for entry in candidates if entry.name in {_MOSAIC_NAME, _MOSAIC_NAME + ".zip"}]
         if len(matches) > 1:
             raise ReaderFormatError(
@@ -185,10 +198,13 @@ def _mosaic_store(
                 found=f"competing mosaics {matches}",
                 expected="one mosaic or an explicit mosaic_source",
             )
-        path = matches[0] if matches else (nested if location == "instrument" else root.path) / _MOSAIC_NAME
+
+        default_root = nested if location == "instrument" else root.path
+        path = matches[0] if matches else default_root / _MOSAIC_NAME
         if path.name.endswith(".zip"):
             return root.file(path, context=_MOSAIC)
         directory = root.directory(path, context=_MOSAIC)
+
     return DatasetRoot.open(directory, context=_MOSAIC, path_policy=root.path_policy)
 
 
@@ -202,7 +218,12 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
     label_level: int | None,
     path_policy: PathPolicy,
 ) -> ImageOnly | RnaRegion:
-    """Match one RNA revision and project only the fields needed by the selected outputs."""
+    """Match one RNA revision and project only the fields needed by the selected outputs.
+
+    An image alone needs no RNA revision. Other reads identify a single
+    table root. Metadata supplies IDs for transcripts, paired coordinates
+    for segmentation calibration and the complete annotation set for cells.
+    """
     root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
     if elements == {"mosaic_image"}:
         entries = () if mosaic_source is not None else list_directory(root.path, context=_LAYOUT)
@@ -220,17 +241,24 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
     if elements & SEGMENTATION:
         roles["segmentation_geometries"] = ".parquet"
     version, files, location = _rna_files(root, entries, roles)
+
     mosaic = None
     if image_level is not None or label_level is not None:
         store = _mosaic_store(root, mosaic_source, entries, location=location)
         mosaic = MosaicSource(store, image_level, label_level)
+
     geometry = None
     if "segmentation_geometries" in files:
         geometry = BoundarySource(
             files["segmentation_geometries"], ReaderErrorContext("pyxa", "segmentation geometries", version)
         )
-    projection = METADATA_TYPES if "cells" in elements else CALIBRATION_TYPES if geometry else ID_TYPES
+
+    # Segmentation needs coordinates for calibration. Transcript assignments
+    # only need IDs. A cell table always takes the full annotation set.
+    required = CALIBRATION_TYPES if geometry is not None else ID_TYPES
+    projection = METADATA_TYPES if "cells" in elements else required
     metadata = bind_metadata(files["cell_metadata"], version=version, schema=projection)
+
     expression = None
     if "cells" in elements:
         expression = FullCounts(
@@ -243,4 +271,5 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
             bind_counts(files["cell_by_gene"], version=version),
             bind_transcripts(files["cell_assigned_gene"], version=version),
         )
+
     return RnaRegion(version, metadata, expression, geometry, mosaic)

@@ -60,6 +60,7 @@ class Workflow:
 
 
 def _error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
+    """Describe a malformed or inconsistent workflow declaration."""
     return ReaderFormatError(context=_CONTEXT, path=path, found=found, expected=expected)
 
 
@@ -105,6 +106,7 @@ def _flag(node: yaml.Node | None, key: str, path: ArtifactFile) -> bool:
 
 
 def _text(node: yaml.Node | None, key: str, path: ArtifactFile) -> str:
+    """Return an optional scalar tool setting verbatim, using empty text when absent."""
     value = _member(node, key, path)
     if value is None:
         return ""
@@ -121,7 +123,12 @@ def read_workflow(
     cores: bool = True,
     metadata: ArtifactFile | None = None,
 ) -> Workflow:
-    """Read the labsyspharm mode and selected tool options from a parameter dump."""
+    """Read the labsyspharm workflow flags and selected tool settings.
+
+    The cytoplasm option determines mask meaning, and MCQuant options
+    identify generated columns. Keep only a portable release identifier
+    from the optional run metadata.
+    """
     root = _yaml(path)
     workflow = _member(root, "workflow", path, required=True)
     tma = _flag(workflow, "tma", path)
@@ -131,6 +138,7 @@ def read_workflow(
     options = _member(root, "options", path) if masks or table or (tma and cores) else None
     if tma and cores and "--outputChan" in _text(options, "coreograph", path):
         raise _error(path, "Coreograph --outputChan", "an all-channel core")
+
     mode = None
     if masks:
         args = _text(options, "s3seg", path)
@@ -141,6 +149,7 @@ def read_workflow(
             watershed = _member(_member(root, "modules", path), "watershed", path)
             if _text(watershed, "name", path) == "s3seg" and _text(watershed, "version", path) == "1.5.6":
                 mode = "ignoreCytoplasm"
+
     revision = None
     if metadata is not None:
         candidate = _text(_yaml(metadata), "githubTag", metadata)
@@ -150,6 +159,7 @@ def read_workflow(
             "unknown",
         }:
             revision = candidate
+
     return Workflow(
         "labsyspharm",
         tma,
@@ -166,6 +176,7 @@ def read_nfcore(path: ArtifactFile, *, masks: bool) -> Workflow:
     tma, backsub = report.get("tma_dearray"), report.get("backsub")
     if not isinstance(tma, bool) or not isinstance(backsub, bool):
         raise _error(path, f"tma_dearray={tma!r}, backsub={backsub!r}", "two JSON booleans")
+
     methods = ()
     if masks:
         raw = report.get("segmentation")
@@ -199,6 +210,7 @@ def read_markers(path: ArtifactFile, *, panel_format: PanelFormat = "markers") -
                 column_types=types, include_columns=types.names, null_values=[], strings_can_be_null=False
             ),
         )
+
     frame = table.to_pandas(types_mapper=pd.ArrowDtype)
     if report:
         frame = report_panel(frame, path)

@@ -197,6 +197,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     raster = make_raster_options(scale_factors, chunks)
     _validate_masks(label_files, labels_to_image)
     _validate_selection(products, names, table_target, label_files, image_to_table)
+
     need_cells = (
         compensation is not None
         or pixel_size_um is not None
@@ -210,6 +211,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         or raster.chunks != DEFAULT_CHUNKS
         or raster.scale_factors != DEFAULT_SCALE_FACTORS
     )
+    # Explicit selections can reject unused options before discovery. Defaults depend on the files found.
     if products is not None:
         _check_dependencies(
             cells=bool(products & {"table", "cell_circles"}),
@@ -218,6 +220,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
             need_raster=need_raster,
             registration=image_to_table,
         )
+
     if compensation is not None and not isinstance(compensation, str):
         msg = "compensation must be a string."
         raise TypeError(msg)
@@ -231,9 +234,11 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     ):
         msg = "A file override requires exactly one selected region."
         raise ValueError(msg)
+
     for value in (path, cell_table_file, fullres_image_file, experiment_file):
         if value is not None:
             _path(value)
+
     layout = discover_layout(
         path,
         elements=products,
@@ -249,6 +254,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         tiff_series=tiff_series,
         path_policy=path_policy,
     )
+
     if products is None:
         _check_dependencies(
             cells=any(isinstance(entry, CellRegion) for entry in layout.regions),
@@ -260,6 +266,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     if image_to_table is not None and len(layout.regions) != 1:
         msg = "image_to_table requires one selected region."
         raise ValueError(msg)
+
     calibration = resolve_calibration(pixel_size_um, layout.experiment)
     return _assemble(
         layout,
@@ -270,6 +277,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
 
 
 def _path(value: str | Path) -> None:
+    """Reject non-path and blank file options before discovery."""
     if not isinstance(value, (str, Path)):
         msg = "CODEX paths must be strings or Path objects."
         raise TypeError(msg)
@@ -279,6 +287,7 @@ def _path(value: str | Path) -> None:
 
 
 def _names[T: str](values: Sequence[T] | None, option: str) -> tuple[T, ...] | None:
+    """Keep caller order and reject empty, duplicate or blank selectors."""
     if values is None:
         return None
     if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
@@ -308,12 +317,14 @@ def _validate_selection(
     if elements and not elements.issubset(get_args(Element)):
         msg = f"Unknown CODEX elements. Choose from {get_args(Element)}."
         raise ValueError(msg)
+
     if target not in ("cell_circles", "cell_labels") or (elements and "table" in elements and target not in elements):
         msg = "table_target must be a selected cell_circles or cell_labels product."
         raise ValueError(msg)
     if target == "cell_labels" and (not elements or "table" not in elements or registration is None):
         msg = "table_target='cell_labels' requires table, cell_labels and image_to_table."
         raise ValueError(msg)
+
     if bool(files) != bool(elements and "cell_labels" in elements):
         msg = "cell_labels and label_files require each other."
         raise ValueError(msg)
@@ -340,6 +351,7 @@ def _validate_masks(files: Mapping[str, str | Path] | None, registrations: Mappi
         if not mapping or any(not isinstance(k, str) or not is_region_selector(k) for k in mapping):
             msg = f"{option} requires valid region selectors."
             raise ValueError(msg)
+
     if files:
         for path in files.values():
             _path(path)
@@ -373,7 +385,12 @@ def _assemble(
     registration: Affine | None,
     options: RasterOptions,
 ) -> SpatialData:
-    """Place selected acquisitions once and finalize each population in source order."""
+    """Place the selected acquisitions and link each population to its final target.
+
+    Compute scan placements together so calibrated scans can share a slide
+    frame. Masks inherit their reference placement, even when the image is
+    omitted. Only the native mask dtype is needed to validate table IDs.
+    """
     scans = {
         entry.name: entry.raster.image
         for entry in layout.regions
@@ -381,11 +398,13 @@ def _assemble(
     }
     placements = scan_placements(scans)
     multiple = len(layout.regions) > 1
+
     tables: dict[str, AnnData] = {}
     shapes: dict[str, GeoDataFrame] = {}
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
     metadata: dict[str, dict[str, object]] = {}
+
     for entry in layout.regions:
         name = entry.name
         prefix = f"{name}_" if multiple else ""
@@ -393,10 +412,12 @@ def _assemble(
         products: dict[str, dict[str, str]] = {}
         info: dict[str, object] = {"products": products}
         metadata[name] = info
+
         mask_dtype = None
         ref = entry.raster
         if ref:
             scan = placements.get(name)
+            # A lone scan must not implicitly share the global frame with an unregistered table.
             if scan and len(scans) == 1 and (multiple or isinstance(entry, CellRegion)):
                 scan = replace(scan, frame=prefix + ("image_um" if scan.unit == "micrometer" else "image_pixels"))
             placement = image_placement(
@@ -408,6 +429,7 @@ def _assemble(
                 registration=registration,
                 calibration=calibration,
             )
+
             info.update(_image_metadata(ref))
             if ref.image_key:
                 images[ref.image_key] = read_image(ref.image, placement, options, sidecar=ref.sidecar)
@@ -419,6 +441,7 @@ def _assemble(
                 labels[ref.label_key] = mask
                 mask_dtype = (mask["scale0"]["image"] if isinstance(mask, DataTree) else mask).dtype
                 products["cell_labels"] = {"key": ref.label_key, "source_region": ref.region}
+
         if isinstance(entry, CellRegion):
             region, circles, table = read_population(entry, frame=frame, calibration=calibration, mask_dtype=mask_dtype)
             info["source_region"] = region
@@ -431,11 +454,13 @@ def _assemble(
             if table is not None:
                 tables[entry.cell_table.table_key] = table
                 products["table"] = {"key": entry.cell_table.table_key, "source_region": entry.cell_table.region}
+
     result = SpatialData(images=images, shapes=shapes, labels=labels, tables=tables)
     akoya: dict[str, object] = {"regions": metadata}
     if calibration and calibration.producer_version:
         akoya["experiment_version"] = calibration.producer_version
     result.attrs["akoya"] = akoya
+
     versions = {scan.format_version for scan in scans.values()}
     version = versions.pop() if len(versions) == 1 and len(scans) == len(layout.regions) else None
     set_reader_provenance(result.attrs, reader="codex", format_version=version)

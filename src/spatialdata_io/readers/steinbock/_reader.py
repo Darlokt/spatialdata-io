@@ -124,12 +124,15 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     """
     selected = select_elements(elements, mask_directory, table_file)
     options = make_raster_options(scale_factors, chunks)
+
     layout = discover_layout(
         path, selected=selected, mask_directory=mask_directory, table_file=table_file, path_policy=path_policy
     )
     rasters = inspect_rasters(layout)
     path_h5ad = layout.table if isinstance(layout, MaskLayout) else None
     table = read_table(path_h5ad, rasters) if path_h5ad is not None else None
+
+    # Embedded acquisition extents can complete the calibration used by both rasters.
     images, labels = build_rasters(rasters, options)
     tables = {"table": link_table(table, path_h5ad)} if path_h5ad is not None and table is not None else {}
     result = SpatialData(images=images, labels=labels, tables=tables)
@@ -158,6 +161,7 @@ def _attributes(
                 spacing_xy_um=list(grid.calibration.spacing),
             )
         acquisitions[key] = entry
+
     attrs: dict[str, object] = {"acquisitions": acquisitions}
     if isinstance(layout, MaskLayout) and layout.table is not None:
         attrs["table"] = {

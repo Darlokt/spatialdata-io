@@ -171,6 +171,7 @@ def _grid(level: TiffLevelSelection, override: str | None, *, montage: bool) -> 
             if axis not in allowed and size != 1:
                 reason = f"Axis {axis!r} has length {size} and is absent from {allowed}"
                 break
+
     if reason is not None:
         if override is not None:
             error = ValueError(reason)
@@ -215,7 +216,12 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
     masked: bool,
     emit: bool,
 ) -> TiffImage:
-    """Inspect only the selected artifacts and reconcile the native marker grid."""
+    """Inspect one stack or an ordered set of single-plane marker TIFFs.
+
+    Marker planes must agree on shape, dtype and overlapping physical sizes.
+    The reference grid remains available for a mask without scheduling any
+    intensity reads. Only emitted montages need embedded channel labels.
+    """
     sizes: tuple[float | None, ...] = (None, None)
     levels: list[TiffLevelSelection] = []
     first_shape: tuple[int, int] | None = None
@@ -228,6 +234,7 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
         grid = _grid(level, data_axes, montage=montage)
         if masked:
             _check_orientation(level)
+
         shape = (grid["y"], grid["x"])
         if markers and (
             grid.get("c", 1) != 1
@@ -241,6 +248,7 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
             )
         if not levels:
             first_shape = shape
+
         declared = _pixel_sizes(level, data_axes)
         if markers:
             require_matching_pixel_sizes(
@@ -253,6 +261,7 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
             )
         sizes = tuple(a if a is not None else b for a, b in zip(sizes, declared, strict=True))
         levels.append(level)
+
     source: TiffLevelSelection | MarkerSet | Montage = levels[0]
     if markers:
         source = MarkerSet(tuple(zip(levels, markers, strict=True)))
@@ -272,6 +281,7 @@ def _read_montage(source: Montage, sidecar: ArtifactFile | None) -> tuple[da.Arr
     stack = normalize_raster_axes(raster.data, source.axes, target_axes=("t", "c", "y", "x"), add_missing=("t", "c"))
     cycles, channels = source.cycles, source.channels
     count = cycles * channels
+
     names = list(source.labels or ())
     if not names and sidecar is not None:
         names = _montage_names(sidecar, count)
@@ -291,21 +301,24 @@ def read_image(
         return read_scan(
             image, options=raster, channel_names=image.channel_ids, placement=placement, context=_IMAGE_CONTEXT
         )
+
     source = image.source
     names: list[str] | None
     if isinstance(source, Montage):
         pixels, names = _read_montage(source, sidecar)
     elif isinstance(source, MarkerSet):
-        planes = [
-            normalize_cyx_image(read_tiff(level, context=_IMAGE_CONTEXT), image.data_axes, context=_IMAGE_CONTEXT)[0][0]
-            for level, _ in source.planes
-        ]
+        planes = []
+        for level, _ in source.planes:
+            plane = read_tiff(level, context=_IMAGE_CONTEXT)
+            cyx, _ = normalize_cyx_image(plane, image.data_axes, context=_IMAGE_CONTEXT)
+            planes.append(cyx[0])  # Inspection guarantees one channel per marker file.
         pixels = da.stack(planes)
         names = make_index_unique(pd.Index([name for _, (_, _, name) in source.planes])).tolist()
     else:
         pixels, names = normalize_cyx_image(
             read_tiff(source, context=_IMAGE_CONTEXT), image.data_axes, context=_IMAGE_CONTEXT
         )
+
     return Image2DModel.parse(
         pixels,
         dims=_IMAGE_AXES,

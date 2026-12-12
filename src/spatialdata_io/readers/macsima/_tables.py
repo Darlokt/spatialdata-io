@@ -26,7 +26,12 @@ if TYPE_CHECKING:
 
 
 def make_channel_table(names: Sequence[str], rows: Sequence[ChannelMetadata]) -> AnnData:
-    """Construct owned var columns with exact IDs, zero observations and no X."""
+    """Build an independent AnnData with one variable per channel and no observations.
+
+    The display names index the rows in image order. Keep the unsuffixed
+    marker in its own column and preserve missing ROI identifiers separately
+    from zero, even when a subset has no missing values.
+    """
     # Keep ROI nullable even if all rows in this selection happen to have an ID.
     columns = {
         field.name: pd.array([row.roi_id for row in rows], dtype="UInt64")
@@ -34,6 +39,7 @@ def make_channel_table(names: Sequence[str], rows: Sequence[ChannelMetadata]) ->
         else pd.arrays.ArrowExtensionArray(pa.array([getattr(row, field.name) for row in rows], type=field.type))
         for field in CHANNEL_SCHEMA
     }
+
     var = pd.DataFrame(columns, index=pd.Index(names))
     prepare_anndata_dataframe(var, context=ReaderErrorContext("macsima", "channel table"), allow_float_nulls=True)
     return TableModel.parse(AnnData(var=var))

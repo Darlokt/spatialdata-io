@@ -121,6 +121,7 @@ def _extract_archive(
                 and PurePosixPath(member.name).parent == PurePosixPath("cell_feature_matrix")
                 and PurePosixPath(member.name).name in _MTX_MEMBERS
             ]
+
             names = [PurePosixPath(member.name).name for member in members]
             if set(names) != _MTX_MEMBERS or len(names) != len(_MTX_MEMBERS):
                 raise ReaderFormatError(
@@ -129,6 +130,7 @@ def _extract_archive(
                     found=f"members {sorted(member.name for member in members)}",
                     expected="exactly one cell_feature_matrix/{barcodes,features}.tsv.gz and matrix.mtx.gz",
                 )
+
             # The data filter additionally rejects links and unsafe names.
             selected = [
                 member for member in members if not metadata_only or PurePosixPath(member.name).name != "matrix.mtx.gz"
@@ -170,6 +172,7 @@ def _protein_scaling(source: CountSource, context: ReaderErrorContext) -> int:
             found="Protein Expression features in a MatrixMarket matrix without the scaling factor",
             expected="cell_feature_matrix.h5, or feature_types without 'Protein Expression'",
         )
+
     with h5py.File(source.file, "r") as handle:
         factor: object = handle.attrs.get("protein_scaling_factor")
         metric: object = handle.attrs.get("protein_metric")
@@ -220,6 +223,7 @@ def _protein_annotations(
             found=f"reserved protein annotation columns {conflicts!r}",
             expected="no source columns named long_name, clone or codeword_index when adding protein panel annotations",
         )
+
     ids = var["gene_ids"].to_numpy(dtype=np.str_)
     missing = [str(identifier) for identifier in ids[is_protein] if identifier not in panel.targets]
     if missing:
@@ -229,6 +233,7 @@ def _protein_annotations(
             found=f"no targets for {missing!r}",
             expected="one target per protein feature",
         )
+
     targets = [
         panel.targets[identifier] if protein else None for identifier, protein in zip(ids, is_protein, strict=True)
     ]
@@ -262,6 +267,30 @@ def _gene_annotations(var: pd.DataFrame, panel: GenePanel, path: Path, context: 
     )
 
 
+def _scale_proteins(
+    matrix: sparse.csr_array, is_protein: NDArray[np.bool_], factor: int, path: Path, context: ReaderErrorContext
+) -> None:
+    """Convert scaled counts to mean stain intensity in the owned CSR array.
+
+    The mask indexes selected feature columns. Only stored protein entries
+    need division. Widen the data buffer when the integer divisor would
+    round in the current dtype and reject a divisor that even float64
+    cannot represent exactly.
+    """
+    entries = is_protein[matrix.indices]
+    if int(matrix.dtype.type(factor)) != factor:
+        if int(float(factor)) != factor:
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found=f"protein_scaling_factor {factor}",
+                expected="an integer divisor exactly representable in float64",
+            )
+        matrix.data = matrix.data.astype(np.float64)
+
+    matrix.data[entries] /= float(factor)
+
+
 def read_counts(
     source: CountSource,
     feature_types: FeatureSelection,
@@ -293,6 +322,7 @@ def read_counts(
         matrix = matrix[:, selected]
     var = source_var.loc[selected]
     selected_types = types[selected]
+
     coverage_panel = (
         gene_panel
         if gene_panel is not None and gene_panel.coverage and (selected_types == _GENE_EXPRESSION).any()
@@ -311,17 +341,7 @@ def read_counts(
     is_protein = selected_types == _PROTEIN_EXPRESSION
     if is_protein.any():
         factor = _protein_scaling(source, context)
-        entries = is_protein[matrix.indices]
-        if int(matrix.dtype.type(factor)) != factor:
-            if int(float(factor)) != factor:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
-                    found=f"protein_scaling_factor {factor}",
-                    expected="an integer divisor exactly representable in float64",
-                )
-            matrix.data = matrix.data.astype(np.float64)
-        matrix.data[entries] /= float(factor)
+        _scale_proteins(matrix, is_protein, factor, path, context)
         protein = {"scaling_factor": factor, "metric": _PROTEIN_METRIC}
         if panel is not None:
             _protein_annotations(var, is_protein, panel, path, context)
@@ -339,7 +359,12 @@ def _mtx_feature_index(
 
 
 def read_feature_index(source: CountSource, *, context: ReaderErrorContext) -> FeatureIndex:
-    """Read feature names and barcodes without the matrix values."""
+    """Read feature names and barcodes without the matrix values.
+
+    Return both complete axes for lazy transcript validation. For an
+    archived MEX, read the feature and barcode members before removing
+    the temporary directory.
+    """
     if isinstance(source, H5Counts):
         names, barcodes = read_10x_h5_axes(source.file, context=context)
     elif isinstance(source, MtxFiles):

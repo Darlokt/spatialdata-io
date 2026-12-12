@@ -144,10 +144,16 @@ def _matching_sidecars(
 def _sidecars(
     root: DatasetRoot, entries: tuple[Path, ...], groups: tuple[ScanGroup, ...], selected: tuple[ScanGroup, ...]
 ) -> dict[tuple[ScanGroup, str], ArtifactFile]:
-    """Resolve local, processed and generic sidecars in decreasing specificity."""
+    """Choose one sidecar of each kind per selected scan.
+
+    A nearer match takes precedence, but all inventoried scans count when
+    deciding whether a panel has a unique owner. Filtering the requested
+    regions must never make an ambiguous annotation appear unambiguous.
+    """
     index: dict[tuple[Path, str], list[Path]] = defaultdict(list)
     for entry in entries:
         index[entry.parent, entry.name.casefold()].append(entry)
+
     processed_dirs = {group: _processed_dir(group, root) for group in groups}
     counts = Counter(processed_dirs.values())
     owners: Counter[Path] = Counter()
@@ -156,6 +162,7 @@ def _sidecars(
         for kind, paths in _matching_sidecars(group, folder, index):
             candidates.setdefault((group, kind), paths)
             owners.update(paths)
+
     result: dict[tuple[ScanGroup, str], ArtifactFile] = {}
     for group in selected:
         for kind, context in (("xpd", _XPD), ("csv", _CHANNELS)):
@@ -170,15 +177,17 @@ def _sidecars(
                         found=f"generic channels CSV for {counts[processed]} scans",
                         expected="one scan per generic panel or a scan-specific channels CSV",
                     )
-            if matches:
-                if len(matches) > 1 or owners[matches[0]] > 1:
-                    raise ReaderFormatError(
-                        context=context,
-                        path=matches[0],
-                        found=f"multiple sidecars or competing scan owners for {group.stem!r}: {matches}",
-                        expected="one unambiguous owner and sidecar",
-                    )
-                result[group, kind] = root.file(matches[0], context=context)
+            if not matches:
+                continue
+
+            if len(matches) > 1 or owners[matches[0]] > 1:
+                raise ReaderFormatError(
+                    context=context,
+                    path=matches[0],
+                    found=f"multiple sidecars or competing scan owners for {group.stem!r}: {matches}",
+                    expected="one unambiguous owner and sidecar",
+                )
+            result[group, kind] = root.file(matches[0], context=context)
     return result
 
 
@@ -192,6 +201,7 @@ def _channel_conflict(high: QpiChannel, low: QpiChannel) -> str | None:
         return "band"
     if high.cycle is not None and low.cycle is not None and high.cycle != low.cycle:
         return "cycle"
+
     a, b = high.profile, low.profile
     if a is not None and b is not None:
         for field, x, y in (
@@ -219,12 +229,14 @@ def _pair_conflict(high: QpiScan, low: QpiScan) -> str | None:
     ):
         if not equal:
             return label
+
     for field, a, b, compare in (
         ("pixel size", high.pixel_size_um, low.pixel_size_um, matching_pixel_sizes),
         ("stage position", high.stage_position_um, low.stage_position_um, matching_stage_positions),
     ):
         if (a is None) != (b is None) or (a is not None and b is not None and not compare(a, b)):
             return field
+
     if len(high.channels) != len(low.channels):
         return "channel count"
     for high_ch, low_ch in zip(high.channels, low.channels, strict=True):
@@ -259,6 +271,7 @@ def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root
     if regions is not None and (unknown := set(regions).difference(available)):
         message = f"Unknown regions {sorted(unknown)}. Available regions: {available}."
         raise ValueError(message)
+
     counts = Counter(name.casefold() for name in available)
     selected = tuple(group for group in groups if regions is None or group.stem in regions)
     for group in selected:
@@ -287,6 +300,7 @@ def _inventory(
     if not direct:
         entries = _visible_entries(root)
         return entries, group_scans(path for path in entries if is_qptiff(path))
+
     if not is_qptiff(source) and source.suffix.lower() not in {".tif", ".tiff"}:
         raise ReaderFormatError(
             context=_IMAGE, path=source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff"
@@ -294,6 +308,7 @@ def _inventory(
     if companion and not source.name.lower().endswith(".er.qptiff"):
         message = "companion_image requires a directory or an explicit .er.qptiff reference."
         raise ValueError(message)
+
     entries = list_directory(root.path, context=_LAYOUT)
     paths: list[Path] = [root.path / source.name]
     if companion:
@@ -321,17 +336,24 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
     labels_to_image: Mapping[str, Affine],
     path_policy: PathPolicy,
 ) -> QpiLayout:
-    """Resolve selected scans and reject files reused across regions or product roles."""
+    """Resolve reference files and masks in lexical scan order.
+
+    Each reference establishes a grid, including for companion-only and
+    labels-only requests. Reject aliases between mask and intensity files.
+    Labels alone require neither protocol summaries nor channel sidecars.
+    """
     source = Path(path).expanduser()
     direct = not source.is_dir()
     root = DatasetRoot.open(source.parent if direct else source, context=_LAYOUT, path_policy=path_policy)
     explicit = root.caller_file(source if source.is_absolute() else source.name, context=_IMAGE) if direct else None
+
     pair = "companion_image" in elements
     entries, groups = _inventory(source, root, direct=direct, companion=pair)
     selected = _select(groups, regions, root)
     if missing := label_files.keys() - {g.stem for g in selected}:
         message = f"label_files must name selected regions. Unknown regions: {sorted(missing)}."
         raise ValueError(message)
+
     files = {
         g: (
             explicit or root.file(g.preferred(_IMAGE), context=_IMAGE),
@@ -349,21 +371,30 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
             if _file_id(mask.path) in image_ids:
                 message = f"The same file cannot supply an image and labels: {mask.path}."
                 raise ValueError(message)
+
     grid_only = elements == ("instance_labels",)
     annotations = {} if grid_only else _sidecars(root, entries, groups, selected)
     prefixes = {g: f"region_{rank:03d}_" if len(groups) > 1 else "" for rank, g in enumerate(groups, 1)}
     result = []
     for group, (reference, ordinary) in files.items():
         name = group.stem
+        role: Literal["extended", "ordinary", "component"]
+        if group.extended:
+            role = "extended"
+        elif direct and not is_qptiff(source):
+            role = "component"
+        else:
+            role = "ordinary"
+
         result.append(
             Region(
-                name,
-                prefixes[group],
-                "extended" if group.extended else "component" if direct and not is_qptiff(source) else "ordinary",
-                _inspect(reference, ordinary, grid_only=grid_only),
-                annotations.get((group, "xpd")),
-                annotations.get((group, "csv")),
-                masks.get(name),
+                name=name,
+                prefix=prefixes[group],
+                role=role,
+                scans=_inspect(reference, ordinary, grid_only=grid_only),
+                xpd=annotations.get((group, "xpd")),
+                channels_csv=annotations.get((group, "csv")),
+                mask=masks.get(name),
             )
         )
     return QpiLayout(root, tuple(result))

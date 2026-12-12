@@ -76,6 +76,7 @@ def _mask(selection: TiffLevelSelection, raster: RasterOptions) -> da.Array:
                 found=f"{plane.path} IFD {plane.index} Compression={plane.compression}",
                 expected=f"a lossless mask compression in {_MASK_CODECS}",
             )
+
     source = read_tiff(selection, context=_LABELS, row_target=selection.storage.row_target(raster.label_chunks()))
     try:
         labels = normalize_raster_axes(source.data, source.axes, target_axes=("y", "x"))
@@ -99,7 +100,12 @@ def _mask(selection: TiffLevelSelection, raster: RasterOptions) -> da.Array:
 def _grid(
     image: TiffLevelSelection | None, mask: TiffLevelSelection | None, data_axes: str | None
 ) -> tuple[str, Identity | Scale]:
-    """Use one complete XY calibration, checking even partially overlapping declarations."""
+    """Choose one complete OME XY calibration for the common native grid.
+
+    Prefer a complete image declaration, checking mask sizes wherever they
+    overlap. Moving a spatial axis invalidates calibration for an image
+    alone and violates the registration assumption for paired rasters.
+    """
     sizes: tuple[float | None, ...] = (None, None)
     if image is not None:
         sizes = ome_pixel_sizes_um(image.metadata, series=0, axes=("x", "y"), context=_IMAGE)
@@ -111,6 +117,7 @@ def _grid(
                 message = f"data_axes cannot move X or Y of {image.path} when paired with cell_labels."
                 raise ValueError(message)
             return "image_pixels", Identity()
+
     if mask is not None:
         spacing = ome_pixel_sizes_um(mask.metadata, series=0, axes=("x", "y"), context=_LABELS)
         require_matching_pixel_sizes(
@@ -123,6 +130,7 @@ def _grid(
         )
         if None in sizes:
             sizes = spacing
+
     x, y = sizes
     if x is None or y is None:
         return "image_pixels", Identity()
@@ -132,9 +140,15 @@ def _grid(
 def read_rasters(
     image_file: ArtifactFile | None, labels_file: ArtifactFile | None, *, data_axes: str | None, raster: RasterOptions
 ) -> tuple[DataArray | DataTree | None, Segmentation | None]:
-    """Use the mask's downsampling limits for both rasters when they share a grid."""
+    """Return selected lazy models and the native segmentation dtype.
+
+    Paired rasters require the same YX extent. The label dtype determines
+    which pyramid levels are safe for both models and bounds the IDs that
+    a linked table can represent.
+    """
     mask = _base(labels_file, context=_LABELS) if labels_file is not None else None
     labels = _mask(mask, raster) if mask is not None else None
+
     image = _base(image_file, context=_IMAGE) if image_file is not None else None
     pixels = channels = None
     if image is not None:
@@ -147,6 +161,7 @@ def read_rasters(
                 found=f"image YX shape {pixels.shape[-2:]} and labels {labels_file} shape {labels.shape}",
                 expected="the same full-resolution pixel extent",
             )
+
     frame, transform = _grid(image, mask, data_axes)
     segmentation = None
     factors = None
@@ -160,6 +175,7 @@ def read_rasters(
             transformations={frame: transform},
         )
         segmentation = Segmentation(model, labels.dtype)
+
     if pixels is None:
         return None, segmentation
     if labels is None:

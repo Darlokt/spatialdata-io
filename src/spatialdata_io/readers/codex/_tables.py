@@ -88,7 +88,12 @@ def read_population(
     calibration: Calibration | None,
     mask_dtype: np.dtype[np.integer] | None,
 ) -> tuple[str, gpd.GeoDataFrame | None, ad.AnnData | None]:
-    """Read the selected fields once, check mask bounds and finalize the requested target."""
+    """Build selected circles and expression for one regional cell population.
+
+    Return the original region identifier even for a circles-only request.
+    A mask constrains the valid cell ID range. When circles are the target,
+    their index also supplies an independent membership check.
+    """
     source = entry.cell_table
     cells = read_cells(source, full=entry.target is not None, expected_region=entry.expected_region)
     if mask_dtype is not None and (cells.cell_ids.min() == 0 or int(cells.cell_ids.max()) > np.iinfo(mask_dtype).max):
@@ -98,6 +103,7 @@ def read_population(
             found=f"cell IDs outside the positive range of {mask_dtype}",
             expected="nonzero cell IDs representable by the supplied label mask",
         )
+
     circles = None
     if entry.circles:
         transform = Identity() if calibration is None else Scale([calibration.pixel_size_um] * 2, axes=("x", "y"))
@@ -105,6 +111,7 @@ def read_population(
     expression = cells.expression
     if expression is None:
         return cells.region, circles, None
+
     mask_key = entry.raster.label_key if entry.raster and entry.raster.mask else None
     target_ids = None
     if entry.target == "cell_circles" and circles is not None:
@@ -115,6 +122,7 @@ def read_population(
     else:
         msg = "Missing spatial target for the selected table."
         raise ValueError(msg)
+
     obs = cells.obs
     obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([link]))
     prepare_anndata_dataframe(obs, context=ReaderErrorContext("codex", "cell observations"), allow_float_nulls=True)
@@ -133,6 +141,7 @@ def read_population(
             calibration=calibration.source,
             frame=frame,
         )
+
     linked = parse_linked_table(
         table,
         TableLinkage((link,), "region", "cell_id"),

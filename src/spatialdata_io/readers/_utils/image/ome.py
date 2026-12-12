@@ -90,18 +90,21 @@ def ome_pixel_sizes_um(
     """
     if metadata.ome is None:
         return (None,) * len(axes)
+
     pixels = metadata.ome.images[series].pixels
     fields = {
         "x": (pixels.physical_size_x, pixels.physical_size_x_unit),
         "y": (pixels.physical_size_y, pixels.physical_size_y_unit),
         "z": (pixels.physical_size_z, pixels.physical_size_z_unit),
     }
+
     result: list[float | None] = []
     for axis in axes:
         value, unit = fields[axis]
         if value is None:
             result.append(None)
             continue
+
         factors = _TO_MICROMETERS.get(unit.value)
         # A NaN, infinite or nonpositive size, or one overflowing or
         # underflowing on conversion, fails the single check on the result.

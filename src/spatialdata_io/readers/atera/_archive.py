@@ -51,7 +51,12 @@ def open_group(
     path: str | None = None,
     version: str | Callable[[zarr.Group, ArtifactFile], str] = store_version,
 ) -> Generator[tuple[zarr.Group, str]]:
-    """Bind the root version once, or reuse it when a task opens a subgroup."""
+    """Bind the root version once, or reuse it when a task opens a subgroup.
+
+    The group and its arrays are borrowed until the context exits. Each
+    lazy task reopens its own subgroup by path using the version detected
+    at discovery.
+    """
     context = ReaderErrorContext("atera", artifact.name, version if isinstance(version, str) else None)
     try:
         # Zarr 3.2 cannot close a ZIP whose initial open failed.

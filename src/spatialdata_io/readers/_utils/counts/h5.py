@@ -128,7 +128,12 @@ def read_10x_h5_axes(path: ArtifactFile, /, *, context: ReaderErrorContext) -> t
 
 
 def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
-    """Build feature annotations for the chosen layout, including optional modern tags."""
+    """Read annotations in matrix column order, indexed by source feature name.
+
+    Legacy files store gene IDs separately from names. In a modern probe
+    matrix, ``id`` identifies the probe and ``gene_id`` its target. Preserve
+    both columns so probes for the same gene remain distinguishable.
+    """
     if not modern:
         return pd.DataFrame(
             {"gene_ids": _text(_vector(_local_item(matrix, "genes"), length=length))},
@@ -138,11 +143,12 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
     features = _feature_group(matrix)
     names = _string_index(features, "name", length=length)
     ids = _text(_vector(_local_item(features, "id"), length=length))
-    fields: dict[str, ExtensionArray | np.ndarray] = (
-        {"gene_ids": _text(_vector(_local_item(features, "gene_id"), length=length)), "probe_ids": ids}
-        if "gene_id" in features
-        else {"gene_ids": ids}
-    )
+    fields: dict[str, ExtensionArray | np.ndarray]
+    if "gene_id" in features:
+        gene_ids = _text(_vector(_local_item(features, "gene_id"), length=length))
+        fields = {"gene_ids": gene_ids, "probe_ids": ids}
+    else:
+        fields = {"gene_ids": ids}
     fields["feature_types"] = _text(_vector(_local_item(features, "feature_type"), length=length))
 
     for name in features:
@@ -154,6 +160,7 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
         if name in fields:
             message = f"feature annotation {name!r} conflicts with a 10x identifier column"
             raise ValueError(message)
+
         dataset = _vector(item, length=length)
         if h5py.check_string_dtype(dataset.dtype) is not None:
             fields[name] = _text(dataset)
@@ -193,6 +200,7 @@ def read_10x_h5(path: ArtifactFile, /, *, context: ReaderErrorContext) -> tuple[
             message = "10x matrix shape must contain integer feature and barcode counts"
             raise ValueError(message)
         n_features, n_barcodes = map(int, shape[:])
+
         data, indices, pointers = (_vector(_local_item(matrix, key)) for key in ("data", "indices", "indptr"))
         if data.dtype.kind not in "biuf":
             message = "10x counts require a boolean, integer or real floating dtype."
@@ -222,6 +230,7 @@ def read_10x_h5(path: ArtifactFile, /, *, context: ReaderErrorContext) -> tuple[
         if indptr[0] != 0 or np.any(indptr[1:] < indptr[:-1]):
             message = "10x matrix pointers must be nondecreasing from zero"
             raise ValueError(message)
+
         feature_indices = indices[:]
         if feature_indices.size and (feature_indices.min() < 0 or feature_indices.max() >= n_features):
             message = "10x matrix contains a feature index outside its shape"

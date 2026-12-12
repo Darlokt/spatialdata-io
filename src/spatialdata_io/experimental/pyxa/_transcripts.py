@@ -59,6 +59,7 @@ def _normalize_partition(
     """Check each gene and assigned cell ID while preserving all coincident transcript rows."""
     validate_transcript_rows(frame, source.path, source.context)
     genes = categorize_features(frame["Gene"], features)
+
     if genes is None:
         raise ReaderFormatError(
             context=source.context,
@@ -91,6 +92,7 @@ def read_transcripts(source: TabularSource, *, features: tuple[str, ...], cell_i
     """Return one lazy point per source record, with known feature categories."""
     frame = read_csv_blocks(source.path, header=source.header, schema=source.schema, context=source.context)
     vocabulary = pd.Index(features)
+
     meta = source.schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = meta.rename(columns=_COORDINATE_NAMES).astype(_COORDINATE_DTYPES)
     meta["Gene"] = pd.Categorical([], categories=vocabulary)

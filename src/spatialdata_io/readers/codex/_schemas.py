@@ -104,6 +104,7 @@ def csv_column_names(columns: list[str], path: ArtifactFile) -> tuple[list[str],
             if sep and (name in REQUIRED_COLUMNS or _CYCLE_COLUMN.fullmatch(name)):
                 raise schema_error(path, found="mixed qualification", expected="plain or fully qualified fields")
         return columns, None
+
     names: list[str] = []
     labels: list[str] = []
     for column in columns:
@@ -129,7 +130,12 @@ def fcs_cell_ids(values: pd.Series, path: ArtifactFile) -> pd.Series:
 
 
 def region_name(regions: pd.Series, path: ArtifactFile, *, expected_region: str | None = None) -> str:
-    """Preserve the unique literal region before comparing numbered claims."""
+    """Validate one source region and preserve literal text identifiers.
+
+    In a numbered layout, compare numeric region identifiers without their
+    optional prefix or leading zeros. Preserve those distinctions in a flat
+    export with no external region constraint.
+    """
     if regions.isna().any() or regions.ne(regions.iloc[0]).any():
         raise schema_error(path, found="missing or multiple regions", expected="one non-null region per cell table")
 
@@ -228,6 +234,7 @@ def fcs_columns(
         raise schema_error(
             path, found=f"decoded shape {shape}", expected=f"$TOT={meta.get('tot')} and $PAR={meta.get('par')}"
         )
+
     ordinals = range(1, width + 1)
     names = {f"p{i}n" for i in ordinals}
     labels = {f"p{i}s" for i in ordinals}
@@ -239,6 +246,7 @@ def fcs_columns(
             found=f"parameter declarations {sorted(declared)}",
             expected=f"PnN and optional PnS ordinals 1 through {width}",
         )
+
     columns = [meta[f"p{i}n"] for i in ordinals]
     if "PnN" not in channels or columns != channels["PnN"].tolist():
         raise schema_error(path, found="inconsistent FCS parameters", expected="one ordered PnN per event channel")

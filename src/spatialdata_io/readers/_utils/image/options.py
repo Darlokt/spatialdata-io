@@ -71,7 +71,12 @@ class RasterOptions:
     def pyramid_scale_factors(
         self, shape: tuple[int, ...], /, *, element: str, spatial_chunks: tuple[int, ...] | None = None
     ) -> list[int | dict[str, int]] | None:
-        """Resolve model factors from a YX or ZYX shape and its output chunk sizes."""
+        """Choose model factors for a YX or ZYX grid.
+
+        Automatic levels halve only axes larger than 1.5 chunks, rounding
+        down after each step. Explicit factors shrink every spatial axis
+        together. Return ``None`` when the base grid is the only level.
+        """
         if self.scale_factors == "auto":
             axes = _SPATIAL_AXES[-len(shape) :]
             chunks = spatial_chunks
@@ -151,8 +156,29 @@ class RasterOptions:
                     "Use scale_factors=() to keep 64-bit IDs exact."
                 )
                 raise ValueError(message)
+
         shape = tuple(int(size) for size in data.shape)
         return self.pyramid_scale_factors(shape, element=element, spatial_chunks=spatial_chunks)
+
+
+def _validated_factors(scale_factors: Sequence[int] | Literal["auto"]) -> tuple[int, ...] | Literal["auto"]:
+    """Freeze explicit factors without resolving an automatic pyramid before the grid is known."""
+    if isinstance(scale_factors, str) and scale_factors == "auto":
+        return "auto"
+
+    if isinstance(scale_factors, str | bytes) or not isinstance(scale_factors, Sequence):
+        message = 'scale_factors must be a sequence of integer downsampling factors or "auto".'
+        raise TypeError(message)
+
+    factors = tuple(scale_factors)
+    if any(isinstance(factor, bool) or not isinstance(factor, int) for factor in factors):
+        message = "scale_factors must contain integers."
+        raise TypeError(message)
+    if any(factor < _MIN_SCALE_FACTOR for factor in factors):
+        message = "scale_factors must contain factors of at least 2; pass () for a single scale."
+        raise ValueError(message)
+
+    return factors
 
 
 def make_raster_options(
@@ -187,19 +213,7 @@ def make_raster_options(
         If a factor is below two, or chunks are not positive or a tuple does not
         match an accepted axis order.
     """
-    if isinstance(scale_factors, str) and scale_factors == "auto":
-        factors: tuple[int, ...] | Literal["auto"] = "auto"
-    else:
-        if isinstance(scale_factors, str | bytes) or not isinstance(scale_factors, Sequence):
-            message = 'scale_factors must be a sequence of integer downsampling factors or "auto".'
-            raise TypeError(message)
-        factors = tuple(scale_factors)
-        if any(isinstance(factor, bool) or not isinstance(factor, int) for factor in factors):
-            message = "scale_factors must contain integers."
-            raise TypeError(message)
-        if any(factor < _MIN_SCALE_FACTOR for factor in factors):
-            message = "scale_factors must contain factors of at least 2; pass () for a single scale."
-            raise ValueError(message)
+    factors = _validated_factors(scale_factors)
 
     if chunks is None:
         if allow_volume:
@@ -207,17 +221,18 @@ def make_raster_options(
         message = "chunks must be a positive integer or a tuple of positive integers."
         raise TypeError(message)
 
-    # Lists and nested values fail integer validation.
     sizes = chunks if isinstance(chunks, tuple) else (chunks,)
-    integers = [size for size in sizes if isinstance(size, int) and not isinstance(size, bool)]
-    if len(integers) != len(sizes):
+    if any(isinstance(size, bool) or not isinstance(size, int) for size in sizes):
         message = "chunks must be a positive integer or a tuple of positive integers."
         raise TypeError(message)
+
     ranks = (len(_IMAGE_AXES), len(_VOLUME_AXES)) if allow_volume else (len(_IMAGE_AXES),)
-    if (isinstance(chunks, tuple) and len(integers) not in ranks) or any(size <= 0 for size in integers):
+    wrong_rank = isinstance(chunks, tuple) and len(sizes) not in ranks
+    if wrong_rank or any(size <= 0 for size in sizes):
         orders = "three c, y, x sizes or four c, z, y, x sizes" if allow_volume else "three c, y, x sizes"
         message = f"chunks must be positive, with {orders} when a tuple is given."
         raise ValueError(message)
+
     if isinstance(chunks, tuple):
         return RasterOptions(factors, chunks)
     sizes = (chunks, chunks, chunks, chunks) if allow_volume else (chunks, chunks, chunks)

@@ -110,7 +110,13 @@ def read_morphology(
     raster: RasterOptions,
     mask_grid: tuple[ArtifactFile, tuple[int, ...]] | None = None,
 ) -> DataArray | DataTree:
-    """Return the selected native XY level with all channels and, for volumes, all Z planes."""
+    """Return the selected native XY level with all channels and, for volumes, all Z planes.
+
+    Check the focus image against the mask at full resolution even for
+    a coarser selection. The native reduction changes XY spacing only.
+    Volumes use their own micrometre frame because Z spacing does not
+    establish an origin shared with transcripts. Pixel reads stay lazy.
+    """
     z_step = source.z_step if isinstance(source, Volume) else None
     context = ReaderErrorContext("atera", "3D morphology" if z_step is not None else "2D morphology", version)
     metadata = inspect_tiff(source.path, context=context)
@@ -129,6 +135,7 @@ def read_morphology(
         raise ReaderFormatError(
             context=context, path=source.path, expected="an OME morphology series", found="TIFF without OME metadata"
         )
+
     pixels = ome.images[selection.series].pixels
     if mask_grid is not None and mask_grid[1] != (pixels.size_y, pixels.size_x):
         raise ReaderFormatError(
@@ -137,6 +144,7 @@ def read_morphology(
             expected=f"full-resolution focus YX matching {mask_grid[0]} mask {mask_grid[1]}",
             found=f"focus YX {(pixels.size_y, pixels.size_x)}",
         )
+
     axes = {"Y", "X"}
     if pixels.size_c > 1:
         axes.add("C")
@@ -175,6 +183,7 @@ def read_morphology(
     channels = ome_channel_names(metadata, series=selection.series, count=pixels.size_c, samples=False, context=context)
     decoded = read_tiff(selection, context=context)
     xy = source.pixel_size * factor
+
     if z_step is None:
         dims = ("c", "y", "x")
         cyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims, add_missing={"c"})

@@ -63,7 +63,13 @@ def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer |
 
 
 def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integer | np.floating]:
-    """Preserve native XY under ``spatial_pixels`` and put micrometres in ``spatial``."""
+    """Preserve native XY under ``spatial_pixels`` and put micrometres in ``spatial``.
+
+    The owned table may contain a second native array named ``spatial``.
+    Require it to agree with ``X_spatial`` before replacing it. Return the
+    unaltered pixel coordinates for circle construction so the shapes and
+    the calibrated table refer to the same bead centres.
+    """
     conflicts = {"spatial_pixels", "X_SPATIAL"}.intersection(table.obsm)
     if conflicts:
         raise ReaderFormatError(
@@ -72,6 +78,7 @@ def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integ
             found=f"unexpected obsm keys {sorted(conflicts)}",
             expected="primary X_spatial with optional agreeing spatial and a free spatial_pixels destination",
         )
+
     xy = _xy(table, "X_spatial", path)
     if "spatial" in table.obsm and not np.array_equal(xy, _xy(table, "spatial", path)):
         raise ReaderFormatError(
@@ -80,8 +87,10 @@ def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integ
             found="disagreeing X_spatial and spatial",
             expected="exactly equal native pixel coordinates",
         )
+
     table.obsm["spatial_pixels"] = table.obsm.pop("X_spatial")
     table.obsm["spatial"] = np.multiply(xy, _MICROMETRES_PER_PIXEL, dtype=np.float64)
+
     description: PositionsMetadata = {
         "schema_version": 1,
         "coordinates": {

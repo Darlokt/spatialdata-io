@@ -150,10 +150,12 @@ class Layout:
 
 
 def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
+    """Describe a layout conflict at the affected MCMICRO artifact."""
     return ReaderFormatError(context=_CONTEXT, path=path, found=found, expected=expected)
 
 
 def _entries(root: DatasetRoot, name: str, *, required: bool = False) -> list[str]:
+    """List visible published names, treating an absent optional directory as empty."""
     directory = root.directory(name, context=_CONTEXT) if required else root.optional_directory(name, context=_CONTEXT)
     return (
         []
@@ -174,6 +176,7 @@ def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -
         if pipeline != "labsyspharm"
         else []
     )
+
     masks = bool(selected & {"segmentations", "table"})
     if labs and not reports:
         return read_workflow(
@@ -234,12 +237,18 @@ def _labs_pairs(
     *,
     table: bool,
 ) -> Iterator[tuple[int | None, str, Path, Path | None]]:
-    """Match quantification CSVs by owner, method and mask token, rejecting orphan measurements."""
+    """Pair labsyspharm masks with MCQuant files by image, method and mask token.
+
+    A CSV can have only one matching mask. After visiting the masks, reject
+    unpaired measurements within the selected samples, cores and methods.
+    Mask-only reads never need to enumerate the quantification directory.
+    """
     methods = selection.methods
     filtered = bool(selection.dataset_id or selection.cores)
     owners = {str(core) if core else sample: core for core in cores}
     csvs = {name for name in _entries(root, "quantification") if name.endswith(".csv")} if table else set()
     paired: set[str] = set()
+
     for directory in _entries(root, "segmentation"):
         method, sep, owner = directory.partition("-")
         if not sep or not method:
@@ -248,6 +257,7 @@ def _labs_pairs(
             raise _error(root.path / "segmentation" / directory, owner, "a registered image or numbered core")
         if owner not in owners or (methods and method not in methods):
             continue
+
         for name in _entries(root, f"segmentation/{directory}", required=True):
             if not name.lower().endswith(_TIFF) or name == "spots.ome.tif" or "Outlines." in name:
                 continue
@@ -258,6 +268,7 @@ def _labs_pairs(
                 raise _error(root.path / csv, "multiple matching masks", "an unambiguous MCQuant mask token")
             paired.add(filename)
             yield owners[owner], method, Path("segmentation") / directory / name, csv
+
     for name in sorted(csvs - paired):
         owner, _, rest = name.rpartition("--")
         if (owner in owners or not filtered) and (not methods or any(rest.startswith(f"{m}_") for m in methods)):
@@ -271,10 +282,12 @@ def _product(workflow: Workflow, method: str, path: Path) -> tuple[str, str]:
         return product, "unknown" if product == "instance" else product
     if method == "cellpose" and path.name.endswith("_cp_masks.tif"):
         return "instance", "unknown"
+
     name = path.stem.removesuffix(".ome")
     if name not in _PRODUCTS or (name == "nucleus" and method != "mccellpose"):
         raise _error(path, path.name, "a recognized instance mask product")
     product = _PRODUCTS[name]
+    # S3segmenter can write a nuclei-only segmentation under the cell filename.
     if product == "cell" and method not in {"mccellpose", "mesmer"}:
         return product, {"ignoreCytoplasm": "nucleus", "segmentCytoplasm": "cell"}.get(
             workflow.cytoplasm or "", "unknown"
@@ -289,12 +302,18 @@ def _masks(
     cores: tuple[int | None, ...],
     selection: Selection,
 ) -> dict[int | None, list[Segmentation]]:
-    """Group instance masks by core or slide and assign unique label keys before reading pixels."""
+    """Collect selected instance masks in deterministic order by core, method and product.
+
+    A table-only request skips masks without a matching CSV. Selecting
+    segmentations also retains unmeasured masks. Reject keys that collide
+    after sanitization before reading any mask.
+    """
     grouped: dict[int | None, list[Segmentation]] = {number: [] for number in cores}
     selected = selection.elements or {"table", "segmentations"}
     table = "table" in selected
     if not table and "segmentations" not in selected:
         return grouped
+
     if workflow.pipeline == "nf_core":
         methods = tuple(m for m in workflow.methods if not selection.methods or m in selection.methods)
         pairs = nfcore_pairs(
@@ -310,6 +329,7 @@ def _masks(
         sample = registration.sample
         owner = sample + "_backsub" if workflow.correction and not workflow.tma else sample
         pairs = _labs_pairs(root, owner, cores, selection, table=table)
+
     keys = []
     for core, method, path, csv in pairs:
         if not csv and "segmentations" not in selected:
@@ -331,6 +351,7 @@ def _masks(
                 root.file(csv, context=_CONTEXT) if csv else None,
             )
         )
+
     if duplicates := colliding_element_names(keys):
         raise _error(root.path, f"colliding keys {duplicates}", "distinct mask products ignoring case")
     for group in grouped.values():
@@ -351,6 +372,7 @@ def _sources(
     defaults = selection.elements is None
     wants_masks = bool(selected & {"segmentations", "table"})
     need_cores = workflow.tma and (wants_masks or "core_images" in selected)
+
     nf = workflow.pipeline == "nf_core"
     directory = "tma_dearray" if nf else "dearray"
     suffix = ".tif" if nf else ".ome.tif"
@@ -362,6 +384,7 @@ def _sources(
     )
     if cores and tissue and cores != tissue and (defaults or "core_images" in selected):
         raise _error(root.path / directory, f"cores {cores}, masks {tissue}", "matching core and tissue mask IDs")
+
     grouped = _masks(root, workflow, registration, cores or (None,), selection)
     if wants_masks and ((defaults and selection.methods) or (not defaults and "segmentations" in selected)):
         selection.require(
@@ -375,6 +398,7 @@ def _sources(
             root.path / sample,
             "table",
         )
+
     if not workflow.tma:
         return WholeSlide(tuple(grouped[None]))
     return Microarray(
@@ -395,7 +419,12 @@ def discover_layout(
     markers_file: str | Path | None = None,
     path_policy: PathPolicy = "strict",
 ) -> Layout:
-    """Resolve one sample, including calibration parents and panel files for the requested products."""
+    """Resolve one registration and the sources needed for the selected products.
+
+    Default outputs follow the producer's TMA and correction flags. Derived
+    images and instance masks need the registration grid even when the
+    registration itself is omitted. Tissue masks have independent grids.
+    """
     root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
     selected: set[Element] = set(selection.elements or ("registered_image", "segmentations", "table"))
     workflow = _workflow(root, pipeline, selected)
@@ -404,13 +433,14 @@ def discover_layout(
             selected.update(("core_images", "tissue_masks"))
         if workflow.correction:
             selected.add("background_subtracted_image")
+
     if not workflow.tma and (selection.cores or selected & {"core_images", "tissue_masks"}):
         raise _error(root.path, "whole-slide workflow", "TMA for core selection")
     downstream = bool(selected & {"core_images", "table", "segmentations", "background_subtracted_image"})
-    if (
-        "background_subtracted_image" in selected or (downstream and workflow.correction)
-    ) and workflow.correction != "backsub":
+    needs_correction = "background_subtracted_image" in selected or (downstream and bool(workflow.correction))
+    if needs_correction and workflow.correction != "backsub":
         raise _error(root.path, f"correction {workflow.correction!r}", "Backsub enabled for corrected products")
+
     registration = _sample(
         root,
         workflow,
@@ -419,23 +449,26 @@ def discover_layout(
     )
     sample = registration.sample
     sources = _sources(root, workflow, registration, selected, selection)
+
     nf = workflow.pipeline == "nf_core"
     corrected = None
     original = None
     panel_format: PanelFormat = "nf_core" if nf else "markers"
     panels = bool(selected & {"core_images", "table", "background_subtracted_image"})
-    if downstream and workflow.correction:
+    if needs_correction:
         prefix = "backsub" if nf else "background"
         image = root.file(f"{prefix}/{sample}_backsub.ome.tif", context=_CONTEXT)
         reduced = None
         if panels:
             reduced = root.file(f"backsub/{sample}_backsub.csv" if nf else "background/markers_bs.csv", context=_PANEL)
         corrected = ImageSource(image, reduced, "nf_core_backsub" if nf else "markers")
+
     if markers_file is not None:
         original = root.caller_file(markers_file, context=_PANEL)
     elif "registered_image" in selected or (panels and not corrected):
         panel_format = "prelude" if nf else "markers"
         original = root.file("prelude/markers_markersheet_mqc.tsv" if nf else "markers.csv", context=_PANEL)
+
     parent = (
         ImageSource(root.file(registration.path, context=_CONTEXT), original, panel_format)
         if downstream or "registered_image" in selected

@@ -86,6 +86,7 @@ def read_image(
         target=("c", "y", "x"),
         expected="Y and X axes with at most one channel or samples axis and only singleton other axes",
     )
+
     scale_factors = raster.image_scale_factors(data, element=f"Stereo-seq image {source.name!r}")
 
     return Image2DModel.parse(
@@ -115,6 +116,7 @@ def read_mask(
             found=f"{data.dtype} pixels",
             expected="a boolean or integer mask",
         )
+
     scale_factors = raster.label_scale_factors(data, element=f"Stereo-seq mask {source.name!r}")
 
     return Labels2DModel.parse(

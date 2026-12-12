@@ -132,9 +132,11 @@ def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFacto
             found="null CytAssist transform matrices",
             expected="a non-null CytAssist matrix pair for requested image placement",
         )
+
     scales = read_bin_scale_factors(layout.base_scale_factors, 2, version=version)
     for source in layout.coarse:
         read_bin_scale_factors(source.scale_factors, source.size_um, version=version)
+
     shape = (
         read_grid_shape(layout.base_positions, version=version)
         if metadata is None
@@ -197,7 +199,12 @@ def _aligned_bins(
     native: Counts | None,
     positions: pd.DataFrame | None,
 ) -> Iterator[tuple[int, tuple[int, int], Counts, pd.DataFrame]]:
-    """Reuse the calibrated native rows and align one coarser matrix at a time."""
+    """Reuse the calibrated native rows and align one coarser matrix at a time.
+
+    Yield bin side in micrometres, grid shape, counts and matrix-ordered
+    positions. Round the coarser grid dimensions up so a partially covered
+    edge bin retains its full nominal size.
+    """
     if native is not None and positions is not None:
         yield 2, shape, native, positions
     version = layout.identity.spaceranger_version
@@ -359,9 +366,11 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     ):
         message = "data_axes, tiff_series and explicit scale_factors require fullres_image_file."
         raise ValueError(message)
+
     layout = discover_layout(path, selection, path_policy=path_policy)
     version = layout.identity.spaceranger_version
     metadata, scales, shape = _metadata(layout)
+
     native = read_counts(layout.native.path, role=layout.native.role, version=version) if layout.native else None
     frame, positions = fit_slide_frame(
         layout.base_positions,
@@ -385,6 +394,7 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
             make_var_names_unique=make_var_names_unique,
             version=version,
         )
+
     labels: dict[str, DataArray | DataTree] = {}
     for size, grid, counts, aligned in _aligned_bins(layout, shape, frame, native, positions):
         name, geometry, table = make_bin(
@@ -403,9 +413,11 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
             labels[name] = geometry
         else:
             shapes[name] = geometry
+
     images = (
         {} if layout.images is None else read_images(layout.images, frame, scales, metadata, options, version=version)
     )
+
     result = SpatialData(images=images, shapes=shapes, labels=labels, tables=tables)
     result.attrs["visium_hd"] = dataset_metadata(layout.identity, scales, frame)
     set_reader_provenance(result.attrs, reader="visium_hd")

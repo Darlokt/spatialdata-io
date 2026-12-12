@@ -56,6 +56,7 @@ def _reconcile(headers: Sequence[Header]) -> None:
                     expected="distinct channel files",
                 )
             documents[uuid] = source.path
+
     for field in fields(Acquisition):
         known = {}
         for source in headers:
@@ -78,11 +79,17 @@ def select_channels(
     channel_names: Literal["marker", "cycle_marker"],
     nuclei_marker: str | None,
 ) -> tuple[tuple[Channel, ...], tuple[int, ...]]:
-    """Return ordered channels and the positions of matching nuclear stains within that order."""
+    """Order measurements and return indices of the selected nuclear stains.
+
+    Region identity spans all cycles. Within the selected cycles, break
+    ties by display label and logical path before numbering repeats. The
+    nuclear subset retains that numbering even when emitted alone.
+    """
     _reconcile(headers)
     if cycles and (missing := cycles.difference(h.cycle for h in headers)):
         message = f"macsima: cycles {sorted(missing)} missing in region containing {headers[0].path}."
         raise ValueError(message)
+
     selected = []
     for source in headers:
         if cycles is not None and source.cycle not in cycles:
@@ -92,6 +99,7 @@ def select_channels(
         if channel_names == "cycle_marker":
             base = f"R{source.cycle} {base}"
         selected.append(Channel(source, marker, kind, base))
+
     selected.sort(key=lambda c: (c.source.cycle, c.name, c.source.path.as_posix()))
     channels = _number_repeats(selected)
     nuclear = tuple(i for i, c in enumerate(channels) if c.image_type == "stain" and c.marker == nuclei_marker)
@@ -110,6 +118,7 @@ def _number_repeats(selected: Sequence[Channel]) -> tuple[Channel, ...]:
         seen[c.name] += 1
         name = f"{c.name} ({seen[c.name]})" if counts[c.name] > 1 else c.name
         channels.append(c if name == c.name else replace(c, name=name))
+
     if len({c.name for c in channels}) != len(channels):
         raise ReaderFormatError(
             context=selected[0].source.context,

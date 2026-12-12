@@ -97,7 +97,11 @@ def _declaration(
 
 
 def normalize_image_metadata(table: pa.Table, selected: set[str], path: ArtifactFile) -> dict[str, ImageMetadata]:
-    """Check all CSV identities and the declared dimensions of selected rows."""
+    """Validate image names across the CSV and return metadata for selected rows.
+
+    Each selected image needs pixel dimensions and a channel count.
+    Physical width and height may both be absent for uncalibrated images.
+    """
     frame = table.to_pandas(types_mapper=pd.ArrowDtype)
     names = frame["image"]
     if names.eq("").any() or not names.is_unique or names.str.contains("\x00", regex=False).any():
@@ -107,10 +111,10 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
             found="empty, duplicate or NUL-containing image names",
             expected="unique exact image basenames",
         )
+
     result = {}
     for row in frame.loc[names.isin(selected)].itertuples(index=False):
         dims = (row.width_px, row.height_px, row.num_channels)
-        extents = None
         if any(v is pd.NA or v == 0 for v in dims):
             raise ReaderFormatError(
                 context=IMAGE_METADATA_CONTEXT,
@@ -118,6 +122,8 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
                 found=f"{row.image} dimensions {dims}",
                 expected="positive width_px, height_px and num_channels",
             )
+
+        extents = None
         if "acquisition_width_um" in frame:
             x, y = row.acquisition_width_um, row.acquisition_height_um
             # Only an empty CSV field is absent. Literal NaN must fail.
@@ -130,6 +136,7 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
                 )
             if x is not pd.NA:
                 extents = (x, y)
+
         result[row.image] = _declaration(row.image, dims, extents, IMAGE_METADATA_CONTEXT, path)
     return result
 
@@ -140,6 +147,7 @@ def table_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatEr
 
 
 def _complete(frame: pd.DataFrame, fields: tuple[str, ...], path: ArtifactFile) -> bool:
+    """Require a related set of columns to be either complete or absent."""
     present = set(fields).intersection(frame.columns)
     if present and len(present) != len(fields):
         raise table_error(path, f"partial fields {sorted(present)}", f"all of {fields} or none")
@@ -147,6 +155,7 @@ def _complete(frame: pd.DataFrame, fields: tuple[str, ...], path: ArtifactFile) 
 
 
 def _real(column: pd.Series) -> bool:
+    """Accept integer and floating-point columns as numerical declarations."""
     return pd.api.types.is_integer_dtype(column.dtype) or pd.api.types.is_float_dtype(column.dtype)
 
 
@@ -157,6 +166,7 @@ def _embedded_fields(obs: pd.DataFrame, path: ArtifactFile) -> list[str]:
         if extents:
             raise table_error(path, "embedded extents without dimensions", str(EMBEDDED_DIMENSIONS))
         return []
+
     for field in EMBEDDED_DIMENSIONS:
         values = obs[field]
         if not pd.api.types.is_integer_dtype(values.dtype) or values.isna().any() or values.le(0).any():
@@ -177,6 +187,7 @@ def embedded_metadata(
     fields = _embedded_fields(obs, path)
     if not fields:
         return {}
+
     extents = EMBEDDED_EXTENTS[0] in fields
     data = obs[fields]
     result = {}
@@ -202,6 +213,7 @@ def embedded_metadata(
 
 
 def _text(values: pd.Series | pd.Index) -> bool:
+    """Check observed values for nonempty text without requiring unused categories to match."""
     if isinstance(values.dtype, pd.StringDtype):
         return not values.hasnans and not values.isin([""]).any()
     # Check only observed owners in categoricals with unused levels.
@@ -224,6 +236,7 @@ def validate_table(table: ad.AnnData, path: ArtifactFile) -> tuple[pd.DataFrame,
             or not _text(frame.index)
         ):
             raise table_error(path, f"invalid {axis} identifiers or columns", "unique nonempty text names")
+
     if "Image" not in obs or not _text(obs["Image"]):
         raise table_error(path, "missing or invalid Image", "literal TIFF filenames in obs['Image']")
     if "image" in obs and (not _text(obs["image"]) or obs["Image"].tolist() != obs["image"].tolist()):
@@ -262,7 +275,11 @@ def measured_channels(var: pd.DataFrame, path: ArtifactFile) -> set[str] | None:
 
 
 def instance_identifiers(obs: pd.DataFrame, maxima: Mapping[str, int], path: ArtifactFile) -> list[int]:
-    """Parse exact decimal labels without converting unbounded text or using float."""
+    """Extract exact segmentation IDs from compound observation names in row order.
+
+    Require the embedded image name to match the row's acquisition, then
+    check the positive decimal ID against that mask's integer capacity.
+    """
     result = []
     for observation, name in zip(obs.index, obs["Image"], strict=True):
         match = _OBJECT_NAME.fullmatch(observation)

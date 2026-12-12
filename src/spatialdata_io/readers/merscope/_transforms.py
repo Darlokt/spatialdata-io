@@ -40,7 +40,12 @@ _AFFINE_SHAPE = (3, 3)
 
 
 def read_transform(path: ArtifactFile) -> Affine:
-    """Return the validated inverse mapping mosaic pixels into source micrometres."""
+    """Return the validated inverse mapping mosaic pixels into source micrometres.
+
+    The vendor file maps physical XY to image pixels. SpatialData needs
+    the opposite direction. Reject singular matrices and nonfinite values
+    in either direction before attaching the affine to any image.
+    """
     context = ReaderErrorContext("merscope", "micron-to-mosaic transform")
     try:
         with path.open(encoding="utf-8") as source:

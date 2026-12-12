@@ -95,11 +95,18 @@ def _read_metadata(path: ArtifactFile, types: dict[str, pa.DataType]) -> pd.Data
 def read_cells(
     files: TableFiles, acquisition: Acquisition, *, linked: bool, shared_counts: pa.Schema | None = None
 ) -> Cells:
-    """Align metadata to count rows and reject conflicting acquisition or region annotations."""
+    """Align metadata to count rows and reject conflicting acquisition or region annotations.
+
+    A shared count schema is valid only for transcripts from this same
+    segmentation. Check the original population and reserved columns
+    before any geometry policy can hide a conflicting cell.
+    """
     counts = shared_counts if shared_counts is not None else read_count_schema(files.counts)
     types = metadata_types(csv_header(files.metadata, context=_METADATA_CONTEXT), files.metadata)
+
     expression, identities = read_counts(files.counts, counts)
     observations = _read_metadata(files.metadata, types)
+
     if not observations.index.equals(identities):
         positions = observations.index.get_indexer(identities)
         if len(observations) != len(identities) or (positions < 0).any():
@@ -130,10 +137,17 @@ def read_cells(
 
 
 def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
-    """Remove dropped footprint owners before separating controls and linking retained cells."""
+    """Remove dropped footprint owners before separating controls and linking retained cells.
+
+    The retained rows determine the common precision of expression and
+    blank controls. Both partitions keep their original feature order.
+    An empty partition still has one row per retained cell. Only a
+    whole-cell footprint can serve as the table target.
+    """
     observations = cells.observations
     expression = cells.expression
     features = cells.features
+
     if footprints is not None and len(footprints.source_ids) != len(footprints.shapes):
         keep = observations.index.isin(footprints.shapes.index)
         observations = observations.loc[keep]
@@ -142,6 +156,7 @@ def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
 
     is_blank = np.asarray(blank_columns(features), dtype=np.bool_)
     genes = [name for name, blank in zip(features, is_blank, strict=True) if not blank]
+    blanks = [name for name, blank in zip(features, is_blank, strict=True) if blank]
     if not is_blank.any():
         gene_counts = expression
         blank_counts = sparse.csr_array((len(observations), 0), dtype=expression.dtype)
@@ -169,7 +184,7 @@ def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
     for name, value in cells.annotations.items():
         observations[name] = pd.Series(value, index=observations.index, dtype="category")
     observations["EntityID"] = pd.Series(observations.index, index=observations.index, dtype=STRING_DTYPE)
-    blanks = [name for name, blank in zip(features, is_blank, strict=True) if blank]
+
     table = ad.AnnData(
         X=gene_counts,
         obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
@@ -178,6 +193,7 @@ def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
     )
     table.obsm["blank"] = blank_counts
     table.obsm["spatial"] = spatial
+
     if footprints is None:
         return table
     target = cells.annotations["cells_region"]

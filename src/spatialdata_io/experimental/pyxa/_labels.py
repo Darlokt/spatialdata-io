@@ -56,7 +56,12 @@ class _Tile:
     owners: NDArray[np.uint32]
 
     def sample(self, geometry: shapely.Polygon | shapely.MultiPolygon, label: int | np.uint32) -> None:
-        """Update closed-polygon coverage on the bounded window of one candidate."""
+        """Update closed-polygon coverage on the bounded window of one candidate.
+
+        A centre on an exterior or interior ring is covered. Update the
+        shared tile view in place, keeping the highest rank on overlaps
+        regardless of the order in which candidate groups arrive.
+        """
         xmin, ymin, xmax, ymax = geometry.bounds
         x0 = int(self.x.searchsorted(xmin))
         x1 = int(self.x.searchsorted(xmax, side="right"))
@@ -84,10 +89,16 @@ def _read_tile(
     dropped_mask: bytes,
     blocks: list[tuple[pa.RecordBatch, ...]],
 ) -> NDArray[np.uint32]:
-    """Paint the candidate outlines once per sampled native slab within this tile."""
+    """Paint the candidate outlines once per sampled native slab within this tile.
+
+    Native Z slabs are half-open. Adjacent output planes can hit the
+    same slab when the mosaic spacing is finer than the segmentation.
+    Reuse the sampled XY labels for every such plane within the tile.
+    """
     z, y, x = (grid.centres(axis, start, stop) for axis, (start, stop) in enumerate(zip(starts, stops, strict=True)))
     planes = np.floor(z).astype(np.int64)
     owners = np.zeros((len(z), len(y), len(x)), dtype=np.uint32)
+
     first = np.r_[True, planes[1:] != planes[:-1]]
     tiles = {int(planes[i]): _Tile(y, x, owners[i]) for i in np.flatnonzero(first)}
     dropped = np.frombuffer(dropped_mask, dtype=bool)
@@ -107,7 +118,12 @@ def _read_tile(
 
 
 def _label_array(builder: LabelTileBuilder, excluded: NDArray[np.bool_]) -> Array:
-    """Build a path-free graph with a shared key for each immutable compressed block."""
+    """Build a path-free graph with a shared key for each immutable compressed block.
+
+    Adjacent tiles may reference the same outlines. Give each block
+    one decoding task and use a separate shared mask for cells dropped
+    after packing. An empty tile needs only a zero array.
+    """
     packed, dropped, digest = builder.finish(excluded)
     grid = builder.grid
     chunk_shape = builder.chunks
@@ -118,6 +134,7 @@ def _label_array(builder: LabelTileBuilder, excluded: NDArray[np.bool_]) -> Arra
     graph: dict[tuple[str, int] | tuple[str, int, int, int], DataNode | Task] = {
         dropped_key: DataNode(dropped_key, dropped)
     }
+
     references: dict[tuple[int, int, int], list[tuple[str, int]]] = {}
     number = 0
 
@@ -145,6 +162,7 @@ def _label_array(builder: LabelTileBuilder, excluded: NDArray[np.bool_]) -> Arra
             )
         else:
             graph[tile_key] = Task(tile_key, np.zeros, shape, _LABEL_DTYPE)
+
     return Array(graph, name, chunks=chunks, dtype=_LABEL_DTYPE)
 
 

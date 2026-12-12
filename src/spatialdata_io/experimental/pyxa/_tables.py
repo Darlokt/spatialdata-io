@@ -147,17 +147,25 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
     studio: tuple[pd.Categorical, NDArray[np.float64]] | None,
     ranks: NDArray[np.uint32] | None,
 ) -> tuple[AnnData, dd.DataFrame]:
-    """Keep centroids in metadata order and link the count-ordered table by literal cell ID."""
+    """Keep centroids in metadata order and link the count-ordered table by literal cell ID.
+
+    The centroids retain physical XYZ. Reorder physical XY and optional
+    label ranks with the metadata annotations for the table. Studio rows
+    are already aligned to counts. A label rank is a lookup value and
+    never replaces the centroid instance key.
+    """
     metadata_ids = source_metadata.index
     xyz = source_metadata[list(MICRON_COLUMNS)].to_numpy(dtype=np.float64)
     centroids = PointsModel.parse(
         xyz, annotation=pd.DataFrame(index=metadata_ids), sort=False, transformations={"global": Identity()}
     )
+
     observations = source_metadata.drop(columns=list(MICRON_COLUMNS[:2]))
     xy = xyz[:, :2]
     if order is not None:
         observations = observations.iloc[order]
         xy = xy[order]
+
     cell_ids = observations.index
     observations[CELL_ID] = pd.Series(cell_ids, index=cell_ids, dtype=STRING_DTYPE)
     observations["region"] = pd.Series(CENTROIDS, index=cell_ids, dtype="category")
@@ -175,6 +183,7 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
     )
     for name, coordinates in obsm.items():
         table.obsm[name] = coordinates
+
     position_metadata: PositionsMetadata = {
         "schema_version": 1,
         "coordinates": {
@@ -188,6 +197,7 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
         },
     }
     table.uns[POSITIONS_KEY] = position_metadata
+
     linked = parse_linked_table(
         table,
         TableLinkage((CENTROIDS,), "region", CELL_ID),

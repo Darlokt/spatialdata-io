@@ -99,7 +99,12 @@ def _channel_names(omero: object, path: Path) -> tuple[str, ...]:
 
 
 def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[int, _Level], tuple[str, ...]]:
-    """Validate the NGFF profile and bind just the requested native levels."""
+    """Validate the NGFF profile and bind just the requested native levels.
+
+    Require TCZYX order and level-specific registration. Image and label
+    selections can share a level. Only a requested image needs channel
+    labels, since segmentation sampling uses just the spatial grid.
+    """
     attributes = metadata.get("attributes")
     ome = attributes.get("ome") if isinstance(attributes, dict) else None
     if (
@@ -109,6 +114,7 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
         or ome.get("version") != "0.5"
     ):
         raise _invalid(selected.path, "one NGFF 0.5 multiscale image in a Zarr v3 group", "incompatible metadata")
+
     match ome:
         case {"multiscales": [dict() as multiscale]}:
             pass
@@ -136,6 +142,7 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
     datasets = multiscale.get("datasets")
     if not isinstance(datasets, list):
         raise _invalid(selected.path, "a list of native mosaic levels", "missing level list")
+
     levels: dict[int, _Level] = {}
     for option, index in (("image_level", selected.image_level), ("label_level", selected.label_level)):
         if index is None or index in levels:
@@ -182,7 +189,12 @@ def _json(raw: bytes, path: Path) -> dict[str, object]:
 
 
 def _zip_grids(archive: ZipFile, selected: MosaicSource) -> dict[int, MosaicGrid]:
-    """Require unique, unencrypted, stored ZIP members for selected headers and image data."""
+    """Require unique, unencrypted, stored ZIP members for selected headers and image data.
+
+    Image chunks and shards need direct range access. For a label-only
+    level the array header is sufficient. Keep the optional group wrapper
+    in each array path so deferred reads address the same members.
+    """
     roots = [
         p
         for p in archive.namelist()
@@ -191,6 +203,7 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource) -> dict[int, MosaicGrid
     if len(roots) != 1:
         raise _invalid(selected.path, "one root or wrapped .ome.zarr group", repr(roots))
     root = roots[0]
+
     info = archive.getinfo(root)
     if info.compress_type != ZIP_STORED or info.flag_bits & 1:
         raise _invalid(selected.path, "stored and unencrypted group metadata", root)
@@ -300,7 +313,11 @@ def _grid(array: ZarrArraySource, level: _Level, path: Path, channels: tuple[str
 
 
 def inspect_mosaic(selected: MosaicSource) -> MosaicGrids:
-    """Inspect both selected grids with no reads of pixels or unselected array headers."""
+    """Inspect both selected grids with no reads of pixels or unselected array headers.
+
+    A shared image and label level needs one array inspection. Return
+    only the metadata and validated paths needed after the archive closes.
+    """
     try:
         if isinstance(selected.store, DatasetRoot):
             grids = _directory_grids(selected, selected.store)

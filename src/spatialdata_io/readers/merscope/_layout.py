@@ -157,10 +157,17 @@ def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
 
 
 def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozenset[str] | None) -> Mosaics:
-    """Require one file per selected stain and numeric plane, sorting stains lexically."""
+    """Require one file per selected stain and numeric plane, sorting stains lexically.
+
+    A plane number identifies the same plane regardless of zero padding.
+    With no stain selection, every chosen plane must supply the union
+    of available stains. A caller can specify plane order independently
+    of channel order.
+    """
     directory = root.directory("images", context=ReaderErrorContext("merscope", "images"))
     files: dict[tuple[str, int], ArtifactFile] = {}
     available_layers: set[int] = set()
+
     for entry in list_directory(directory, context=_MOSAIC_CONTEXT):
         match = _MOSAIC_NAME.fullmatch(entry.name)
         if match is None:
@@ -196,6 +203,7 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
             found=f"available mosaic layers {sorted(available_layers)!r}",
             expected=f"mosaics at the requested layers {selected!r}",
         )
+
     missing = [(stain, z) for z in selected for stain in channels if (stain, z) not in files]
     if missing:
         raise ReaderFormatError(
@@ -224,9 +232,16 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
     stains: frozenset[str] | None = None,
     path_policy: PathPolicy = "strict",
 ) -> MerscopeLayout:
-    """Resolve each selected artifact once, including dependencies for identity and calibration."""
+    """Resolve each selected artifact once, including dependencies for identity and calibration.
+
+    The instrument root always supplies acquisition labels and mosaics.
+    A VPT root replaces the cell sources. Fall back to the instrument
+    event file and its own count header only when the VPT event file
+    is absent.
+    """
     root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     acquisition = Acquisition(slide_id or root.path.parent.name or None, region_id or root.path.name or None)
+
     analysis = root
     if vpt_directory is not None:
         directory = root.caller_directory(vpt_directory, context=_VPT_CONTEXT)

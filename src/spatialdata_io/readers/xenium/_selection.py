@@ -83,7 +83,12 @@ def _csv_annotations(frame: gpd.GeoDataFrame, table: pa.Table, starts: list[int]
 
 
 def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
-    """Read typed records, grouping contiguous vertices and annotations by name."""
+    """Read typed records, grouping contiguous vertices and annotations by name.
+
+    Read the name from the leading comment or the Selection field,
+    depending on the header. Each selection needs at least three distinct
+    vertices in morphology micrometres and a single contiguous run.
+    """
     with path.open("rb") as handle, csv_errors(context=_CONTEXT, path=path):
         comments = [handle.readline().decode("utf-8-sig").rstrip("\r\n") for _ in range(_COMMENT_LINES)]
         if not all(comment.startswith("#") for comment in comments):
@@ -192,19 +197,26 @@ def _annotation_class(
 
 
 def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
-    """Read Explorer's exported polygon and top-level annotation properties."""
+    """Read Explorer's exported polygon and top-level annotation properties.
+
+    Require one exterior ring per uniquely named annotation. Keep XY
+    vertices in export-image pixels and preserve any Z plane as metadata.
+    The caller applies the validity policy after checking the entire file.
+    """
     document = read_json_object(path, context=_CONTEXT)
     features = document.get("features")
     if document.get("type") != "FeatureCollection" or type(features) is not list or not features:
         raise ReaderFormatError(
             context=_CONTEXT, path=path, found="no nonempty FeatureCollection", expected=_EXPECTED_GEOJSON
         )
+
     names: list[str] = []
     colors: list[str] = []
     classes: list[str | None] = []
     class_colors: list[str | None] = []
     planes: list[int | None] = []
     geometries: list[dict[str, object]] = []
+
     for index, item in enumerate(features):
         feature = _geojson_object(item, member=f"feature {index}", path=path)
         geometry = _geojson_object(feature.get("geometry"), member=f"feature {index} geometry", path=path)
@@ -223,6 +235,7 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
 
         names.append(name)
         colors.append(_hex_color(properties.get("color"), member=f"feature {index}", path=path))
+
         coordinates = geometry.get("coordinates")
         if type(coordinates) is list and len(coordinates) > 1:
             raise ReaderFormatError(
@@ -247,6 +260,7 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
         raise ReaderFormatError(
             context=_CONTEXT, path=path, found="an invalid Unicode name", expected="UTF-8 selection and class names"
         ) from error
+
     if not index.is_unique:
         duplicate = index[index.duplicated()][0]
         raise ReaderFormatError(
@@ -353,9 +367,11 @@ def xenium_explorer_selection(
     if not geojson and image_to_global is not None:
         message = "image_to_global is only supported for GeoJSON. Explorer CSV coordinates are already in micrometres."
         raise ValueError(message)
+
     file = require_file(source, context=_CONTEXT)
     transformation = _image_registration(image_to_global) if geojson else Identity()
     frame = _read_geojson(file) if geojson else _read_csv(file)
+
     if policy != "keep":
         invalid = invalid_geometry_mask(frame.geometry.to_numpy())
         if policy == "raise":

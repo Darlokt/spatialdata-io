@@ -171,7 +171,12 @@ def _field(dataset: h5py.Dataset, name: str, path: ArtifactFile) -> np.dtype[np.
 
 
 def feature_schema(dataset: h5py.Dataset, path: ArtifactFile, *, kind: Literal["square", "cell"]) -> FeatureSchema:
-    """Validate name-only and stable-ID feature storage profiles by field name."""
+    """Validate name-only and stable-ID feature storage profiles by field name.
+
+    Select a unique feature identity field separately from the display
+    name. Stable-ID profiles can repeat display names. The span length
+    field depends on whether the source describes bins or cells.
+    """
     names = dataset.dtype.names or ()
     label: str | None
     if "geneID" in names:
@@ -251,10 +256,16 @@ def validate_spans(
     path: ArtifactFile,
     artifact: str,
 ) -> npt.NDArray[np.int64]:
-    """Require contiguous spans with overflow-safe Python integer arithmetic."""
+    """Require contiguous spans with overflow-safe Python integer arithmetic.
+
+    The returned pointer array indexes either the records of each square
+    feature or the features of each cell. Zero-length spans are valid.
+    Reject gaps, overlaps and trailing records before sparse assembly.
+    """
     indptr = np.empty(len(offsets) + 1, dtype=np.int64)
     indptr[0] = 0
     end = 0
+
     for index, (offset, length) in enumerate(zip(offsets, lengths, strict=True)):
         if int(offset) != end:
             raise schema_error(
@@ -351,7 +362,12 @@ def _analysis_integer(value: object, path: ArtifactFile, name: str) -> int:
 
 
 def validate_analysis_table(table: AnnData, path: ArtifactFile, *, cell: bool) -> AnalysisSchema:
-    """Validate native Stereopy annotations without changing the owned table."""
+    """Validate native Stereopy annotations without changing the owned table.
+
+    Return the source-local grid and independent declarations of sample,
+    population, bin size and pitch. Expression storage and finiteness are
+    checked during normalization after source membership is established.
+    """
     # The reader owns an eager read_h5ad result; AnnData also types backed frames.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
 
@@ -379,6 +395,7 @@ def validate_analysis_table(table: AnnData, path: ArtifactFile, *, cell: bool) -
     coordinates = _analysis_coordinates(table, obs, path)
     bin_type, bin_size, resolution = _analysis_metadata(table, path)
     sample = _analysis_sample(table, path)
+
     if (cell or bin_type == "cell_bins") and bin_size not in (None, 1):
         raise schema_error(path, "uns/bin_size", found=str(bin_size), expected="1 for native cell bins")
     cell_ids = _analysis_identities(obs, coordinates, path, cell=cell)

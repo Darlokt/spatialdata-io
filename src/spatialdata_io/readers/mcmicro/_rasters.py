@@ -127,6 +127,7 @@ def _inspect(path: ArtifactFile, name: str, frame: str, *, labels: bool) -> Rast
         raise ReaderFormatError(
             context=context, path=path, found=str(storage.dtype), expected="integer labels with background zero"
         )
+
     x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT)
     return Raster(level, ImageGrid(name, (sizes["Y"], sizes["X"]), (x, y), frame))
 
@@ -147,7 +148,12 @@ def _agree(source: Raster, grid: ImageGrid, owner: str) -> None:
 
 
 def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", "nf_core"] | None) -> ImageGrid:
-    """Retain the parent spacing for unresampled crops and full-size corrected images."""
+    """Transfer the registration spacing to a corrected image or crop.
+
+    Backsub preserves the slide extent but can write X spacing on both
+    axes. Recognize that specific rewrite, warn and retain the parent
+    spacing for descendants. Other conflicting declarations fail.
+    """
     grid = source.grid
     reference = parent.grid
     if backsub and grid.shape != reference.shape:
@@ -157,6 +163,7 @@ def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", 
             found=f"corrected YX {grid.shape}",
             expected=f"original grid {reference.shape}",
         )
+
     rewritten = reference.rewritten
     if backsub and grid.declared_sizes_um != reference.declared_sizes_um:
         x = reference.declared_sizes_um[0]
@@ -171,6 +178,7 @@ def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", 
                 UserWarning,
                 stacklevel=3,
             )
+
     if grid.declared_sizes_um != rewritten:
         _agree(source, reference, str(parent.level.path))
     return ImageGrid(grid.name, grid.shape, reference.declared_sizes_um, grid.calibrated_frame, rewritten)
@@ -196,6 +204,7 @@ def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel ident
                 found=f"{source.channels} core channels",
                 expected=f"all {parent.channels} parent channels",
             )
+
     if panel:
         if source.channels != len(panel.features):
             raise ReaderFormatError(

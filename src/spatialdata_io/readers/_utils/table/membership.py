@@ -169,6 +169,7 @@ def _validate_region_values(
             found=f"region identifiers with dtype {values.dtype!s}",
             expected="homogeneous non-null string region identifiers",
         )
+
     observed = tuple(pd.unique(values).tolist())
     if set(observed) != set(linkage.regions):
         raise ReaderFormatError(
@@ -225,6 +226,7 @@ def _validate_expected_index(
             found=f"duplicate target identifiers for region {region!r}",
             expected="unique target instance identifiers",
         )
+
     family = _inferred_family(index)
     if family is None:
         raise ReaderFormatError(
@@ -273,7 +275,12 @@ def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnos
     context: ReaderErrorContext,
     path: Path | None,
 ) -> None:
-    """Compare unique IDs within one region, preserving integer precision."""
+    """Require the same IDs on both sides of a regional link, in any order.
+
+    Check integer range before comparing in the observation dtype. Mixing
+    signed and unsigned 64-bit IDs can otherwise round distinct values to
+    the same floating-point number.
+    """
     family = _validate_expected_index(target, region=region, context=context, path=path)
     expected_family = "string" if isinstance(kind, str) else "integer"
     if family != expected_family:
@@ -283,8 +290,10 @@ def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnos
             found=f"{family} target identifiers for region {region!r}",
             expected=f"{expected_family} identifiers matching the table instance column",
         )
+
     if not isinstance(kind, str):
         target = pd.Index(_integer_comparison_values(target, dtype=kind, region=region, context=context, path=path))
+
     if observed.equals(target):
         return
 
@@ -313,7 +322,10 @@ def validate_instances(
 ) -> None:
     """Validate the linkage columns and supplied target indexes region by region.
 
-    Regions must be exactly the declared set and every pair must be unique.
+    Every declared region must occur, and an instance ID may repeat only
+    across different regions. Compare exact membership where the reader
+    supplied a target index. Other regions still undergo the same ID and
+    uniqueness checks without computing a lazy mask.
     """
     missing_columns = tuple(key for key in (linkage.region_key, linkage.instance_key) if key not in obs)
     if missing_columns:
@@ -344,5 +356,6 @@ def validate_instances(
                 found=f"duplicate (region, instance) pairs in region {region!r}; preview {preview!r}",
                 expected="unique instance identifiers within each region",
             )
+
         if region in targets:
             _validate_membership(index, targets[region], identifiers, region=region, context=context, path=path)

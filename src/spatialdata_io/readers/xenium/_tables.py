@@ -127,7 +127,12 @@ def reconcile_cells(
     *,
     experiment: Experiment,
 ) -> pd.Index | None:
-    """Require identical cell IDs in order across available sources and compare shared nucleus counts."""
+    """Require identical cell IDs in order across available sources and compare shared nucleus counts.
+
+    Use the count barcodes as the reference when available, otherwise
+    use the cells table or native store. Return the complete ordered IDs
+    before geometry filtering, or ``None`` without a population source.
+    """
     if axes is not None:
         context = experiment.context("cell-feature matrix")
         path = axes.barcode_path
@@ -200,6 +205,7 @@ class TableData:
             else None
         )
         table = build_table(self.cells, self.counts, store, extra, context=context("cells table"), keep=keep)
+
         expected = None
         if target == "cell_labels" and store is not None:
             labels = store.cell_labels
@@ -218,7 +224,12 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
     context: ReaderErrorContext,
     keep: NDArray[np.bool_] | None = None,
 ) -> ad.AnnData:
-    """Construct AnnData once from aligned data, filtering all rows together."""
+    """Construct AnnData once from aligned data, filtering all rows together.
+
+    Reconcile any segmentation annotations against the complete cells
+    table. Apply the geometry filter to expression, observations and
+    analysis with the same row order. Store XY centroids in micrometres.
+    """
     path = cells.path
 
     def error(*, found: str, expected: str) -> ReaderFormatError:
@@ -253,6 +264,7 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
     if keep is not None:
         matrix = matrix[keep]
         obs = obs.iloc[keep]
+
     table = ad.AnnData(X=matrix, obs=obs, var=counts.var)
     table.obsm["spatial"] = obs[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)
     positions: PositionsMetadata = {
@@ -304,6 +316,7 @@ def link_table(
     if target is not None:
         region: str = target
         obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([region]))
+
     prepare_anndata_dataframe(obs, context=context)
     prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=context)
     if target is None:

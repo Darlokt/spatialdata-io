@@ -201,7 +201,12 @@ def inspect_positions(source: CsvFile) -> ProjectedCsv | None:
 def _fov_files(
     root: DatasetRoot, name: str, artifact: str, suffixes: frozenset[str], *, required: bool
 ) -> tuple[ArtifactDirectory, tuple[FovFile, ...]] | None:
-    """Index each available FOV once in numeric order, allowing an absent optional directory."""
+    """Index each available FOV once in numeric order, allowing an absent optional directory.
+
+    Leading zeros have no effect on identity. An empty directory is valid
+    only for optional composites. Even a default read requires masks in a
+    present label directory.
+    """
     context = ReaderErrorContext("cosmx", artifact)
     directory = root.directory(name, context=context) if required else root.optional_directory(name, context=context)
     if directory is None:
@@ -230,6 +235,7 @@ def _fov_files(
             )
         if fov in files:
             raise _error(entry, artifact, found=f"two files for FOV {fov}", expected="one raster per FOV")
+
         path = root.file(f"{name}/{entry.name}", context=context)
         product = "cell_labels" if artifact == LABELS else "composite_image"
         files[fov] = FovFile(fov, path, _IMAGE_ENCODINGS[match["suffix"].lower()], f"fov_{fov}_{product}")
@@ -246,13 +252,20 @@ def discover_layout(
     elements: frozenset[Element] | None,
     path_policy: PathPolicy = "strict",
 ) -> CosmxLayout:
-    """Match the CSV prefix and bind the columns and rasters needed for this selection."""
+    """Match the CSV prefix and bind the columns and rasters needed for this selection.
+
+    An explicit prefix can select one set of CSVs, but the raster
+    directories belong to the entire export. Reject ambiguous ownership
+    before inspecting headers. Resolve the optional positions file only
+    when a selected element needs a local-to-global transform.
+    """
     root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     names = [entry.name for entry in list_directory(root.path, context=_ROOT_CONTEXT)]
     files: dict[tuple[str, str], list[str]] = {}
     for name in names:
         if match := _FLAT_NAME.fullmatch(name):
             files.setdefault((match["prefix"], match["product"]), []).append(name)
+
     if file_prefix is None:
         candidates = [prefix for prefix, suffix in files if suffix == _SUFFIXES[METADATA]]
         if len(candidates) != 1:
@@ -278,6 +291,7 @@ def discover_layout(
     images, labels = _rasters(root, {key[0] for key in files}, names, elements)
     points = elements is None or "transcripts" in elements
     table = elements is None or "table" in elements
+
     metadata = inspect_metadata(cells, table=table, points=points)
     positions = None
     if (points or images or labels) and (prefix, _SUFFIXES[POSITIONS]) in files:
@@ -292,6 +306,7 @@ def discover_layout(
             source = PointsSource(counts, features, tx)
         else:
             source = TableSource(counts, features, tx)
+
     return CosmxLayout(root, prefix, metadata, positions, source, images, labels)
 
 

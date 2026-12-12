@@ -21,7 +21,12 @@ _GZIP_WINDOW = 31  # zlib's gzip mode validates the member header and trailer.
 
 
 class _GzipStream(io.RawIOBase):
-    """Adapt zlib's gzip member decoder to a bounded, sequential file stream."""
+    """Read concatenated gzip members as one sequential byte stream.
+
+    Keep compressed input left over from the previous call. At a member
+    boundary these bytes belong to the next decoder. Within a member they
+    belong to the current decoder. The caller owns the underlying stream.
+    """
 
     def __init__(self, source: BinaryIO) -> None:
         """Initialize the gzip decoder over a binary stream owned by the caller."""
@@ -49,16 +54,19 @@ class _GzipStream(io.RawIOBase):
 
     @override
     def readinto(self, buffer: Buffer, /) -> int:
-        """Decode at most the caller's buffer size without reading a complete member."""
+        """Fill up to the requested byte count, raising EOFError for a truncated member."""
         view = memoryview(buffer).cast("B")
         if not view:
             return 0
+
         while True:
             if self._decoder.eof and not self._next_member():
                 return 0
+
             chunk = self._pending or self._source.read(_READ_BYTES)
             decoded = self._decoder.decompress(chunk, len(view))
             self._pending = self._decoder.unused_data if self._decoder.eof else self._decoder.unconsumed_tail
+
             if decoded:
                 view[: len(decoded)] = decoded
                 return len(decoded)

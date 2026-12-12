@@ -256,7 +256,12 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
 
 
 def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
-    """Check mask grids and the micrometre-to-pixel transform without decoding labels."""
+    """Check mask grids and the micrometre-to-pixel transform without decoding labels.
+
+    The stored transform divides XY coordinates by pixel size. All
+    available masks must agree on their YX shape. Return paths and chunk
+    metadata so tasks can reopen the ZIP after discovery.
+    """
     masks: dict[MaskRole, ZarrArraySource] = {}
     for role, key in _MASK_KEYS.items():
         node = store.group.get(key)
@@ -273,6 +278,7 @@ def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
             chunks=node.chunks,
             dtype=np.dtype(node.dtype),
         )
+
     if not masks:
         return masks
     if len({mask.shape for mask in masks.values()}) != 1:
@@ -294,7 +300,12 @@ def _masks(store: _Store, pixel_size: float) -> dict[MaskRole, ZarrArraySource]:
 
 
 def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, table: bool) -> CellStore:
-    """Resolve labels in cell order without assuming labels equal row numbers."""
+    """Resolve labels in cell order without assuming labels equal row numbers.
+
+    Integer IDs double as labels. Hexadecimal IDs need the stored mask
+    values or a polygon-set permutation. If table annotations are needed,
+    compare any reported nucleus counts with the full set of owners.
+    """
     methods = owners = centroids = counts = None
     if family == "integer_ids":
         labels = _labels(store, store.integers("cell_id"), "integer cell IDs")
@@ -305,6 +316,7 @@ def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, ta
             labels = _labels(store, store.integers("seg_mask_value", length=len(ids)), "seg_mask_value labels")
         else:
             labels, owners, methods = _polygon_sets(store, roles, len(ids), table=table)
+
     if table:
         centroids, counts = _summary(store, len(ids))
         if (
@@ -341,6 +353,7 @@ def read_cells_store(
             masks = _masks(store, pixel_size)
             if roles and "nucleus" not in roles:
                 masks.clear()
+
             cells = None if mode == "masks" else _identities(store, family, roles, table=mode == "table")
             return Segmentation(masks, cells)
     except (BadZipFile, GroupNotFoundError) as error:

@@ -50,7 +50,11 @@ def _error(path: Path, found: str) -> ReaderFormatError:
 
 
 def _feature_index(identifiers: list[object], path: Path) -> pd.Index:
-    """Require unique IDs of one type before pandas can coerce mixed strings and integers."""
+    """Build an index of unique UTF-8 strings or signed 64-bit integers.
+
+    Validate the literal JSON types before pandas can coerce mixed values.
+    In particular, a boolean cannot stand in for its corresponding integer.
+    """
     identifier_type = type(identifiers[0])
     for position, identifier in enumerate(identifiers):
         if type(identifier) is not identifier_type or not (
@@ -70,6 +74,7 @@ def _feature_index(identifiers: list[object], path: Path) -> pd.Index:
         raise ReaderFormatError(
             context=_CONTEXT, path=path, found="a Feature id that cannot be encoded as UTF-8", expected=_FEATURE_IDS
         ) from error
+
     if not index.is_unique:
         duplicate = identifiers[int(index.duplicated().argmax())]
         raise ReaderFormatError(
@@ -138,7 +143,12 @@ class PolygonInput:
     context = _CONTEXT
 
     def read(self, file: ArtifactFile) -> GeoDataFrame:
-        """Validate all identities before applying any topology filter."""
+        """Build shapes in source order using the declared coordinate frame.
+
+        Validate identifiers and ring structure before applying the topology
+        policy. Dropping rows preserves the remaining source index and must
+        leave at least one geometry.
+        """
         document = read_json_object(file, context=_CONTEXT)
         rows, index = _geojson_rows(document, file, use_feature_ids=self.use_feature_ids)
         geometries = geojson_polygons(rows, context=_CONTEXT, path=file)
@@ -152,4 +162,5 @@ class PolygonInput:
                 frame = frame.loc[~invalid]
                 if frame.empty:
                     raise _error(file, "all geometries dropped, leaving an empty element")
+
         return ShapesModel.parse(frame, transformations={self.coordinate_system: Identity()})

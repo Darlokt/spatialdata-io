@@ -108,12 +108,19 @@ def read_analyses(
 
 
 def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareCounts | CellCounts]) -> AnalysisResult:
-    """Read a native analysis product, preserving its values and row/feature order."""
+    """Read a native analysis product, preserving its values and row/feature order.
+
+    Check the filename against the chip and population recorded by the
+    H5AD. A matching raw population supplies missing pitch and constrains
+    which features and sites can occur. The filename resolution contributes
+    only to the analysis name, independently of physical pitch in nanometres.
+    """
     try:
         table = ad.read_h5ad(source.file)
     except OSError as error:
         add_reader_context(error, context=ReaderErrorContext("stereoseq", "analysis table"), path=source.file)
         raise
+
     schema = _schemas.validate_analysis_table(table, source.file, cell=isinstance(source.population, str))
 
     # The default read_h5ad mode materializes annotations; AnnData also types backed frames.
@@ -132,21 +139,8 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
     population = _population(source, schema)
     matching = counts.get(population)
     physical_resolution = schema.resolution
-    identities = schema.cell_ids if schema.cell_ids is not None else _coordinate_index(schema.coordinates)
-    if isinstance(identities, pd.MultiIndex) and not identities.is_unique:
-        if isinstance(population, int):
-            raise _schemas.schema_error(
-                source.file,
-                "analysis coordinates",
-                found="repeated square coordinates",
-                expected="one observation per square site",
-            )
-        raise _schemas.schema_error(
-            source.file,
-            "analysis coordinates",
-            found="repeated cell coordinates",
-            expected="distinct semantic cell IDs for coincident centres",
-        )
+    identities = _analysis_keys(schema, population, source)
+
     if matching is not None:
         _match_counts(table, schema.coordinates, matching, source, identities)
         if physical_resolution is not None and physical_resolution != matching.source.grid.resolution:
@@ -170,8 +164,6 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
     if source.resolution is not None:
         analysis_name = f"{analysis_name}_r{source.resolution}"
 
-    # Coordinates and names stay in native H5AD row order; matching only proves
-    # membership and never replaces or reorders the imported analysis table.
     return AnalysisResult(
         table=table,
         coordinates=schema.coordinates,
@@ -216,6 +208,37 @@ def _population(source: AnalysisSource, schema: _schemas.AnalysisSchema) -> Popu
     return population
 
 
+def _analysis_keys(
+    schema: _schemas.AnalysisSchema, population: Population, source: AnalysisSource
+) -> pd.MultiIndex | tuple[str, ...]:
+    """Choose unique analysis keys even when no corresponding GEF was requested.
+
+    Square sites are identified by XY. Different cells can share a
+    centroid only when the analysis supplies unique semantic cell IDs.
+    In both cases the keys follow the original H5AD row order.
+    """
+    if schema.cell_ids is not None:
+        return schema.cell_ids
+
+    coordinates = _coordinate_index(schema.coordinates)
+    if coordinates.is_unique:
+        return coordinates
+
+    if isinstance(population, int):
+        raise _schemas.schema_error(
+            source.file,
+            "analysis coordinates",
+            found="repeated square coordinates",
+            expected="one observation per square site",
+        )
+    raise _schemas.schema_error(
+        source.file,
+        "analysis coordinates",
+        found="repeated cell coordinates",
+        expected="distinct semantic cell IDs for coincident centres",
+    )
+
+
 def _match_counts(
     table: AnnData,
     analysis_xy: npt.NDArray[np.int64],
@@ -223,7 +246,13 @@ def _match_counts(
     source: AnalysisSource,
     identities: pd.MultiIndex | tuple[str, ...],
 ) -> None:
-    """Require feature and site membership, using cell IDs to disambiguate coincident centres."""
+    """Require feature and site membership, using cell IDs to disambiguate coincident centres.
+
+    An analysis can omit raw observations or reorder them. Compare XY
+    at the corresponding cell IDs when available. With coordinates alone,
+    reject ambiguity only at sites used in this analysis. No matching
+    operation changes either table.
+    """
     coordinates = matching.coordinates
     if isinstance(identities, tuple):
         # Integer centroids may coincide. Explicit semantic cell IDs identify
@@ -238,6 +267,7 @@ def _match_counts(
             )
     else:
         raw_index = _coordinate_index(coordinates)
+
         if isinstance(source.population, str) and not raw_index.is_unique:
             # A filtered analysis may omit every ambiguous site. Only lookups
             # that actually hit one of those sites require semantic IDs.
@@ -250,6 +280,7 @@ def _match_counts(
                     expected="one raw match per selected centre",
                 )
             raw_index = raw_index[~repeated]
+
         positions = raw_index.get_indexer(identities)
         if np.any(positions < 0):
             raise _schemas.schema_error(

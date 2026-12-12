@@ -278,7 +278,12 @@ def _segmentation(
     entries: tuple[Path, ...],
     native: BinMatrix | None,
 ) -> Segmentation | None:
-    """Resolve segmentation without requiring cell polygons for a nucleus table."""
+    """Resolve segmentation without requiring cell polygons for a nucleus table.
+
+    Default discovery pairs cell shapes with counts and includes any
+    nucleus shapes. Derived nucleus expression is opt-in. It needs the
+    cell population, nucleus polygons, mappings and raw 2 µm counts.
+    """
     items = selection.elements
     context = _context("segmented outputs")
     if items is not None and items.isdisjoint({"cell_table", "nucleus_boundaries", "nucleus_table"}):
@@ -290,6 +295,7 @@ def _segmentation(
     )
     if directory is None:
         return None
+
     counts_path = directory / f"{selection.cell_counts}_feature_cell_matrix.h5"
     cell_path = directory / "cell_segmentations.geojson"
     nucleus_path = directory / "nucleus_segmentations.geojson"
@@ -316,6 +322,7 @@ def _segmentation(
         nuclei = NucleusBoundaries(root.file(nucleus_path, context=_context("nucleus boundaries")))
         if "cell_table" not in items:
             return nuclei
+
     cell = root.file(cell_path, context=_context("cell boundaries"))
     return Cells(root.file(counts_path, context=_context("cell counts")), cell, nuclei)
 
@@ -350,7 +357,12 @@ def _images(root: DatasetRoot, base: ArtifactDirectory, selection: Selection) ->
 
 
 def discover_layout(path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict") -> VisiumHDLayout:
-    """Resolve the calibration grid once and reconcile the selected HDF5 sources."""
+    """Resolve the calibration grid once and reconcile the selected HDF5 sources.
+
+    Native positions and scales are required even when 2 µm counts are
+    omitted. A feature slice supplies run identity when no count source is
+    selected, and provides the registration needed for CytAssist.
+    """
     root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
     entries = list_directory(root.path, context=_context("dataset root"))
     sizes = selection.bin_sizes if selection.elements is None or "bins" in selection.elements else ()
@@ -360,6 +372,7 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
     )
     positions = root.file(base / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
     scale = root.file(base / "spatial/scalefactors_json.json", context=_context("scale factors"))
+
     filename = (
         "raw_probe_bc_matrix.h5"
         if selection.bin_counts == "raw_probe"
@@ -383,11 +396,13 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
                     root.file(directory / "spatial/scalefactors_json.json", context=_context("scale factors")),
                 )
             )
+
     segmentation = _segmentation(root, selection, base, entries, native)
     if isinstance(segmentation, Cells | NucleusTable):
         sources.append(segmentation.counts)
         if isinstance(segmentation.nuclei, CountedNuclei):
             sources.append(segmentation.nuclei.raw)
+
     images = _images(root, base, selection)
     feature = _loose_file(
         root,
@@ -396,6 +411,7 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         artifact="feature slice",
         required=not sources or (images is not None and images.cytassist is not None),
     )
+
     return VisiumHDLayout(
         reconcile_identities(sources, feature_slice=feature),
         feature,

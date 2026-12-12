@@ -121,13 +121,20 @@ def inspect_transcripts(path: ArtifactFile) -> TranscriptSource:
 def read_transcripts(
     source: TranscriptSource, *, features: tuple[str, ...], ids: pd.Index | None, counts: ArtifactFile, frame: str
 ) -> dd.DataFrame:
-    """Build lazy points whose assignments refer to the original cells, including dropped rows."""
+    """Build lazy points whose assignments refer to the original cells, including dropped rows.
+
+    The graph carries a complete feature vocabulary and, for assigned
+    events, the original CellxGene index. Records are checked when their
+    partitions run. A failed membership check can therefore surface on write.
+    """
     path = source.path
     schema = source.schema
     blocks = read_csv_blocks(path, header=source.header, schema=schema, context=TRANSCRIPTS_CONTEXT)
+
     vocabulary = pd.Index(features)
     # Detach the index object from mutable table/shape indexes. Arrow buffers are immutable.
     owners = ids.copy() if ids is not None and "cell" in schema.names else None
+
     empty = schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = normalize_transcript_partition(empty, features=vocabulary, path=path, owners=owners)
     points = blocks.map_partitions(
@@ -140,6 +147,7 @@ def read_transcripts(
             found="feature vocabulary containing __UNKNOWN_CATEGORIES__",
             expected="feature names representable as known Dask categories for transcripts",
         )
+
     # Known categories and sort=False keep the model parser from scanning the
     # features or the index. Unknown divisions are intentional for independent
     # CSV blocks, so this exact upstream warning does not indicate a failure.

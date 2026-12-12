@@ -159,7 +159,12 @@ def _context(artifact: str, version: str | None = None) -> ReaderErrorContext:
 
 
 def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None) -> MtxFiles:
-    """Resolve one complete MEX triplet with unambiguous member spellings."""
+    """Resolve one complete MEX triplet with unambiguous member spellings.
+
+    The matrix, barcode and feature files must share a prefix. Each can
+    be compressed independently. Reject multiple complete prefixes or
+    both compressed and plain copies of the same selected member.
+    """
     context = _context("count matrix")
     names = frozenset(entry.name for entry in list_directory(path, context=context))
 
@@ -216,37 +221,43 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
 
 
 def _count_source(root: DatasetRoot, source: str | Path | None) -> tuple[str, H5Counts | MtxFiles]:
-    """Resolve the preferred source and preserve its logical stem before following links."""
+    """Resolve the requested count source and read any HDF5 identity metadata.
+
+    Without an override, prefer standard filtered HDF5, then MEX, then a
+    unique prefixed source. Keep its logical stem for library identification
+    even when the file is staged as a symlink.
+    """
     context = _context("count matrix")
     if source is not None:
         path = Path(source).expanduser()
         if path.suffix.lower() not in _H5_SUFFIXES:
+            # An absolute directory override may point outside the bundle.
             directory = root.caller_directory(path, context=context)
             return path.name, _inspect_mtx_directory(directory, root=None if path.is_absolute() else root)
         file = root.caller_file(path, context=context)
         stem = path.stem
-    else:
+    elif (file := root.optional_file(FILTERED_H5, context=context)) is not None:
         stem = FILTERED_MTX
-        file = root.optional_file(FILTERED_H5, context=context)
-        if file is None:
-            directory = root.optional_directory(FILTERED_MTX, context=context)
-            if directory is not None:
-                return stem, _inspect_mtx_directory(directory, root=root)
-            candidate = optional_unique_path(
-                (
-                    entry
-                    for entry in list_directory(root.path, context=context)
-                    if entry.name.endswith((f"_{FILTERED_H5}", f"_{FILTERED_MTX}"))
-                ),
-                context=context,
-                search_path=root.path,
-            )
-            # Preserve the precise missing-file diagnostic for the standard path.
-            path = candidate or root.path / FILTERED_H5
-            if path.name.endswith(FILTERED_MTX):
-                return path.name, _inspect_mtx_directory(root.directory(path, context=context), root=root)
-            file = root.file(path, context=context)
-            stem = path.stem
+    elif (directory := root.optional_directory(FILTERED_MTX, context=context)) is not None:
+        return FILTERED_MTX, _inspect_mtx_directory(directory, root=root)
+    else:
+        candidate = optional_unique_path(
+            (
+                entry
+                for entry in list_directory(root.path, context=context)
+                if entry.name.endswith((f"_{FILTERED_H5}", f"_{FILTERED_MTX}"))
+            ),
+            context=context,
+            search_path=root.path,
+        )
+
+        # Preserve the precise missing-file diagnostic for the standard path.
+        path = candidate or root.path / FILTERED_H5
+        if path.name.endswith(FILTERED_MTX):
+            return path.name, _inspect_mtx_directory(root.directory(path, context=context), root=root)
+        file = root.file(path, context=context)
+        stem = path.stem
+
     return stem, H5Counts(file, read_count_metadata(file))
 
 
@@ -321,6 +332,7 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     if elements is None or "spots" in elements:
         spots, dataset_id = _discover_spots(root, counts_source, dataset_id)
     version = spots.version if spots else None
+
     fullres = None
     if original is not None:
         fullres = Original(

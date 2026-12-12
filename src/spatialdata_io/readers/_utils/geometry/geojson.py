@@ -33,6 +33,36 @@ def _ring_violation(ring: object) -> str | None:
     return None
 
 
+def _polygon_parts(
+    geometry: object, position: int, *, context: ReaderErrorContext, path: Path
+) -> tuple[bool, list[object]]:
+    """Expose the parts of either GeoJSON polygon type at the same nesting depth.
+
+    Remember the declared type because a MultiPolygon containing just one
+    part must remain a MultiPolygon in the result.
+    """
+    if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"a missing or nonpolygon geometry {position}",
+            expected="GeoJSON Polygon or MultiPolygon geometries",
+        )
+
+    coordinates = geometry.get("coordinates")
+    if not isinstance(coordinates, list) or not coordinates:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"empty or malformed coordinates in geometry {position}",
+            expected="nonempty Polygon or MultiPolygon coordinates",
+        )
+
+    if geometry["type"] == "Polygon":
+        return True, [coordinates]
+    return False, coordinates
+
+
 def geojson_polygons(
     geometries: Sequence[object], /, *, context: ReaderErrorContext, path: Path
 ) -> NDArray[np.object_]:
@@ -43,7 +73,7 @@ def geojson_polygons(
     geometries
         Borrowed GeoJSON geometry objects decoded by the strict JSON reader
         (``read_json_object``), whose numbers are finite and within the float
-        range; one per output row. They are not mutated.
+        range. Each object supplies one output row and remains unchanged.
     context
         Reader and artifact identity for structural errors.
     path
@@ -65,7 +95,7 @@ def geojson_polygons(
     Notes
     -----
     Coordinates become float64, so integers beyond ``2**53`` may round.
-    Topology is not classified; use :func:`invalid_geometry_mask` for that.
+    Use :func:`invalid_geometry_mask` to classify topology after construction.
     Coordinates are validated in Python, then every geometry is built in one
     vectorized ragged-array call instead of one Shapely object per feature.
     """
@@ -74,24 +104,10 @@ def geojson_polygons(
     part_rings = [0]
     geometry_parts = [0]
     is_polygon = np.empty(len(geometries), dtype=np.bool_)
+
     for position, geometry in enumerate(geometries):
-        if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"a missing or nonpolygon geometry {position}",
-                expected="GeoJSON Polygon or MultiPolygon geometries",
-            )
-        coordinates = geometry.get("coordinates")
-        if not isinstance(coordinates, list) or not coordinates:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"empty or malformed coordinates in geometry {position}",
-                expected="nonempty Polygon or MultiPolygon coordinates",
-            )
-        is_polygon[position] = geometry["type"] == "Polygon"
-        for polygon in [coordinates] if is_polygon[position] else coordinates:
+        is_polygon[position], parts = _polygon_parts(geometry, position, context=context, path=path)
+        for polygon in parts:
             if not isinstance(polygon, list) or not polygon:
                 raise ReaderFormatError(
                     context=context,
@@ -99,6 +115,7 @@ def geojson_polygons(
                     found=f"missing polygon rings in geometry {position}",
                     expected="a shell ring followed by optional hole rings",
                 )
+
             for ring in polygon:
                 violation = _ring_violation(ring)
                 if violation is not None:
@@ -109,17 +126,20 @@ def geojson_polygons(
                         expected="closed 2D rings of at least four numeric vertices",
                     )
                 rings.append(np.array(ring, dtype=np.float64))
+
             part_rings.append(len(rings))
         geometry_parts.append(len(part_rings) - 1)
 
     if not rings:
         return np.empty(0, dtype=object)
+
     ring_vertices = np.cumsum([0, *(len(ring) for ring in rings)], dtype=np.int64)
     result = shapely.from_ragged_array(
         shapely.GeometryType.MULTIPOLYGON,
         np.concatenate(rings),
         (ring_vertices, np.asarray(part_rings, dtype=np.int64), np.asarray(geometry_parts, dtype=np.int64)),
     )
-    # Single-part collections become the source Polygon type again.
+
+    # Restore only the rows originally declared as Polygon.
     result[is_polygon] = shapely.get_geometry(result[is_polygon], 0)
     return result

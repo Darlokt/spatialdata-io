@@ -63,6 +63,7 @@ def _task_chunks(level: _TiffRasterMetadata, row_target: int | None = None) -> t
     row_axis = level.row_axis
     if row_axis is None:
         return chunks
+
     trailing = range(row_axis + 1, len(chunks))
     if row_axis == len(chunks) - 1 or any(chunks[axis] != level.shape[axis] for axis in trailing):
         return chunks
@@ -76,6 +77,7 @@ def _task_chunks(level: _TiffRasterMetadata, row_target: int | None = None) -> t
     if row_target is not None and row_target < level.shape[row_axis]:
         limit = min(limit, row_target)
     band_rows = rows_per_read * max(1, limit // rows_per_read)
+
     # Keep a crop local even when a whole plane fits the byte budget.
     # Four bands amortize opens for short strips and retain strip alignment.
     height = level.shape[row_axis]
@@ -88,9 +90,12 @@ def _task_chunks(level: _TiffRasterMetadata, row_target: int | None = None) -> t
 def _check_ome_selection(
     level: tifffile.TiffPageSeries, shape: tuple[int, ...], location: str, selection: ChunkSelection
 ) -> None:
-    # A missing linked page is a fill chunk to Zarr. Check only the
-    # page range covered by this task, in the series' storage order.
-    """Reject missing OME planes that the requested chunk could otherwise zero-fill."""
+    """Reject missing OME planes that the requested chunk could otherwise zero-fill.
+
+    The first and last selected samples bound a range of pages in storage
+    order. Check that range before handing the selection to Zarr, which can
+    interpret an absent linked page as a fill chunk.
+    """
     first = np.ravel_multi_index(tuple(part.start for part in selection), shape)
     last = np.ravel_multi_index(tuple(part.stop - 1 for part in selection), shape)
     page_size = level.keyframe.size
@@ -109,34 +114,55 @@ def _read_store(store: ZarrTiffStore, selection: ChunkSelection) -> NDArray[np.g
         store.close()
 
 
+def _decode_selection(
+    tiff: tifffile.TiffFile, source: _TiffArray, selection: ChunkSelection, location: str
+) -> NDArray[np.generic]:
+    """Read one chunk from a physical page or a logical series level.
+
+    The caller owns the open TIFF. Direct reads return ``None`` when the
+    storage layout requires tifffile's Zarr decoder. An actual decoding
+    failure must propagate, even when another route could supply pixels.
+    """
+    index = source.index
+    if isinstance(index, int):
+        page = physical_page(tiff.pages[index])
+        decoder = read_contiguous_rows if source.direct_rows else read_single_tile
+        result = decoder(tiff, page, source.shape, selection)
+        return result if result is not None else _read_store(page.aszarr(), selection)
+
+    series_index, level_index = index
+    series = tiff.series[series_index]
+    level = series.levels[level_index]
+    if tiff.is_ome:
+        _check_ome_selection(level, source.shape, location, selection)
+
+    if source.direct_rows:
+        result = read_contiguous_rows(tiff, level, source.shape, selection)
+        if result is not None:
+            return result
+
+    # A single physical tile bypasses any transform attached to the series.
+    if series.transform is None:
+        result = read_single_tile(tiff, level, source.shape, selection)
+        if result is not None:
+            return result
+
+    # Match the singleton-axis policy used when inspecting this series.
+    return _read_store(tiff.aszarr(series=series_index, level=level_index, squeeze=True), selection)
+
+
 def _read_tiff_selection(source: _TiffArray, selection: ChunkSelection) -> NDArray[np.generic]:
-    """Decode one bounded selection and close every task-owned resource."""
+    """Open the TIFF for one task and check the decoded block against the graph.
+
+    A source can change between inspection and execution. Report the exact
+    page or level and slice on failure, and close the file before returning.
+    """
     index = source.index
     location = f"page={index}" if isinstance(index, int) else f"series={index[0]}, level={index[1]}"
 
     try:
         with tifffile.TiffFile(source.path) as tiff:
-            if isinstance(index, int):
-                page = physical_page(tiff.pages[index])
-                result = (
-                    read_contiguous_rows(tiff, page, source.shape, selection)
-                    if source.direct_rows
-                    else read_single_tile(tiff, page, source.shape, selection)
-                )
-                if result is None:
-                    result = _read_store(page.aszarr(), selection)
-            else:
-                series, level_index = index
-                selected_series = tiff.series[series]
-                level = selected_series.levels[level_index]
-                if tiff.is_ome:
-                    _check_ome_selection(level, source.shape, location, selection)
-                result = read_contiguous_rows(tiff, level, source.shape, selection) if source.direct_rows else None
-                if result is None and selected_series.transform is None:
-                    result = read_single_tile(tiff, level, source.shape, selection)
-                if result is None:
-                    # Use the same singleton-axis policy as metadata inspection.
-                    result = _read_store(tiff.aszarr(series=series, level=level_index, squeeze=True), selection)
+            result = _decode_selection(tiff, source, selection, location)
     except Exception as error:
         error.add_note(f"Failed TIFF selection path={source.path}, {location}, selection={selection}.")
         add_reader_context(error, context=source.context, path=source.path)

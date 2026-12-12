@@ -192,7 +192,12 @@ def link_table(
 def analysis_table(
     analysis: AnalysisResult, target: str, *, from_gef: bool, duplicate_sums: list[SparseDuplicateSummary]
 ) -> ad.AnnData:
-    """Calibrate and link an analysis, normalizing X and its recognized expression layers."""
+    """Calibrate and link an analysis, normalizing X and its recognized expression layers.
+
+    The point index and row order belong to this H5AD even when a GEF
+    supplies the pitch. Preserve other layers and report duplicate sums
+    to the caller for one warning per analysis file.
+    """
     source = analysis.source
     context = ReaderErrorContext("stereoseq", "analysis table")
     population = analysis.population
@@ -208,6 +213,7 @@ def analysis_table(
         context=context,
         path=source.file,
     )
+
     normalize_owned_anndata(
         analysis.table,
         expression_layers=tuple(name for name in EXPRESSION_LAYERS if name in analysis.table.layers),
@@ -215,6 +221,7 @@ def analysis_table(
         context=context,
         path=source.file,
     )
+
     return link_table(
         analysis.table,
         target,

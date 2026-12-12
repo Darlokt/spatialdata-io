@@ -139,8 +139,14 @@ def group_fov_rows(fovs: pd.Index) -> tuple[npt.NDArray[np.intp], dict[int, npt.
 
 
 def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp], path: ArtifactFile) -> dict[Sign, tuple[float, float]]:
-    """Return the offset interval consistent with every selected cell, for each sign."""
+    """Return the offset interval consistent with every selected cell, for each sign.
+
+    Each centre pair contributes its printed uncertainty in both frames.
+    Omit a sign if any bound is nonfinite or if the intervals have no
+    common offset. The caller decides which signs work across FOVs.
+    """
     local, global_ = samples.local[rows], samples.global_[rows]
+
     # A subnormal round-off allowance may underflow; printed bounds still apply.
     with np.errstate(over="ignore", invalid="ignore", under="ignore"):
         rounding_tolerance = (
@@ -150,6 +156,7 @@ def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp], path: ArtifactF
         )
     if not np.isfinite(rounding_tolerance).all():
         raise _error(path, found="nonfinite printed-coordinate tolerance", expected="finite offset intervals")
+
     feasible: dict[Sign, tuple[float, float]] = {}
     for sign in (1, -1):
         with np.errstate(over="ignore", invalid="ignore"):
@@ -192,12 +199,18 @@ def _midpoint(low: float, high: float) -> float:
 def _position_offset(
     value: float, half: float, interval: tuple[float, float] | None, name: str, path: ArtifactFile
 ) -> float:
-    """Intersect a finite printed origin interval with the optional cell evidence."""
+    """Intersect a finite printed origin interval with the optional cell evidence.
+
+    Preserve the printed origin when it is a feasible offset. If only
+    part of its rounding interval is feasible, take the midpoint of the
+    overlap in pixels. Disjoint intervals indicate conflicting evidence.
+    """
     low, high = value - half, value + half
     if not np.isfinite([low, high]).all():
         raise _error(path, found=f"{name} nonfinite pixel-position interval", expected="finite offset intervals")
     if interval is None:
         return value
+
     low, high = max(interval[0], low), min(interval[1], high)
     if low > high:
         raise _error(
@@ -205,7 +218,6 @@ def _position_offset(
             found=f"{name} position {value} outside cell-derived {interval}",
             expected="FOV positions consistent with every cell",
         )
-    # A rounded origin is an interval, not necessarily a feasible offset itself.
     return value if low <= value <= high else _midpoint(low, high)
 
 
@@ -218,7 +230,17 @@ def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placeme
     path: ArtifactFile,
     position_path: ArtifactFile | None = None,
 ) -> dict[int, Placement]:
-    """Derive every required FOV's placement from all of its cells, cross-checked by positions."""
+    """Derive every required FOV's placement from all of its cells, cross-checked by positions.
+
+    Cell centres constrain an interval of offsets for each possible axis
+    sign. The sign is shared across the acquisition, while each FOV has
+    its own offsets. An ambiguous FOV can inherit an established sign.
+    Conflicting or wholly undetermined signs fail.
+
+    Pixel origins constrain positive axes only. Include position-only
+    FOVs when both axes are positive so that unassigned transcripts can
+    still be shown in their local frames.
+    """
     candidates: tuple[dict[int, dict[Sign, tuple[float, float]]], dict[int, dict[Sign, tuple[float, float]]]] = ({}, {})
     for fov, rows in fov_rows.items():
         for axis, axis_samples in enumerate(samples):
@@ -233,7 +255,7 @@ def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placeme
 
     signs = (_dataset_sign(candidates[0], "x", path), _dataset_sign(candidates[1], "y", path))
     placements: dict[int, Placement] = {}
-    # A pixel position supplies both offsets only when both axes are positive.
+
     position_fovs = positions.keys() if signs == (1, 1) else ()
     for fov in sorted(set(required).union(fov_rows, position_fovs)):
         position = positions.get(fov)
@@ -242,23 +264,18 @@ def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placeme
             interval = candidates[axis].get(fov, {}).get(sign)
             if position is not None and sign == 1:
                 value, half = (position.x, position.x_half) if axis == 0 else (position.y, position.y_half)
-                offsets.append(
-                    _position_offset(
-                        value,
-                        half,
-                        interval,
-                        f"FOV {fov} {_AXES[axis]}" + (f" in {position_path}" if position_path else ""),
-                        path,
-                    )
-                )
+                name = f"FOV {fov} {_AXES[axis]}" + (f" in {position_path}" if position_path else "")
+                offset = _position_offset(value, half, interval, name, path)
             elif interval is not None:
-                offsets.append(_midpoint(*interval))
+                offset = _midpoint(*interval)
             else:
                 raise _error(
                     path,
                     found=f"FOV {fov} without cells or a pixel position",
                     expected="a placement for every FOV with rasters",
                 )
+            offsets.append(offset)
+
         placements[fov] = Placement(signs[0], signs[1], offsets[0], offsets[1])
     return placements
 
@@ -304,6 +321,7 @@ def place_fovs(
     raster_fovs = frozenset(item.fov for item in (*layout.images, *label_files))
     if not raster_fovs and (layout.source is None or layout.source.transcripts is None):
         return {}
+
     placements = solve_placements(
         fov_rows,
         samples,
@@ -312,6 +330,7 @@ def place_fovs(
         path=layout.metadata.path,
         position_path=None if source is None else source.path,
     )
+
     if raster_fovs and any((p.sign_x, p.sign_y) != (1, 1) for p in placements.values()):
         raise ReaderFormatError(
             context=ReaderErrorContext("cosmx", "FOV rasters"),

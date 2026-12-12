@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 
 def _selection[T: (str, int)](name: str, items: Sequence[T] | None, kind: type[T]) -> frozenset[T] | None:
+    """Validate a nonempty set of distinct selectors, excluding booleans from numeric IDs."""
     if items is None:
         return None
     if (
@@ -56,6 +57,7 @@ def _selection[T: (str, int)](name: str, items: Sequence[T] | None, kind: type[T
 
 
 def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
+    """Require one of the reader's literal option spellings."""
     if not isinstance(value, str):
         message = f"{name} must be a string."
         raise TypeError(message)
@@ -72,6 +74,7 @@ def _products(elements: Sequence[Element] | None, marker: str | None) -> tuple[E
     if unknown := selected.difference(get_args(Element)):
         message = f"Unknown MACSima elements {sorted(unknown)}."
         raise ValueError(message)
+
     if marker is not None:
         if not isinstance(marker, str):
             message = "nuclei_marker must be a string."
@@ -83,6 +86,7 @@ def _products(elements: Sequence[Element] | None, marker: str | None) -> tuple[E
 
 
 def _region_names(layout: str, regions: Sequence[str] | None) -> frozenset[str] | None:
+    """Restrict region filters to visible immediate subdirectories of a multi-region export."""
     _choice("layout", layout, ("single_region", "multiple_regions"))
     names = _selection("regions", regions, str)
     if names and (
@@ -124,6 +128,7 @@ def _provenance(region: Region, products: tuple[Element, ...], versions: set[str
                 {"name": region.channels[i].name, "file_uuid": region.channels[i].source.file_uuid} for i in indices
             ]
         }
+
     sources = [region.channels[i].source for i in emitted]
     formats = {s.context.detected_version for s in sources}
     versions.update(formats)
@@ -151,6 +156,7 @@ def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: Rast
             found=f"collisions {duplicates}",
             expected="distinct product keys",
         )
+
     images: dict[str, DataArray | DataTree] = {}
     tables: dict[str, AnnData] = {}
     versions: set[str | None] = set()
@@ -159,6 +165,7 @@ def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: Rast
         tables.update(_tables(region, products))
         images.update(make_images(region, products, raster))
         regions[region.region_id] = _provenance(region, products, versions)
+
     result = SpatialData(images=images, tables=tables)
     set_reader_provenance(result.attrs, reader="macsima", format_version=versions.pop() if len(versions) == 1 else None)
     result.attrs["macsima"] = {"regions": regions}
@@ -300,12 +307,14 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         message = "cycles must be in uint64 range."
         raise ValueError(message)
     _choice("channel_names", channel_names, ("marker", "cycle_marker"))
+
     raster = make_raster_options(scale_factors, chunks)
     if not any(e.endswith("_image") for e in products) and (
         raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
     ):
         message = "Nondefault scale_factors or chunks require an image."
         raise ValueError(message)
+
     nuclear = any(e.startswith("nuclei_") for e in products)
     discovered = discover_layout(
         path,

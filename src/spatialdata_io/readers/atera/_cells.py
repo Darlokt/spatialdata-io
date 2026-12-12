@@ -249,12 +249,14 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
         need_ids = boundaries or not elements.isdisjoint(("table", "transcripts"))
         ids = _read_ids(group, artifact, context, count) if need_ids else None
         positions = match_cells(counts, ids, artifact) if counts is not None and ids is not None else None
+
         selected = boxes = None
         if ids is not None:
             window = counts.query.bbox if counts is not None else None
             selected, boxes = _read_boxes(group, artifact, context, ids, window, retain=grid is not None)
         if not isinstance(source, Segmentation):
             return Cells({}, {}, ids, selected, positions)
+
         spacing = _mask_spacing(group, artifact, context, source.pixel_size)
         masks = {
             name: _mask_source(group, artifact, context, key)
@@ -269,6 +271,7 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
                 expected="cell and nucleus masks on the same YX grid",
                 found=f"mask shapes {sorted(grids)}",
             )
+
         if boundaries and ids is not None:
             polygons = BoundarySource.from_group(group, artifact=artifact, version=version, pixel_sizes=spacing)
             if grid is not None and boxes is not None:
@@ -283,5 +286,6 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
                 shapes["nucleus_boundaries"] = read_boundaries(
                     group, polygons, kind="nucleus", cell_ids=ids, policy=invalid_geometries
                 )
+
     labels = _labels(masks, pixel_sizes=spacing, version=version, raster=raster)
     return Cells(labels, shapes, ids, selected, positions, (artifact, grids.pop()) if grids else None)

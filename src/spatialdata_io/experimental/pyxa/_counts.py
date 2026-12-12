@@ -33,9 +33,15 @@ _COUNT_BATCH_BYTES = 1024 * 1024
 
 
 def read_counts(source: TabularSource, *, expression: bool) -> tuple[sparse.csr_array | None, pd.Index]:
-    """Return unique cell IDs in file order and optional exact CSR expression."""
+    """Return unique cell IDs in file order and optional exact CSR expression.
+
+    Both modes require complete records and validate literal IDs.
+    Transcript-only reads skip feature values. With expression enabled,
+    each batch contributes complete count rows in header feature order.
+    """
     identifiers: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
+
     with (
         open_csv_stream(source.path, context=source.context, compressed=False) as handle,
         csv_errors(context=source.context, path=source.path),

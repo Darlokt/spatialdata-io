@@ -51,7 +51,12 @@ class Barcodes:
 
 
 def decode_barcodes(rows: pa.Table, path: ArtifactFile) -> Barcodes:
-    """Decode two independent, complete axis vocabularies from at most 100 records."""
+    """Decode two independent, complete axis vocabularies from at most 100 records.
+
+    A sequence can occur once on each axis. Reject duplicates within an
+    axis after folding case and require both axes to cover the same range
+    from one, even for an acquisition with only a few occupied squares.
+    """
     a: dict[str, int] = {}
     b: dict[str, int] = {}
     for label, sequence in zip(rows["position"].to_pylist(), rows["sequence"].to_pylist(), strict=True):
@@ -62,6 +67,7 @@ def decode_barcodes(rows: pa.Table, path: ArtifactFile) -> Barcodes:
                 found=f"position {label[:32]!r}, sequence {sequence[:32]!r}",
                 expected="A1-A50 or B1-B50 and eight ASCII DNA bases",
             )
+
         axis = a if label[0] == "A" else b
         ordinal = int(label[1:])
         key = sequence.upper()
@@ -88,7 +94,12 @@ def decode_barcodes(rows: pa.Table, path: ArtifactFile) -> Barcodes:
 def spot_ordinals(
     names: pd.Index, barcodes: Barcodes, path: ArtifactFile, map_path: ArtifactFile
 ) -> tuple[list[int], list[int]]:
-    """Match the first 16 bases in source order without modifying full IDs."""
+    """Match the first 16 bases in source order without modifying full IDs.
+
+    Return one-based X and Y ordinals from the B and A halves of each
+    prefix. Two IDs that differ only by suffix or case would claim the
+    same square, so the prefix itself must be unique.
+    """
     seen: set[str] = set()
     x: list[int] = []
     y: list[int] = []
@@ -103,6 +114,7 @@ def spot_ordinals(
                 expected="a unique 16-base B-then-A DNA prefix per observation",
             )
         seen.add(key)
+
         for label, bases, lookup, values in (("B", key[:8], barcodes.b, x), ("A", key[8:], barcodes.a, y)):
             if bases not in lookup:
                 raise ReaderFormatError(
@@ -116,7 +128,12 @@ def spot_ordinals(
 
 
 def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Check decoded axes and protect all destinations before mutating the table."""
+    """Check decoded axes and protect all destinations before mutating the table.
+
+    The full map limits the number of observations even if only part of
+    the grid is occupied. Return the table's own annotation frames after
+    checking identifiers and reserving space for imported coordinates.
+    """
     if table.X is None or not table.n_vars or not 0 < table.n_obs <= side**2:
         raise ReaderFormatError(
             context=TABLE_CONTEXT,
@@ -127,6 +144,7 @@ def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd
     if not isinstance(table.obs, pd.DataFrame) or not isinstance(table.var, pd.DataFrame):
         message = "DBiT requires eager H5AD annotation frames."
         raise TypeError(message)
+
     for label, frame in (("obs", table.obs), ("var", table.var)):
         if not frame.index.is_unique or not all(isinstance(value, str) and value for value in frame.index):
             raise ReaderFormatError(
@@ -139,6 +157,7 @@ def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd
             raise ReaderFormatError(
                 context=TABLE_CONTEXT, path=path, found=f"duplicate {label} columns", expected="unique annotation names"
             )
+
     destinations = {"spatial_grid"}
     if "spatial" in table.obsm:
         destinations.add("spatial_source")

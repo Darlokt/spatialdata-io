@@ -175,7 +175,12 @@ def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSectio
 def _registration(
     root: DatasetRoot, image_name: str, suffix: str, *, mode: HeAlignment, context: ReaderErrorContext
 ) -> ImageAlignment | None:
-    """Find a stain's alignment and matching H&E landmarks when supplied."""
+    """Find a stain's alignment and matching H&E landmarks when supplied.
+
+    In automatic mode retain both H&E inputs for a residual check.
+    An explicit fit bypasses the matrix and requires a unique landmark
+    file. With no registration, the image keeps its own pixel frame.
+    """
     stem = image_name.removesuffix(".ome.tif")
     matrix = root.optional_file(stem + "alignment.csv", context=context) if mode == "auto" else None
     is_he = suffix == "he_image.ome.tif"
@@ -196,6 +201,7 @@ def _registration(
                 found=f"{full_name} and {sample_name}",
             )
         points = points or sample
+
     if mode != "auto":
         if points is None:
             raise ReaderFormatError(
@@ -251,7 +257,12 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
     volume_level: int = 0,
     path_policy: PathPolicy = "strict",
 ) -> AteraLayout:
-    """Resolve the selected files, identity dependencies and applicable calibration once."""
+    """Resolve the selected files, identity dependencies and applicable calibration once.
+
+    An unlinked table can use the cell archive solely for a bounding-box
+    query. A segmentation needs mask calibration. Consider the optional
+    column-oriented matrix only for eligible feature projections.
+    """
     context = ReaderErrorContext("atera", "experiment.spatial")
     root = DatasetRoot.open(path, context=context, path_policy=path_policy)
     try:
@@ -290,6 +301,7 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
             focus_level,
             manifest.spacing("pixel_size"),
         )
+
     volume = None
     if "morphology_3d" in selected:
         volume = Volume(
@@ -298,6 +310,7 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
             manifest.spacing("pixel_size"),
             manifest.spacing("z_step_size"),
         )
+
     return AteraLayout(
         root,
         manifest.version,

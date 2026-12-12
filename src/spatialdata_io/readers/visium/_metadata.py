@@ -121,6 +121,7 @@ def _scale_document(path: ArtifactFile, context: ReaderErrorContext) -> dict[str
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ReaderFormatError(context=context, path=path, found="invalid encoding", expected="UTF-8 JSON") from error
+
     values = parse_json_object(text, context=context, path=path)
     for key, value in values.items():
         if (
@@ -159,11 +160,13 @@ def read_scale_factors(path: ArtifactFile, *, version: str | None) -> ScaleFacto
     hires = _positive_number(values, HIRES_SCALE, path=path, context=context)
     lowres = _positive_number(values, LOWRES_SCALE, path=path, context=context)
     spot_diameter = _positive_number(values, SPOT_DIAMETER, path=path, context=context)
+
     for key, factor in ((HIRES_SCALE, hires), (LOWRES_SCALE, lowres)):
         if not isfinite(1 / factor):
             raise ReaderFormatError(
                 context=context, path=path, found=f"{key}={factor}", expected="finite inverse scale"
             )
+
     radius = spot_diameter / 2
     if radius == 0:
         raise ReaderFormatError(
@@ -194,7 +197,12 @@ def _library_id(attributes: h5py.AttributeManager, *, path: ArtifactFile, contex
 
 
 def read_count_metadata(path: ArtifactFile) -> CountMetadata:
-    """Copy the identity attributes of a 10x HDF5 count matrix and close it."""
+    """Copy the identity attributes of a 10x HDF5 count matrix and close it.
+
+    The integer matrix schema version and Space Ranger release are
+    independent. Only a software label starting with ``spaceranger-``
+    supplies a release for diagnostics.
+    """
     context = ReaderErrorContext("visium", "count metadata")
     try:
         with h5py.File(path, mode="r") as source:
@@ -205,6 +213,7 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
                 else decode_hdf5_text(attributes[name], attribute=name, context=context, path=path)
                 for name in ("chemistry_description", "software_version")
             )
+
             matrix_version: object = attributes.get("version")
             if matrix_version is not None and (
                 isinstance(matrix_version, bool)
@@ -217,6 +226,7 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
                     found=f"version={matrix_version!r}",
                     expected="a positive integer matrix format version",
                 )
+
             release = (
                 software.removeprefix("spaceranger-") if software and software.startswith("spaceranger-") else None
             )

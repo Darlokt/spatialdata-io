@@ -70,7 +70,12 @@ def make_bin(  # noqa: PLR0913 - Grid, counts and chosen representation.
     make_var_names_unique: bool,
     version: str | None,
 ) -> tuple[str, gpd.GeoDataFrame | DataArray, AnnData]:
-    """Build the target and its linked table from one set of matrix-order coordinates."""
+    """Build the target and its linked table from one set of matrix-order coordinates.
+
+    Assign one-based instance IDs to the owned positions. Shapes and
+    lazy labels use these same IDs, so linkage needs no pixel reads.
+    The physical centres come from the nominal grid pitch in micrometres.
+    """
     if "filtered_barcodes" in counts.obs:
         positions["filtered_barcodes"] = counts.obs["filtered_barcodes"].array
     name = f"square_{size:03d}um"
@@ -79,12 +84,14 @@ def make_bin(  # noqa: PLR0913 - Grid, counts and chosen representation.
     instance_ids = bin_instance_ids(len(positions))
     ids = pd.Index(instance_ids)
     positions["instance_id"] = ids
+
     if squares:
         target = bin_squares(rows, cols, size, frame, ids)
         identifiers = target.index
     else:
         target = make_bin_labels(frame, rows, cols, shape, size, instance_ids=instance_ids, options=raster)
         identifiers = ids
+
     table = link_table(
         counts.X,
         positions,
@@ -121,6 +128,7 @@ def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and
     prepare_anndata_dataframe(obs, context=context)
     prepare_anndata_dataframe(var, context=context)
     table = AnnData(counts, obs=obs, var=var)
+
     if centres is not None:
         table.obsm["spatial"] = centres
         positions: PositionsMetadata = {

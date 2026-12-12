@@ -68,6 +68,7 @@ def read_counts(path: ArtifactFile, types: pa.Schema) -> tuple[sparse.csr_array,
 
     if not blocks:
         raise schema_error(path, COUNTS, found="no cells", expected="a nonempty count population")
+
     ids = pd.Series(pa.chunked_array(identifiers, pa.string()), dtype=STRING_DTYPE)
     validate_cell_ids(ids, path, COUNTS)
     if not ids.is_unique:

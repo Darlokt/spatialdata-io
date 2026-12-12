@@ -50,7 +50,12 @@ def read_table(
     label_dtype: np.dtype[np.integer],
     make_var_names_unique: bool,
 ) -> tuple[ad.AnnData, list[SparseDuplicateSummary]]:
-    """Link the final ordered observations without scanning lazy label pixels."""
+    """Prepare an owned H5AD and link its observations to the supplied region.
+
+    Resolve IDs before sanitizing column names. A source spatial embedding
+    has unknown units and remains available under a separate key. Return
+    sparse duplicate summaries for reporting after successful assembly.
+    """
     with warnings.catch_warnings():
         if make_var_names_unique:
             warnings.filterwarnings(
@@ -68,6 +73,7 @@ def read_table(
     # Unbacked read_h5ad returns eager DataFrames. AnnData also types backed Dataset2D.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
     ids = label_ids(obs, column=label_id_column, label_dtype=label_dtype, path=path)
+
     obs_names, var_names, keys = list(obs.columns), list(var.columns), list(table.uns)
     obs.columns = sanitize_column_names(obs_names, source="iss: the H5AD obs", reserved=(REGION_KEY, LABEL_KEY))
     var.columns = sanitize_column_names(var_names, source="iss: the H5AD var")
@@ -87,6 +93,8 @@ def read_table(
         for key, annotation in table.varm.items():
             if isinstance(annotation, pd.DataFrame):
                 validate_storage_key(annotation, slot=f"varm[{key!r}]", path=path)
+
+    # Palette validation needs both the original and the sanitized annotation names.
     palette_keys = keys, list(table.uns)
     for slot, frame, names in (("obs", obs, obs_names), ("var", var, var_names)):
         validate_categorical_palettes(frame, names, palette_keys, context=TABLE_CONTEXT, path=path)

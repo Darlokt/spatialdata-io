@@ -206,6 +206,7 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     if policy != "keep" and not selected & SEGMENTATION:
         msg = "pyxa: invalid_geometries requires a segmentation product."
         raise ValueError(msg)
+
     image_level = _level(image_level, "image_level", "mosaic_image", selected)
     label_level = _level(label_level, "label_level", "cell_labels", selected)
     raster = make_raster_options(scale_factors, chunks, allow_volume=True)
@@ -231,12 +232,14 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     )
     grids = inspect_mosaic(layout.mosaic) if layout.mosaic is not None else MosaicGrids(None, None)
     images = {"mosaic_image": read_image(grids.image, raster=raster)} if grids.image is not None else {}
+
     if isinstance(layout, RnaRegion):
         result = _read_region(layout, selected, grids, images, policy=policy, raster=raster)
         version = layout.format_version
     else:
         result = SpatialData(images=images)
         version = None
+
     set_reader_provenance(result.attrs, reader="pyxa", format_version=version)
     return result
 
@@ -281,13 +284,21 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
     policy: InvalidGeometryPolicy,
     raster: RasterOptions,
 ) -> SpatialData:
-    """Keep the complete cell population for centroid links, event owners and label ranks."""
+    """Keep the complete cell population for centroid links, event owners and label ranks.
+
+    Counts and metadata may differ in order. Resolve cell identity before
+    building any shape, then use the same metadata row positions for
+    segmentation and label ranks. Only segmentation products consume
+    the geometry exclusions. The table still links to every centroid.
+    """
     points: dict[str, dd.DataFrame] = {}
     tables: dict[str, AnnData] = {}
     shapes: dict[str, gpd.GeoDataFrame] = {}
     labels: dict[str, DataArray | DataTree] = {}
+
     grid = grids.labels
     factors = None if grid is None else raster.pyramid_scale_factors(grid.shape, element="cell_labels")
+
     metadata = read_metadata(layout.metadata)
     studio = None
     expression = None
@@ -310,6 +321,7 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
         if grid is not None:
             ranks = label_ranks(metadata.index, layout.metadata)
             builder = label_candidates(grid, calibration, layout.geometry, ranks)
+
         shapes, excluded = read_segmentation(
             layout.geometry,
             cell_ids=metadata.index,
@@ -319,6 +331,7 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
             policy=policy,
             label_tiles=builder,
         )
+
         if builder is not None and grid is not None:
             labels["cell_labels"] = make_labels(
                 builder, excluded, grid, scale_factors=factors, chunks=raster.label_chunks(volume=True)
@@ -328,4 +341,5 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
         tables["table"], points["cell_centroids"] = build_cells(
             expression, features, metadata, layout.metadata, order=order, studio=studio, ranks=ranks
         )
+
     return SpatialData(tables=tables, points=points, shapes=shapes, images=images, labels=labels)

@@ -106,6 +106,7 @@ def _validate_stains(stains: Sequence[str] | None) -> frozenset[str] | None:
     if any(not isinstance(stain, str) for stain in stains):
         message = "stains must contain strings."
         raise TypeError(message)
+
     selected_stains = frozenset(stains)
     if not selected_stains or "" in selected_stains or len(selected_stains) != len(stains):
         message = "stains must contain one or more unique, nonempty names."
@@ -114,8 +115,15 @@ def _validate_stains(stains: Sequence[str] | None) -> frozenset[str] | None:
 
 
 def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, options: RasterOptions) -> SpatialData:
-    """Retain the complete population for deferred assignment checks, even after footprint drops."""
+    """Retain the complete population for deferred assignment checks, even after footprint drops.
+
+    Only events from the current segmentation can share the table's
+    count header and assignment index. Original instrument events loaded
+    beside VPT cells use their own feature vocabulary, even if the vendor
+    reuses some of the cell identifiers.
+    """
     images = {} if layout.images is None else read_images(layout.images, options=options)
+
     source = layout.transcripts
     events = None
     shared_counts = None
@@ -124,6 +132,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
         events = (source, project_transcripts(source.path), tuple(vocabulary.names[1:]))
         if source.assignment == "current":
             shared_counts = vocabulary
+
     boundary = layout.boundaries
     cells = None
     if layout.tables is not None:
@@ -160,6 +169,7 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
             features=features,
             cell_population=population if source.assignment == "current" else None,
         )
+
     tables = {} if cells is None else {"table": build_table(cells, footprints)}
     result = SpatialData(images=images, points=points, shapes=shapes, tables=tables)
     result.attrs["merscope"] = layout.metadata()
@@ -345,6 +355,7 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     if policy != "keep" and not planes and "cell_boundaries" not in selected:
         message = "invalid_geometries requires cell_boundaries or cell_boundary_slices."
         raise ValueError(message)
+
     layers = None if mosaic_z_layers is None else _validate_z_layers(mosaic_z_layers, parameter="mosaic_z_layers")
     channels = _validate_stains(stains)
     options = make_raster_options(scale_factors, chunks)

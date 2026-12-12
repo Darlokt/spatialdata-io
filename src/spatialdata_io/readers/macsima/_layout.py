@@ -64,6 +64,7 @@ class MacsimaLayout:
 
 
 def _visible(path: Path) -> bool:
+    """Exclude hidden entries and macOS archive metadata from the region inventory."""
     return not path.name.startswith(".") and path.name != "__MACOSX"
 
 
@@ -116,7 +117,12 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
     nuclei_marker: str | None,
     path_policy: PathPolicy,
 ) -> MacsimaLayout:
-    """Resolve the requested folders and bind their single-plane acquisition profiles."""
+    """Inspect the requested regions and select their ordered measurements.
+
+    In multi-region mode even an empty directory occupies an ordinal.
+    Automatic discovery can skip such a directory with a warning, whereas
+    an explicit selection must yield a measurement for every named region.
+    """
     root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
     multiple = layout == "multiple_regions"
     entries = (
@@ -127,6 +133,7 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
     if regions and (missing := regions.difference(p.name for p in entries)):
         message = f"macsima: unknown regions {sorted(missing)} under {root.path}."
         raise ValueError(message)
+
     selected = []
     for number, entry in enumerate(entries, 1):
         if regions and entry.name not in regions:
@@ -136,10 +143,12 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
         if not files and multiple and regions is None:
             warn_user(f"macsima: skipping empty region {entry} without TIFF files.")
             continue
+
         headers = _inspect(root, directory, entry, files)
         channels, nuclear = select_channels(
             headers, cycles=cycles, channel_names=channel_names, nuclei_marker=nuclei_marker
         )
+
         key = f"region_{number:03d}"
         name = entry.name if multiple else Path(path).expanduser().name
         selected.append(
@@ -152,6 +161,7 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
                 nuclear,
             )
         )
+
     if not selected:
         raise ReaderFormatError(
             context=_CONTEXT, path=root.path, found="no regions", expected="at least one region with TIFF files"

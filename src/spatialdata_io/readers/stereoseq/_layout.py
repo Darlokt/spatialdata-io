@@ -285,11 +285,18 @@ def _directories(family: Family, counts: set[CountRole], images: set[Element]) -
 def _inventory(
     root: DatasetRoot, counts: set[CountRole], images: set[Element]
 ) -> tuple[list[CountName], list[RasterName]]:
-    """List each participating directory once. Do not follow unselected entries."""
+    """List each participating directory once. Do not follow unselected entries.
+
+    Consider the directories required by the selection when identifying
+    the layout family. Reject competing layouts before collecting any
+    product names. Explicit paths alone can bypass directory discovery.
+    """
     if not counts and not images:
         return [], []
+
     context = ReaderErrorContext("stereoseq", "dataset layout")
     entries = {p.name: p for p in list_directory(root.path, context=context)}
+
     families: tuple[Family, ...] = ("compact_numbered", "numbered", "outs")
     relevant = [f for f in families if entries.keys() & _directories(f, counts, images)]
     if "outs" in entries:
@@ -300,6 +307,7 @@ def _inventory(
     if "outs" in entries:
         base = root.directory("outs", context=context)
         entries = {p.name: p for p in list_directory(base, context=context)}
+
     files: list[Path] = []
     if family == "flat":
         files.extend(entries.values())
@@ -402,23 +410,33 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
     borders: bool,
     path_policy: PathPolicy,
 ) -> StereoseqLayout:
-    """Resolve filenames, prove ownership and inspect declarations before decoding."""
+    """Resolve filenames, prove ownership and inspect declarations before decoding.
+
+    Explicit count and analysis paths constrain the chip identity. A
+    raster-only read may inspect matching GEF headers to recover pitch.
+    An unnamed raster also needs local filenames that independently
+    establish ownership before it can share another product's frame.
+    """
     root = DatasetRoot.open(path, context=ReaderErrorContext("stereoseq", "dataset root"), path_policy=path_policy)
     roles = {r for r in _COUNT_ROLES if r in elements}
     images = set(elements).difference((*_COUNT_ROLES, "analyses"))
     analyses = tuple(_analysis_source(root, p) for p in analysis_files)
     supplied = _overrides(overrides, dataset_id)
     missing = roles.difference(supplied)
+
     calibrate = bool(images) and not roles and not analyses
     unnamed = bool(images & _UNNAMED)
     counts, rasters = _inventory(root, set(_COUNT_ROLES) if calibrate or unnamed else missing, images)
+
     explicit = {a.sample_id for a in analyses} | {c.serial for c in supplied.values()}
     if dataset_id is not None:
         explicit.add(dataset_id)
     serial = _owner(root, explicit, counts=counts, missing=missing, rasters=rasters, images=images)
+
     targets = _count_files(root, roles, supplied, counts, serial)
     selected = _images(root, rasters, images, serial)
     _distinct((*targets.values(), *(a.file for a in analyses), *(r.file for r in selected)))
+
     square = None
     if "bins" in targets:
         square = inspect_square(
@@ -429,9 +447,11 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
         for role in _COUNT_ROLES
         if role != "bins" and role in targets
     )
+
     pitch, version = reconcile_counts(cells if square is None else (square, *cells))
     if calibrate and serial is not None:
         pitch = _companion_pitch(root, [c for c in counts if c.path.parent != root.path], serial)
+
     return StereoseqLayout(root, serial, square, cells, analyses, selected, pitch, version)
 
 
@@ -444,13 +464,20 @@ def _owner(  # noqa: PLR0913 - Explicit and discovered chip evidence.
     rasters: list[RasterName],
     images: set[Element],
 ) -> str | None:
-    """Require independent local chip evidence before assigning an unnamed raster to a chip."""
+    """Require independent local chip evidence before assigning an unnamed raster to a chip.
+
+    Prefer an explicit serial or one inferred from the requested GEFs.
+    Named rasters can supply a missing serial. An unnamed raster cannot
+    resolve a choice between multiple local chips, even with an explicit
+    serial. It may remain anonymous in a raster-only export.
+    """
     if len(ids) > 1:
         raise _error(root.path, f"serial disagreement {sorted(ids)}", "one chip for all selected inputs")
     if not ids:
         ids = {c.serial for c in counts if c.role in missing and not c.path.name.endswith(".raw.gef")}
     if not ids:
         ids = {r.serial for r in rasters if r.role in images and r.serial is not None}
+
     if images & _UNNAMED:
         local = {c.serial for c in counts} | {r.serial for r in rasters if r.serial is not None}
         if len(local) > 1 or (ids and local != ids):

@@ -140,6 +140,7 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
             found=f"duplicate array sites for barcodes {barcodes[repeated].head(6).tolist()!r}",
             expected="one barcode per (array_row, array_col)",
         )
+
     for column in XY_COLUMNS:
         values = pa.array(frame[column])
         if not pc.call_function("all", [pc.call_function("is_finite", [values])]).as_py():

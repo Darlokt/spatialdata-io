@@ -150,6 +150,7 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
     obs = fields.to_pandas(types_mapper=pd.ArrowDtype)
     if not full:
         return obs, None
+
     expression = blocks[0] if len(blocks) == 1 else sparse.vstack(blocks, format="csr")
     var = pd.DataFrame(index=pd.Index(features, dtype=STRING_DTYPE))
     if labels is not None:
@@ -182,6 +183,7 @@ def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expressi
     obs["cell_id"] = fcs_cell_ids(obs["cell_id"], path)
     if not full:
         return obs, None
+
     values = frame[features].to_numpy(dtype=expression_dtype(frame, features, path), copy=False)
     var = pd.DataFrame(index=pd.Index(features, dtype=STRING_DTYPE))
     if any(f"p{i}s" in source.meta for i in range(1, len(columns) + 1)):
@@ -191,15 +193,21 @@ def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expressi
 
 
 def read_cells(source: CellTableSource, *, full: bool, expected_region: str | None = None) -> Cells:
-    """Validate identities across the complete source, including batch boundaries."""
+    """Read one region and check the complete population across batch boundaries.
+
+    Geometry-only reads retain the identifiers, region and native XY positions.
+    Full reads also preserve annotations and sparse expression in source order.
+    """
     path = source.path
     if source.kind == "fcs":
         obs, expression = _read_fcs(path, full=full)
     else:
         obs, expression = _read_csv(path, full=full, native=source.native)
+
     coordinates = validate_observations(obs, path)
     identifiers = obs["cell_id"].to_numpy(dtype=np.uint64, copy=False)
     region = region_name(obs["region"], path, expected_region=expected_region)
+
     if full:
         obs.index = pd.RangeIndex(len(obs)).astype(STRING_DTYPE)
         obs.columns = sanitize_column_names(

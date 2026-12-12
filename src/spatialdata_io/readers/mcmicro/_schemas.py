@@ -115,6 +115,7 @@ def canonical_markers(names: Sequence[str]) -> tuple[str, ...]:
 
 
 def _panel_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
+    """Report the offending marker declaration in its source file."""
     return ReaderFormatError(context=MARKERS_CONTEXT, path=path, found=found, expected=expected)
 
 
@@ -151,12 +152,18 @@ def _numbers(frame: pd.DataFrame, key: str, path: ArtifactFile) -> list[int]:
 def validate_reduction(
     original: MarkerPanel | None, reduced: MarkerPanel, path: ArtifactFile, *, nf_core: bool
 ) -> None:
-    """Check Backsub's retained order and version-specific channel numbering."""
+    """Check the corrected marker panel against Backsub's numbering convention.
+
+    Labsyspharm exports renumber the surviving channels. The supported
+    nf-core workflow preserves source channel and cycle identifiers.
+    An available original panel also fixes the retained marker order.
+    """
     numbers = _numbers(reduced.var, "channel_number", path)
     if not nf_core and numbers != list(range(1, len(numbers) + 1)):
         raise _panel_error(path, f"channel numbers {numbers}", "renumbered Backsub channels 1 through N")
     if original is None:
         return
+
     frame = original.var
     if "remove" in frame:
         flags = frame["remove"].fillna("").str.lower()
@@ -165,6 +172,7 @@ def validate_reduction(
         frame = frame.loc[~flags.isin(["true", "1"])]
     elif frame[MARKER_NAME].is_unique:
         frame = frame.loc[frame[MARKER_NAME].isin(reduced.var[MARKER_NAME])]
+
     if frame[MARKER_NAME].tolist() != reduced.var[MARKER_NAME].tolist():
         raise _panel_error(path, "inconsistent reduced markers", "the original surviving markers in plane order")
     if nf_core and (
@@ -175,7 +183,12 @@ def validate_reduction(
 
 
 def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: PanelFormat = "markers") -> MarkerPanel:
-    """Index the owned Arrow-string panel with collision-free MCQuant feature IDs."""
+    """Index the owned marker panel in place with unique MCQuant feature IDs.
+
+    Repeated names receive suffixes in the original markers format.
+    nf-core panels require unique names and cycle/channel pairs. Background
+    subtraction can leave gaps in the original numbering.
+    """
     if frame.empty:
         raise ReaderFormatError(
             context=MARKERS_CONTEXT, path=path, found="no markers", expected="one row per registered image channel"
@@ -189,6 +202,7 @@ def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: 
             found="empty or NUL-containing marker names",
             expected="nonempty marker names",
         )
+
     if panel_format != "markers":
         channels = _numbers(frame, "channel_number", path)
         cycles = _numbers(frame, "cycle_number", path)
@@ -200,6 +214,7 @@ def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: 
             )
         if not names.is_unique or len(set(zip(cycles, channels, strict=True))) != len(frame):
             raise _panel_error(path, "duplicate nf-core marker or cycle/channel", "unique markers and plane identities")
+
     features = canonical_markers(names.tolist())
     if len(set(features)) != len(features):
         raise ReaderFormatError(
@@ -248,7 +263,12 @@ def _property_names(options: str, features: tuple[str, ...], path: ArtifactFile)
 def quantification_columns(
     columns: Sequence[str], features: tuple[str, ...], path: ArtifactFile, options: str = ""
 ) -> QuantificationColumns:
-    """Select expression by the marker panel, never by numeric appearance."""
+    """Assign each MCQuant header field to expression, morphology or annotation.
+
+    The marker panel fixes feature order. Reject marker names that could
+    have been overwritten by generated properties, even if the CSV header
+    contains only one occurrence of the name.
+    """
     validate_columns(columns, path, context=QUANTIFICATION_CONTEXT)
     feature_set = set(features)
     conflicts = sorted(feature_set.intersection(_property_names(options, features, path)))
@@ -330,7 +350,12 @@ def validate_measurements(
 def _validate_morphology(
     batch: pa.RecordBatch, columns: QuantificationColumns, path: ArtifactFile, shape: tuple[int, int]
 ) -> None:
-    """Check finite values against the mask extent and the range of each region property."""
+    """Validate region properties in the original mask grid.
+
+    Centroids are zero-based pixel indices, so X ends at width minus one
+    and Y at height minus one. Optional morphology can be entirely absent
+    in a batch, in which case there are no extrema to check.
+    """
     height, width = shape
     bounds = {
         "X_centroid": (0, width - 1),
@@ -345,6 +370,7 @@ def _validate_morphology(
         "Orientation": (-math.pi / 2, math.pi / 2),
         "Area": (1, height * width),
     }
+
     for name in columns.morphology:
         # Arrow reductions skip nulls; optional empty morphology fields remain missing.
         if pc.call_function("all", [pc.call_function("is_finite", [batch.column(name)])]).as_py() is False:
@@ -354,6 +380,7 @@ def _validate_morphology(
                 found=f"nonfinite {name!r} values",
                 expected="finite morphology and centroids; only optional morphology may be empty",
             )
+
         low, high = bounds[name]
         limits = pc.call_function("min_max", [batch.column(name)]).as_py()
         if limits["min"] is not None and (limits["min"] < low or limits["max"] > high):

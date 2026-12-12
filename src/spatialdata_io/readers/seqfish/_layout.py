@@ -101,7 +101,12 @@ def discover_layout(
     rois: tuple[str, ...] | None = None,
     path_policy: PathPolicy = "strict",
 ) -> SeqfishLayout:
-    """Resolve explicit prefixes against all roles and inferred prefixes against selected roles."""
+    """Resolve explicit prefixes against all roles and inferred prefixes against selected roles.
+
+    Explicit selections keep caller order. Automatically discovered ROIs
+    follow lexical prefix order. Resolve each requested product within its
+    own ROI and reject collisions after repairing the output names.
+    """
     root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
     suffixes = {suffix for kind in (_PRIMARY if rois is not None else elements) for suffix in _PRIMARY[kind]}
     prefixes = {
@@ -110,6 +115,7 @@ def discover_layout(
         for suffix in suffixes
         if entry.name.endswith(suffix)
     }
+
     if rois is None:
         if not prefixes:
             raise ReaderFormatError(
@@ -126,6 +132,7 @@ def discover_layout(
             found=f"unknown ROIs {unknown!r}",
             expected=f"ROIs in {sorted(prefixes)!r}",
         )
+
     layouts = tuple(_roi_layout(root, prefix, elements, single=len(rois) == 1) for prefix in rois)
     if conflicts := colliding_element_names(roi.key(kind) for roi in layouts for kind in sorted(elements)):
         raise ReaderFormatError(
@@ -153,7 +160,9 @@ def _roi_layout(root: DatasetRoot, prefix: str, elements: frozenset[Element], *,
         )
     elif "transcripts" in elements:
         expression = EventFiles(artifact(_COUNTS), artifact(_EVENTS))
+
     cells = artifact(_CELLS) if "cell_circles" in elements and "table" not in elements else None
+
     pixels = None
     if elements.intersection(("dapi_image", "cell_labels", "cell_boundaries")):
         pixels = PixelFiles(

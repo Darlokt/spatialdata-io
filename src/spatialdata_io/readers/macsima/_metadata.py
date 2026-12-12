@@ -77,7 +77,12 @@ class Acquisition:
 
 @dataclass(frozen=True, slots=True)
 class Header:
-    """One local plane, acquisition identity and deferred table fields."""
+    """One inspected YX plane with its acquisition identity and source annotations.
+
+    Cycle and region fields are available before filtering. Keep the reagent
+    and channel annotations in source form so only selected measurements need
+    marker resolution and only table rows require optical metadata.
+    """
 
     path: Path
     context: ReaderErrorContext
@@ -118,6 +123,7 @@ class Header:
         else:
             clone = _value(self.reagent + self.channel, "Clone", self.path, self.context)
             exposure, unit = "ExposureTime", "ExposureTimeUnit"
+
         text = _value(self.channel, exposure, self.path, self.context)
         return ChannelMetadata(
             marker,
@@ -137,6 +143,7 @@ class Header:
 
 
 def _value(fields: Fields, key: str, path: Path, context: ReaderErrorContext) -> str | None:
+    """Accept repeated declarations of one field only if their values agree."""
     values = {v for k, v in fields if k == key}
     if len(values) > 1:
         raise ReaderFormatError(
@@ -169,6 +176,7 @@ def _owner(
         raise ReaderFormatError(
             context=context, path=path, found=f"unresolved {kind}Ref", expected=f"one referenced {kind}"
         )
+
     if len(owners) > 1:
         raise ReaderFormatError(
             context=context, path=path, found=f"{len(owners)} {kind}", expected=f"at most one {kind}"
@@ -185,6 +193,7 @@ def _maps(root: ET.Element, ome: OME, path: Path) -> dict[str, Fields]:
         raise ReaderFormatError(
             context=_CONTEXT, path=path, found="inconsistent map count", expected="matching OME MapAnnotation records"
         )
+
     # Multiple targets make a reference ambiguous. Ignore unrelated declarations.
     counts = Counter(node.get("ID") for node in annotations)
     result: dict[str, Fields] = {key: () for key, count in counts.items() if key and count == 1}
@@ -298,6 +307,7 @@ def _local_plane(ome: OME, level: TiffLevelSelection, path: Path, context: Reade
         )
     pixels = ome.images[0].pixels
     _check_plane(pixels, level, path, context)
+
     blocks = pixels.tiff_data_blocks
     if len(blocks) != 1:
         raise ReaderFormatError(
@@ -312,8 +322,29 @@ def _local_plane(ome: OME, level: TiffLevelSelection, path: Path, context: Reade
         )
 
 
+def _profile(fields: Fields, path: Path, context: ReaderErrorContext) -> tuple[AcquisitionProfile, str]:
+    """Choose one Image annotation vocabulary and its raw acquisition type."""
+    mics = _value(fields, "MICS cycle type", path, context)
+    scan = _value(fields, "ScanType", path, context)
+    if mics and not scan:
+        return "MICS cycle type", mics
+    if scan and not mics:
+        return "ScanType", scan
+    raise ReaderFormatError(
+        context=context,
+        path=path,
+        found=f"MICS cycle type={mics!r}, ScanType={scan!r}",
+        expected="exactly one Image acquisition discriminator",
+    )
+
+
 def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -> Header:
-    """Select the annotation vocabulary from the Image's cycle type or ScanType field."""
+    """Bind one local plane to its original acquisition and annotation references.
+
+    Use the parsed OME values for the plane and the original XML identifiers
+    to resolve its reagent, instrument and channel annotations. Record the
+    declared metadata version in diagnostics for the selected measurement.
+    """
     image = root.find("Image")
     if image is None:
         raise ReaderFormatError(context=_CONTEXT, path=path, found="missing Image", expected="one OME Image")
@@ -322,25 +353,14 @@ def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -
     version = _value(fields, "MetadataVersion", path, _CONTEXT)
     context = ReaderErrorContext("macsima", "channel image", version.strip() if version else None)
     _local_plane(ome, level, path, context)
-    mics = _value(fields, "MICS cycle type", path, context)
-    scan = _value(fields, "ScanType", path, context)
-    profile: AcquisitionProfile
-    if mics and not scan:
-        profile, kind = "MICS cycle type", mics
-    elif scan and not mics:
-        profile, kind = "ScanType", scan
-    else:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"MICS cycle type={mics!r}, ScanType={scan!r}",
-            expected="exactly one Image acquisition discriminator",
-        )
+
+    profile, kind = _profile(fields, path, context)
     channel = _fields(image.find("Pixels/Channel"), maps, path, context)
     reagent = _owner(root, "Screen/Reagent", path, context)
     instrument = _owner(root, "Instrument", path, context, image=image)
-    roi = _value(fields, "ROI ID" if mics else "RoiId", path, context)
+    roi = _value(fields, "ROI ID" if profile == "MICS cycle type" else "RoiId", path, context)
     roi_id = identifier(roi, "ROI ID", context=context, path=path) if roi else None
+
     return Header(
         path=path,
         context=context,
@@ -359,7 +379,12 @@ def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -
 
 
 def read_channel(file: ArtifactFile, path: Path) -> Header | None:
-    """Inspect one candidate, warning only for an ordinary non-OME preview."""
+    """Read one OME measurement or warn and skip an ordinary TIFF preview.
+
+    Recover original annotation references from the TIFF description before
+    matching them to parsed values. A malformed OME export must fail even
+    when the same region contains valid measurements.
+    """
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=r"Casting invalid \w*ID", category=UserWarning)
         warnings.filterwarnings("ignore", message=r"Reference to unknown ID", category=UserWarning)
@@ -372,6 +397,7 @@ def read_channel(file: ArtifactFile, path: Path) -> Header | None:
             )
         warn_user(f"macsima: skipping TIFF without OME metadata at {path}.")
         return None
+
     level = select_level(tiff, None, 0, context=_CONTEXT)
     # Scope the identity projection to the document namespace, excluding extensions.
     try:
@@ -380,6 +406,7 @@ def read_channel(file: ArtifactFile, path: Path) -> Header | None:
         raise ReaderFormatError(
             context=_CONTEXT, path=path, found=str(error), expected="OME XML with original IDs"
         ) from error
+
     namespace = root.tag.removesuffix("OME")
     for node in root.iter():
         node.tag = node.tag.removeprefix(namespace) if node.tag.startswith(namespace) else "extension"

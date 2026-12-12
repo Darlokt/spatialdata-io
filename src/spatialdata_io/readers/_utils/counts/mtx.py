@@ -66,6 +66,7 @@ def read_10x_mtx_fields(
                     .empty_table()
                     .to_pandas(types_mapper=pd.ArrowDtype)
                 )
+
             table = pacsv.read_csv(
                 stream,
                 read_options=pacsv.ReadOptions(autogenerate_column_names=True),
@@ -78,6 +79,7 @@ def read_10x_mtx_fields(
         raise ReaderFormatError(
             context=context, path=path, found=str(error), expected=f"MEX annotation fields {dict(fields)}"
         ) from error
+
     return table.rename_columns(list(fields)).to_pandas(types_mapper=pd.ArrowDtype)
 
 
@@ -137,7 +139,12 @@ def _dimensions(stream: BinaryIO) -> tuple[int, int, int]:
 def _coordinates(
     stream: BinaryIO, shape: tuple[int, int], entries: int
 ) -> tuple[NDArray[np.int32 | np.int64], NDArray[np.int32 | np.int64], NDArray[np.int64]] | None:
-    """Parse the declared number of decimal coordinate records in bounded blocks."""
+    """Read one-based feature and barcode coordinates and their integer counts.
+
+    Keep each column in source order. The returned arrays view independent
+    buffers that grow with actual records, so a false entry count cannot
+    trigger an allocation of that size. Return ``None`` for zero records.
+    """
     index_dtype = np.dtype(np.int32 if max(shape) <= np.iinfo(np.int32).max else np.int64)
     index = pa.from_numpy_dtype(index_dtype)
     types = {"feature": index, "barcode": index, "count": pa.int64()}
@@ -155,11 +162,13 @@ def _coordinates(
         if seen > entries:
             message = f"Matrix Market declares {entries} records but contains more"
             raise ValueError(message)
+
         # Grow storage from parsed records so Arrow buffers stay bounded by
         # the source block size. NumPy can view the accumulated native values.
         for buffer, column in zip((feature_bytes, barcode_bytes, count_bytes), table.columns, strict=True):
             for chunk in column.chunks:
                 buffer.extend(memoryview(chunk.to_numpy()).cast("B"))
+
     if seen != entries:
         message = f"expected {entries} Matrix Market records, found {seen}"
         raise ValueError(message)
@@ -174,7 +183,13 @@ def _coordinates(
 
 
 def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErrorContext) -> sparse.csr_array:
-    """Validate integer coordinates and build exact observation-by-feature CSR counts."""
+    """Read a feature-by-barcode Matrix Market file as barcode-by-feature CSR.
+
+    Check one-based coordinates against the annotation lengths before
+    changing the origin. Symmetric storage contributes each off-diagonal
+    count twice, once on each side. Sum repeated coordinates exactly before
+    choosing the output floating-point dtype.
+    """
     path = member.file
     with open_csv_stream(path, context=context, compressed=member.compressed) as stream:
         banner = stream.readline(_BLOCK_BYTES)
@@ -182,11 +197,7 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
         if (
             not banner.endswith(b"\n")
             or header[:-1] != [b"%%matrixmarket", b"matrix", b"coordinate", b"integer"]
-            or header[-1:]
-            not in (
-                [b"general"],
-                [b"symmetric"],
-            )
+            or header[-1:] not in ([b"general"], [b"symmetric"])
         ):
             raise ReaderFormatError(
                 context=context,
@@ -204,6 +215,7 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
 
     if coordinates is None:
         return sparse.csr_array((barcodes, features), dtype=np.float32)
+
     row, column, data = coordinates
     if row.min() < 1 or row.max() > features or column.min() < 1 or column.max() > barcodes:
         message = "Matrix Market coordinates outside the declared matrix dimensions"
@@ -216,10 +228,12 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
         if (row < column).any():
             message = "symmetric Matrix Market records must occupy the lower triangle"
             raise ValueError(message)
+
         off_diagonal = row != column
         row, column = np.concatenate((row, column[off_diagonal])), np.concatenate((column, row[off_diagonal]))
         data = np.concatenate((data, data[off_diagonal]))
 
+    # Transpose by exchanging the two coordinate arrays as they become zero-based.
     source = sparse.coo_array((data, (column - 1, row - 1)), shape=(barcodes, features))
     # SciPy's native conversion sums duplicate coordinates in the input dtype.
     # Use it when even concentrating all contributions in one cell is safe.

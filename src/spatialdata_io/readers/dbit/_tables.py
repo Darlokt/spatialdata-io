@@ -51,7 +51,12 @@ SQUARES = "spot_squares"
 
 
 def read_barcodes(path: ArtifactFile) -> Barcodes:
-    """Read at most 100 axis records, each fitting one 4 KiB CSV block."""
+    """Read at most 100 axis records, each fitting one 4 KiB CSV block.
+
+    The headerless TSV contains a position label and an eight-base DNA
+    sequence per row. Stop on the first batch exceeding the combined
+    axis limit, before constructing the sequence lookups.
+    """
     with (
         open_csv_stream(path, compressed=False, context=BARCODE_CONTEXT) as stream,
         csv_errors(context=BARCODE_CONTEXT, path=path),
@@ -69,6 +74,7 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
     ):
         batches: list[pa.RecordBatch] = []
         total = 0
+
         for batch in reader:
             total += batch.num_rows
             if total > MAX_ROWS:
@@ -79,6 +85,7 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
                     expected=f"at most {MAX_ROWS} axis records",
                 )
             batches.append(batch)
+
     return decode_barcodes(pa.Table.from_batches(batches, schema=BARCODE_TYPES), path)
 
 
@@ -97,12 +104,19 @@ def read_spots(
     spot_inset: float,
     aligned_image: ImageGrid | None,
 ) -> tuple[ad.AnnData, gpd.GeoDataFrame, int, list[SparseDuplicateSummary]]:
-    """Return the linked table, squares, full map side and any sparse duplicate summaries."""
+    """Return the linked table, squares, full map side and any sparse duplicate summaries.
+
+    The H5AD belongs to this read. Preserve its observation order and any
+    source coordinates while adding grid centres in cell units. Optional
+    image alignment affects only the transformations on the squares.
+    """
     barcodes = read_barcodes(layout.barcode_positions)
     side = len(barcodes.a)
+
     path = layout.table
     table = _read_h5ad(path)
     obs, var = validate_table(table, path, side)
+
     obs_names, var_names, keys = list(obs.columns), list(var.columns), list(table.uns)
     obs.columns = sanitize_column_names(obs_names, source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
     var.columns = sanitize_column_names(var_names, source="dbit: the H5AD var")
@@ -112,6 +126,7 @@ def read_spots(
     obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
     obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))
     obs["region"] = pd.Categorical([SQUARES] * len(obs))
+
     palette_keys = keys, list(table.uns)
     validate_annotations(obs, "obs", obs_names, palette_keys, path)
     validate_annotations(var, "var", var_names, palette_keys, path)
@@ -135,6 +150,7 @@ def read_spots(
         },
     }
     table.uns[POSITIONS_KEY] = positions
+
     prepare_anndata_dataframe(obs, context=TABLE_CONTEXT)
     prepare_anndata_dataframe(var, context=TABLE_CONTEXT)
     duplicates: list[SparseDuplicateSummary] = []
@@ -145,6 +161,7 @@ def read_spots(
         expression_layers=("counts",) if "counts" in table.layers else (),
         duplicate_sums=duplicates,
     )
+
     linked = parse_linked_table(
         table,
         TableLinkage((SQUARES,), "region", "spot_id"),

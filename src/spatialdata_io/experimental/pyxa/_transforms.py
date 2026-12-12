@@ -82,7 +82,12 @@ class SegmentationCalibration:
 def calibrate(
     metadata: pd.DataFrame, path: ArtifactFile, *, context: ReaderErrorContext = METADATA_CONTEXT
 ) -> SegmentationCalibration:
-    """Check all paired centroids against one positive through-origin scale on each axis."""
+    """Check all paired centroids against one positive through-origin scale on each axis.
+
+    Check every coordinate pair, including constant axes where a scale
+    cannot be independently established. Return ``None`` for each such axis.
+    A contradictory pair raises even if the caller only wants XY shapes.
+    """
 
     def axis_scale(axis: str) -> float | None:
         """Fit from the largest absolute pixel coordinate and verify every paired centroid."""
@@ -148,6 +153,7 @@ def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, source
     result = SamplingGrid(grid.shape, grid.spacing, grid.origin, (calibration.z, calibration.y, calibration.x))
     with np.errstate(over="ignore", invalid="ignore"):
         z, y, x = (result.extent(axis) for axis in range(3))
+
     if any(not np.isfinite(axis).all() for axis in (z, y, x)) or z[0] < -(2**63) or z[-1] >= 2**63:
         raise ReaderFormatError(
             context=source.context,

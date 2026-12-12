@@ -48,7 +48,12 @@ _CSC_FIELD = "cell_feature_viz_zarr_filepath"
 
 @dataclass(frozen=True, slots=True)
 class Manifest:
-    """Versioned manifest with typed access to selected references and spacings."""
+    """Versioned manifest with typed access to selected references and spacings.
+
+    Keep the original fields until layout discovery knows which products
+    are needed. A missing reference or calibration matters only when a
+    selected output depends on it.
+    """
 
     path: ArtifactFile
     version: str
@@ -155,16 +160,23 @@ def _hyperparameters(item: JSON, artifact: ArtifactFile, context: ReaderErrorCon
 def _descriptor(
     value: JSON, *, fields: tuple[str, ...], artifact: ArtifactFile, context: ReaderErrorContext
 ) -> dict[str, object]:
-    """Project only known scientific fields, including inside embedded parameter JSON."""
+    """Project only known scientific fields, including inside embedded parameter JSON.
+
+    Each nested record has its own allowed fields. Keep annotation
+    levels in order and restrict differential expression to the method
+    name. Unknown producer fields may contain private paths or commands.
+    """
     if not isinstance(value, dict):
         raise ReaderFormatError(
             context=context, path=artifact, expected="a descriptor object", found=type(value).__name__
         )
+
     result: dict[str, object] = {}
     for key in fields:
         if key not in value:
             continue
         item = value[key]
+
         if key == "cell_annotation_levels":
             if not isinstance(item, list):
                 raise ReaderFormatError(
@@ -173,6 +185,7 @@ def _descriptor(
                     expected="a list of cell_annotation_levels",
                     found=type(item).__name__,
                 )
+
             result[key] = [
                 _descriptor(
                     level,
@@ -196,7 +209,12 @@ def _descriptor(
 
 
 def analysis_descriptors(root: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> dict[str, str]:
-    """Publish recognized analysis descriptors as portable JSON strings."""
+    """Publish recognized analysis descriptors as portable JSON strings.
+
+    Keep clustering and annotation metadata in source order. Discard
+    unrecognized fields, including those nested inside method parameters,
+    and reject malformed values for recognized fields.
+    """
     result: dict[str, str] = {}
     for key, fields in (
         (
@@ -221,6 +239,7 @@ def analysis_descriptors(root: Group, artifact: ArtifactFile, context: ReaderErr
             raise ReaderFormatError(
                 context=context, path=artifact, expected="a descriptor list", found=f"invalid {key} metadata"
             )
+
         result[key] = json.dumps(
             [_descriptor(d, fields=fields, artifact=artifact, context=context) for d in value],
             ensure_ascii=False,

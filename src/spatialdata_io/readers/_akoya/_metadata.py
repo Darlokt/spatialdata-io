@@ -223,10 +223,15 @@ def _reagent_text(value: object) -> str | None:
 
 
 def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
-    """Read the ordered well/channel records from a decoded Fusion experiment object."""
+    """Extract named reagents at their original one-based well and item positions.
+
+    Skip blank markers without compressing the numbering. Retain the total
+    well count, including wells with no named channels.
+    """
     wells = _items(experiment.get("wells"))
     version = experiment.get("formatVersion")
     channels = []
+
     for cycle_index, well in enumerate(wells, start=1):
         for channel_index, item in enumerate(_items(_object(well).get("items")), start=1):
             record = _object(item)
@@ -308,10 +313,17 @@ def _marker_key(name: str) -> str:
 def match_profile(
     names: Sequence[str | None], channels: Sequence[ProfileChannel], *, cim_cycles: Sequence[int | None] | None = None
 ) -> tuple[ProfileChannel | None, ...]:
-    """Assign profile metadata only where the page marker and occurrence are supported."""
+    """Align profile records with measured names, leaving uncertain matches empty.
+
+    Group by punctuation-insensitive marker, then by exact case-insensitive
+    spelling. For repeated CIM markers, match known cycles first. Otherwise
+    pair occurrences only when both sides have the same number of entries.
+    The return order always follows the measured pages.
+    """
     profile: dict[str, dict[str, list[ProfileChannel]]] = defaultdict(lambda: defaultdict(list))
     for channel in channels:
         profile[_marker_key(channel.marker)][channel.marker.casefold()].append(channel)
+
     pages: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index, name in enumerate(names):
         if name is not None:
@@ -322,14 +334,17 @@ def match_profile(
         profile_names = profile.get(key, {})
         for name, indices in page_names.items():
             records = profile_names.get(name, ())
+
             # Use punctuation-normalized matching only for an unambiguous spelling pair.
             if not records and len(page_names) == len(profile_names) == 1:
                 records = next(iter(profile_names.values()))
+
             if cim_cycles is not None and len(records) > 1:
                 _assign_cycles(result, indices, records, cim_cycles)
             elif len(indices) == len(records):
                 for index, record in zip(indices, records, strict=True):
                     result[index] = record
+
     return tuple(result)
 
 
@@ -342,6 +357,7 @@ def _assign_cycles(
     """Resolve repeated CIM markers by cycle before using occurrence order."""
     remaining = list(records)
     pending = list(indices)
+
     for cycle in {cycles[i] for i in indices} - {None}:
         matches = [record for record in records if record.cycle is not None and record.cycle - 1 == cycle]
         pages = [i for i in indices if cycles[i] == cycle]
@@ -350,6 +366,7 @@ def _assign_cycles(
                 result[page] = match
                 pending.remove(page)
                 remaining.remove(match)
+
     if len(remaining) == len(pending):
         for page, record in zip(pending, remaining, strict=True):
             result[page] = record

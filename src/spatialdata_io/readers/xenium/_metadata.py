@@ -235,7 +235,11 @@ def read_experiment(path: ArtifactFile) -> Experiment:
 
 
 def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str, object]:
-    """Read a bounded one-record summary, preserving unknown metrics as literal text."""
+    """Read a bounded one-record summary, preserving unknown metrics as literal text.
+
+    Empty fields become ``None``. Reject nonfinite numeric measurements
+    and exclude metrics whose names or values reveal absolute paths.
+    """
     if path.stat().st_size > _MAX_METRICS_BYTES:
         raise ReaderFormatError(context=context, path=path, found="oversized metrics file", expected="at most 1 MiB")
     header = csv_header(path, context=context)
@@ -258,6 +262,7 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
             found=f"{table.num_rows} records with columns {list(header)!r}",
             expected="one nonempty header and one record",
         )
+
     values = table.to_pylist()[0]
     for name, value in values.items():
         if isinstance(value, float) and not math.isfinite(value):
@@ -288,7 +293,12 @@ def _panel_identity(panel: dict[str, object], path: ArtifactFile, context: Reade
 def _gene_coverage(
     values: object, path: ArtifactFile, context: ReaderErrorContext
 ) -> dict[tuple[str, str], GeneCoverage]:
-    """Read uint64 coverage by exact gene ID, name and base or current panel category."""
+    """Read uint64 coverage by exact gene ID, name and base or current panel category.
+
+    Ignore non-gene targets. The same gene can appear in both panel
+    categories. Reject a second value in either category, even if the
+    reported coverages agree.
+    """
     if type(values) is not list:
         raise ReaderFormatError(
             context=context, path=path, found="no targets list", expected="payload.targets as a list"
@@ -364,6 +374,7 @@ def read_protein_panel(
     _, panel = _payload(path, context)
     if not include_targets:
         return ProteinPanel(_panel_identity(panel, path, context), {})
+
     targets_value = panel.get("targets")
     if type(targets_value) is not list:
         raise ReaderFormatError(
@@ -389,6 +400,7 @@ def read_protein_panel(
                 found=f"target {target!r}",
                 expected="text public_id, long_name, clone and a uint64 codeword_index",
             )
+
         if public_id in targets:
             raise ReaderFormatError(
                 context=context,
@@ -408,6 +420,7 @@ def read_metadata(
     attrs: dict[str, object] = {"experiment": dict(layout.experiment.attrs)}
     if layout.metrics is not None:
         attrs["metrics_summary"] = read_metrics(layout.metrics, context=context("metrics_summary.csv"))
+
     gene_panel = protein_panel = None
     if layout.gene_panel is not None:
         gene_panel = read_gene_panel(
@@ -416,6 +429,7 @@ def read_metadata(
             include_coverage=table and (features is None or features == "all" or "Gene Expression" in features),
         )
         attrs["gene_panel"] = dict(gene_panel.identity)
+
     if layout.protein_panel is not None:
         protein_panel = read_protein_panel(
             layout.protein_panel,

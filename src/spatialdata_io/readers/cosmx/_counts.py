@@ -52,7 +52,13 @@ class Counts:
 
 
 def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool) -> Counts:
-    """Return unique nonbackground keys and, when requested, their counts in CSR form."""
+    """Return unique nonbackground keys and, when requested, their counts in CSR form.
+
+    Both projections preserve matrix row order, including cells with zero
+    total expression. Only ``cell_ID == 0`` marks background. With expression
+    enabled, the parser validates background counts before discarding them.
+    With expression disabled, only the two key columns are decoded.
+    """
     path = source.path
     context = ReaderErrorContext("cosmx", COUNTS)
     types = count_types(features if expression else ())
@@ -60,6 +66,7 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
     blocks: list[sparse.csr_array] = []
     fovs: list[pa.Array] = []
     cell_ids: list[pa.Array] = []
+
     with (
         open_csv_stream(path, context=context, compressed=source.compressed) as stream,
         csv_errors(context=context, path=path),
@@ -79,6 +86,7 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
             retained = batch if pc.call_function("all", [keep]).as_py() else batch.filter(keep)
             if not retained.num_rows:
                 continue
+
             # Each row is complete: finalize now and retain only sparse float
             # storage. Stacking promotes blocks exactly if any needs float64.
             if expression:
@@ -91,6 +99,7 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
         matrix = (
             sparse.vstack(blocks, format="csr") if blocks else sparse.csr_array((0, len(features)), dtype=np.float32)
         )
+
     all_fovs = pd.Index(pd.arrays.ArrowExtensionArray(pa.chunked_array(fovs, pa.uint64())))
     all_cells = pd.Index(pd.arrays.ArrowExtensionArray(pa.chunked_array(cell_ids, pa.uint64())))
     return Counts(path, matrix, cell_keys(all_fovs, all_cells, path, COUNTS), features)

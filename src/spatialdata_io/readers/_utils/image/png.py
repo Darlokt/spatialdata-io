@@ -158,6 +158,7 @@ def _parse_optional_chunk(
     if chunk_type == b"IHDR":
         message = f"PNG {path} contains more than one IHDR chunk."
         raise RasterFormatError(message)
+
     if chunk_type == b"PLTE":
         color_type = ihdr[3]
         maximum_palette_size = min(_MAX_PALETTE_SIZE, 3 * 2 ** ihdr[2])
@@ -180,15 +181,22 @@ def _parse_optional_chunk(
     elif not chunk_type[0] & 0x20:
         message = f"PNG {path} contains unsupported critical chunk {chunk_type!r}."
         raise RasterFormatError(message)
+
     return palette_entries, has_transparency
 
 
 def inspect_png_header(path: Path) -> _EncodedHeader:
-    """Inspect PNG metadata without decoding pixels or retaining ancillary data."""
+    """Infer the decoded sample layout from the chunks before the first IDAT.
+
+    Palette and transparency declarations can change the output channels.
+    Read their headers and skip the payloads. Pixel decoding and checksum
+    handling are left to the whole-frame decoder.
+    """
     with path.open("rb") as stream:
         if _read_exact(stream, len(_PNG_SIGNATURE), context="signature") != _PNG_SIGNATURE:
             message = f"File does not contain a PNG signature: {path}"
             raise RasterFormatError(message)
+
         header = _read_exact(stream, 8, context="IHDR chunk header")
         length, chunk_type = struct.unpack(">I4s", header)
         if chunk_type != b"IHDR":
@@ -197,9 +205,11 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
         if length != _IHDR_SIZE:
             message = f"PNG {path} has an invalid IHDR chunk length {length}."
             raise RasterFormatError(message)
+
         payload = _read_exact(stream, _IHDR_SIZE, context="IHDR payload")
         _read_exact(stream, 4, context="chunk CRC")
         ihdr = _parse_ihdr(path, payload)
+
         palette_entries = 0
         has_transparency = False
         while True:
@@ -210,6 +220,7 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
             if chunk_type == b"IEND":
                 message = f"PNG {path} ended before its first IDAT chunk."
                 raise RasterFormatError(message)
+
             palette_entries, has_transparency = _parse_optional_chunk(
                 path,
                 chunk_type,
@@ -219,6 +230,7 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
             )
             stream.seek(length, 1)
             _read_exact(stream, 4, context="chunk CRC")
+
     return _png_output_metadata(
         path,
         ihdr,

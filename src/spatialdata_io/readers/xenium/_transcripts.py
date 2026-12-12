@@ -95,14 +95,21 @@ def _empty(spec: _Partitioning) -> pa.Table:
 
 
 def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
-    """Validate one projected partition and return its output columns."""
+    """Validate one projected partition and return its output columns.
+
+    Match features and assigned cell IDs against the complete matrix
+    axes. Return numeric XYZ in micrometres and categorical feature names
+    for PointsModel, retaining Arrow-backed annotations and all rows.
+    """
     path = spec.source.file
     require_no_nulls(table, path=path, context=spec.context)
+
     columns: dict[str, pd.Series | pd.Categorical | np.ndarray] = {}
     for name, kind in spec.types:
         column = table[name]
+
         if name == _FEATURE:
-            # XOA 1.0 stores binary feature names; they are decoded strictly as UTF-8.
+            # Decode XOA 1.0 binary names before matching them to the shared feature vocabulary.
             names = arrow_series(normalize_text(column, name, path=path, context=spec.context))
             categories = categorize_features(names, spec.features)
             if categories is None:
@@ -114,18 +121,22 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
                     expected=f"{name} values from the count matrix",
                 )
             columns[name] = categories
+
         elif name == CELL_ID:
             ids = arrow_series(normalize_ids(column, kind, path=path, context=spec.context))
+            # The sentinel is a valid assignment status but has no corresponding cell row.
             validate_membership(ids[ids != spec.unassigned], spec.cells, name, path=path, context=spec.context)
             columns[name] = ids
         elif pa.types.is_string(kind):
             columns[name] = arrow_series(normalize_text(column, name, path=path, context=spec.context))
+
         else:
             values = cast_column(column, kind, name, path=path, context=spec.context)
             if name == "overlaps_nucleus" and (values.to_numpy() > 1).any():
                 raise ReaderFormatError(
                     context=spec.context, path=path, found="nonbinary overlaps_nucleus", expected="0 or 1"
                 )
+
             if name in _COORDINATES:
                 # Reuse the required NumPy coordinate vector for validation and PointsModel.
                 coordinates = values.to_numpy()
@@ -135,6 +146,7 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
                 if pa.types.is_floating(kind):
                     require_finite(values.to_numpy(), name, path=path, context=spec.context)
                 columns[name] = arrow_series(values)
+
     return pd.DataFrame(columns)
 
 

@@ -34,6 +34,7 @@ TABLE_CONTEXT = ReaderErrorContext("iss", "table")
 
 
 def _schema_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
+    """Report an invalid ISS table declaration at its H5AD source."""
     return ReaderFormatError(context=TABLE_CONTEXT, path=path, found=found, expected=expected)
 
 
@@ -51,6 +52,7 @@ def validate_table(table: ad.AnnData, *, path: ArtifactFile, label_id_column: st
         raise _schema_error(
             path, "duplicate observations or missing identifiers", "unique nonempty observations and nonempty features"
         )
+
     for key in RESERVED_UNS:
         if key in table.uns:
             raise _schema_error(
@@ -81,7 +83,12 @@ def validate_storage_key(frame: pd.DataFrame, *, slot: str, path: ArtifactFile) 
 def label_ids(
     obs: pd.DataFrame, *, column: str | None, label_dtype: np.dtype[np.integer], path: ArtifactFile
 ) -> pd.Series:
-    """Parse observation names or a literal source column and check IDs against the mask dtype."""
+    """Read positive label IDs in observation order before annotation renaming.
+
+    Parse ASCII decimal observation names or use the caller's literal
+    integer column. Check the original mask range before choosing an
+    unsigned linkage dtype of at least 16 bits.
+    """
     maximum = np.iinfo(label_dtype).max
     expected = f"positive label IDs representable by {label_dtype}, with zero reserved for background"
     if column is None:

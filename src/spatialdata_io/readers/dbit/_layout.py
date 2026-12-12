@@ -78,6 +78,7 @@ def validate_overrides(
         if value is not None and not isinstance(value, (str, Path)):
             message = f"{name} must be a string or Path."
             raise TypeError(message)
+
     if tissue_image_file is None:
         return None
     suffix = Path(tissue_image_file).suffix.lower()
@@ -97,7 +98,12 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
     image_override: tuple[str | Path, ImageKind] | None,
     path_policy: PathPolicy,
 ) -> SpotsLayout | ImageOnlyLayout:
-    """Resolve required products and use the canonical directory name as the default frame ID."""
+    """Resolve required products and use the canonical directory name as the default frame ID.
+
+    Only default discovery allows a missing tissue image. An image-only
+    request bypasses table discovery, including the requirement for a
+    unique top-level H5AD when no table override is supplied.
+    """
     root = DatasetRoot.open(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
     if dataset_id is None:
         dataset_id = sanitize_element_name(root.path.name, source="dbit: dataset directory", parameter="dataset_id")

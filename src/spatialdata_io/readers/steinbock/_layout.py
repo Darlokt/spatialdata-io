@@ -78,7 +78,11 @@ class MaskLayout:
 def select_elements(
     elements: Sequence[Element] | None, mask_directory: str | Path | None, table_file: str | Path | None
 ) -> frozenset[Element]:
-    """Check user choices before resolving paths or opening the project."""
+    """Validate the selection and include the mask family for any table request.
+
+    A custom segmentation and its measurements must be supplied together.
+    Matching filenames alone cannot establish that they describe the same cells.
+    """
     allowed = get_args(Element)
     if elements is None:
         elements = allowed
@@ -93,6 +97,7 @@ def select_elements(
     if not selected or selected.difference(allowed) or len(selected) != len(elements):
         message = f"elements must contain one or more distinct choices from {allowed}, got {elements!r}."
         raise ValueError(message)
+
     for name, value in (("mask_directory", mask_directory), ("table_file", table_file)):
         if value is not None and not isinstance(value, str | Path):
             message = f"{name} must be a string or Path."
@@ -100,6 +105,7 @@ def select_elements(
         if isinstance(value, str) and not value.strip():
             message = f"{name} cannot be blank."
             raise ValueError(message)
+
     if "table" in selected:
         if (mask_directory is None) != (table_file is None):
             message = "For a linked table, specify both mask_directory and table_file or omit both."
@@ -148,7 +154,12 @@ def discover_layout(
     table_file: str | Path | None,
     path_policy: PathPolicy,
 ) -> ImageLayout | MaskLayout:
-    """Resolve each selected directory once and assign keys before opening payloads."""
+    """Match flat export directories by literal acquisition names.
+
+    Require identical image and mask inventories when both are selected.
+    Assign output keys in filename order and check for collisions before
+    opening any TIFFs or the optional H5AD.
+    """
     root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
     images = _files(root, "fullres_image") if "fullres_image" in selected else {}
     directory = Path(mask_directory).expanduser() if mask_directory is not None else None
@@ -161,6 +172,7 @@ def discover_layout(
             f"masks without images {sorted(masks.keys() - images.keys())[:5]} in {directory or 'masks'}",
             expected="one image and mask per acquisition",
         )
+
     files = masks or images
     image_sources: list[ImageSource] = []
     mask_sources: list[MaskSource] = []
@@ -172,6 +184,7 @@ def discover_layout(
             mask_sources.append(MaskSource(name, token, masks[name], "cell_labels" + suffix, image))
         elif image is not None:
             image_sources.append(image)
+
     # Every family and frame role uses a distinct prefix and the same token.
     collisions = colliding_element_names(source.key for source in mask_sources or image_sources)
     if collisions:
@@ -181,6 +194,7 @@ def discover_layout(
             found=f"colliding keys {collisions[:5]}",
             expected="distinct names ignoring case after sanitization",
         )
+
     metadata = root.optional_file("images.csv", context=IMAGE_METADATA_CONTEXT)
     if not masks:
         return ImageLayout(tuple(image_sources), metadata)

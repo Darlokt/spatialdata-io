@@ -65,7 +65,13 @@ _TABLE_CONTEXT = ReaderErrorContext("cosmx", "cell table")
 
 @dataclass(frozen=True, slots=True)
 class CellMetadata:
-    """Own typed cell annotations, exact keys, and coordinates with their rounding bounds."""
+    """Own typed cell annotations, exact keys, and coordinates with their rounding bounds.
+
+    The row codes index FOVs in numeric order. Each group in ``fov_rows``
+    contains original metadata positions, so grouping for registration
+    never changes table order. Axis samples share the local and global
+    coordinate arrays.
+    """
 
     path: ArtifactFile
     obs: pd.DataFrame
@@ -98,6 +104,7 @@ def read_metadata(source: ProjectedCsv) -> CellMetadata:
 
     if not len(keys):
         raise schema_error(path, METADATA, found="empty metadata", expected="at least one positive cell")
+
     local = np.empty((records.num_rows, 2), dtype=np.float64)
     global_ = np.empty_like(local)
 
@@ -151,7 +158,12 @@ def _positions(
 
 
 def align_counts(counts: Counts, metadata: CellMetadata) -> sparse.csr_array | None:
-    """Match the full cell populations and place any expression rows in metadata order."""
+    """Match the full cell populations and place any expression rows in metadata order.
+
+    A transcript-only selection still requires exact agreement of the two
+    key sets. It returns ``None`` after that check. A matrix already in
+    metadata order can be returned unchanged.
+    """
     order = counts.keys.get_indexer(metadata.keys)
     if len(counts.keys) != len(order) or (order < 0).any():
         missing = metadata.keys[order < 0][:3].tolist()
@@ -164,6 +176,7 @@ def align_counts(counts: Counts, metadata: CellMetadata) -> sparse.csr_array | N
             found=f"count matrix {counts.path} missing {missing}, unexpected {extra}",
             expected="identical positive count and metadata populations",
         )
+
     if counts.expression is None or np.array_equal(order, np.arange(len(order))):
         return counts.expression
     return counts.expression[order]
@@ -187,12 +200,14 @@ def build_table(
             0, REGION_KEY, pd.Series(pd.Categorical.from_codes(metadata.codes, pd.Index(regions)), index=obs.index)
         )
     obs[FRAME_KEY] = pd.Categorical.from_codes(metadata.codes, pd.Index([fov_frame(fov) for fov in metadata.fov_rows]))
+
     var = pd.DataFrame(index=pd.Index(features))
     table = ad.AnnData(
         X=expression,
         obs=prepare_anndata_dataframe(obs, context=_TABLE_CONTEXT, allow_float_nulls=True),
         var=prepare_anndata_dataframe(var, context=_TABLE_CONTEXT),
     )
+
     for key, array in arrays.items():
         table.obsm[key] = array
     table.uns[POSITIONS_KEY] = descriptions

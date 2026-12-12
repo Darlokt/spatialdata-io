@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
 
 def _identifier(name: str, value: object) -> None:
+    """Require a nonblank string while preserving its exact spelling."""
     if not isinstance(value, str):
         msg = f"{name} must be a string."
         raise TypeError(msg)
@@ -57,6 +58,7 @@ def _identifier(name: str, value: object) -> None:
 
 
 def _sequence(name: str, values: Sequence[str] | Sequence[int] | None) -> None:
+    """Check distinct selectors, requiring positive integer IDs for cores."""
     if values is None:
         return
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
@@ -89,12 +91,14 @@ def _selection(
     if unknown := selected.difference(get_args(Element)):
         msg = f"Unknown elements {sorted(unknown)}."
         raise ValueError(msg)
+
     if dataset_id is not None:
         _identifier("dataset_id", dataset_id)
     _sequence("core_ids", core_ids)
     if core_ids and not selected.intersection({"core_images", "tissue_masks", "segmentations", "table"}):
         msg = "core_ids requires a core product."
         raise ValueError(msg)
+
     _sequence("segmentation_methods", methods)
     if methods and not selected.intersection({"segmentations", "table"}):
         msg = "segmentation_methods requires segmentations or table."
@@ -103,6 +107,7 @@ def _selection(
 
 
 def _validate_sources(selection: Selection, pipeline: str | None, markers_file: str | Path | None) -> None:
+    """Check the requested workflow and restrict marker overrides to products that use a panel."""
     if pipeline is not None:
         _identifier("pipeline", pipeline)
         if pipeline not in ("labsyspharm", "nf_core"):
@@ -119,11 +124,17 @@ def _validate_sources(selection: Selection, pipeline: str | None, markers_file: 
 def _inspect(
     layout: Layout,
 ) -> tuple[dict[str, tuple[Raster, MarkerPanel]], list[tuple[int | None, Segmentation, Raster]], MarkerPanel | None]:
-    """Resolve the panel and native grid inherited by each selected mask, including omitted parents."""
+    """Return selected images, mask grids and the effective measurement panel.
+
+    The registration establishes native spacing. Backsub changes the panel
+    inherited by downstream products. Each TMA crop retains that spacing
+    but supplies its own origin and extent for its instance masks.
+    """
     images: dict[str, tuple[Raster, MarkerPanel]] = {}
     labels: list[tuple[int | None, Segmentation, Raster]] = []
     if layout.registration is None:
         return images, labels, None
+
     selected = layout.elements
     panel = (
         read_markers(layout.registration.panel, panel_format=layout.registration.panel_format)
@@ -134,6 +145,7 @@ def _inspect(
     parent = inspect_image(layout.registration.image, name=name, frame="global", panel=panel)
     if "registered_image" in selected and panel:
         images["registered_image"] = (parent, panel)
+
     if layout.corrected:
         if layout.corrected.panel:
             reduced = read_markers(layout.corrected.panel, panel_format=layout.corrected.panel_format)
@@ -151,6 +163,7 @@ def _inspect(
         )
         if "background_subtracted_image" in selected and panel:
             images["background_subtracted_image"] = (parent, panel)
+
     if isinstance(layout.sources, WholeSlide):
         labels.extend((None, mask, inspect_labels(mask.path, parent.grid)) for mask in layout.sources.masks)
     else:
@@ -299,6 +312,7 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     selection = _selection(elements, dataset_id, core_ids, segmentation_methods)
     _validate_sources(selection, pipeline, markers_file)
     options = make_raster_options(scale_factors, chunks)
+
     layout = discover_layout(
         path,
         selection=selection,
@@ -307,6 +321,7 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
         path_policy=path_policy,
     )
     images, targets, panel = _inspect(layout)
+
     # Native inspection guarantees integer masks. TIFF storage types are generic.
     sources = [
         Quantification(mask.csv, mask.key, source.grid, cast("np.dtype[np.integer]", source.level.storage.dtype))
@@ -318,6 +333,7 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     if selection.elements and "table" in selection.elements:
         groups = {(n, m.method) for n, m, _ in targets if m.key in measured}
         selection.require(groups, layout.root.path / layout.sample, "measurements")
+
     labels = {}
     regions = {}
     for number, mask, source in targets:
@@ -327,11 +343,13 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     if isinstance(layout.sources, Microarray):
         for number, tissue in layout.sources.tissue:
             labels[f"core_{number}_tissue_mask"] = read_mask(tissue, name=f"core_{number}_mask", options=options)
+
     result = SpatialData(
         images={key: read_image(image, markers.features, options) for key, (image, markers) in images.items()},
         labels=labels,
         tables={"table": build_table(measurements, panel)} if measurements and panel else {},
     )
+
     set_reader_provenance(result.attrs, reader="mcmicro")
     result.attrs["mcmicro"] = {"pipeline": layout.workflow.pipeline, "dataset_id": layout.sample, "regions": regions}
     if layout.workflow.revision:

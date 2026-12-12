@@ -142,6 +142,7 @@ def read_labels(
             found=str(error),
             expected="spatial axes ('y', 'x') with only singleton additional axes",
         ) from error
+
     if grid is not None and labels.shape != grid:
         raise ReaderFormatError(
             context=_LABEL_CONTEXT, path=path, found=f"YX shape {labels.shape}", expected=f"the FOV image grid {grid}"
@@ -150,6 +151,7 @@ def read_labels(
         raise ReaderFormatError(
             context=_LABEL_CONTEXT, path=path, found=str(labels.dtype), expected="integer labels with background zero"
         )
+
     scale_factors = options.label_scale_factors(labels, element="a CosMx FOV mask")
 
     element = Labels2DModel.parse(
@@ -170,7 +172,12 @@ def build_rasters(
     options: RasterOptions,
     pixel_size_um: float | None,
 ) -> tuple[dict[str, DataArray | DataTree], dict[str, DataArray | DataTree]]:
-    """Check all metadata cell IDs against their mask dtype, including on label-only reads."""
+    """Check all metadata cell IDs against their mask dtype, including on label-only reads.
+
+    Only fields with both products need a grid comparison. An image or
+    mask on its own still needs a validated placement. Reading headers
+    suffices for the grid and ID checks, so pixels stay lazy.
+    """
     images: dict[str, DataArray | DataTree] = {}
     grids: dict[int, tuple[int, int]] = {}
     for item in layout.images:
@@ -193,6 +200,7 @@ def build_rasters(
         # The inspected dtype bounds the IDs without reading label pixels.
         if (rows := metadata.fov_rows.get(item.fov)) is not None:
             validate_label_ids(pd.Index(metadata.obs[CELL_ID].array[rows]), dtype, item.path)
+
     return images, labels
 
 

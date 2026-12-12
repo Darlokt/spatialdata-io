@@ -76,7 +76,13 @@ _BLACK_IS_ZERO = 1  # TIFF PhotometricInterpretation
 
 @dataclass(frozen=True, slots=True)
 class QpiChannel:
-    """One measured channel and its selected quantitative and reagent metadata."""
+    """A measured channel in the order of the output pixels.
+
+    A monochrome page supplies one channel. RGB channels share a page index
+    and differ by sample. Keep the original zero-based ``page_cycle`` separate
+    from ``cycle``, which can also come from a matched CIM profile. Changing a
+    display name leaves the marker and channel ID intact.
+    """
 
     channel_id: str
     page_index: int
@@ -105,6 +111,7 @@ class QpiChannel:
             band_name=self.band,
             imaging_cycle_zero_based=self.page_cycle,
         )
+
         if self.profile is not None:
             profile = self.profile
             details.update(
@@ -118,6 +125,7 @@ class QpiChannel:
                 profile_dye=profile.dye,
                 profile_marker_class=profile.marker_class,
             )
+
         return {key: value for key, value in details.items() if value is not None}
 
 
@@ -154,7 +162,11 @@ def _spatial_shape(page: TiffPageMetadata) -> tuple[int, int]:
 def _validate_pages(
     pages: Sequence[TiffPageMetadata], *, context: ReaderErrorContext, path: ArtifactFile
 ) -> tuple[int, int]:
-    """Require a consistent top-left monochrome stack or a single top-left RGB page."""
+    """Return the shared YX shape of the full-resolution measurement pages.
+
+    Permit RGB samples on a single page or one BlackIsZero plane per channel.
+    Reject inconsistent grids and dtypes before stacking can promote pixels.
+    """
     first = pages[0]
     for page in pages:
         axes = {axis.upper() for axis in page.axes}
@@ -175,6 +187,7 @@ def _validate_pages(
                 ),
                 expected="one top-left RGB page or BlackIsZero top-left YX pages with real numeric pixels",
             )
+
         if page.dtype != first.dtype or _spatial_shape(page) != _spatial_shape(first):
             raise ReaderFormatError(
                 context=context,
@@ -182,15 +195,18 @@ def _validate_pages(
                 found=f"mismatched shape or dtype in full-resolution IFD {page.index}",
                 expected="matching spatial shapes and dtypes for all full-resolution channels",
             )
+
     return _spatial_shape(first)
 
 
 def _channel_ids(names: Sequence[str]) -> tuple[str, ...]:
     """Disambiguate repeated channel names without taking any literal source name."""
+    # Reserve later source names too. For CD3, CD3, CD3 (2), the duplicate must become CD3 (3).
     taken = set(names)
     seen: set[str] = set()
     next_suffix: dict[str, int] = {}
     ids = []
+
     for name in names:
         channel_id = name
         if name in seen:
@@ -201,6 +217,7 @@ def _channel_ids(names: Sequence[str]) -> tuple[str, ...]:
             taken.add(channel_id)
         seen.add(name)
         ids.append(channel_id)
+
     return tuple(ids)
 
 
@@ -221,11 +238,18 @@ def _channels(
     context: ReaderErrorContext,
     path: ArtifactFile,
 ) -> tuple[QpiChannel, ...]:
-    """Bind profile evidence to measured pages before creating display coordinates."""
+    """Match acquisition records to measured channels in physical page order.
+
+    Derive stable IDs from RGB samples, marker names or band names before
+    any display override. Match the profile by the original marker or band,
+    since suffixes added to duplicate IDs have no acquisition meaning.
+    Only CIM cycle indices can fill in a missing page cycle.
+    """
     colors = raster_channel_names(pages[0].color, samples=True, ome=None)
     if colors is not None:
         pages = [pages[0]] * len(colors)
         descriptions = [descriptions[0]] * len(colors)
+
     markers = [text(root, "Biomarker") for root in descriptions]
     if any(value is not None and portable_text(value) is None for value in markers):
         raise ReaderFormatError(
@@ -234,10 +258,12 @@ def _channels(
     bands = [portable_text(text(root, "Name")) for root in descriptions]
     names = [marker or band for marker, band in zip(markers, bands, strict=True)]
     ids = _channel_ids(colors or [name or f"channel_{i}" for i, name in enumerate(names)])
+
     cycles = [declared_index(root, "ImagingCycle", context=context, path=path) for root in descriptions]
     records = match_profile(
         names, profile_channels(descriptions[0], context=context, path=path), cim_cycles=cycles if cim else None
     )
+
     channels = []
     for i, (page, root, profile) in enumerate(zip(pages, descriptions, records, strict=True)):
         cycle = cycles[i]
@@ -250,30 +276,38 @@ def _channels(
                     expected="zero-based ImagingCycle equal to one-based CIM profile cycle minus one",
                 )
             cycle = profile.cycle - 1
+
         quantities = page_quantities(root)
         for key, value in (("sample_min", page.min_sample_value), ("sample_max", page.max_sample_value)):
             if (bound := _sample_value(value)) is not None:
                 quantities[key] = bound
+
         channels.append(
             QpiChannel(
-                ids[i],
-                page.index,
-                markers[i],
-                bands[i],
-                colors[i] if colors else None,
-                cycles[i],
-                cycle,
-                profile,
-                tuple(quantities.items()),
+                channel_id=ids[i],
+                page_index=page.index,
+                biomarker=markers[i],
+                band=bands[i],
+                sample=colors[i] if colors else None,
+                page_cycle=cycles[i],
+                cycle=cycle,
+                profile=profile,
+                quantities=tuple(quantities.items()),
             )
         )
+
     return tuple(channels)
 
 
 def _full_resolution(
     metadata: TiffMetadata, *, context: ReaderErrorContext
 ) -> tuple[tuple[TiffPageMetadata, ...], tuple[ET.Element, ...], tuple[str | None, ...]]:
-    """Select physical IFDs tagged FullResolution and retain their QPI description version."""
+    """Return aligned measurement pages, XML descriptions and optional versions.
+
+    Only the declared role distinguishes full-resolution measurements from
+    same-size auxiliary pages. Keep the first measurement's version available
+    for errors while parsing the remaining pages.
+    """
     pages = metadata.pages or ()
     if not pages or not pages[0].software.startswith("PerkinElmer-QPI"):
         raise ReaderFormatError(
@@ -290,14 +324,17 @@ def _full_resolution(
         root, image_type = parse_description(
             page.description, page_index=page.index, context=context, path=metadata.path
         )
-        if image_type == "FullResolution":
-            number = declared_index(root, "DescriptionVersion", context=context, path=metadata.path)
-            version = str(number) if number is not None else None
-            versions.append(version)
-            if not full_pages:
-                context = replace(context, detected_version=version)
-            full_pages.append(page)
-            full_descriptions.append(root)
+        if image_type != "FullResolution":
+            continue
+
+        number = declared_index(root, "DescriptionVersion", context=context, path=metadata.path)
+        version = str(number) if number is not None else None
+        if not full_pages:
+            context = replace(context, detected_version=version)
+
+        versions.append(version)
+        full_pages.append(page)
+        full_descriptions.append(root)
 
     if not full_pages:
         raise ReaderFormatError(
@@ -328,15 +365,20 @@ def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext
 
 
 def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext, grid_only: bool = False) -> QpiScan:
-    """Validate the measured grid without reading pixels. Skip channel extraction for grid-only reads."""
+    """Inspect a scan's acquisition metadata and grid without decoding pixels.
+
+    A scan-wide version requires agreement on every measured page. A single
+    known version can still identify a failure when some pages omit theirs.
+    With ``grid_only=True``, skip reagent matching and return no channels.
+    Calibration, slide identity and acquisition consistency still apply.
+    """
     metadata = inspect_tiff(path, context=context, include_pages=True)
     pages, descriptions, versions = _full_resolution(metadata, context=context)
     version = versions[0] if len(set(versions)) == 1 else None
 
-    # The first full-resolution description carries the scan-wide profile.
-    baseline = descriptions[0]
     known_versions = set(versions) - {None}
     context = replace(context, detected_version=next(iter(known_versions)) if len(known_versions) == 1 else None)
+
     generations = {scan_generation(root) for root in descriptions} - {"qpi_other"}
     if len(generations) > 1 or (
         any(g.startswith("fusion") for g in generations)
@@ -349,6 +391,9 @@ def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext, grid_only: 
             expected="a single QPI acquisition family and generation",
         )
     generation = next(iter(generations), "qpi_other")
+
+    # The first measured page carries the scan-wide profile.
+    baseline = descriptions[0]
     shape = _validate_pages(pages, context=context, path=path)
     calibrated, stage = scan_grid(pages, context=context, path=path)
     nominal = nominal_pixel_size_um(baseline)

@@ -64,7 +64,13 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
     policy: InvalidGeometryPolicy,
     transformations: Mapping[str, BaseTransformation],
 ) -> gpd.GeoDataFrame:
-    """Require any padding to consist of terminal pairs before checking polygon topology."""
+    """Require any padding to consist of terminal pairs before checking polygon topology.
+
+    Each pair is a signed offset from a cell centre in the native grid.
+    Mismatched or internal padding and contours with fewer than three
+    vertices fail under every policy. A drop retains the surviving
+    source IDs for the corresponding count table.
+    """
     context = ReaderErrorContext("stereoseq", "cell borders")
     if index.empty:
         raise ReaderFormatError(
@@ -73,6 +79,7 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
             found="empty cell population",
             expected="a nonempty polygon target (SpatialData requires nonempty shapes)",
         )
+
     padding_components = borders == _PADDING
     paired_padding = padding_components[:, :, 0] & padding_components[:, :, 1]
     vertex_counts = np.count_nonzero(~paired_padding, axis=1)
@@ -96,6 +103,7 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
     polygons = shapely.from_ragged_array(
         shapely.GeometryType.POLYGON, vertices, (ring_offsets, np.arange(len(index) + 1, dtype=np.int64))
     )
+
     if policy != "keep":
         invalid = invalid_geometry_mask(polygons)
         if policy == "raise":
@@ -109,4 +117,5 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
                     found="all polygons dropped, leaving an empty element",
                     expected="at least one retained cell contour",
                 )
+
     return ShapesModel.parse(gpd.GeoDataFrame(geometry=polygons, index=index), transformations=dict(transformations))

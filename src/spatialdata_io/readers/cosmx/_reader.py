@@ -201,6 +201,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     message = "Nondefault scale_factors or chunks require composite_images or cell_labels."
     if custom and selected is not None and selected.isdisjoint(("composite_images", "cell_labels")):
         raise ValueError(message)
+
     layout = discover_layout(path, elements=selected, file_prefix=file_prefix, path_policy=path_policy)
     if custom and selected is None and not layout.images and layout.labels is None:
         raise ValueError(message)
@@ -210,6 +211,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     metadata = read_metadata(layout.metadata)
     regions = label_regions(metadata, layout.labels) if table and layout.labels else ()
     placements = place_fovs(layout, metadata.fov_rows, metadata.samples)
+
     points: dict[str, DataFrame] = {}
     expression = None
     if source is not None:
@@ -227,6 +229,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     tables = {}
     if expression is not None and source is not None:
         tables["table"] = build_table(expression, metadata, source.features, regions=regions, pixel_size_um=size)
+
     result = SpatialData(images=images, labels=labels, points=points, tables=tables)
     identity: dict[str, str | float] = {"file_prefix": layout.file_prefix}
     if size is not None:

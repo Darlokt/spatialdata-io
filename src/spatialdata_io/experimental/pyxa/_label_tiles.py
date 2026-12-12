@@ -80,7 +80,12 @@ class _PendingBlock:
 
 
 class LabelTileBuilder:
-    """Collect compressed candidate blocks without retaining source GEOS objects."""
+    """Collect candidate polygons for lazy sampling on a ZYX tile grid.
+
+    Feed native slices to ``add`` in batches. Each polygon is stored once
+    for its entire tile span. Call ``finish`` after all slices have been
+    checked, since a later invalid slice can exclude an entire cell.
+    """
 
     def __init__(self, grid: SamplingGrid, chunks: tuple[int, int, int], *, ranks: NDArray[np.uint32]) -> None:
         """Index sample centres and keep each cell rank aligned to its metadata row."""
@@ -102,7 +107,13 @@ class LabelTileBuilder:
         wkb: pa.Array,
         excluded: NDArray[np.bool_],
     ) -> None:
-        """Route eligible original WKB to all tiles that may sample its native polygon."""
+        """Route eligible original WKB to all tiles that may sample its native polygon.
+
+        Find sample centres in the native Z slab and the closed XY bounds.
+        These bounds can admit false positives, so retain the original WKB
+        for exact coverage tests when a tile is computed. Exclusions known
+        at this point may grow as later batches arrive.
+        """
         first_z = _bound(self.grid, 0, self.centres[0], planes, right=False)
         stop_z = _bound(self.grid, 0, self.centres[0], planes, right=True)
         rows = np.flatnonzero((first_z < stop_z) & ~excluded[codes])
@@ -133,10 +144,12 @@ class LabelTileBuilder:
                 for edge in (start[selected] // chunk, (stop[selected] - 1) // chunk)
             ]
         )
+
         order = np.lexsort(spans.T[::-1])
         spans = spans[order]
         rows = rows[selected][order]
         boundaries = np.flatnonzero(np.any(spans[1:] != spans[:-1], axis=1)) + 1
+
         for start, stop in zip(np.r_[0, boundaries], np.r_[boundaries, len(rows)], strict=True):
             z0, z1, y0, y1, x0, x1 = map(int, spans[start])
             numbers = rows[start:stop]
@@ -154,6 +167,7 @@ class LabelTileBuilder:
         block.parts.append(part)
         block.size += part.nbytes
         self._pending_size += part.nbytes
+
         if block.size >= _BLOCK_BYTES:
             self._flush(span)
         else:
@@ -176,10 +190,15 @@ class LabelTileBuilder:
         self._digest.update(payload)
 
     def finish(self, excluded: NDArray[np.bool_]) -> tuple[dict[TileSpan, list[bytes]], bytes, str]:
-        """Flush the final blocks and freeze the whole-cell exclusion mask."""
+        """Flush the final blocks and freeze the whole-cell exclusion mask.
+
+        The returned bytes index exclusions by one-based label rank minus one.
+        Include them in the digest so two graphs with identical candidates
+        but different exclusions cannot share a tile result.
+        """
         for span in tuple(self._pending):
             self._flush(span)
-        # Packed candidates carry ranks, while exclusions follow the metadata.
+
         by_rank = np.empty_like(excluded)
         by_rank[self.ranks - 1] = excluded
         dropped = by_rank.tobytes()

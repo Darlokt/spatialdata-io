@@ -55,10 +55,16 @@ class CurioLayout:
 
 
 def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy) -> CurioLayout:
-    """Resolve the primary file once and only inspect companions when requested."""
+    """Resolve the primary file once and only inspect companions when requested.
+
+    Use the staged H5AD filename to identify the sample. With analysis
+    enabled, all four reports must share that prefix even when their
+    symlinks point to differently named targets.
+    """
     context = ReaderErrorContext("curio", "dataset layout")
     root = DatasetRoot.open(path, context=context, path_policy=path_policy)
     entries = list_directory(root.path, context=context)
+
     primary = require_unique_path(
         (entry for entry in entries if entry.name.endswith(_SUFFIX)),
         context=ReaderErrorContext("curio", f"primary H5AD (*{_SUFFIX})"),
@@ -68,6 +74,7 @@ def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy
     if not sample_id:
         raise ReaderFormatError(context=context, path=primary, found=primary.name, expected="a nonempty sample prefix")
     h5ad = root.file(primary, context=H5AD)
+
     reports = None
     if analysis:
         reports = AnalysisFiles(

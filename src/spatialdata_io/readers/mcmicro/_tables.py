@@ -93,7 +93,11 @@ class Quantification:
 
 @dataclass(frozen=True, slots=True)
 class Measurements:
-    """One parsed CSV in the shared projection of the first header."""
+    """Marker means and cell annotations from one MCQuant region.
+
+    The CSR blocks and annotation table share the CSV row order. Every
+    region uses the column roles established by the first region.
+    """
 
     source: Quantification
     columns: QuantificationColumns
@@ -104,10 +108,17 @@ class Measurements:
 def _read_measurements(
     source: Quantification, features: tuple[str, ...], columns: QuantificationColumns | None, options: str
 ) -> Measurements:
-    """Project one CSV into sparse means in panel order and annotations in source row order."""
+    """Read one MCQuant region in batches, preserving source row order.
+
+    The first header determines which fields represent panel intensities.
+    Later files may reorder those fields but must expose the same names.
+    Convert each dense batch to CSR in panel order and retain only the
+    annotations for concatenation across regions.
+    """
     path = source.path
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
+
     with (
         open_csv_stream(path, context=QUANTIFICATION_CONTEXT, compressed=False) as handle,
         csv_errors(context=QUANTIFICATION_CONTEXT, path=path),
@@ -122,6 +133,7 @@ def _read_measurements(
                 found=f"columns {header!r}",
                 expected=f"the shared MCQuant schema {columns.types.names!r}",
             )
+
         annotation_names = [CELL_ID, *columns.morphology, *columns.text]
         handle.seek(0)
         with pacsv.open_csv(
@@ -137,8 +149,9 @@ def _read_measurements(
         ) as reader:
             for batch in reader:
                 validate_measurements(batch, columns, source.dtype, path, source.grid.shape)
+
                 dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
-                # The projected tensor is two-dimensional float64. Only its values can violate the CSR contract.
+                # Projection fixes shape and dtype, so a failed CSR conversion means a nonfinite intensity.
                 try:
                     blocks.append(as_csr_array(dense))
                 except ValueError as error:
@@ -148,6 +161,7 @@ def _read_measurements(
                         found="nonfinite marker intensities",
                         expected="finite float64 marker intensities",
                     ) from error
+
                 annotations.append(batch.select(annotation_names))
 
     schema = pa.schema([columns.types.field(name) for name in annotation_names])
@@ -173,7 +187,11 @@ def _observations(
 
 
 def read_measurements(sources: list[Quantification], panel: MarkerPanel, options: str = "") -> list[Measurements]:
-    """Validate all selected CSVs and retain only regions with measured instances."""
+    """Read selected regions under the first CSV's schema, including an empty first CSV.
+
+    Retain only regions with measured instances in source order. Reject an
+    entirely empty measurement set before constructing the linked table.
+    """
     columns = None
     measurements = []
     for source in sources:
@@ -181,6 +199,7 @@ def read_measurements(sources: list[Quantification], panel: MarkerPanel, options
         columns = region.columns
         if region.annotations.num_rows:
             measurements.append(region)
+
     if not measurements:
         raise ReaderFormatError(
             context=QUANTIFICATION_CONTEXT,
@@ -209,6 +228,7 @@ def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnD
         ),
         axis="columns",
     )
+
     expression = sparse.vstack([block for measurement in measurements for block in measurement.blocks], format="csr")
     embeddings, declaration = _positions(obs, spatial, measurements)
     table = ad.AnnData(
@@ -221,12 +241,44 @@ def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnD
     return parse_linked_table(table, TableLinkage(tuple(regions), REGION_KEY, CELL_ID), context=_TABLE_CONTEXT)
 
 
+def _physical_positions(
+    native: np.ndarray[tuple[int, int], np.dtype[np.float64]], measurements: list[Measurements]
+) -> np.ndarray[tuple[int, int], np.dtype[np.float64]] | None:
+    """Scale contiguous measurement groups into their respective micrometre frames.
+
+    Keep native XY indices intact. A partially calibrated table cannot
+    represent every row in physical units, so omit the entire embedding.
+    """
+    calibrated = [(m, spacing) for m in measurements if (spacing := m.source.grid.spacing_um) is not None]
+    if len(calibrated) != len(measurements):
+        return None
+
+    physical = native.copy()
+    offset = 0
+    for measurement, spacing in calibrated:
+        stop = offset + measurement.annotations.num_rows
+        scale_regionprops_centroids(
+            physical[offset:stop],
+            spacing,
+            frame=measurement.source.grid.frame,
+            context=QUANTIFICATION_CONTEXT,
+            path=measurement.source.path,
+        )
+        offset = stop
+    return physical
+
+
 def _positions(
     obs: pd.DataFrame,
     native: np.ndarray[tuple[int, int], np.dtype[np.float64]],
     measurements: list[Measurements],
 ) -> tuple[dict[str, np.ndarray], PositionsMetadata]:
-    """Build ordered embeddings and add per-row frames to the owned observation metadata."""
+    """Return XY embeddings and record their frames on the owned observations.
+
+    Preserve native regionprops indices for every row. Independent cores
+    need per-row frame names. Add micrometre coordinates only when every
+    contributing grid is calibrated.
+    """
     embeddings = {"spatial_pixels": native}
     grids = [m.source.grid for m in measurements]
     names = pd.Index(list(dict.fromkeys(grid.name for grid in grids)))
@@ -237,6 +289,7 @@ def _positions(
         codes = np.repeat(
             names.get_indexer(pd.Index([grid.name for grid in grids])), [m.annotations.num_rows for m in measurements]
         )
+
     if codes is None:
         descriptions["spatial_pixels"] = {
             "axes": ["x", "y"],
@@ -254,20 +307,8 @@ def _positions(
             "position": _NATIVE_POSITION,
         }
 
-    calibrated = [(m, spacing) for m in measurements if (spacing := m.source.grid.spacing_um) is not None]
-    if len(calibrated) == len(measurements):
-        physical = native.copy()
-        offset = 0
-        for measurement, spacing in calibrated:
-            stop = offset + measurement.annotations.num_rows
-            scale_regionprops_centroids(
-                physical[offset:stop],
-                spacing,
-                frame=measurement.source.grid.frame,
-                context=QUANTIFICATION_CONTEXT,
-                path=measurement.source.path,
-            )
-            offset = stop
+    physical = _physical_positions(native, measurements)
+    if physical is not None:
         embeddings["spatial"] = physical
 
         # Calibrated grids use their micrometre frame, never a pixel frame.

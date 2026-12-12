@@ -71,7 +71,12 @@ class Calibration:
 
 @dataclass(slots=True)
 class Grid:
-    """Accumulate evidence on one native grid before constructing any transforms."""
+    """Collect calibration evidence for one acquisition in native YX order.
+
+    Each source must agree with all preceding declarations. The reader can
+    update calibration while reconciling embedded H5AD metadata, so raster
+    transforms are built only after the table is inspected.
+    """
 
     acquisition: ImageSource | MaskSource
     shape: tuple[int, int]
@@ -108,7 +113,11 @@ class Grid:
         source: Literal["mask OME", "image OME", "images.csv", "H5AD"],
         path: ArtifactFile,
     ) -> None:
-        """Check overlapping axes and choose one complete calibration from a single source."""
+        """Compare overlapping axes and retain one complete XY spacing in micrometres.
+
+        Mask OME spacing only constrains other declarations. Prefer acquisition
+        extents over rounded image OME spacing and the CSV over embedded extents.
+        """
         for origin, reference in self._sizes.items():
             require_matching_pixel_sizes(
                 sizes,
@@ -118,6 +127,7 @@ class Grid:
                 path=path,
                 expected=f"{source} and {origin} calibration in agreement for {self.acquisition.name}",
             )
+
         self._sizes[source] = sizes
         x, y = sizes
         if x is None or y is None or source == "mask OME":
@@ -130,6 +140,7 @@ class Grid:
                     found=f"{self.acquisition.name} {source} {axis} size {n}, spacing {s}",
                     expected="positive finite first pixel centre and outer edge",
                 )
+
         # Prefer acquisition extents to OME rounding, with the CSV authoritative.
         if (
             self.calibration is None

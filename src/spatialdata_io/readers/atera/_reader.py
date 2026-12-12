@@ -163,13 +163,20 @@ def _table_query(  # noqa: PLR0913
     feature_types: Sequence[str] | Literal["all"] | None,
     feature_ids: Sequence[str] | None,
 ) -> TableQuery | None:
-    """Resolve table linkage and allow at most one row filter and one feature filter."""
+    """Resolve table linkage and allow at most one row filter and one feature filter.
+
+    Without a table, accept only the untouched defaults and return
+    ``None``. An explicit table target must also be selected. Keep
+    feature IDs separate from feature types because only some selections
+    can use the column-oriented matrix.
+    """
     if target is not None and not isinstance(target, str):
         message = "table_target requires a target name or None."
         raise TypeError(message)
     if target not in (None, "cell_labels", "cell_boundaries"):
         message = "table_target must be 'cell_labels', 'cell_boundaries' or None."
         raise ValueError(message)
+
     if "table" not in selected:
         if target != "cell_labels" or any(
             v is not None for v in (table_cell_ids, table_bbox, feature_types, feature_ids)
@@ -180,18 +187,21 @@ def _table_query(  # noqa: PLR0913
     if target is not None and target not in selected:
         message = "Select the requested table_target in elements or set table_target=None."
         raise ValueError(message)
+
     if feature_types is not None and feature_ids is not None:
         message = "Choose one of feature_types and feature_ids."
         raise ValueError(message)
     if table_cell_ids is not None and table_bbox is not None:
         message = "Choose one of table_cell_ids and table_bbox."
         raise ValueError(message)
+
     types = (
         "all" if isinstance(feature_types, str) and feature_types == "all" else _names(feature_types, "feature_types")
     )
     if isinstance(types, tuple) and "all" in types:
         message = "Pass feature_types='all' alone to include all types."
         raise ValueError(message)
+
     return TableQuery(
         target, _cell_ids(table_cell_ids), _bbox(table_bbox, "table_bbox"), types, _names(feature_ids, "feature_ids")
     )
@@ -378,15 +388,18 @@ def atera(  # noqa: PLR0913
         feature_types=feature_types,
         feature_ids=feature_ids,
     )
+
     grid = _cell_boundary_grid(cell_boundary_level, cell_boundary_bbox, include="cell_boundaries" in selected)
     policy = validate_invalid_geometry_policy(invalid_geometries)
     if policy != "keep" and selected.isdisjoint(BOUNDARIES):
         message = "invalid_geometries requires a boundary element."
         raise ValueError(message)
+
     features = _names(transcript_feature_names, "transcript_feature_names")
     if features is not None and "transcripts" not in selected:
         message = "transcript_feature_names requires transcripts."
         raise ValueError(message)
+
     raster = _raster_options(
         selected,
         focus=morphology_focus_level,
@@ -395,6 +408,7 @@ def atera(  # noqa: PLR0913
         scale_factors=scale_factors,
         chunks=chunks,
     )
+
     layout = discover_layout(
         path,
         selected,
@@ -405,10 +419,12 @@ def atera(  # noqa: PLR0913
         volume_level=morphology_3d_level,
         path_policy=path_policy,
     )
+
     primary = open_counts(layout.counts) if layout.counts is not None else nullcontext()
     with primary as counts:
-        cells = (
-            read_cells(
+        cells = None
+        if layout.cells is not None:
+            cells = read_cells(
                 layout.cells,
                 selected,
                 raster=raster,
@@ -416,11 +432,15 @@ def atera(  # noqa: PLR0913
                 counts=counts,
                 grid=grid,
             )
-            if layout.cells is not None
-            else None
-        )
-        tables = {"table": read_table(counts, cells)} if counts is not None else {}
-        population = counts.cells if counts is not None else cells.cell_ids if cells else None
+
+        # Transcript assignments refer to the full population, even for a projected table.
+        tables = {}
+        if counts is not None:
+            tables["table"] = read_table(counts, cells)
+            population = counts.cells
+        else:
+            population = cells.cell_ids if cells is not None else None
+
     images: dict[str, DataArray | DataTree] = {}
     if layout.morphology is not None:
         images["morphology_focus"] = read_morphology(
@@ -429,9 +449,11 @@ def atera(  # noqa: PLR0913
     if layout.volume is not None:
         images["morphology_3d"] = read_morphology(layout.volume, version=layout.version, raster=raster)
     images.update(read_aligned_images(layout.aligned, version=layout.version, raster=raster))
+
     points = {}
     if layout.transcripts is not None:
         points["transcripts"] = read_transcripts(layout.transcripts, features=features, cell_ids=population)
+
     result = SpatialData(
         images=images,
         labels=cells.labels if cells is not None else None,

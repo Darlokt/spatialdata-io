@@ -270,7 +270,12 @@ def _level_metadata(  # noqa: PLR0913
     level_index: int,
     include_base_planes: bool = False,
 ) -> TiffLevelMetadata:
-    """Describe one pyramid level with consistent shape, axes, and native chunks."""
+    """Describe a level on the grid that the lazy TIFF decoder will expose.
+
+    Check every OME plane against the shared decoding layout. Retain the
+    per-plane details only when requested for level zero. The caller's
+    exit stack closes linked files reopened during inspection.
+    """
     planes = []
     collect = include_base_planes and level_index == 0
     if tiff.is_ome or collect:
@@ -281,6 +286,7 @@ def _level_metadata(  # noqa: PLR0913
                 handle = stored.parent.filehandle
                 handle.open()
                 members.callback(handle.close)
+
             page = _directory(stored)
             if tiff.is_ome:
                 _check_plane(page, level.keyframe, series_index, level_index)
@@ -326,6 +332,7 @@ def _page_metadata(tiff: tifffile.TiffFile, page: tifffile.TiffPage) -> TiffPage
     if not shape or any(size <= 0 for size in shape) or len(axes) != len(shape) or dtype is None:
         message = f"TIFF IFD {page.index} has invalid raster metadata (shape {shape}, axes {axes}, dtype {dtype})."
         raise RasterFormatError(message)
+
     native_chunks = _store_chunks(page.aszarr())
     if len(native_chunks) != len(shape) or any(size <= 0 for size in native_chunks):
         message = f"TIFF IFD {page.index} has invalid native chunks {native_chunks} for shape {shape}."
@@ -464,7 +471,12 @@ def _inspect(
     include_base_planes: bool,
     include_imagej_labels: bool,
 ) -> TiffMetadata:
-    """Open the TIFF once and describe every series and level without reading pixels."""
+    """Inspect the TIFF and its linked members without decoding pixels.
+
+    Validate OME file references before discovering series. Then check
+    the declared dimensions against each series' base grid. All file handles
+    close before the returned metadata can enter a lazy task.
+    """
     with tifffile.TiffFile(path) as tiff, ExitStack() as members:
         ome = parse_ome_xml(path, tiff.ome_metadata)
         if ome is not None:
@@ -489,6 +501,7 @@ def _inspect(
                 )
                 for level_index, level in enumerate(series.levels)
             )
+
             if ome is not None:
                 base = levels[0]
                 validate_ome_grid(
@@ -497,6 +510,7 @@ def _inspect(
                     context=context,
                     path=path,
                 )
+
                 # tifffile falls back to generic series when it rejects the OME
                 # mapping. Equal series counts alone do not prove association.
                 if series.kind != "ome":
@@ -506,6 +520,7 @@ def _inspect(
                         found=f"OME image {series_index} backed by a {series.kind!r} fallback series",
                         expected="an OME image mapped to its declared TIFF planes",
                     )
+
             series_metadata.append(TiffSeriesMetadata(levels=levels))
 
         pages = tuple(_page_metadata(tiff, physical_page(page)) for page in tiff.pages) if include_pages else None

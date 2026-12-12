@@ -182,7 +182,12 @@ def _tiff_stage_position(
 def scan_grid(
     pages: PageSequence[TiffPageMetadata], *, context: ReaderErrorContext, path: ArtifactFile
 ) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
-    """Reconcile the calibrated size and stage position declared across full-resolution pages."""
+    """Return XY pixel sizes and stage positions in micrometres when known.
+
+    A measured stack must use one resolution convention throughout.
+    Stage positions may be absent on individual pages, but all declared
+    positions must agree within the TIFF rounding tolerance.
+    """
     sizes = [
         (page.index, size) for page in pages if (size := _tiff_pixel_size(page, context=context, path=path)) is not None
     ]
@@ -193,6 +198,7 @@ def scan_grid(
             found="mixed calibrated and display-only full-resolution IFDs",
             expected="one calibration convention for all measured planes",
         )
+
     positions = [
         (page.index, position)
         for page in pages
@@ -210,4 +216,5 @@ def scan_grid(
                 found=f"conflicting {tag} in full-resolution IFDs {measures}",
                 expected="a single registered grid for the full-resolution channels",
             )
+
     return sizes[0][1] if sizes else None, positions[0][1] if positions else None

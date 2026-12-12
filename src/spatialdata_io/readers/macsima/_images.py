@@ -40,12 +40,17 @@ if TYPE_CHECKING:
 
 
 def _grid(source: Header) -> tuple[float, tuple[float, float] | None]:
-    """Return spacing in micrometres and the optional integral XY position in pixels."""
+    """Read square pixel spacing in micrometres and the optional XY position in pixels.
+
+    Accept physical sizes in micrometres or nanometres. When present,
+    both plane coordinates must be integral pixel offsets.
+    """
     metadata = source.level.metadata
     if metadata.ome is None:
         raise ReaderFormatError(
             context=source.context, path=source.path, found="missing OME", expected="a calibrated plane"
         )
+
     pixels = metadata.ome.images[0].pixels
     x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=source.context)
     units = (pixels.physical_size_x_unit, pixels.physical_size_y_unit)
@@ -59,6 +64,7 @@ def _grid(source: Header) -> tuple[float, tuple[float, float] | None]:
     require_matching_pixel_sizes(
         (y,), (x,), axes="y", context=source.context, path=source.path, expected="square pixels"
     )
+
     if not pixels.planes:
         return x, None
     plane = pixels.planes[0]
@@ -86,6 +92,8 @@ def _scale(channels: Sequence[Channel]) -> float:
     first = channels[0].source
     storage = first.level.storage
     scale, position = _grid(first)
+
+    # At the far edge, rounding can merge adjacent centres or put one on the boundary.
     for length in storage.shape:
         extent = scale * length
         last = scale * (length - 0.5)
@@ -96,6 +104,7 @@ def _scale(channels: Sequence[Channel]) -> float:
                 found=f"spacing {scale} over {length} pixels",
                 expected="finite extent with distinct pixel centres",
             )
+
     for channel in channels[1:]:
         source = channel.source
         other = source.level.storage
@@ -119,6 +128,7 @@ def _scale(channels: Sequence[Channel]) -> float:
 
 
 def _plane(channel: Channel) -> da.Array:
+    """Expose a single lazy YX plane for stacking along the channel axis."""
     raster = read_tiff(channel.source.level, context=channel.source.context)
     return normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
 
@@ -126,17 +136,24 @@ def _plane(channel: Channel) -> da.Array:
 def make_images(
     region: Region, products: tuple[Element, ...], raster: RasterOptions
 ) -> dict[str, DataArray | DataTree]:
-    """Build only participating planes and preserve singleton channel axes."""
+    """Build full and nuclear images on the same local micrometre grid.
+
+    A nuclear-only request needs only the matching stain planes. When both
+    products are requested, select stains from the full lazy stack using
+    their original indices so that channel labels remain aligned.
+    """
     full = "fullres_image" in products
     nuclear = "nuclei_image" in products
     if not (full or nuclear):
         return {}
+
     channels = region.channels if full else tuple(region.channels[i] for i in region.indices("nuclei_image"))
     scale = _scale(channels)
     stack = da.stack([_plane(c) for c in channels])
     factors = raster.image_scale_factors(stack, element=f"MACSima region {region.name!r}")
 
     def image(data: da.Array, names: list[str]) -> DataArray | DataTree:
+        """Apply the region's common physical scale and pyramid levels to one channel selection."""
         return Image2DModel.parse(
             data,
             dims=("c", "y", "x"),

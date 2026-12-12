@@ -104,6 +104,7 @@ def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
     frame = data.to_pandas(types_mapper=pd.ArrowDtype)
     ids = pd.Index(frame["bead_id"])
     validate_clusters(ids, frame["cluster"], path)
+
     order = ids.get_indexer(beads)
     if len(ids) != len(beads) or (order < 0).any():
         raise ReaderFormatError(
@@ -112,12 +113,19 @@ def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
             found=f"{len(ids)} assignments, missing IDs {beads[order < 0][:5].tolist()}",
             expected=f"one assignment for each of the {len(beads)} H5AD beads",
         )
+
     labels = frame["cluster"].array.take(order)
     return pd.Categorical(labels, categories=labels.unique())
 
 
-def _add_moran(var: pd.DataFrame, original: pd.Index, path: ArtifactFile) -> None:
-    """Attach statistics by exact feature ID without replacing imported variable annotations."""
+def _add_moran(var: pd.DataFrame, original_columns: pd.Index, path: ArtifactFile) -> None:
+    """Attach statistics by exact feature ID without replacing imported variable annotations.
+
+    Each report row must identify a unique H5AD feature. Leave missing
+    values for features absent from the report. Check statistic names
+    against both original and repaired annotations before adding columns
+    to the owned frame.
+    """
     columns = csv_header(path, context=MORAN, delimiter="\t")
     data = _read_report(path, MORAN, moran_types(columns, path))
     report = data.to_pandas(types_mapper=pd.ArrowDtype)
@@ -130,8 +138,9 @@ def _add_moran(var: pd.DataFrame, original: pd.Index, path: ArtifactFile) -> Non
             found="duplicate, empty or unknown feature IDs",
             expected="a unique subset of H5AD var_names",
         )
+
     # The shared sanitizer preserves exact reserved names. Check both spellings first.
-    conflicts = set(stats.columns).intersection(original.union(var.columns, sort=False))
+    conflicts = set(stats.columns).intersection(original_columns.union(var.columns, sort=False))
     if conflicts:
         raise ReaderFormatError(
             context=MORAN,
@@ -147,27 +156,36 @@ def _add_moran(var: pd.DataFrame, original: pd.Index, path: ArtifactFile) -> Non
             found=f"statistic matches var index {var.index.name!r}",
             expected="a statistic distinct from the H5AD index name",
         )
+
     aligned = stats.reindex(var.index)
     for name, column in zip(names, aligned.columns, strict=True):
         var[name] = aligned[column].array
 
 
 def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[SparseDuplicateSummary]]:
-    """Link every bead to its circle and return any duplicate expression summaries."""
+    """Link every bead to its circle and return any duplicate expression summaries.
+
+    The H5AD supplies the authoritative row and feature order. Reserve
+    destinations before repairing names so analysis cannot overwrite an
+    imported annotation. Normalize expression only after aligning reports
+    and constructing the complete circle index.
+    """
     path = layout.h5ad
     try:
         table = ad.read_h5ad(path)
     except (OSError, ValueError, KeyError) as error:
         add_reader_context(error, context=H5AD, path=path)
         raise
+
     validate_h5ad(table, path)
     reports = layout.analysis
     obs_keys = (*LINK_COLUMNS, "cluster") if reports else LINK_COLUMNS
     uns_keys = (*LINK_METADATA, METRICS_KEY, FEATURES_KEY) if reports else LINK_METADATA
     validate_destinations(table, obs_keys, uns_keys, path)
+
     # Eager read_h5ad excludes the backed Dataset2D alternative in AnnData's annotations.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
-    original = var.columns
+    original_columns = var.columns
     for slot, frame, reserved in (("obs", obs, obs_keys), ("var", var, ())):
         names = sanitize_column_names(list(frame.columns), source=f"curio: H5AD {slot}", reserved=reserved)
         validate_index_name(frame, names, slot, path)
@@ -181,16 +199,19 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
         table.uns[METRICS_KEY] = prepare_anndata_dataframe(metrics, context=METRICS)
         features = _read_cluster_features(reports.cluster_features)
         table.uns[FEATURES_KEY] = prepare_anndata_dataframe(features, context=CLUSTER_FEATURES)
-        _add_moran(var, original, reports.moran)
+        _add_moran(var, original_columns, reports.moran)
 
     circles = make_circles(xy, table.obs_names)
     obs["region"] = pd.Categorical.from_codes(np.zeros(table.n_obs, dtype=np.int8), categories=pd.Index([CIRCLES]))
     # AnnData requires dtype-sensitive equality when the index is itself named bead_id.
     obs["bead_id"] = table.obs_names
+
     prepare_anndata_dataframe(obs, context=H5AD)
     prepare_anndata_dataframe(var, context=H5AD, allow_float_nulls=reports is not None)
+
     duplicates: list[SparseDuplicateSummary] = []
     normalize_owned_anndata(table, context=H5AD, path=path, duplicate_sums=duplicates)
+
     linked = parse_linked_table(
         table,
         TableLinkage((CIRCLES,), *LINK_COLUMNS),

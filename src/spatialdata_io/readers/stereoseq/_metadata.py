@@ -158,7 +158,12 @@ def inspect_square(
     dataset_id: str | None = None,
     qualified: bool = False,
 ) -> SquareSource:
-    """Validate all selected declarations without decoding expression records."""
+    """Validate all selected declarations without decoding expression records.
+
+    A bin size changes the area represented by each site. All selected
+    groups must still describe the same origin and nanometre pitch on
+    the underlying bin-1 grid. Retain the actual HDF5 group spellings.
+    """
     selected = []
     grid = None
     with open_gef(path) as (handle, version):
@@ -168,11 +173,13 @@ def inspect_square(
             _schemas.expression_schema(expression, path, kind="square")
             _schemas.optional_counts(group, "exon", len(expression), path)
             features = _schemas.feature_schema(_schemas.require_dataset(group, "gene", path), path, kind="square")
+
             current = _grid(expression, path, "min")
             if grid is not None and current != grid:
                 raise _schemas.schema_error(path, group.name, found=f"inconsistent grid {current}", expected=str(grid))
             grid = current
             selected.append(StoredBin(size, name, features))
+
     if grid is None:
         message = "Expected a validated square bin"
         raise RuntimeError(message)
@@ -196,22 +203,30 @@ def inspect_cells(
         features = _schemas.feature_schema(genes, path, kind="cell")
         expression = _schemas.require_dataset(group, "cellExp", path)
         _schemas.expression_schema(expression, path, kind="cell")
+
         _schemas.optional_counts(group, "cellExpExon", len(expression), path)
         _schemas.optional_counts(group, "cellExon", len(cells), path)
         _schemas.optional_counts(group, "geneExon", len(genes), path)
         _schemas.cell_type_names(group, path)
+
         if borders:
             _schemas.border_schema(group, len(cells), path)
         return CellSource(path, population, _grid(handle, path, "offset"), version, features, columns, borders)
 
 
 def image_pitch(path: ArtifactFile, *, dataset_id: str, cell: bool) -> int:
-    """Read only the pitch declarations of one local, associated GEF."""
+    """Read only the pitch declarations of one local, associated GEF.
+
+    All bins in a square companion must agree on nanometres per grid
+    site. A cell companion declares this once on the file root. Neither
+    read requires a decoded matrix or any cell contours.
+    """
     with open_gef(path) as (handle, _):
         _identity(handle, path, dataset_id=dataset_id, cell=cell)
         if cell:
             _schemas.require_group(handle, "cellBin", path)
             return _pitch(handle, path)
+
         pitches = {
             _pitch(_schemas.require_dataset(group, "expression", path), path)
             for _, _, group in _bin_groups(handle, path, "all")
@@ -239,6 +254,7 @@ def reconcile_counts(sources: tuple[SquareSource | CellSource, ...]) -> tuple[in
                 found=f"inconsistent origin or pitch {other.grid}",
                 expected=f"{first.grid} from {first.file}",
             )
+
     versions = {source.version for source in sources}
     if len(versions - {None}) > 1:
         details = ", ".join(f"{source.file.name}: {source.version or 'no version'}" for source in sources)

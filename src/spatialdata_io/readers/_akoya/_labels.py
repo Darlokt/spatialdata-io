@@ -63,7 +63,13 @@ class MaskSource:
 def read_mask(
     source: MaskSource, grid: Placement, *, options: RasterOptions, context: ReaderErrorContext
 ) -> DataArray | DataTree:
-    """Construct the full-resolution YX label grid and any requested nearest-neighbour pyramid."""
+    """Place a lazy integer YX mask in its associated image frame.
+
+    Without an explicit registration the caller asserts a shared pixel grid,
+    so the spatial shapes must match. Otherwise compose mask-to-image with
+    image-to-frame before comparing any OME spacing in micrometres. A mask
+    can be rotated, so spacing is the length of each transformed basis vector.
+    """
     metadata = inspect_tiff(source.path, context=context, include_pages=True)
     selection = select_level(metadata, None, 0, context=context)
     raster = read_tiff(selection, context=context)
@@ -73,6 +79,7 @@ def read_mask(
         raise ReaderFormatError(
             context=context, path=source.path, found=str(error), expected="one YX mask plane"
         ) from error
+
     orientations = {page.orientation for page in metadata.pages or () if page.orientation is not None}
     if pixels.dtype.kind not in "iu" or orientations - {1}:
         raise ReaderFormatError(
@@ -96,6 +103,7 @@ def read_mask(
             matrix = grid.transform.to_affine_matrix(_XY, _XY) @ np.array(source.to_image)
         composed = Affine(matrix, input_axes=_XY, output_axes=_XY)
         validate_xy_affine(composed, option="composed mask registration")
+
     declared = ome_pixel_sizes_um(metadata, series=selection.series, axes=_XY, context=context)
     if grid.unit == "micrometer":
         linear = composed.to_affine_matrix(_XY, _XY)[:2, :2]

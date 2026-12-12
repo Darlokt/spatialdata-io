@@ -45,7 +45,12 @@ def is_qptiff(path: Path) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class ScanGroup:
-    """Logical variants in one folder, including any unresolved collisions."""
+    """Candidate encodings of one scan, grouped by directory and stem.
+
+    Keep duplicate candidates until the reader chooses an encoding. An
+    ambiguous ordinary scan cannot invalidate a unique extended scan
+    unless the reader also needs its ordinary companion.
+    """
 
     parent: Path
     stem: str
@@ -68,6 +73,7 @@ class ScanGroup:
         return self._unique(self.ordinary, context)
 
     def _unique(self, paths: tuple[Path, ...], context: ReaderErrorContext) -> Path:
+        """Require one file at the chosen bit depth and report all ties together."""
         if len(paths) != 1:
             raise ReaderFormatError(
                 context=context,

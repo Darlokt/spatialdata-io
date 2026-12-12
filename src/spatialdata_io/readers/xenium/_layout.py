@@ -199,7 +199,12 @@ class XeniumLayout:
 
 
 def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErrorContext) -> TabularSource:
-    """Prefer Parquet, then a single CSV twin or the seekable transcript CSV."""
+    """Prefer Parquet, then a single CSV twin or the seekable transcript CSV.
+
+    Cell and boundary CSVs may be plain or gzip, and two spellings are
+    ambiguous. For transcripts, prefer a decompressed copy beside its
+    gzip original because partitions need independent range reads.
+    """
     parquet_name = f"{stem}.parquet"
     parquet = root.optional_file(parquet_name, context=context)
     if parquet is not None:
@@ -209,6 +214,7 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
     # A decompressed transcript CSV can sit beside the original gzip archive.
     if stem == "transcripts" and plain is not None:
         return TabularSource(plain, "csv", types)
+
     compressed = root.optional_file(f"{stem}.csv.gz", context=context)
     if plain is not None and compressed is not None:
         raise ReaderFormatError(
@@ -221,6 +227,7 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
         return TabularSource(plain, "csv", types)
     if compressed is None:
         return TabularSource(root.file(parquet_name, context=context), "parquet", types)
+
     if stem == "transcripts":
         raise ReaderFormatError(
             context=context,
@@ -288,7 +295,12 @@ def _is_he_keypoints(path: ArtifactFile, *, context: ReaderErrorContext) -> bool
 def _he_registration(
     root: DatasetRoot, image_name: str, mode: HeAlignment, *, context: ReaderErrorContext
 ) -> ImageAlignment | None:
-    """Find one matrix and one landmark file at most for the matched H&E image."""
+    """Find one matrix and one landmark file at most for the matched H&E image.
+
+    The imagealignment sidecar can contain either a matrix or named
+    landmarks. Automatic registration prefers a matrix and retains paired
+    landmarks for residual checks. Explicit fits use only landmarks.
+    """
     sample = image_name.removesuffix(_HE_SUFFIX)
     keypoint_context = replace(context, artifact="image alignment keypoints")
     keypoints_name = f"{sample}keypoints.csv"
@@ -321,6 +333,7 @@ def _he_registration(
         matrix = sidecar if sidecar is not None else preview
         if matrix is not None:
             return AlignmentPair(matrix, points) if points is not None else matrix
+
     if points is not None:
         return AlignmentKeypoints(points) if mode == "auto" else AlignmentKeypoints(points, model=mode)
     if mode == "auto":
@@ -336,15 +349,21 @@ def _he_registration(
 def _aligned(
     root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignment, elements: frozenset[Element] | None
 ) -> tuple[AlignedImage, ...]:
-    """Discover post-Xenium images and their optional registration artifacts."""
+    """Find at most one post-Xenium image per selected stain and resolve its registration.
+
+    Images are optional by default. Require a match for each explicitly
+    requested image. Choosing an H&E alignment method also requires an H&E image.
+    """
     context = experiment.context("post-Xenium images")
     if elements is not None and elements.isdisjoint(("he_image", "if_image")):
         return ()
+
     entries = list_directory(root.path, context=context)
     images: list[AlignedImage] = []
     for suffix, kind in _ALIGNED_SUFFIXES:
         if elements is not None and f"{kind}_image" not in elements:
             continue
+
         matches = [path for path in entries if path.name.endswith(suffix)]
         if len(matches) > 1:
             raise ReaderFormatError(
@@ -360,6 +379,7 @@ def _aligned(
                 found="no H&E image" if kind == "he" else "no IF image",
                 expected=f"one *{suffix} for {kind}_image",
             )
+
         if matches:
             match = matches[0]
             image = root.file(match, context=context)
@@ -426,6 +446,7 @@ def discover_layout(
         if "transcripts" in requested
         else None
     )
+
     expression: TableSource | PointsSource | None = None
     circle_cells = None
     if "table" in requested:

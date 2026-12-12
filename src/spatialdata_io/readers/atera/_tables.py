@@ -218,40 +218,45 @@ def _table_rows(counts: Counts, cells: Cells | None) -> tuple[NDArray[np.intp] |
     skips cells or the matrix order differs from segmentation order.
     """
     target = counts.query.target
-    requested = (
-        pd.Index(counts.query.cell_ids, dtype="int64")
-        if counts.query.cell_ids is not None
-        else (cells.selected_ids if cells is not None else None)
-    )
-    rows = _select_rows(counts.cells, requested)
-    expected: pd.Index | None = None
-    if target is not None:
-        if cells is None or cells.cell_ids is None or cells.positions is None:
-            msg = "Linked Atera table requires reconciled cell populations."
-            raise RuntimeError(msg)
-        if target == "cell_boundaries":
-            index = cells.shapes[target].index
-            expected = index if requested is None else index[index.isin(requested)]
-            rows = _select_rows(counts.cells, expected)
-        else:
-            expected = (
-                pd.RangeIndex(1, len(cells.cell_ids) + 1)
-                if requested is None
-                else pd.Index(cells.cell_ids.get_indexer(requested) + 1)
-            )
-        if expected.empty:
-            raise ReaderFormatError(
-                context=counts.context,
-                path=counts.csr.artifact,
-                found=f"empty linked {target}",
-                expected="at least one linked cell",
-            )
+    if counts.query.cell_ids is not None:
+        requested = pd.Index(counts.query.cell_ids, dtype="int64")
+    else:
+        requested = cells.selected_ids if cells is not None else None
 
+    # Check every requested ID before intersecting with surviving boundaries.
+    rows = _select_rows(counts.cells, requested)
+    if target is None:
+        return rows, None
+    if cells is None or cells.cell_ids is None or cells.positions is None:
+        msg = "Linked Atera table requires reconciled cell populations."
+        raise RuntimeError(msg)
+
+    if target == "cell_boundaries":
+        index = cells.shapes[target].index
+        expected = index if requested is None else index[index.isin(requested)]
+        rows = _select_rows(counts.cells, expected)
+    elif requested is None:
+        expected = pd.RangeIndex(1, len(cells.cell_ids) + 1)
+    else:
+        expected = pd.Index(cells.cell_ids.get_indexer(requested) + 1)
+
+    if expected.empty:
+        raise ReaderFormatError(
+            context=counts.context,
+            path=counts.csr.artifact,
+            found=f"empty linked {target}",
+            expected="at least one linked cell",
+        )
     return rows, expected
 
 
 def read_table(counts: Counts, cells: Cells | None) -> AnnData:
-    """Build the projected table in matrix order and link it only when a target is selected."""
+    """Build the projected table in matrix order and link it only when a target is selected.
+
+    Apply the same row and feature selections to counts, annotations
+    and embeddings. Cell boundaries use packed cell IDs as instance keys.
+    Mask labels use one-based positions in the full segmentation archive.
+    """
     target = counts.query.target
     rows, expected = _table_rows(counts, cells)
     root, csr = counts.root, counts.csr.artifact
@@ -259,10 +264,12 @@ def read_table(counts: Counts, cells: Cells | None) -> AnnData:
     var, var_colors = _frame(counts.var, counts.columns)
     if colliding_element_names((*obs_colors, *var_colors)):
         raise matrix_error(csr, found="conflicting obs and var color keys", expected="unique table color keys")
+
     coords = _centroids(obs, csr)
     obsm = _embeddings(root, csr, "obsm", len(counts.cells), rows)
     varm = _embeddings(root, csr, "varm", counts.csr.shape[1], counts.columns)
     descriptors = analysis_descriptors(root, csr, counts.context)
+
     instance = "cell_id"
     if target is not None:
         if target == "cell_labels" and cells is not None and cells.positions is not None:
@@ -280,6 +287,7 @@ def read_table(counts: Counts, cells: Cells | None) -> AnnData:
         table.uns["atera"] = descriptors
     if coords is not None:
         _add_centroids(table, coords)
+
     if target is None or expected is None:
         return table
     return parse_linked_table(

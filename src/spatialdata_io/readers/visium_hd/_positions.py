@@ -206,7 +206,12 @@ def _grid(batch: pa.RecordBatch) -> NDArray[np.float64]:
 
 
 class _PositionSelection:
-    """Collect an owned matrix's selected grid rows while scanning source positions."""
+    """Collect an owned matrix's selected grid rows while scanning source positions.
+
+    Allocate buffers only for the requested barcodes. Each source batch
+    fills its matching rows in matrix order. Call ``to_frame`` only after
+    the full source scan has established complete and unique coverage.
+    """
 
     __slots__ = (
         "_cols",
@@ -287,6 +292,7 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     selected = _PositionSelection(matrix_path, shape, names, size_um, version=version)
     registration = ReaderErrorContext("visium_hd", f"{size_um} micrometre positions", version)
     factor = size_um // 2
+    # Space Ranger offsets coarse centres by half the image span of the first block of native sites.
     corners = apply_projective(
         frame.spot_to_image, np.array([[0, 0], [factor - 1, factor - 1]], dtype=np.float64), context=registration
     )
@@ -361,11 +367,13 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
         raise ReaderFormatError(
             context=registration, path=positions, found=f"grid {shape}", expected="a two-dimensional calibration grid"
         )
+
     with _open(positions, version=version) as source:
         _check_grid_size(source, positions, shape, version=version)
         selected = (
             _PositionSelection(matrix.path, shape, matrix.obs.index, 2, version=version) if matrix is not None else None
         )
+
         try:
             with np.errstate(over="raise", invalid="raise", divide="raise"):
                 frame = _fit(
@@ -378,6 +386,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
                     registration=registration,
                 )
         except ReaderFormatError as error:
+            # Keep the feature-slice path for failures in a declared transform.
             if error.path is not None:
                 raise
             raise ReaderFormatError(
@@ -387,6 +396,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
             raise ReaderFormatError(
                 context=registration, path=positions, found=str(error), expected="a finite full-rank registration"
             ) from error
+
     return frame, selected.to_frame() if selected is not None else None
 
 
@@ -419,7 +429,13 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     registration_path: ArtifactFile | None,
     registration: ReaderErrorContext,
 ) -> SlideFrame:
-    """Reduce all source sites, then verify the fitted map in a projected pass."""
+    """Reduce all source sites, then verify the fitted map in a projected pass.
+
+    Use the declared homography or fit one from landmarks on the 2 µm
+    grid. Independently fit an affine approximation from every site for
+    microscope images. A second scan measures its maximum and RMS errors
+    in micrometres and checks any inferred homography against every site.
+    """
     version = registration.detected_version
     sample_rows = np.unique([0, shape[0] // 2, shape[0] - 1])
     sample_cols = np.unique([0, shape[1] // 2, shape[1] - 1])
@@ -505,7 +521,12 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
 def _orient_frame(
     linear: NDArray[np.float64], origin: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Orient the physical grid like the image, retaining any reflection and all slide distances."""
+    """Orient the physical grid like the image, retaining any reflection and all slide distances.
+
+    The fit maps image pixels to manufactured grid micrometres. Return
+    the rigid grid-to-global map and the corresponding image-to-global
+    affine. Both place the fitted image origin at zero.
+    """
     left, _, right = np.linalg.svd(linear)
     # Keep reflections: changing the determinant would mirror the tissue relative to its image.
     orthogonal = left @ right

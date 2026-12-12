@@ -105,7 +105,12 @@ class _Vertices:
 
 
 def _read_vertices(source: TabularSource, context: ReaderErrorContext) -> _Vertices:
-    """Project and normalize polygon vertex records from the selected Parquet or CSV artifact."""
+    """Project and normalize polygon vertex records from the selected Parquet or CSV artifact.
+
+    Preserve file order and the optional label column. Keep coordinates
+    in source micrometres through ring construction so closure checks
+    compare the original vertices.
+    """
     path, types = source.file, source.types
     if source.kind == "parquet":
         with open_parquet(path, context=context) as parquet:
@@ -275,6 +280,7 @@ def _polygon_labels(  # noqa: PLR0913 - The source identities, available referen
             raise ReaderFormatError(
                 context=context, path=path, found="cell IDs absent from cells.zarr.zip", expected="known cell IDs"
             )
+
         if family == "polygon_sets" and kind == "nucleus":
             owners = store.nucleus_cells
             if owners is None:
@@ -292,8 +298,10 @@ def _polygon_labels(  # noqa: PLR0913 - The source identities, available referen
                     expected="nucleus labels in polygon-set order for the specified cells",
                 )
             return labels
+
         # Both one-to-one families assign the cell mask value to its nucleus.
         expected = store.cell_labels[rows]
+
     if labels is not None and not np.array_equal(labels, expected):
         raise ReaderFormatError(
             context=context,

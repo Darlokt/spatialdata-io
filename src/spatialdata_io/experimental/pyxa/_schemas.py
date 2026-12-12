@@ -129,7 +129,12 @@ class BoundarySource:
 
 
 def bind_counts(path: ArtifactFile, *, version: str | None = None) -> TabularSource:
-    """Bind the required literal cell ID followed by features in source order."""
+    """Bind the required literal cell ID followed by features in source order.
+
+    The physical ID column may occur anywhere in the header. Preserve
+    that header for CSV parsing, but project IDs first so every following
+    field is an expression feature. Reject known annotation names.
+    """
     context = replace(COUNTS_CONTEXT, detected_version=version)
     header = csv_header(path, context=context)
     features = tuple(name for name in header if name != CELL_ID)
@@ -140,6 +145,7 @@ def bind_counts(path: ArtifactFile, *, version: str | None = None) -> TabularSou
             found=f"columns {header!r}",
             expected="one cell_id column and at least one count feature",
         )
+
     invalid = [name for name in features if not name or "\x00" in name or name in _ANNOTATION_NAMES]
     if invalid:
         raise ReaderFormatError(
@@ -148,6 +154,7 @@ def bind_counts(path: ArtifactFile, *, version: str | None = None) -> TabularSou
             found=f"invalid or annotation column names {invalid!r}",
             expected="nonempty feature names exclusively in addition to cell_id",
         )
+
     schema = pa.schema([(CELL_ID, pa.string()), *((name, pa.uint64()) for name in features)])
     return TabularSource(path, header, schema, context)
 

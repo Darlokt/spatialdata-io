@@ -96,7 +96,13 @@ def assignment_index(metadata: CellMetadata, features: tuple[str, ...]) -> Assig
 
 
 def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> pd.DataFrame:
-    """Check each positive assignment against its FOV, cell ID and any shared vendor ID."""
+    """Check each positive assignment against its FOV, cell ID and any shared vendor ID.
+
+    The check runs independently on each partition. Zero IDs remain
+    unassigned. Targets must belong to the complete count header, even
+    for unassigned events. Global pixels become XY coordinates and local
+    pixels remain annotations.
+    """
     validate_events(frame, path)
     assigned = frame[CELL_ID].ne(0)
     pairs = pd.MultiIndex.from_arrays([frame.loc[assigned, FOV].array, frame.loc[assigned, CELL_ID].array])
@@ -109,6 +115,7 @@ def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> 
             found=f"unknown owner {pair}",
             expected="a metadata (fov, cell_ID) pair or cell_ID zero",
         )
+
     if owners.vendor_ids is not None and CELL in frame:
         actual = pd.Index(frame.loc[assigned, CELL].array)
         mismatch = actual != owners.vendor_ids.take(indexer)
@@ -120,12 +127,14 @@ def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> 
                 found=f"conflicting cell for {pair}",
                 expected="the literal vendor cell from metadata",
             )
+
     categories = categorize_features(frame["target"], owners.features)
     if categories is None:
         raise schema_error(
             path, TRANSCRIPTS, found="missing or unknown targets", expected="targets from the count vocabulary"
         )
     frame["target"] = categories
+
     # PointsModel needs native NumPy XY. Keep local positions as Arrow annotations.
     for name in ("x_global_px", "y_global_px"):
         frame[name] = frame[name].to_numpy(dtype=np.float64)
@@ -137,7 +146,12 @@ def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> 
 def _decode_member(
     handle: BinaryIO, offset: int, path: ArtifactFile, payload: bytearray, pending: bytes
 ) -> tuple[int, bytes]:
-    """Verify one complete gzip member and retain read-ahead bytes for the next member."""
+    """Verify one complete gzip member and retain read-ahead bytes for the next member.
+
+    Start at the verified compressed offset. The handle can already be
+    ahead by the length of ``pending``. Return the next exact offset and
+    unused compressed bytes. Reject empty members and missing final newlines.
+    """
     # Reuse bounded compressed read-ahead across members within the same owned task.
     handle.seek(offset + len(pending))
     decoder = zlib.decompressobj(31)
@@ -165,6 +179,7 @@ def _decode_member(
             found=f"gzip member at byte {offset} ending inside a record",
             expected="record-aligned members",
         )
+
     return handle.tell() - len(decoder.unused_data), decoder.unused_data
 
 
@@ -191,6 +206,7 @@ def _gzip_range(
 
     if cursor[0] == 0:
         del payload[: payload.find(b"\n") + 1]
+
     block = parse_csv_records(payload, header=projection.names, schema=projection.types, context=_CONTEXT, path=path)
     next_row = first_row + len(block)
     block.index = pd.RangeIndex(first_row, next_row)

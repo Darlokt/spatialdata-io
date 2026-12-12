@@ -50,7 +50,12 @@ _XY_DIMENSIONS = 2
 
 
 def _tile_directory(group: Group, level: int, source: BoundarySource, context: ReaderErrorContext) -> dict[str, int]:
-    """Validate the selected level's signed XY keys and owner cardinalities."""
+    """Validate the selected level's signed XY keys and owner cardinalities.
+
+    The two parallel lists in the archive pair each tile with its number
+    of owner rows. Return counts keyed by the literal subgroup names in
+    directory order. Reject repeated keys to avoid overwriting counts.
+    """
     attrs = group.attrs
     count, keys, sizes = attrs.get("number_levels"), attrs.get("grid_keys"), attrs.get("grid_number_objects")
     if (
@@ -67,6 +72,7 @@ def _tile_directory(group: Group, level: int, source: BoundarySource, context: R
             expected=f"number_levels, grid_keys and grid_number_objects covering level {level}",
             found=f"{count!r} levels or inconsistent directory",
         )
+
     tiles, counts = keys[level], sizes[level]
     if not isinstance(tiles, list) or not isinstance(counts, list) or len(tiles) != len(counts):
         raise ReaderFormatError(
@@ -75,6 +81,7 @@ def _tile_directory(group: Group, level: int, source: BoundarySource, context: R
             expected=f"paired tile keys and counts at level {level}",
             found="inconsistent grid directory",
         )
+
     result: dict[str, int] = {}
     for key, size in zip(tiles, counts, strict=True):
         if (
@@ -90,6 +97,7 @@ def _tile_directory(group: Group, level: int, source: BoundarySource, context: R
                 expected="integer XY keys and nonnegative owner counts",
                 found=f"{key!r}, {size!r}",
             )
+
         name = f"{key[0]},{key[1]}"
         if name in result:
             raise ReaderFormatError(
@@ -109,7 +117,13 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
     count: int,
     source: BoundarySource,
 ) -> tuple[NDArray[np.uint32], NDArray[np.object_]] | None:
-    """Check all owners against earlier tiles before decoding selected nonempty rings."""
+    """Check all owners against earlier tiles before decoding selected nonempty rings.
+
+    Mark every owner in the shared coverage mask, including owners
+    outside the query window. A tile with no matching cells needs no
+    vertex reads. Return source owner rows and polygons, or ``None``
+    when no selected ring can be built.
+    """
     context = ReaderErrorContext("atera", group.path, source.version)
     owner_source = array(group, "cell_index")
     if owner_source.shape != (count,) or owner_source.dtype != np.uint32:
@@ -119,6 +133,7 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
             expected=f"{count} owners in uint32 cell_index",
             found=f"{owner_source.shape} {owner_source.dtype}",
         )
+
     owners = np.asarray(owner_source[:], dtype=np.uint32)
     if (owners >= len(boxes)).any() or (seen[owners]).any() or len(np.unique(owners)) != len(owners):
         raise ReaderFormatError(
@@ -128,6 +143,7 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
             found="duplicate or invalid owner",
         )
     seen[owners] = True
+
     selected = candidates[owners]
     if not selected.any():
         return None
@@ -216,12 +232,19 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
     selection: GriddedCellSelection,
     policy: Literal["keep", "drop", "raise"],
 ) -> GeoDataFrame:
-    """Read one stored outline level, selecting whole cells by box overlap without clipping vertices."""
+    """Read one stored outline level, selecting whole cells by box overlap without clipping vertices.
+
+    A cell can cross a tile edge, so look up candidate owners in every
+    tile before reading their vertices. Restore cell order and attach
+    segmentation methods from the full-resolution set. Reject a query
+    with no selected outlines.
+    """
     context = ReaderErrorContext("atera", "gridded cell boundaries", source.version)
     if "cell" not in source.names:
         raise ReaderFormatError(
             context=context, path=source.path, expected="a cell polygon set", found=repr(source.names)
         )
+
     index = source.names.index("cell")
     levels = group_at(group, f"gridded_polygon_sets/{index}")
     directory = _tile_directory(levels, selection.level, source, context)
@@ -236,6 +259,8 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
             expected=f"declared tiles at level {selection.level}",
             found=f"missing {sorted(missing)[:5]}, unexpected {sorted(extra)[:5]}",
         )
+
+    # The detail tiles carry owner indices. Only the full-resolution set identifies each owner's method.
     full = group_at(group, f"polygon_sets/{index}")
     owners_node = array(full, "cell_index")
     methods_node = array(full, "method")
@@ -247,12 +272,14 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
                 expected="aligned uint32 cell_index and method",
                 found=f"{node.path} {node.shape} {node.dtype}",
             )
+
     check_cell_order(np.asarray(owners_node[:]), 0, source, context)
     methods = np.asarray(methods_node[:])
     if (methods >= len(source.methods)).any():
         raise ReaderFormatError(
             context=context, path=source.path, expected="valid segmentation methods", found="out-of-range method code"
         )
+
     candidates = np.ones(len(cell_ids), dtype=bool) if selection.bbox is None else box_overlap(boxes, selection.bbox)
     seen = np.zeros(len(cell_ids), dtype=bool)
     tiles = []
@@ -262,6 +289,7 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
         )
         if decoded is not None:
             tiles.append(decoded)
+
     if not tiles:
         raise ReaderFormatError(
             context=context,

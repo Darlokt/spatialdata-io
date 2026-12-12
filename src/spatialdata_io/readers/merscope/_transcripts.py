@@ -114,10 +114,16 @@ def build_transcripts(
     features: tuple[str, ...],
     cell_population: pd.Index | None,
 ) -> dd.DataFrame:
-    """Use the event vocabulary and check current assignments only when owners are known."""
+    """Use the event vocabulary and check current assignments only when owners are known.
+
+    The feature panel comes from the count file paired with these events.
+    Only current assignments can provide the points instance key. Original
+    instrument IDs alongside VPT cells remain independent annotations.
+    """
     path = source.path
     vocabulary = pd.Index(features)
     population = None if cell_population is None else pd.Index(cell_population, dtype=STRING_DTYPE)
+
     meta = normalize_transcript_partition(
         make_meta(dataframe).copy(),
         features=vocabulary,
@@ -125,6 +131,7 @@ def build_transcripts(
         assignment=source.assignment,
         cell_population=population,
     )
+
     normalized = dataframe.map_partitions(
         normalize_transcript_partition,
         features=vocabulary,

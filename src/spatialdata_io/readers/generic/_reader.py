@@ -325,6 +325,7 @@ def geojson(
 
 
 def _validate_frame(coordinate_system: str) -> None:
+    """Require a nonblank coordinate system name without changing its spelling."""
     if not isinstance(coordinate_system, str):
         message = "coordinate_system must be a string."
         raise TypeError(message)
@@ -336,6 +337,7 @@ def _validate_frame(coordinate_system: str) -> None:
 def _polygons(
     coordinate_system: str, *, use_feature_ids: bool, invalid_geometries: Literal["keep", "drop", "raise"]
 ) -> PolygonInput:
+    """Validate the feature index choice and topology policy for a polygon collection."""
     if not isinstance(use_feature_ids, bool):
         message = "use_feature_ids must be a boolean."
         raise TypeError(message)
@@ -359,15 +361,23 @@ def prepare_input(  # noqa: PLR0913
     scale_factors: Sequence[int] | Literal["auto"],
     chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
 ) -> ImageInput | PolygonInput:
-    """Select the parser by logical suffix and reject options belonging to the other input kind."""
+    """Choose a single-file reader from the logical suffix before resolving symlinks.
+
+    Image and GeoJSON options share the public entry point. Check that the
+    inactive options retain their defaults before opening the input or
+    inspecting a conversion destination.
+    """
     _validate_frame(coordinate_system)
     suffix = Path(path).suffix.lower()
+
     if suffix == ".geojson":
+        # Validate types first because False compares equal to the default TIFF level zero.
         validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
         validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
         if data_axes is not None or tiff_series is not None or tiff_level != 0:
             message = "data_axes, tiff_series and tiff_level cannot be used with GeoJSON inputs."
             raise ValueError(message)
+
         if (
             (isinstance(scale_factors, str) and scale_factors != DEFAULT_SCALE_FACTORS)
             or not isinstance(scale_factors, Sequence)
@@ -378,6 +388,7 @@ def prepare_input(  # noqa: PLR0913
         if not isinstance(scale_factors, str) or chunks is not None:
             message = "Explicit scale_factors and chunks cannot be used with GeoJSON inputs."
             raise ValueError(message)
+
         return _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)
 
     if use_feature_ids is not False:
@@ -386,6 +397,7 @@ def prepare_input(  # noqa: PLR0913
     if validate_invalid_geometry_policy(invalid_geometries) != "keep":
         message = "invalid_geometries is only applicable to GeoJSON inputs."
         raise ValueError(message)
+
     return prepare_image(
         suffix,
         coordinate_system=coordinate_system,

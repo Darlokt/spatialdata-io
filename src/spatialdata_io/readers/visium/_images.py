@@ -142,7 +142,12 @@ def read_fullres(
     frame: str,
     version: str | None,
 ) -> tuple[DataArray | DataTree, tuple[int, int], float | None]:
-    """Return the lazy original, its (width, height) in pixels and any verified µm per pixel."""
+    """Return the lazy original, its (width, height) in pixels and any verified µm per pixel.
+
+    Only a TIFF with matching OME X and Y spacings and unchanged spatial
+    axes calibrates the slide. Other originals still define a full-resolution
+    pixel frame for the spots and previews.
+    """
     context = ReaderErrorContext("visium", "full-resolution image", version)
     path, kind = original.path, original.kind
     selection = None
@@ -158,6 +163,7 @@ def read_fullres(
     image, channels = normalize_cyx_image(raster, options.data_axes, context=context)
     scale_factors = options.raster.image_scale_factors(image, element="the full-resolution image")
     height, width = (int(size) for size in image.shape[1:])
+
     microns_per_pixel = None
     transformations: dict[str, BaseTransformation] = {frame: Identity()}
     # Reinterpreting the spatial axes invalidates their association with the OME sizes.
@@ -195,7 +201,12 @@ def read_previews(
     fullres_shape: tuple[int, int] | None,
     raster: RasterOptions,
 ) -> dict[str, DataArray | DataTree]:
-    """Register selected single-scale previews to the original and optional physical frame."""
+    """Register selected single-scale previews to the original and optional physical frame.
+
+    Check each preview against the original when available. Otherwise,
+    compare lowres with hires, allowing for rounding in both sizes.
+    Use the declared preview factors for registration in either case.
+    """
     images: dict[str, DataArray | DataTree] = {}
     version = source.spots.version if source.spots else None
     hires_shape = None
@@ -209,6 +220,7 @@ def read_previews(
         image, channels = normalize_cyx_image(read_png(path, context=context), None, context=context)
         height, width = (int(size) for size in image.shape[1:])
         shape = (width, height)
+
         if fullres_shape is not None:
             validate_preview_grid(
                 shape,
@@ -224,6 +236,7 @@ def read_previews(
             validate_preview_grid(
                 shape, ratio, hires_shape, tolerance=1 + ratio, reference_name="hires image", context=context, path=path
             )
+
         if not isfinite(max(shape) / scale):
             raise ReaderFormatError(
                 context=context,
