@@ -20,6 +20,7 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io import atera
 from spatialdata_io._cli import cli
+from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.readers.atera._fixtures import (
     BARCODES,
@@ -160,17 +161,25 @@ class TestAtera:
         np.testing.assert_array_equal(table.X.data, other.X.data)
         np.testing.assert_array_equal(table.X.indices, other.X.indices)
         np.testing.assert_array_equal(table.X.indptr, other.X.indptr)
+
         store = tmp_path / "selection.zarr"
         result.write(store)
         reopened = read_zarr(store)
         table = reopened.tables["table"]
-        assert table.obs_names.tolist() == list(BARCODES[:2])
-        assert table.var_names.tolist() == ["ENSG_A", "ENSG_B"]
-        assert table.obs["label_id"].tolist() == [3, 1]
-        assert isinstance(table.X, csr_array | csr_matrix)
-        np.testing.assert_array_equal(table.X.toarray(), np.array(COUNTS)[:2, [0, 2]])
         np.testing.assert_array_equal(table.obsm["X_pca"], [[1, 2], [3, 4]])
         assert {k: json.loads(v) for k, v in table.uns["atera"].items()} == DESCRIPTORS
+
+        exported = to_legacy_anndata(reopened)
+        assert isinstance(exported.X, csr_array)
+        for selected in (table, exported):
+            assert selected.obs_names.tolist() == list(BARCODES[:2])
+            assert selected.obs["label_id"].tolist() == [3, 1]
+            assert selected.var_names.tolist() == ["ENSG_A", "ENSG_B"]
+            np.testing.assert_array_equal(selected.obsm["spatial"], np.asarray(CENTROIDS[:2]), strict=True)
+            assert isinstance(selected.X, csr_array | csr_matrix)
+            np.testing.assert_array_equal(selected.X.data, np.array([11, 13], dtype=np.int32), strict=True)
+            np.testing.assert_array_equal(selected.X.indices, [0, 1])
+            np.testing.assert_array_equal(selected.X.indptr, [0, 1, 2])
 
     def test_box_without_cells_returns_empty_unlinked_counts(self, tmp_path: Path) -> None:
         write_manifest(tmp_path)
@@ -179,6 +188,7 @@ class TestAtera:
         data = atera(tmp_path, elements=["table"], table_target=None, table_bbox=(99, 99, 100, 100))
         assert data.tables["table"].shape == (0, 2)
         assert isinstance(data.tables["table"].X, csr_array)
+        np.testing.assert_array_equal(to_legacy_anndata(data).obsm["spatial"], np.empty((0, 2)), strict=True)
         with pytest.raises(ReaderFormatError, match="empty linked"):
             atera(tmp_path, elements=["cell_labels", "table"], table_bbox=(99, 99, 100, 100))
         path = tmp_path / "experiment.spatial"
@@ -431,8 +441,12 @@ class TestAtera:
         assert "atera_analysis_sw_version" not in result.attrs
 
     def test_unlinked_projected_table_without_cells_or_images(self, tmp_path: Path) -> None:
-        write_manifest(tmp_path)
+        manifest = write_manifest(tmp_path)
+        metadata = json.loads(manifest.read_text())
+        del metadata["pixel_size"]
+        manifest.write_text(json.dumps(metadata))
         write_matrices(tmp_path)
+
         data = atera(tmp_path, elements=["table"], table_target=None, feature_ids=["ENSG_B", "ENSG_A"])
         table = data.tables["table"]
         assert table.var_names.tolist() == ["ENSG_A", "ENSG_B"]
@@ -440,6 +454,7 @@ class TestAtera:
         np.testing.assert_array_equal(table.X.toarray(), [[11, 0], [0, 13], [17, 19]])
         assert not data.labels
         assert not data.images
+        np.testing.assert_array_equal(to_legacy_anndata(data).obsm["spatial"], np.asarray(CENTROIDS), strict=True)
 
     @pytest.mark.parametrize("with_csc", [False, True])
     def test_control_type_projection(self, tmp_path: Path, mocker: MockerFixture, *, with_csc: bool) -> None:

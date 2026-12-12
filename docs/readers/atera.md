@@ -64,7 +64,7 @@ The source files must remain accessible while lazy data are in use.
 | `obs["cell_id"]` | Exact signed 64-bit packed cell IDs. |
 | `var_names`, `var["feature_id"]` | Stable source feature IDs. Use these for `feature_ids`. |
 | `var["feature_name"]`, `var["feature_type"]` | Display name and source feature type. Display names can repeat. |
-| `obs["centroid_column"]`, `obs["centroid_row"]`, `obsm["spatial"]` | When both numeric centroid columns are present, they supply float64 XY cell centroids in `global` micrometres. |
+| `obs["centroid_column"]`, `obs["centroid_row"]`, `obsm["spatial"]` | When present, the matrix columns give X and Y in `global` micrometres. You can [export these float64 centroids to AnnData](../user/legacy_anndata.md) without an image or pixel size. |
 | `obs["region"]`, `obs["label_id"]` | For the default table target `cell_labels`, the region names the mask and `label_id` holds its positive uint32 ordinal. For `table_target="cell_boundaries"`, linkage uses `cell_id` instead of `label_id`. |
 
 Both indexes are unnamed and retain their literal columns. IDs pack the

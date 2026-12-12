@@ -327,7 +327,9 @@ def atera(  # noqa: PLR0913
         nucleus outlines are returned as ``cell_boundaries`` and ``nucleus_boundaries``.
         ``table`` keeps barcode and feature-ID order and the native integer count dtype.
         Its canonical CSR sparse array links through the one-based cell mask ordinal or the packed cell ID of a
-        boundary. ``transcripts`` contains float32 XYZ points in global micrometres
+        boundary. When present, the matrix's centroid columns supply XY in global
+        micrometres for ``obsm["spatial"]``, independently of image calibration.
+        ``transcripts`` contains float32 XYZ points in global micrometres
         with stable source row ordinals. ``morphology_3d`` uses the separately
         calibrated ``morphology_3d_um`` frame. Post-run ``he_image`` and ``if_image``
         use global µm when registered and independent pixel frames otherwise.

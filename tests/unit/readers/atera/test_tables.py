@@ -97,8 +97,16 @@ class TestReadTable:
         assert table.X.dtype == np.dtype("int32")
         np.testing.assert_array_equal(table.X.toarray(), np.asarray(COUNTS)[:, selected])
         assert list(table.var_names) == [FEATURE_IDS[index] for index in selected]
-        np.testing.assert_array_equal(table.obsm["spatial"], CENTROIDS)
         np.testing.assert_array_equal(table.varm["loadings"], [[index + 1] for index in selected])
+
+        np.testing.assert_array_equal(table.obsm["spatial"], np.asarray(CENTROIDS), strict=True)
+        spatial = table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]
+        assert spatial["axes"] == ["x", "y"]
+        assert spatial["units"] == "micrometer"
+        assert spatial["frame"] == "global"
+        evidence = spatial["calibration"]["global"]
+        assert "centroid_column" in evidence
+        assert "centroid_row" in evidence
 
     @pytest.mark.parametrize(("rows", "features"), [((2, 0, 1), (0, 1, 2, 3)), ((0, 1, 2), (3, 0, 2, 1))])
     def test_rejects_reordered_csc_axes(self, tmp_path: Path, rows: tuple[int, ...], features: tuple[int, ...]) -> None:

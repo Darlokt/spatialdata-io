@@ -268,6 +268,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- Atera records the source of physical cell centroids so `to_legacy_anndata`
+  can export them even when the ROI has no images or pixel size. Re-read the
+  original ROI to restore this metadata in previously saved stores.
+
 - MERSCOPE checks original boundary owners before filtering and validates
   heights only on selected planes. Metadata `fov` and `transcript_count`
   preserve exact unsigned integers, including decimal spellings such as `12.0`.

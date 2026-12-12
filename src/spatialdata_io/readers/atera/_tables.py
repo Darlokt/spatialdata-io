@@ -191,6 +191,9 @@ def _add_centroids(table: AnnData, coords: NDArray[np.float64]) -> None:
                 "units": "micrometer",
                 "frame": "global",
                 "position": "vendor cell centroid",
+                "calibration": {
+                    "global": "Atera cell_feature_matrix obs/centroid_column and obs/centroid_row in micrometres"
+                },
             }
         },
     }
