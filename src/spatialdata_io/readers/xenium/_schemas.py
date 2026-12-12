@@ -8,12 +8,20 @@ them. Cells/boundary identifiers are positive ``uint64`` in the integer-ID famil
 families use text IDs; binary text (XOA 1.0 feature names, XOA 1.3 cell IDs) is decoded
 strictly as UTF-8. Parquet columns are cast to the declared types; CSV twins are
 parsed by Arrow directly into them, so numbers follow Arrow's CSV grammar. The
-exception are signed transcript cell IDs, which a CSV must spell as decimal
+exception is the signed transcript cell ID, which a CSV must spell as decimal
 digits or ``-1``, because Arrow wraps hexadecimal in a signed type.
 Native cell summaries require float64 storage with unique nonempty string column
 names and the required nucleus centroid columns. Secondary analysis instead
-requires exact clustering headers and ordered,
-consecutive PCA/UMAP component columns after its barcode field.
+requires exact clustering headers and consecutive PCA/UMAP component columns
+after the barcode field. Metrics use unsigned counts, finite floating-point
+measurements and literal text for unrecognized fields.
+
+References
+----------
+- `10x Genomics, Understanding Xenium outputs
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_
+- `10x Genomics, Xenium Zarr arrays and label conventions
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr>`_
 """
 
 from __future__ import annotations
@@ -42,6 +50,58 @@ STRING_DTYPE = pd.ArrowDtype(STRING)
 FLOAT64 = pa.float64()
 FLOAT32 = pa.float32()
 UINT64 = pa.uint64()
+METRIC_TYPES = pa.schema(
+    [
+        ("adjusted_genomic_control_probe_rate", FLOAT64),
+        ("adjusted_negative_control_codeword_rate", FLOAT64),
+        ("adjusted_negative_control_probe_rate", FLOAT64),
+        ("cells_per_100um2", FLOAT64),
+        ("decoded_transcripts_per_100um2", FLOAT64),
+        ("estimated_number_of_false_positive_transcripts_per_cell", FLOAT64),
+        ("estimated_number_of_false_positive_transcripts_per_cell_including_genomic_counts", FLOAT64),
+        ("fraction_custom_transcripts_decoded_q20", FLOAT64),
+        ("fraction_empty_cells", FLOAT64),
+        ("fraction_non_empty_cells", FLOAT64),
+        ("fraction_of_ambiguous_cell_mask_pixels", FLOAT64),
+        ("fraction_of_ambiguous_nucleus_mask_pixels", FLOAT64),
+        ("fraction_of_cell_polygons_removed", FLOAT64),
+        ("fraction_of_cells_without_nucleus", FLOAT64),
+        ("fraction_of_nuclei_without_cell", FLOAT64),
+        ("fraction_of_nucleus_polygons_removed", FLOAT64),
+        ("fraction_predesigned_transcripts_decoded_q20", FLOAT64),
+        ("fraction_transcripts_assigned", FLOAT64),
+        ("fraction_transcripts_decoded_q20", FLOAT64),
+        ("genomic_control_probe_counts_per_control_per_cell", FLOAT64),
+        ("median_custom_genes_per_cell", FLOAT64),
+        ("median_custom_transcripts_per_cell", FLOAT64),
+        ("median_genes_per_cell", FLOAT64),
+        ("median_predesigned_genes_per_cell", FLOAT64),
+        ("median_predesigned_transcripts_per_cell", FLOAT64),
+        ("median_transcripts_per_cell", FLOAT64),
+        ("negative_control_codeword_rate", FLOAT64),
+        ("negative_control_probe_counts_per_control_per_cell", FLOAT64),
+        ("negative_control_probe_rate", FLOAT64),
+        ("nuclear_transcripts_per_100um2", FLOAT64),
+        ("num_cells_detected", UINT64),
+        ("number_of_cell_multi_polygons", UINT64),
+        ("number_of_cell_non_simple_polygons", UINT64),
+        ("number_of_nucleus_multi_polygons", UINT64),
+        ("number_of_nucleus_non_simple_polygons", UINT64),
+        ("region_area", FLOAT64),
+        ("segmented_cell_boundary_count", UINT64),
+        ("segmented_cell_boundary_frac", FLOAT64),
+        ("segmented_cell_imported_count", UINT64),
+        ("segmented_cell_imported_frac", FLOAT64),
+        ("segmented_cell_interior_count", UINT64),
+        ("segmented_cell_interior_frac", FLOAT64),
+        ("segmented_cell_nuc_expansion_count", UINT64),
+        ("segmented_cell_nuc_expansion_frac", FLOAT64),
+        ("segmented_cell_stain_frac", FLOAT64),
+        ("thickness_transcripts_high_quality", FLOAT64),
+        ("total_cell_area", FLOAT64),
+        ("total_high_quality_decoded_transcripts", UINT64),
+    ]
+)
 SELECTION_TYPES = {"Selection": STRING, "X": FLOAT64, "Y": FLOAT64, "Class": STRING, "Color": STRING}
 
 CELL_ID = "cell_id"
@@ -53,6 +113,7 @@ CELL_OPTIONAL_COUNTS = (
     "genomic_control_counts",
     "nucleus_count",
 )
+CIRCLE_COLUMNS = (CELL_ID, "x_centroid", "y_centroid", "cell_area")
 CELL_REQUIRED = (CELL_ID, *CELL_FLOATS, *CELL_REQUIRED_COUNTS)
 # Documented cells-table columns the reader relies on by name; XOA 2.0+ adds the
 # segmentation method.
@@ -160,7 +221,12 @@ def cell_types(family: Family) -> pa.Schema:
     """Return the declared types of the documented cells-table columns."""
     counts = (*CELL_REQUIRED_COUNTS, *CELL_OPTIONAL_COUNTS)
     return pa.schema(
-        [(CELL_ID, _id_type(family)), *((name, FLOAT64) for name in CELL_FLOATS), *((name, UINT64) for name in counts)]
+        [
+            (CELL_ID, _id_type(family)),
+            *((name, FLOAT64) for name in CELL_FLOATS),
+            *((name, UINT64) for name in counts),
+            ("segmentation_method", STRING),
+        ]
     )
 
 
@@ -282,7 +348,10 @@ def normalize_ids(
 ) -> pa.ChunkedArray:
     """Return non-null identifiers of the declared type: positive ``uint64``, signed assignments or UTF-8 text."""
     if pa.types.is_string(kind):
-        return normalize_text(column, CELL_ID, path=path, context=context)
+        text = normalize_text(column, CELL_ID, path=path, context=context)
+        if text.index("").as_py() >= 0:
+            raise ReaderFormatError(context=context, path=path, found="empty cell_id", expected="nonempty cell IDs")
+        return text
     if not pa.types.is_integer(column.type) or column.null_count:
         raise ReaderFormatError(
             context=context,
@@ -376,14 +445,17 @@ def require_finite(
 
 
 def normalize_cell_table(
-    table: pa.Table, declared: pa.Schema, *, path: Path, context: ReaderErrorContext
+    table: pa.Table, declared: pa.Schema, *, required: Sequence[str], path: Path, context: ReaderErrorContext
 ) -> tuple[pa.Table, pd.Index]:
     """Check cell annotation domains and preserve the complete Arrow table order."""
     for field in declared:
         index = table.schema.get_field_index(field.name)
         if index == -1 or field.name == CELL_ID:
             continue
-        column = cast_column(table[field.name], field.type, field.name, path=path, context=context)
+        if field.name == "segmentation_method":
+            column = normalize_text(table[field.name], field.name, path=path, context=context)
+        else:
+            column = cast_column(table[field.name], field.type, field.name, path=path, context=context)
         if field.name == "nucleus_area":
             # Writers store missing nucleus areas as null or NaN. Normalize both to NaN.
             column = column.fill_null(float("nan"))
@@ -391,11 +463,13 @@ def normalize_cell_table(
 
     cell_column = normalize_ids(table[CELL_ID], declared.field(CELL_ID).type, path=path, context=context)
     table = table.set_column(table.schema.get_field_index(CELL_ID), CELL_ID, cell_column)
-    if any(table[name].null_count for name in CELL_REQUIRED):
+    if any(table[name].null_count for name in required):
         raise ReaderFormatError(
             context=context, path=path, found="missing required values", expected="complete cell records"
         )
     for name in CELL_FLOATS:
+        if name not in required:
+            continue
         values = table[name].to_numpy()
         require_finite(values, name, path=path, context=context, allow_nan=name == "nucleus_area")
         if name in ("cell_area", "nucleus_area") and (values < 0).any():

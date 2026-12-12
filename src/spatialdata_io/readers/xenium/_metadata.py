@@ -1,27 +1,104 @@
-"""Read Xenium run, metrics and panel metadata into JSON-serializable records."""
+"""Separate Xenium discovery metadata from the values published with the dataset.
+
+The experiment determines the bundle family, pixel calibration and morphology
+paths. Only recognized run and panel fields are eligible for dataset attributes.
+Image paths, Ranger commands and nested producer payloads stay out of the store.
+
+The one-row metrics CSV has a 1 MiB limit. Known numeric columns use explicit
+Arrow types and unknown columns retain their text, including leading zeros.
+Panel identities describe the run even when expression is omitted. Target
+annotations are decoded only for the requested feature types.
+
+References
+----------
+- `10x Genomics, Experiment file metadata and versions
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/experiment-file>`_
+- `10x Genomics, Xenium analysis summary
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-analysis-summary>`_
+"""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, cast
 
-import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.metadata.json import read_json_object
+from spatialdata_io.readers.xenium._schemas import METRIC_TYPES, header_types
 from spatialdata_io.readers.xenium._version import detect_version
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.xenium._counts import FeatureSelection
+    from spatialdata_io.readers.xenium._layout import XeniumLayout
     from spatialdata_io.readers.xenium._version import Family
 
-# Path blocks name files inside the bundle and are not dataset metadata. The Xenium
-# Ranger command line can contain the producer's local paths.
-_EXCLUDED_KEYS = frozenset({"images", "xenium_explorer_files"})
+# Only publish recognized experiment fields. Future path blocks and producer commands stay private.
+_EXPERIMENT_KEYS = frozenset(
+    {
+        "analysis_sw_version",
+        "analysis_uuid",
+        "calibration_uuid",
+        "cassette_name",
+        "cassette_uuid",
+        "chemistry_version",
+        "experiment_uuid",
+        "fraction_transcripts_assigned",
+        "imported_cell_frac",
+        "instrument_sn",
+        "instrument_sw_version",
+        "major_version",
+        "minor_version",
+        "non_zero_matrix_entries",
+        "nuclear_transcripts_per_100um",
+        "num_cells",
+        "num_protein_targets",
+        "num_transcripts",
+        "num_transcripts_high_quality",
+        "panel_design_id",
+        "panel_designer_version",
+        "panel_name",
+        "panel_num_targets_custom",
+        "panel_num_targets_predesigned",
+        "panel_organism",
+        "panel_predesigned_id",
+        "panel_tissue_type",
+        "panel_type",
+        "patch_version",
+        "pixel_size",
+        "preservation_method",
+        "protein_subpanel_ids",
+        "region_area",
+        "region_name",
+        "roi_uuid",
+        "run_name",
+        "run_start_time",
+        "segmentation_stain",
+        "segmented_cell_boundary_frac",
+        "segmented_cell_interior_frac",
+        "segmented_cell_nuc_expansion_frac",
+        "segmented_cell_stain_frac",
+        "segmented_nucleus_focus_count",
+        "segmented_nucleus_focus_frac",
+        "segmented_nucleus_zstack_count",
+        "segmented_nucleus_zstack_frac",
+        "slide_id",
+        "thickness_of_high_quality_decoded_transcripts",
+        "total_cell_area",
+        "transcripts_per_100um",
+        "transcripts_per_cell",
+        "well_uuid",
+        "z_step_size",
+    }
+)
+_MAX_METRICS_BYTES = 1024 * 1024
 _RANGER_KEYS = ("version", "run_id", "original_analysis_uuid")
 _PANEL_KEYS = ("num_gene_targets", "num_targets", "panel_type", "species", "tissue", "spec_version")
 # Quoted metric values may contain newlines.
@@ -100,6 +177,13 @@ def _object(value: object, name: str, path: ArtifactFile, context: ReaderErrorCo
     return cast("dict[str, object]", value)
 
 
+def _public_value(value: object) -> bool:
+    """Exclude absolute paths and structured payloads from published metadata."""
+    if isinstance(value, str):
+        return not (PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute())
+    return value is None or isinstance(value, (bool, int, float))
+
+
 def read_experiment(path: ArtifactFile) -> Experiment:
     """Read ``experiment.xenium`` once: version, family, pixel size, image entries and attrs.
 
@@ -135,40 +219,36 @@ def read_experiment(path: ArtifactFile) -> Experiment:
             context=context, path=path, found=f"images = {images!r}", expected="nonempty relative image paths"
         )
 
-    attrs = {key: value for key, value in experiment.items() if key not in _EXCLUDED_KEYS}
-    if "xenium_ranger" in attrs:
-        ranger = _object(attrs["xenium_ranger"], "xenium_ranger", path, context)
-        attrs["xenium_ranger"] = {key: ranger[key] for key in _RANGER_KEYS if key in ranger}
+    attrs = {key: value for key, value in experiment.items() if key in _EXPERIMENT_KEYS and _public_value(value)}
+    subpanels = experiment.get("protein_subpanel_ids")
+    if isinstance(subpanels, list) and all(isinstance(item, str) and _public_value(item) for item in subpanels):
+        attrs["protein_subpanel_ids"] = subpanels
+    if "xenium_ranger" in experiment:
+        ranger = _object(experiment["xenium_ranger"], "xenium_ranger", path, context)
+        attrs["xenium_ranger"] = {
+            key: ranger[key] for key in _RANGER_KEYS if key in ranger and _public_value(ranger[key])
+        }
 
     return Experiment(version, family, pixel_size, {key: str(value) for key, value in images.items()}, attrs)
 
 
 def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str, object]:
-    """Read the one-row ``metrics_summary.csv``; Arrow infers the type of each metric.
-
-    The metric names and their types vary between releases, so no types are
-    declared. An empty field is missing (``None``); other fields become int64,
-    float64, boolean or text values as Arrow infers them. Dates and times,
-    which are not JSON values, keep their text.
-
-    Raises
-    ------
-    ReaderFormatError
-        If the file is not UTF-8 CSV, or is not one unique, nonempty header and
-        one record of equal width.
-    """
+    """Read a bounded one-record summary, preserving unknown metrics as literal text."""
+    if path.stat().st_size > _MAX_METRICS_BYTES:
+        raise ReaderFormatError(context=context, path=path, found="oversized metrics file", expected="at most 1 MiB")
     header = csv_header(path, context=context)
     if "" in header:
         raise ReaderFormatError(
             context=context, path=path, found="empty column name", expected="one nonempty header and one record"
         )
-    options = pacsv.ConvertOptions(null_values=[""], strings_can_be_null=True)
+    options = pacsv.ConvertOptions(
+        column_types=header_types(header, METRIC_TYPES),
+        include_columns=list(header),
+        null_values=[""],
+        strings_can_be_null=True,
+    )
     with csv_errors(context=context, path=path):
         table = pacsv.read_csv(path, parse_options=_PARSE, convert_options=options)
-        temporal = [field.name for field in table.schema if pa.types.is_temporal(field.type)]
-        if temporal:
-            options.column_types = dict.fromkeys(temporal, pa.string())
-            table = pacsv.read_csv(path, parse_options=_PARSE, convert_options=options)
     if table.num_rows != 1:
         raise ReaderFormatError(
             context=context,
@@ -176,13 +256,13 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
             found=f"{table.num_rows} records with columns {list(header)!r}",
             expected="one nonempty header and one record",
         )
-    # Arrow infers binary for text that is not UTF-8.
-    binary = [field.name for field in table.schema if pa.types.is_binary(field.type)]
-    if binary:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"metrics {binary!r} that are not UTF-8", expected="UTF-8 text"
-        )
-    return table.to_pylist()[0]
+    values = table.to_pylist()[0]
+    for name, value in values.items():
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ReaderFormatError(
+                context=context, path=path, found=f"nonfinite metric {name}", expected="finite metrics or empty fields"
+            )
+    return {name: value for name, value in values.items() if _public_value(value) and _public_value(name)}
 
 
 def _payload(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, object], dict[str, object]]:
@@ -195,8 +275,12 @@ def _payload(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str,
 def _panel_identity(panel: dict[str, object], path: ArtifactFile, context: ReaderErrorContext) -> dict[str, object]:
     """Keep the scalar identity fields of a panel; per-target entries stay unread."""
     identity = _object(panel.get("identity", {}), "panel.identity", path, context)
-    values: dict[str, object] = {key: value for key, value in identity.items() if isinstance(value, (str, int, float))}
-    return values | {key: panel[key] for key in _PANEL_KEYS if isinstance(panel.get(key), (str, int, float))}
+    values = {
+        key: identity[key]
+        for key in ("design_id", "name", "version")
+        if key in identity and _public_value(identity[key])
+    }
+    return values | {key: panel[key] for key in _PANEL_KEYS if key in panel and _public_value(panel[key])}
 
 
 def _gene_coverage(
@@ -255,7 +339,7 @@ def read_gene_panel(path: ArtifactFile, *, include_coverage: bool, context: Read
     identity = _panel_identity(panel, path, context)
     # Gene panels record their specification version beside the panel.
     spec = payload.get("spec_version")
-    if isinstance(spec, str):
+    if isinstance(spec, str) and _public_value(spec):
         identity["spec_version"] = spec
     coverage = (
         _gene_coverage(payload["targets"], path, context)
@@ -265,7 +349,9 @@ def read_gene_panel(path: ArtifactFile, *, include_coverage: bool, context: Read
     return GenePanel(identity, coverage)
 
 
-def read_protein_panel(path: ArtifactFile, *, context: ReaderErrorContext) -> ProteinPanel:
+def read_protein_panel(
+    path: ArtifactFile, *, context: ReaderErrorContext, include_targets: bool = True
+) -> ProteinPanel:
     """Return the protein panel identity and a 1:1 ``public_id`` target map.
 
     Raises
@@ -274,6 +360,8 @@ def read_protein_panel(path: ArtifactFile, *, context: ReaderErrorContext) -> Pr
         If targets are malformed or a ``public_id`` repeats.
     """
     _, panel = _payload(path, context)
+    if not include_targets:
+        return ProteinPanel(_panel_identity(panel, path, context), {})
     targets_value = panel.get("targets")
     if type(targets_value) is not list:
         raise ReaderFormatError(
@@ -308,3 +396,29 @@ def read_protein_panel(path: ArtifactFile, *, context: ReaderErrorContext) -> Pr
             )
         targets[public_id] = ProteinTarget(long_name, clone, codeword)
     return ProteinPanel(_panel_identity(panel, path, context), targets)
+
+
+def read_metadata(
+    layout: XeniumLayout, features: FeatureSelection, *, table: bool
+) -> tuple[dict[str, object], GenePanel | None, ProteinPanel | None]:
+    """Collect dataset metadata and decode only the requested panel annotations."""
+    context = layout.experiment.context
+    attrs: dict[str, object] = {"experiment": dict(layout.experiment.attrs)}
+    if layout.metrics is not None:
+        attrs["metrics_summary"] = read_metrics(layout.metrics, context=context("metrics_summary.csv"))
+    gene_panel = protein_panel = None
+    if layout.gene_panel is not None:
+        gene_panel = read_gene_panel(
+            layout.gene_panel,
+            context=context("gene_panel.json"),
+            include_coverage=table and (features is None or features == "all" or "Gene Expression" in features),
+        )
+        attrs["gene_panel"] = dict(gene_panel.identity)
+    if layout.protein_panel is not None:
+        protein_panel = read_protein_panel(
+            layout.protein_panel,
+            context=context("protein_panel.json"),
+            include_targets=table and (features is None or features == "all" or "Protein Expression" in features),
+        )
+        attrs["protein_panel"] = dict(protein_panel.identity)
+    return attrs, gene_panel, protein_panel

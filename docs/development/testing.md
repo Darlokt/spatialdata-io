@@ -10,10 +10,25 @@ This selects unit and synthetic integration tests without downloading datasets.
 uv run --no-sync pytest -m "not data"
 ```
 
-Put isolated tests under `tests/unit/` at paths matching the corresponding
-source modules. Tests for a single parser or storage boundary can use temporary
-files. Put public workflows, synthetic layouts, CLI workflows and data-backed
-regressions in `tests/integration/`.
+## Organize reader tests
+
+```text
+tests/
+├── unit/
+│   ├── readers/<reader>/test_<module>.py
+│   └── cli/commands/test_<reader>.py
+└── integration/readers/<reader>/
+    ├── _fixtures.py
+    ├── test_reader.py
+    └── test_data.py
+```
+
+Mirror each testable module, for example `_schemas.py` in `test_schemas.py`.
+Group related cases by operation. Use temporary files for isolated parser
+tests. Keep deterministic writers in `_fixtures.py`, public workflows and
+CLI round trips in `test_reader.py` and independent checks against downloaded
+sources in `test_data.py`. Create files only where there is behavior to test.
+A substantial command workflow can have its own `test_cli.py`.
 
 The collection hook assigns `unit` and `integration` from the directory
 below `tests/`. It assigns reader markers in `readers/<reader>/`,
@@ -28,22 +43,58 @@ through other fixtures. Mark individual expensive cases with `slow` so
 Run tests with shared resources or process-global state serially unless the
 runner isolates them.
 
+## Choose cases that distinguish behavior
+
+For each case, identify the plausible mistake it would catch. Keep a
+synthetic workflow per supported layout. Exercise a shared behavior on
+representative inputs and add combinations where the options interact.
+For example, mask selection needs coverage of each mask and of a combined
+read. Repeating all three choices for every release adds little when the
+mask layout is unchanged.
+
+Prefer a fixture where two plausible interpretations give different answers.
+For Xenium, swap two mask labels independently of the cell order and check
+the table, nucleus owners and a known mask pixel. Sequential labels would
+also pass an implementation that used the row number as the label.
+
+Test a malformed field at its parser. Let the shared utility tests cover
+generic decoder rules. Add an integration case when selection,
+filtering, deferred execution or persistence changes what the caller observes.
+When fixing a bug, extend the closest relevant test if it can distinguish
+the failure. Remove redundant cases when consolidating code. Keep assertions
+about values, errors and I/O guarantees independent of private call order. Avoid snapshots of type annotations,
+forwarding calls or the error order of unrelated invalid options.
+
 ## Verify a reader change
 
-For example, check the Visium implementation and its matching tests.
+For example, check Xenium and its command from the repository root.
 
 ```bash
-uv run --no-sync ruff check --no-fix src/spatialdata_io/readers/visium tests/unit/readers/visium tests/integration/readers/visium
-uv run --no-sync ruff format --check src/spatialdata_io/readers/visium tests/unit/readers/visium tests/integration/readers/visium
-uv run --no-sync pyrefly check src/spatialdata_io/readers/visium tests/unit/readers/visium tests/integration/readers/visium
-uv run --no-sync pytest -m "visium and not data"
+reader=xenium
+set -- "src/spatialdata_io/readers/$reader" "src/spatialdata_io/_cli/commands/$reader.py" \
+    "tests/unit/readers/$reader" "tests/integration/readers/$reader" "tests/unit/cli/commands/test_$reader.py"
+uv run --no-sync ruff check --no-fix "$@"
+uv run --no-sync ruff format --check "$@"
+uv run --no-sync pyrefly check "$@"
+uv run --no-sync pytest -m "$reader and not data"
 ```
 
-Include any modified CLI, shared or test modules in the static checks. For
-an API change, also run `tests/unit/cli/test_cli_alignment.py` and the
-affected CLI workflows. Pytest includes branch-aware coverage and missing-line
-output by default. A rewritten reader requires at least 90% targeted
-branch-aware coverage.
+Include modified CLI and test modules in the static checks. For an API
+change, run `tests/unit/cli/test_cli_alignment.py` and
+`tests/unit/cli/test_package.py` alongside the command's own tests. The
+shared checks cover registration, parameter names, writer options and help.
+Compare omitted options against the Python signature. Use a real CLI
+conversion to verify a meaningful selection and reopen the store to check
+the resulting elements and links. Stage the dataset under a different
+working directory. If relative overrides are supported, put a conflicting
+name in the working directory to catch accidental path resolution there.
+Check failure status for a missing required product. Reuse the same small
+fixture for Python and CLI so their selections can be compared directly.
+
+Pytest includes branch-aware coverage and missing-line output by default.
+Each reader requires at least 90% targeted branch-aware coverage.
+Use missed branches to find untested decisions. A case that only repeats an
+existing guarantee or forces an impossible private state adds little value.
 
 Review the [module docstrings](readers.md#write-module-docstrings) alongside
 their tests. Trace a representative source artifact to the documented output

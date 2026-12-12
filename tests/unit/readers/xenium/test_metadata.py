@@ -52,6 +52,19 @@ def _json(path: Path, payload: object) -> ArtifactFile:
 class TestReadExperiment:
     """experiment.xenium yields the version, family, calibration and kept attributes."""
 
+    def test_only_selected_run_fields_are_published(self, tmp_path: Path) -> None:
+        payload = EXPERIMENT | {
+            "run_name": r"C:\private\experiment",
+            "instrument_sn": "/private/instrument",
+            "credential": "secret",
+            "region_name": {"source": "/private/input"},
+            "protein_subpanel_ids": ["one", "two"],
+        }
+        attrs = read_experiment(_json(tmp_path / "experiment.xenium", payload)).attrs
+        assert attrs["protein_subpanel_ids"] == ["one", "two"]
+        assert {"run_name", "credential", "region_name", "instrument_sn"}.isdisjoint(attrs)
+        json.dumps(dict(attrs), allow_nan=False)
+
     def test_version_family_calibration_and_attrs(self, tmp_path: Path) -> None:
         experiment = read_experiment(_json(tmp_path / "experiment.xenium", EXPERIMENT))
 
@@ -109,9 +122,24 @@ class TestReadExperiment:
 
 
 class TestReadMetrics:
-    """metrics_summary.csv is one record whose metric types Arrow infers."""
+    """metrics_summary.csv is one record with typed metrics and literal extensions."""
 
-    def test_inferred_values_and_missing_fields(self, tmp_path: Path) -> None:
+    def test_exact_counts_and_literal_extensions(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "metrics_summary.csv")
+        path.write_text(
+            "num_cells_detected,region_area,id,count,location\n18446744073709551615,0.125,007,1e400,/private\n"
+        )
+        metrics = read_metrics(path, context=METRICS)
+        assert metrics == {"num_cells_detected": 2**64 - 1, "region_area": 0.125, "id": "007", "count": "1e400"}
+        json.dumps(metrics, allow_nan=False)
+
+    def test_oversized_summary(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "metrics_summary.csv")
+        path.write_bytes(b"a\n" + b"x" * 2**20)
+        with pytest.raises(ReaderFormatError, match="at most 1 MiB"):
+            read_metrics(path, context=METRICS)
+
+    def test_typed_values_and_missing_fields(self, tmp_path: Path) -> None:
         path = tmp_path / "metrics_summary.csv"
         path.write_text('run_name,num_cells_detected,fraction,empty,label,flag\n"run, 1",7275,0.875,,1e-3x,true\n')
 
@@ -120,10 +148,10 @@ class TestReadMetrics:
         assert metrics == {
             "run_name": "run, 1",
             "num_cells_detected": 7275,
-            "fraction": 0.875,
+            "fraction": "0.875",
             "empty": None,
             "label": "1e-3x",
-            "flag": True,
+            "flag": "true",
         }
         assert isinstance(metrics["num_cells_detected"], int)
 
@@ -133,19 +161,20 @@ class TestReadMetrics:
 
         metrics = read_metrics(ArtifactFile(path), context=METRICS)
 
-        assert metrics == {"run_name": "run\n1", "date": "2024-01-01", "time": "12:00:00", "count": 3}
+        assert metrics == {"run_name": "run\n1", "date": "2024-01-01", "time": "12:00:00", "count": "3"}
 
     @pytest.mark.parametrize(
         ("payload", "match"),
         [
+            (b"region_area\ninf\n", "nonfinite metric"),
             (b"a,b\n1\n", "Expected 2 columns, got 1"),
             (b"a,a\n1,2\n", "repeated column names"),
             (b"a,b\n1,2\n3,4\n", "2 records"),
             (b"a,b\n", "0 records"),
             (b",b\n1,2\n", "empty column name"),
-            (b"a\n\xff\n", "not UTF-8"),
+            (b"a\n\xff\n", "invalid UTF8"),
         ],
-        ids=["width", "duplicate", "two-records", "no-record", "empty-name", "utf8"],
+        ids=["nonfinite", "width", "duplicate", "two-records", "no-record", "empty-name", "utf8"],
     )
     def test_rejects_malformed_tables(self, tmp_path: Path, payload: bytes, match: str) -> None:
         path = tmp_path / "metrics_summary.csv"

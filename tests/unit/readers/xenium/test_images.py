@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dask.array as da
@@ -9,6 +10,7 @@ import numpy as np
 import pytest
 import tifffile
 from dask.callbacks import Callback
+from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
@@ -16,13 +18,11 @@ from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorC
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _images
-from spatialdata_io.readers.xenium._images import read_morphology
+from spatialdata_io.readers.xenium._images import check_grid, read_morphology
 from spatialdata_io.readers.xenium._layout import MorphologyImage
 from tests.integration.readers.xenium import _fixtures as fx
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pytest_mock import MockerFixture
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
@@ -188,3 +188,27 @@ class TestReadMorphology:
 
         with pytest.raises(ValueError, match=r"exceed the spatial extent of the morphology image \(24 x 32"):
             _read(images, raster=make_raster_options((4, 8)))
+
+
+GRID_CONTEXT = ReaderErrorContext("xenium", "pixel grid", "6.0.0")
+
+
+class TestCheckGrid:
+    """Masks and morphology images share one calibrated pixel grid."""
+
+    def test_equal_grids_including_pyramids(self) -> None:
+        image = Image2DModel.parse(np.zeros((2, 8, 6), dtype=np.float32), dims=("c", "y", "x"), scale_factors=[2])
+        labels = Labels2DModel.parse(np.zeros((8, 6), dtype=np.uint32), dims=("y", "x"))
+        assert isinstance(image, DataTree)
+        assert isinstance(labels, DataArray)
+
+        check_grid({"morphology_focus": image, "cell_labels": labels}, Path("bundle"), GRID_CONTEXT)
+
+    def test_unequal_grids_raise(self) -> None:
+        image = Image2DModel.parse(np.zeros((2, 8, 6), dtype=np.float32), dims=("c", "y", "x"))
+        labels = Labels2DModel.parse(np.zeros((8, 5), dtype=np.uint32), dims=("y", "x"))
+
+        with pytest.raises(ReaderFormatError, match="masks and morphology images on one pixel grid") as caught:
+            check_grid({"morphology_focus": image, "cell_labels": labels}, Path("bundle"), GRID_CONTEXT)
+
+        assert caught.value.context == GRID_CONTEXT

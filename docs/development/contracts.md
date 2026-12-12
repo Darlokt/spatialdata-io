@@ -26,7 +26,7 @@ The shared boundary gives formats the same validation and resource behavior.
 For example, `table` can check that table IDs exactly match a supplied shape
 index. The reader knows what the IDs denote, which shapes they refer to and
 whether a geometry drop removes table rows.
-[Visium walkthrough](visium-walkthrough.md)
+[Xenium example](reader-workflow.md)
 
 Import each operation from its implementation module, for example
 `from spatialdata_io.readers._utils.table.sparse import as_csr_array`.
@@ -72,6 +72,14 @@ on a newly assembled result. It updates `spatialdata_io_software_version`,
 the format version clears a stale value. Unrelated attributes survive, and
 mapping errors propagate without rollback. This operation reads no source data.
 
+Decide separately what belongs in the result's reader-specific metadata.
+Project the fields users need from manifests and panel files. A manifest can
+also contain local paths, command lines or credentials. Keep those out of
+published attributes. For extensible CSV summaries, declare the types of known
+metrics and a policy for unknown columns. Xenium keeps unfamiliar values as
+literal text so a code such as `007` survives a store round trip. Enforce any
+documented size limit before reading a whole file. [Xenium metadata](../readers/xenium.md#metadata)
+
 During discovery, interpret the selected filename and carry its meaning alongside
 the validated path. For example, a CODEX link named `reg001_compensated.csv`
 declares both the CSV encoding and the compensated signal product. Table parsing
@@ -86,6 +94,10 @@ stores under explicit resource owners, including on error. [Dataset paths
 and symlinks](../user/paths.md)
 
 ## Element and annotation names
+
+Choose [stable output keys](readers.md#name-the-returned-elements) before
+validating their spelling. A dataset identifier can distinguish coordinate
+frames without changing the product keys consumed by scripts.
 
 `names.validate_element_name()` checks explicit caller names. For names
 derived from source files, `names.sanitize_element_name()` repairs invalid

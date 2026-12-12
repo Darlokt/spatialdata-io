@@ -1,13 +1,18 @@
 """Map the ``experiment.xenium`` format version to one of three bundle families.
 
-The ``major_version``/``minor_version``/``patch_version`` fields describe the
-format of the analysis outputs, not the software release. Xenium Ranger rewrites
-them to its own output format, except ``rename``, so they are the only reliable
-layout discriminator. Software strings are provenance only.
+The ``major_version``, ``minor_version`` and ``patch_version`` fields describe the
+format of the analysis outputs. Xenium Ranger can write a new format while
+retaining information about the original run. Use the format fields whenever
+present and consult the software string only for early unversioned runs.
 
 XOA 1.0 and 1.1 predate the version fields. The documented release table maps
 XOA 1.2 to format 1.1, 1.3-1.9 to formats 2.x-3.x, 2.0 to 4.0, 3.x to 5.x and
 4.0 to 6.x; only a major version change breaks compatibility.
+
+References
+----------
+- `10x Genomics, Experiment file metadata and versions
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/experiment-file>`_
 """
 
 from __future__ import annotations

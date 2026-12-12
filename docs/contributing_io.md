@@ -17,7 +17,7 @@ To contribute a reader and make code review efficient, we kindly ask for:
 - the **specification** for the raw data: a link to a (ideally) _public_ resource describing how the data is organized, and/or, for a new version of an already supported technology, a changelog describing in detail which changes are introduced;
 - the **reader** itself: a Python function, generally supported by helper functions/classes/enums, that reads the raw data and returns a `SpatialData` object;
 - example **data**: preferably one or more (very) small _public_ datasets, with a permissive license, to represent the data across various versions and cover potential edge cases of the raw data format. Alternatively (or preferably, in addition), scripts to easily download _public_ and licensed data.
-- **test** functions: to ensure that the reader parses the data correctly. If helper functions are used, they should also be tested.
+- **test** functions: to ensure that the reader parses the data correctly. Cover each distinct behavior at its owning boundary.
 
 ### The specification
 
@@ -29,7 +29,7 @@ The advantage of a public specification is that it makes contributions and bugfi
 
 ### Reader architecture
 
-Dataset readers take `path`, discover their layout once, build the requested elements and link their tables. The developer guide explains how to register and test a new reader. A worked example traces a Visium dataset from its files to a linked table and images. [Adding a reader](development/readers.md), [Visium walkthrough](development/visium-walkthrough.md), [Shared utilities](development/contracts.md)
+Use the [reader design](development/readers.md) for the public signature, selection vocabulary, output names, module layout and documentation. [Follow a Xenium selection](development/reader-workflow.md) through the Python reader, CLI and stored result. [Shared utilities](development/contracts.md) own storage and validation common to multiple formats.
 
 #### Experimental readers
 
@@ -123,7 +123,7 @@ Keep the downloaded files under `data/`, or pass `--output` and set `SPATIALDATA
 
 ### Testing multiple versions
 
-When multiple versions of the raw data format are present, we encourage testing the reader on all of them to ensure backward compatibility. This task is greatly simplified if small test datasets are used for the CI tests. If this is not available, we suggest running the tests locally on multiple versions of the data before the PR is ready for review.
+Provide a small deterministic fixture for each supported layout. Exercise representative producer versions and add combinations where behavior differs. Use public datasets to verify scientific assumptions independently.
 
 ### Testing that the visualization and table annotations are correct
 
@@ -138,18 +138,18 @@ Two numerical checks make this visual review reproducible:
 
 ### Testing auxiliary functions
 
-Exercise the parser or transformation at the module that owns it, then check the combined result in one reader workflow. For example, `tests/unit/readers/visium/test_layout.py` covers artifact discovery and `tests/integration/readers/visium/test_visium.py` checks the returned table, spots and images together. [Worked Visium example](development/visium-walkthrough.md)
+Test each invariant where it is owned. For example, `tests/unit/readers/xenium/test_layout.py` covers discovery and `tests/integration/readers/xenium/test_reader.py` verifies the selected elements and their relationships. [Choosing cases](development/testing.md#choose-cases-that-distinguish-behavior)
 
 ## Adding a new converter
 
 Readers are developed to parse raw data from spatial omics technologies. We also provide converters to convert data from/to other general data formats, i.e. data formats that are not specific to a single (or a small set) of spatial omics technologies.
 An example of this is the legacy `AnnData` spatial format, used in early versions of `squidpy`.
 
-Converters are not the primary scope of `spatialdata-io`, so we will just give some general indications: if you are interested in contributing a converter, please adapt and follow the guidelines as for readers (in particular, link to a specification, provide test data, and write extensive tests). Feedback is welcome: if you find it useful, we can expand this section of the contribution guide.
+Converters are not the primary scope of `spatialdata-io`, so we will just give some general indications: if you are interested in contributing a converter, please adapt and follow the guidelines as for readers (in particular, link to a specification, provide test data, and test the scientific contract). Feedback is welcome: if you find it useful, we can expand this section of the contribution guide.
 
 ## Updating the CLI for readers and converters
 
-Register a reader command under `src/spatialdata_io/_cli/commands/` and in the lazy CLI group. Keep the command's options consistent with the public Python reader, add its help and conversion tests, and check the generated reference. [CLI registration](development/readers.md#expose-document-and-verify-the-reader), [Command-line reference](cli.md)
+Follow the [CLI conventions](development/readers.md#match-the-cli-to-the-python-reader). Verify the generated [command reference](cli.md) and reopen the output of a scripted conversion to compare it with the Python selection.
 
 ## Bug tracking
 
@@ -185,7 +185,7 @@ As a wrap-up, here is a checklist of the main points to consider when contributi
 
 - Reader implementation
     - [ ] Implement reader functions in `src/spatialdata_io/readers/`, or `src/spatialdata_io/experimental/` for experimental formats
-    - [ ] Keep schemas and layout names in their reader-owned modules
+    - [ ] Follow the [reader design](development/readers.md) for parameter order, selection, names, module boundaries and manufacturer references
 
 - Example data
     - [ ] Provide (very) small public test dataset(s) (~100kB–10MB, preferred), licensed with a permissive license (e.g. CC BY 4.0)
@@ -203,7 +203,7 @@ As a wrap-up, here is a checklist of the main points to consider when contributi
     - [ ] Verify visualization/alignment with `spatialdata-plot` or `napari-spatialdata`
     - [ ] Add proxy tests for spatial extent correctness (`spatialdata.get_extent()`)
     - [ ] Add proxy tests for coloring/annotations of selected elements/features
-    - [ ] Add tests for auxiliary/helper functions if present
+    - [ ] Exercise distinct parser, coordinate and linkage decisions at their owning boundaries
 
 - Extra
     - [ ] Update the command and lazy registration under `src/spatialdata_io/_cli/` when the public reader or CLI changes

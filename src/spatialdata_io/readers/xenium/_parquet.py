@@ -1,4 +1,10 @@
-"""Own a Xenium Parquet file for footer inspection or projected payload reading."""
+"""Scope each Xenium Parquet read to a single open file.
+
+Cell and boundary readers validate the footer and project columns before
+closing the file. Transcript discovery uses only the footer. Each delayed
+task reopens the path to read one row group, so no open file enters the graph.
+Arrow format failures include the artifact and detected Xenium version.
+"""
 
 from __future__ import annotations
 

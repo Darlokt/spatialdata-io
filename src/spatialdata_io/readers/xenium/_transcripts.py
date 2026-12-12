@@ -14,12 +14,17 @@ over its gzip companion when both are present.
 Every task opens its source, reads only the documented columns of its partition
 with their declared Arrow types, and validates it when computed: no nulls,
 finite floating-point values (coordinates, ``qv``, ``nucleus_distance``),
-features from the count matrix, and cell IDs from the cell population or the
+binary ``overlaps_nucleus``, features from the count matrix, and cell IDs from the cell population or the
 unassigned sentinel (``UNASSIGNED``; ``-1`` with integer IDs). Rows keep their
 source order and every ``qv``; the vendor count matrix uses only assigned
 transcripts with ``qv >= 20``. Columns stay Arrow-backed, except the NumPy
 coordinates ``x``, ``y``, ``z`` and the categorical ``feature_name`` that
 :class:`~spatialdata.models.PointsModel` requires.
+
+References
+----------
+- `10x Genomics, Understanding Xenium outputs
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_
 """
 
 from __future__ import annotations
@@ -115,6 +120,10 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
             columns[name] = arrow_series(normalize_text(column, name, path=path, context=spec.context))
         else:
             values = cast_column(column, kind, name, path=path, context=spec.context)
+            if name == "overlaps_nucleus" and (values.to_numpy() > 1).any():
+                raise ReaderFormatError(
+                    context=spec.context, path=path, found="nonbinary overlaps_nucleus", expected="0 or 1"
+                )
             if name in _COORDINATES:
                 # Reuse the required NumPy coordinate vector for validation and PointsModel.
                 coordinates = values.to_numpy()

@@ -6,11 +6,23 @@ contiguous and each ring repeats its first vertex. Polygons are simplified for
 visualization and are frequently not valid geometries; the masks in
 ``cells.zarr.zip`` are the exact segmentation.
 
+Each XOA 1.x nucleus shares the mask label of its cell. In later bundles a
+cell can own several nuclei, each with a separate polygon-set label. Validate
+owners before filtering so a malformed identity cannot disappear with a
+dropped ring. Dropping a cell affects its circles, nuclei and table row only.
+
 Vertices are traced through boundary-pixel centres in pixel-index coordinates,
 so they lie half a pixel up and left of the corner frame shared by masks, images,
 centroids and transcripts. This was measured uniformly on bundles from XOA 1.0.1
 to 4.0.0.19. Source vertices are kept; a ``Translation`` of half a pixel registers
 them in the ``global`` micrometre frame.
+
+References
+----------
+- `10x Genomics, Understanding Xenium outputs
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_
+- `10x Genomics, Xenium Zarr arrays and label conventions
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr>`_
 """
 
 from __future__ import annotations
@@ -53,7 +65,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._cells import CellStore
-    from spatialdata_io.readers.xenium._layout import TabularSource
+    from spatialdata_io.readers.xenium._layout import TabularSource, XeniumLayout
     from spatialdata_io.readers.xenium._tables import Cells
     from spatialdata_io.readers.xenium._version import Family
 
@@ -68,8 +80,8 @@ _MIN_RING_COORDINATES = 4
 class Polygons:
     """Source polygons in file order, before the invalid-geometry policy.
 
-    ``labels`` are mask labels when known and ``None`` for hexadecimal-ID nuclei
-    without ``cells.zarr.zip``. ``geometries`` is ``None`` where a ring has fewer
+    Labels may be unavailable for cell polygons without a native store.
+    ``geometries`` is ``None`` where a ring has fewer
     than four coordinates (``degenerate``). ``path`` and ``context`` identify the
     source in later policy and model errors.
     """
@@ -163,13 +175,14 @@ def _runs(vertices: _Vertices, path: Path, context: ReaderErrorContext) -> tuple
     return starts, lengths
 
 
-def read_polygons(
+def read_polygons(  # noqa: PLR0913 - The selected boundary and independent sources of identity.
     source: TabularSource,
     family: Family,
     kind: BoundaryKind,
     store: CellStore | None,
     *,
     context: ReaderErrorContext,
+    population: pd.Index | None = None,
 ) -> Polygons:
     """Group contiguous vertex rows into polygons and check them against the cell store.
 
@@ -187,10 +200,23 @@ def read_polygons(
             context=context,
             path=path,
             found="nucleus boundaries without label_id (early XOA 2.0 builds)",
-            expected="label_id to separate the nuclei of multinucleate cells; use include_nucleus_boundaries=False",
+            expected="label_id to separate the nuclei of multinucleate cells; omit nucleus_boundaries from elements",
         )
 
     starts, lengths = _runs(vertices, path, context)
+    cell_ids = vertices.ids[starts]
+    file_labels = None if vertices.labels is None else vertices.labels[starts]
+    if kind == "cell" and not cell_ids.is_unique:
+        raise ReaderFormatError(
+            context=context, path=path, found="repeated cell polygon IDs", expected="one polygon per cell ID"
+        )
+    if file_labels is not None and (file_labels == 0).any():
+        raise ReaderFormatError(context=context, path=path, found="background label", expected="uint32 labels from 1")
+
+    labels = _polygon_labels(
+        family, kind, cell_ids, file_labels, store, population=population, path=path, context=context
+    )
+
     degenerate = lengths < _MIN_RING_COORDINATES
     if degenerate.any():
         geometries = np.full(len(starts), None, dtype=object)
@@ -199,18 +225,6 @@ def read_polygons(
             geometries[built] = _polygons(vertices.coordinates[np.repeat(built, lengths)], lengths[built])
     else:
         geometries = _polygons(vertices.coordinates, lengths)
-
-    cell_ids = vertices.ids[starts]
-    file_labels = None if vertices.labels is None else vertices.labels[starts]
-    if store is not None:
-        labels = _store_labels(file_labels, cell_ids, kind, store, path=path, context=context)
-    elif file_labels is not None:
-        labels = _uint32_labels(file_labels, path, context)
-    elif family == "integer_ids":
-        # Integer cell IDs are their own mask labels; nuclei carry their cell's label.
-        labels = _uint32_labels(cell_ids.to_numpy(dtype=np.uint64), path, context)
-    else:
-        labels = None
 
     return Polygons(kind, cell_ids, labels, geometries, degenerate, path, context)
 
@@ -221,56 +235,68 @@ def _polygons(coordinates: NDArray[np.float64], lengths: NDArray[np.intp]) -> ND
     return shapely.from_ragged_array(shapely.GeometryType.POLYGON, coordinates, (offsets, np.arange(len(lengths) + 1)))
 
 
-def _uint32_labels(
-    values: NDArray[np.uint32] | NDArray[np.uint64], path: Path, context: ReaderErrorContext
-) -> NDArray[np.uint32]:
-    """Convert label IDs to uint32 without truncation and reject background labels."""
-    labels = cast_column(pa.chunked_array([values]), pa.uint32(), LABEL_ID, path=path, context=context).to_numpy()
-    if (labels == 0).any():
-        raise ReaderFormatError(
-            context=context, path=path, found="nonpositive or oversized labels", expected="uint32 labels from 1"
-        )
-    return labels
-
-
-def _store_labels(  # noqa: PLR0913, RUF100 - Labels, owners and the error origin.
-    file_labels: NDArray[np.uint32] | None,
-    cell_ids: pd.Index,
+def _polygon_labels(  # noqa: PLR0913 - The source identities, available references and error location.
+    family: Family,
     kind: BoundaryKind,
-    store: CellStore,
+    cell_ids: pd.Index,
+    labels: NDArray[np.uint32] | None,
+    store: CellStore | None,
     *,
+    population: pd.Index | None,
     path: Path,
     context: ReaderErrorContext,
-) -> NDArray[np.uint32]:
-    """Return polygon mask labels whose owning cells agree with ``cells.zarr.zip``."""
-    rows = store.cell_ids.get_indexer(cell_ids)
-    if (rows < 0).any():
-        raise ReaderFormatError(
-            context=context, path=path, found="cell IDs absent from cells.zarr.zip", expected="known cell IDs"
-        )
-    if file_labels is None:
-        # Integer and hexadecimal families: a nucleus carries its cell's label.
-        return store.cell_labels[rows]
-
-    # Polygon sets: label = polygon index + 1 of the named set, owned by cell_index.
-    labels = _uint32_labels(file_labels, path, context)
-    if kind == "cell":
-        agrees = np.array_equal(labels, store.cell_labels[rows])
-    elif store.nucleus_cells is None:
-        raise ReaderFormatError(
-            context=context, path=path, found="no nucleus polygon set in cells.zarr.zip", expected="a nucleus set"
-        )
+) -> NDArray[np.uint32] | None:
+    """Validate owners against a complete population and use the family's label convention."""
+    if store is None:
+        if population is not None and not cell_ids.isin(population).all():
+            raise ReaderFormatError(
+                context=context, path=path, found="unknown cell IDs", expected="owners in the cell population"
+            )
+        if family == "hex_ids" and kind == "nucleus":
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found="hexadecimal-ID nuclei without cells.zarr.zip",
+                expected="seg_mask_value labels from cells.zarr.zip",
+            )
+        if family != "integer_ids":
+            return labels
+        expected = cast_column(
+            pa.chunked_array([pa.array(cell_ids)]), pa.uint32(), LABEL_ID, path=path, context=context
+        ).to_numpy()
     else:
-        owners = store.nucleus_cells
-        agrees = not (labels > len(owners)).any() and np.array_equal(owners[labels - 1], rows)
-    if not agrees:
+        rows = store.cell_ids.get_indexer(cell_ids)
+        if (rows < 0).any():
+            raise ReaderFormatError(
+                context=context, path=path, found="cell IDs absent from cells.zarr.zip", expected="known cell IDs"
+            )
+        if family == "polygon_sets" and kind == "nucleus":
+            owners = store.nucleus_cells
+            if owners is None:
+                raise ReaderFormatError(
+                    context=context,
+                    path=path,
+                    found="no nucleus polygon set in cells.zarr.zip",
+                    expected="a nucleus set",
+                )
+            if labels is None or (labels > len(owners)).any() or not np.array_equal(owners[labels - 1], rows):
+                raise ReaderFormatError(
+                    context=context,
+                    path=path,
+                    found="label_id values owned by other cells in cells.zarr.zip",
+                    expected="nucleus labels in polygon-set order for the specified cells",
+                )
+            return labels
+        # Both one-to-one families assign the cell mask value to its nucleus.
+        expected = store.cell_labels[rows]
+    if labels is not None and not np.array_equal(labels, expected):
         raise ReaderFormatError(
             context=context,
             path=path,
-            found="label_id values owned by other cells in cells.zarr.zip",
-            expected="label_id = polygon index + 1 of the stored set, owned by the polygon's cell",
+            found="label_id values owned by other cells",
+            expected="the mask label of each owning cell",
         )
-    return labels
+    return expected
 
 
 def apply_policy(polygons: Polygons, policy: InvalidGeometryPolicy) -> NDArray[np.bool_]:
@@ -310,7 +336,7 @@ def _parse(frame: gpd.GeoDataFrame, polygons: Polygons, pixel_size: float) -> gp
             context=polygons.context,
             path=polygons.path,
             found="no polygons to return",
-            expected=f"at least one polygon; use include_{polygons.kind}_boundaries=False",
+            expected=f"at least one polygon; omit {polygons.kind}_boundaries from elements",
         )
     # Register pixel-index vertices in the corner frame without changing them.
     half = pixel_size / 2
@@ -327,23 +353,56 @@ def make_cell_polygons(polygons: Polygons, kept: NDArray[np.bool_], pixel_size: 
 def make_nucleus_polygons(polygons: Polygons, kept: NDArray[np.bool_], pixel_size: float) -> gpd.GeoDataFrame:
     """Index nucleus polygons by nucleus mask label, with their owning ``cell_id``."""
     if polygons.labels is None:
-        raise ReaderFormatError(
-            context=polygons.context,
-            path=polygons.path,
-            found="hexadecimal-ID nuclei without cells.zarr.zip",
-            expected="seg_mask_value labels from cells.zarr.zip; use include_nucleus_boundaries=False",
-        )
+        message = "Nucleus polygons require validated mask labels."
+        raise ValueError(message)
     index = pd.Index(polygons.labels[kept], name=LABEL_ID)
     cell_ids = pd.Series(polygons.cell_ids[kept].array, index=index)
     frame = gpd.GeoDataFrame({CELL_ID: cell_ids}, geometry=gpd.GeoSeries(polygons.geometries[kept], index=index))
     return _parse(frame, polygons, pixel_size)
 
 
-def make_circles(cells: Cells, kept: NDArray[np.bool_]) -> gpd.GeoDataFrame:
+def make_circles(cells: Cells, kept: NDArray[np.bool_] | None) -> gpd.GeoDataFrame:
     """Return centroid circles whose area equals the exact mask ``cell_area``."""
-    centres = cells.frame[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)[kept]
-    radius = np.sqrt(cells.frame["cell_area"].to_numpy(dtype=np.float64)[kept] / np.pi)
-    index = cells.ids[kept].rename(CELL_ID)
+    frame = cells.frame if kept is None else cells.frame.iloc[kept]
+    centres = frame[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)
+    radius = np.sqrt(frame["cell_area"].to_numpy(dtype=np.float64) / np.pi)
+    index = (cells.ids if kept is None else cells.ids[kept]).rename(CELL_ID)
     geometry = gpd.GeoSeries(shapely.points(centres), index=index)
     frame = gpd.GeoDataFrame({"radius": pd.Series(radius, index=index)}, geometry=geometry)
     return ShapesModel.parse(frame, transformations={"global": Identity()})
+
+
+def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and selected sources.
+    layout: XeniumLayout,
+    store: CellStore | None,
+    population: pd.Index | None,
+    cells: Cells | None,
+    *,
+    circles: bool,
+    policy: InvalidGeometryPolicy,
+) -> tuple[dict[str, gpd.GeoDataFrame], NDArray[np.bool_] | None]:
+    """Apply the invalid-geometry policy once; an invalid cell polygon drops its whole entity."""
+    family, pixel_size = layout.experiment.family, layout.experiment.pixel_size
+    elements: dict[str, gpd.GeoDataFrame] = {}
+    dropped = pd.Index([])
+
+    if layout.cell_boundaries is not None:
+        context = layout.experiment.context("cell boundaries")
+        polygons = read_polygons(layout.cell_boundaries, family, "cell", store, population=population, context=context)
+        kept = apply_policy(polygons, policy)
+        dropped = polygons.cell_ids[~kept]
+        elements["cell_boundaries"] = make_cell_polygons(polygons, kept, pixel_size)
+
+    if layout.nucleus_boundaries is not None:
+        context = layout.experiment.context("nucleus boundaries")
+        nuclei = read_polygons(
+            layout.nucleus_boundaries, family, "nucleus", store, population=population, context=context
+        )
+        kept = apply_policy(nuclei, policy) & ~nuclei.cell_ids.isin(dropped)
+        elements["nucleus_boundaries"] = make_nucleus_polygons(nuclei, kept, pixel_size)
+
+    keep = ~cells.ids.isin(dropped) if cells is not None and len(dropped) else None
+    if circles and cells is not None:
+        elements["cell_circles"] = make_circles(cells, keep)
+
+    return elements, keep

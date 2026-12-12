@@ -6,6 +6,10 @@ an HDF5 count matrix over its MatrixMarket directory or archive. Image paths
 come from the ``images`` block of ``experiment.xenium``, never from version
 guesses, because Xenium Ranger keeps the input bundle's image files.
 
+An explicit selection requires every named output. Only default discovery
+treats the post-run H&E and IF images as optional. A table and transcripts
+share a count source, while circles can use the cells file on its own.
+
 Artifacts, with the alternatives discovery accepts::
 
     outs/
@@ -28,6 +32,13 @@ members keep their bundle names.
 Each tabular source carries the declared Arrow types of its documented columns
 in the bundle's family (:mod:`._schemas`), so element readers never map the
 family to column types.
+
+References
+----------
+- `10x Genomics, Xenium output files at a glance
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-at-a-glance>`_
+- `10x Genomics, Experiment file metadata and versions
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/experiment-file>`_
 """
 
 from __future__ import annotations
@@ -41,9 +52,7 @@ from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKe
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import (
-    DatasetRoot,
-)
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.xenium._metadata import read_experiment
 from spatialdata_io.readers.xenium._schemas import boundary_types, cell_types, transcript_types
@@ -68,22 +77,30 @@ _ALIGNED_SUFFIXES: tuple[tuple[str, Literal["he", "if"]], ...] = (
 _HE_HEADER_PROBE_BYTES = 64 * 1024
 
 
-@dataclass(frozen=True, slots=True)
-class Selection:
-    """Validated products of one read; ``table_target`` is ``None`` for an unlinked or absent table."""
-
-    table: bool
-    table_target: TableTarget | None
-    cell_labels: bool
-    nucleus_labels: bool
-    cell_polygons: bool
-    cell_circles: bool
-    nucleus_polygons: bool
-    transcripts: bool
-    morphology_focus: bool
-    morphology_mip: bool
-    aligned_images: HeAlignment | None
-    analysis: bool
+Element = Literal[
+    "table",
+    "cell_labels",
+    "nucleus_labels",
+    "cell_boundaries",
+    "nucleus_boundaries",
+    "cell_circles",
+    "transcripts",
+    "morphology_focus",
+    "morphology_mip",
+    "he_image",
+    "if_image",
+]
+DEFAULT_ELEMENTS: frozenset[Element] = frozenset(
+    {
+        "table",
+        "cell_labels",
+        "nucleus_labels",
+        "cell_boundaries",
+        "nucleus_boundaries",
+        "transcripts",
+        "morphology_focus",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,11 +130,11 @@ type CountSource = H5Counts | MtxFiles | MtxArchive
 
 
 @dataclass(frozen=True, slots=True)
-class TranscriptInputs:
-    """The transcript artifact and the matrix that supplies its vocabulary."""
+class PointsSource:
+    """Transcripts without an expression table need only the matrix axes."""
 
-    source: TabularSource
-    vocabulary: CountSource
+    matrix: CountSource
+    transcripts: TabularSource
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,20 +170,29 @@ type AnalysisSource = AnalysisDirectory | AnalysisArchive
 
 
 @dataclass(frozen=True, slots=True)
+class TableSource:
+    """The two ordered cell populations, optional analysis and points sharing the same axes."""
+
+    cells: TabularSource
+    matrix: CountSource
+    analysis: AnalysisSource | None
+    transcripts: TabularSource | None
+
+
+@dataclass(frozen=True, slots=True)
 class XeniumLayout:
     """Validated paths of one read; ``None`` marks an unselected or absent optional source."""
 
     root: DatasetRoot
     experiment: Experiment
     cells_store: ArtifactFile | None
-    cells: TabularSource | None
+    circle_cells: TabularSource | None
     cell_boundaries: TabularSource | None
     nucleus_boundaries: TabularSource | None
-    counts: CountSource | TranscriptInputs | None
+    expression: TableSource | PointsSource | None
     focus: MorphologyImage | None
     mip: MorphologyImage | None
     aligned: tuple[AlignedImage, ...]
-    analysis: AnalysisSource | None
     metrics: ArtifactFile | None
     gene_panel: ArtifactFile | None
     protein_panel: ArtifactFile | None
@@ -307,12 +333,18 @@ def _he_registration(
     )
 
 
-def _aligned(root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignment) -> tuple[AlignedImage, ...]:
+def _aligned(
+    root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignment, elements: frozenset[Element] | None
+) -> tuple[AlignedImage, ...]:
     """Discover post-Xenium images and their optional registration artifacts."""
     context = experiment.context("post-Xenium images")
+    if elements is not None and elements.isdisjoint(("he_image", "if_image")):
+        return ()
     entries = list_directory(root.path, context=context)
     images: list[AlignedImage] = []
     for suffix, kind in _ALIGNED_SUFFIXES:
+        if elements is not None and f"{kind}_image" not in elements:
+            continue
         matches = [path for path in entries if path.name.endswith(suffix)]
         if len(matches) > 1:
             raise ReaderFormatError(
@@ -321,12 +353,12 @@ def _aligned(root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignmen
                 found=f"{len(matches)} {kind.upper()} images {[path.name for path in matches]}",
                 expected=f"at most one *{suffix}; read others with xenium_aligned_image",
             )
-        if not matches and kind == "he" and he_alignment != "auto":
+        if not matches and (elements is not None or (kind == "he" and he_alignment != "auto")):
             raise ReaderFormatError(
                 context=context,
                 path=root.path,
-                found="no H&E image",
-                expected=f"one *{suffix} for he_alignment={he_alignment!r}",
+                found="no H&E image" if kind == "he" else "no IF image",
+                expected=f"one *{suffix} for {kind}_image",
             )
         if matches:
             match = matches[0]
@@ -357,17 +389,14 @@ def _analysis(root: DatasetRoot, context: ReaderErrorContext) -> AnalysisSource:
     return AnalysisArchive(root.file("analysis.tar.gz", context=context))
 
 
-def _count_inputs(
-    root: DatasetRoot, experiment: Experiment, selection: Selection
-) -> CountSource | TranscriptInputs | None:
-    """Resolve one count source for a table, the transcript vocabulary, or both."""
-    if selection.transcripts:
-        source = _tabular(root, "transcripts", transcript_types(experiment.family), experiment.context("transcripts"))
-        return TranscriptInputs(source, _counts(root, experiment.context("cell-feature matrix")))
-    return _counts(root, experiment.context("cell-feature matrix")) if selection.table else None
-
-
-def discover_layout(path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict") -> XeniumLayout:
+def discover_layout(
+    path: str | Path,
+    elements: frozenset[Element] | None,
+    *,
+    analysis: bool = False,
+    he_alignment: HeAlignment = "auto",
+    path_policy: PathPolicy = "strict",
+) -> XeniumLayout:
     """Resolve the artifacts of one read without touching unselected products.
 
     Raises
@@ -385,38 +414,52 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
     )
 
     context, family = experiment.context, experiment.family
-    # A cell_labels table target is validated to include the cell labels.
-    labels = selection.cell_labels or selection.nucleus_labels
-    uses_store = labels or selection.table or selection.cell_polygons or selection.nucleus_polygons
-    cells_store = (
-        root.file("cells.zarr.zip", context=context("cells.zarr.zip (labels and their table link)"))
-        if labels
-        else root.optional_file("cells.zarr.zip", context=context("cells.zarr.zip"))
-        if uses_store
+    requested = DEFAULT_ELEMENTS if elements is None else elements
+    cells_store = None
+    if "cell_labels" in requested or "nucleus_labels" in requested:
+        cells_store = root.file("cells.zarr.zip", context=context("cells.zarr.zip (labels and their table link)"))
+    elif not requested.isdisjoint(("table", "cell_boundaries", "nucleus_boundaries")):
+        cells_store = root.optional_file("cells.zarr.zip", context=context("cells.zarr.zip"))
+
+    transcripts = (
+        _tabular(root, "transcripts", transcript_types(family), context("transcripts"))
+        if "transcripts" in requested
         else None
     )
+    expression: TableSource | PointsSource | None = None
+    circle_cells = None
+    if "table" in requested:
+        expression = TableSource(
+            _tabular(root, "cells", cell_types(family), context("cells table")),
+            _counts(root, context("cell-feature matrix")),
+            _analysis(root, context("analysis")) if analysis else None,
+            transcripts,
+        )
+    else:
+        if transcripts is not None:
+            expression = PointsSource(_counts(root, context("cell-feature matrix")), transcripts)
+        if "cell_circles" in requested:
+            circle_cells = _tabular(root, "cells", cell_types(family), context("cells table"))
+
     return XeniumLayout(
         root=root,
         experiment=experiment,
         cells_store=cells_store,
-        cells=_tabular(root, "cells", cell_types(family), context("cells table"))
-        if selection.table or selection.cell_circles
-        else None,
+        circle_cells=circle_cells,
+        expression=expression,
         cell_boundaries=_tabular(root, "cell_boundaries", boundary_types(family), context("cell boundaries"))
-        if selection.cell_polygons
+        if "cell_boundaries" in requested
         else None,
         nucleus_boundaries=_tabular(root, "nucleus_boundaries", boundary_types(family), context("nucleus boundaries"))
-        if selection.nucleus_polygons
+        if "nucleus_boundaries" in requested
         else None,
-        counts=_count_inputs(root, experiment, selection),
         focus=_morphology(root, experiment, "morphology_focus_filepath", "morphology focus image")
-        if selection.morphology_focus
+        if "morphology_focus" in requested
         else None,
         mip=_morphology(root, experiment, "morphology_mip_filepath", "maximum-intensity projection")
-        if selection.morphology_mip
+        if "morphology_mip" in requested
         else None,
-        aligned=_aligned(root, experiment, selection.aligned_images) if selection.aligned_images is not None else (),
-        analysis=_analysis(root, context("analysis")) if selection.analysis else None,
+        aligned=_aligned(root, experiment, he_alignment, elements),
         metrics=root.optional_file("metrics_summary.csv", context=context("metrics_summary.csv")),
         gene_panel=root.optional_file("gene_panel.json", context=context("gene_panel.json")),
         protein_panel=root.optional_file("protein_panel.json", context=context("protein_panel.json")),

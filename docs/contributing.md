@@ -13,7 +13,7 @@ the [scientific Python tutorials][], or the [scanpy developer guide][].
 
 (contributing-readers-and-converters)=
 
-For a reader or converter contribution, see the [reader submission guide](contributing_io.md), including [public data and permissive licenses](contributing_io.md#the-importance-of-public-data-and-permissive-licenses) and the [submission checklist](contributing_io.md#wrap-up-checklist).
+For a reader or converter contribution, follow the [reader design](development/readers.md) and [reader submission guide](contributing_io.md), including [public data and permissive licenses](contributing_io.md#the-importance-of-public-data-and-permissive-licenses) and the [submission checklist](contributing_io.md#wrap-up-checklist).
 
 This package is part of scverse and shares the SpatialData development stack. Use uv for a local checkout. Hatch also manages isolated documentation environments and the Python test matrix used by CI. You can use pip in your own virtual environment. [scverse project and governance](https://scverse.org/about/roles), [SpatialData contribution guide](https://github.com/scverse/spatialdata/blob/main/docs/contributing.md), [scverse project template](https://github.com/scverse/cookiecutter-scverse)
 

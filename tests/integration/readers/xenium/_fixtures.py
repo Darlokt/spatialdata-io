@@ -144,6 +144,7 @@ class Profile:
 
 
 XOA_1_0 = Profile("integer_ids", "1.0", None, "Xenium-1.0.1", "single", ("DAPI",))
+XOA_1_1 = Profile("integer_ids", "1.0", None, "xenium-1.1.0", "single", ("DAPI",))
 XOA_1_2 = Profile("integer_ids", "1.0", (1, 1, None), "xenium-1.2.0", "single", ("DAPI",))
 XOA_1_3 = Profile("hex_ids", "1.3", (2, 0, None), "xenium-1.3.0.5", "single", ("DAPI",), binary_ids=True)
 XOA_1_9 = Profile("hex_ids", "1.5", (3, 0, 0), "xenium-1.9.0.1", "single", ("DAPI",))
@@ -166,7 +167,7 @@ class Options:
     images: bool = True
     mip: bool = True
     nucleus_label_id: bool = True
-    ranger: Literal["relabel", "rename"] | None = None
+    ranger: Literal["relabel", "rename", "resegment"] | None = None
     import_kind: Literal["transcripts", "cells_only"] | None = None
     bowtie_cells: tuple[int, ...] = ()
     bowtie_nuclei: tuple[int, ...] = ()

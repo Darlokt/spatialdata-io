@@ -129,12 +129,8 @@ def _read_without_store(root: Path, *, nuclei: bool) -> SpatialData:
     """Read the gene table and polygons; MatrixMarket twins have no protein scaling factor."""
     return xenium(
         root,
+        elements=("table", "cell_boundaries", "nucleus_boundaries") if nuclei else ("table", "cell_boundaries"),
         feature_types=("Gene Expression",),
-        include_cell_labels=False,
-        include_nucleus_labels=False,
-        include_nucleus_boundaries=nuclei,
-        include_transcripts=False,
-        include_morphology_focus=False,
         table_target="cell_boundaries",
     )
 
@@ -203,7 +199,9 @@ class TestXeniumData:
         root = require_test_dataset(dataset.key)
         raw = _raw_matrix(root)
 
-        result = xenium(root, include_transcripts=False, include_morphology_focus=False)
+        result = xenium(
+            root, elements=("table", "cell_labels", "nucleus_labels", "cell_boundaries", "nucleus_boundaries")
+        )
 
         table = result.tables["table"]
         x = _x(table)
@@ -225,11 +223,8 @@ class TestXeniumData:
         root = require_test_dataset(dataset.key)
         result = xenium(
             root,
+            elements=("table", "cell_boundaries", "transcripts"),
             feature_types=("Gene Expression",),
-            include_cell_labels=False,
-            include_nucleus_labels=False,
-            include_nucleus_boundaries=False,
-            include_morphology_focus=False,
             table_target="cell_boundaries",
         )
         table = result.tables["table"]
@@ -249,9 +244,7 @@ class TestXeniumData:
         self, dataset: Dataset, require_test_dataset: Callable[[str], Path]
     ) -> None:
         root = require_test_dataset(dataset.key)
-        result = xenium(
-            root, include_transcripts=False, include_morphology_focus=False, include_nucleus_boundaries=False
-        )
+        result = xenium(root, elements=("table", "cell_labels", "nucleus_labels", "cell_boundaries"))
         labels = _array(result.labels["cell_labels"]).data
         obs = _obs(result.tables["table"])
         shapes = result.shapes["cell_boundaries"]
@@ -299,17 +292,7 @@ class TestXeniumData:
     ) -> None:
         root = require_test_dataset(dataset.key)
 
-        image = _array(
-            xenium(
-                root,
-                include_table=False,
-                include_cell_labels=False,
-                include_nucleus_labels=False,
-                include_cell_boundaries=False,
-                include_nucleus_boundaries=False,
-                include_transcripts=False,
-            ).images["morphology_focus"]
-        )
+        image = _array(xenium(root, elements=("morphology_focus",)).images["morphology_focus"])
 
         assert image.coords["c"].to_numpy().tolist() == list(dataset.channels)
         assert image.dtype == np.uint16
@@ -358,7 +341,18 @@ class TestXeniumData:
         with h5py.File(root / "cell_feature_matrix.h5", "r") as handle:
             factor = int(handle.attrs["protein_scaling_factor"])
 
-        result = xenium(root, feature_types=("Protein Expression",), include_transcripts=False)
+        result = xenium(
+            root,
+            elements=(
+                "table",
+                "cell_labels",
+                "nucleus_labels",
+                "cell_boundaries",
+                "nucleus_boundaries",
+                "morphology_focus",
+            ),
+            feature_types=("Protein Expression",),
+        )
 
         table = result.tables["table"]
         assert _same(_x(table), raw.matrix)
@@ -367,7 +361,9 @@ class TestXeniumData:
 
     def test_boosted_panel_coverage(self, require_test_dataset: Callable[[str], Path]) -> None:
         root = require_test_dataset("xenium_protein_kidney")
-        table = xenium(root, include_transcripts=False, include_morphology_focus=False).tables["table"]
+        table = xenium(
+            root, elements=("table", "cell_labels", "nucleus_labels", "cell_boundaries", "nucleus_boundaries")
+        ).tables["table"]
         var = table.var
         assert isinstance(var, pd.DataFrame)
 
@@ -383,18 +379,7 @@ class TestXeniumData:
         root = require_test_dataset("xenium_heart")
         matrix = np.loadtxt(root / "he_imagealignment.csv", delimiter=",")
 
-        image = _array(
-            xenium(
-                root,
-                include_table=False,
-                include_cell_labels=False,
-                include_nucleus_labels=False,
-                include_cell_boundaries=False,
-                include_nucleus_boundaries=False,
-                include_transcripts=False,
-                include_morphology_focus=False,
-            ).images["he_image"]
-        )
+        image = _array(xenium(root, elements=("he_image",)).images["he_image"])
 
         assert image.dims == ("c", "y", "x")
         assert image.coords["c"].to_numpy().tolist() == ["r", "g", "b"]
@@ -418,16 +403,7 @@ class TestXeniumData:
         for name in ("he_image.ome.tif", "morphology_focus.ome.tif"):
             (tmp_path / name).symlink_to(root / name)
 
-        result = xenium(
-            tmp_path,
-            include_table=False,
-            include_cell_labels=False,
-            include_nucleus_labels=False,
-            include_cell_boundaries=False,
-            include_nucleus_boundaries=False,
-            include_transcripts=False,
-            path_policy="relaxed",
-        )
+        result = xenium(tmp_path, elements=("morphology_focus", "he_image"), path_policy="relaxed")
 
         image = _array(result.images["he_image"])
         assert get_transformation(image, get_all=True) == {"he_image_pixels": Identity()}
@@ -443,7 +419,18 @@ class TestXeniumData:
             assert member is not None
             clusters = pd.read_csv(io.BytesIO(member.read()), dtype={"Barcode": "str", "Cluster": "int64"})
 
-        table = xenium(root, include_analysis=True, include_transcripts=False).tables["table"]
+        table = xenium(
+            root,
+            elements=(
+                "table",
+                "cell_labels",
+                "nucleus_labels",
+                "cell_boundaries",
+                "nucleus_boundaries",
+                "morphology_focus",
+            ),
+            analysis=True,
+        ).tables["table"]
 
         observed = _obs(table)["gene_expression_graphclust"]
         expected = clusters.set_index("Barcode")["Cluster"].astype("str")

@@ -16,6 +16,11 @@ Each kind and method must name exactly one CSV. Methods are compared ignoring
 letter case, as SpatialData compares annotation names. Differential expression,
 PCA loadings and protein z-score summaries are not per-cell data and stay
 unread.
+
+References
+----------
+- `10x Genomics, Understanding Xenium outputs
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_
 """
 
 from __future__ import annotations

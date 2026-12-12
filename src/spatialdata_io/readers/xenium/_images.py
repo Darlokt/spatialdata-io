@@ -7,6 +7,20 @@ XOA 1.x writes single-file ``morphology_focus.ome.tif`` and
 channel order is the OME channel order. File names are not channel labels.
 Protein channels carry a documented +100 intensity offset in their metadata;
 pixels are returned as recorded.
+
+Morphology images and segmentation masks must share a pixel grid. Optional
+post-run H&E and IF images have independent grids. Their alignment maps them
+into the morphology frame when a registration is available. All TIFF pixels
+stay lazy through grid validation and pyramid construction.
+
+References
+----------
+- `10x Genomics, Understanding Xenium outputs
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_
+- `10x Genomics, Gene and protein assay outputs
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/protein-data>`_
+- `10x Genomics, Image alignment in Xenium Explorer
+  <https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment>`_
 """
 
 from __future__ import annotations
@@ -16,8 +30,11 @@ from typing import TYPE_CHECKING
 
 from ome_types.model import UnitsLength
 from spatialdata.models import Image2DModel
-from spatialdata.transformations import Scale
+from spatialdata.transformations import Identity, Scale
+from xarray import DataTree
 
+from spatialdata_io.readers._explorer.alignment import read_global_transformation
+from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -25,11 +42,14 @@ from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
-    from xarray import DataArray, DataTree
+    from pathlib import Path
+
+    from spatialdata.transformations import BaseTransformation
+    from xarray import DataArray
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers.xenium._layout import MorphologyImage
+    from spatialdata_io.readers.xenium._layout import MorphologyImage, XeniumLayout
 
 # Pixel sizes are decimal text in both experiment.xenium and the OME metadata.
 _PIXEL_SIZE_RTOL = 1e-9
@@ -107,3 +127,51 @@ def read_morphology(
         chunks=raster.image_chunks(),
         transformations={"global": Scale([pixel_size, pixel_size], axes=("y", "x"))},
     )
+
+
+def build_images(
+    layout: XeniumLayout, raster: RasterOptions, labels: dict[str, DataArray | DataTree]
+) -> dict[str, DataArray | DataTree]:
+    """Build morphology and post-run images with their available registrations."""
+    pixel_size = layout.experiment.pixel_size
+    images: dict[str, DataArray | DataTree] = {}
+    for name, image, artifact in (
+        ("morphology_focus", layout.focus, "morphology focus image"),
+        ("morphology_mip", layout.mip, "maximum-intensity projection"),
+    ):
+        if image is not None:
+            context = layout.experiment.context(artifact)
+            images[name] = read_morphology(image, pixel_size=pixel_size, raster=raster, context=context)
+
+    check_grid(labels | images, layout.root.path, layout.experiment.context("pixel grid"))
+    # Post-run images may have an independent pixel frame when no registration was supplied.
+    for image in layout.aligned:
+        context = layout.experiment.context(f"post-Xenium {image.kind.upper()} image")
+        transformations: dict[str, BaseTransformation] = (
+            {f"{image.name}_pixels": Identity()}
+            if image.alignment is None
+            else {"global": read_global_transformation(image.alignment, pixel_size=pixel_size, context=context)}
+        )
+        images[image.name] = read_post_run_image(
+            image.file, transformations=transformations, data_axes=None, raster=raster, context=context
+        )
+    return images
+
+
+def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:
+    """Get the full-resolution raster shape without decoding any pixels."""
+    if isinstance(element, DataTree):
+        return tuple(next(iter(element["scale0"].data_vars.values())).shape)
+    return tuple(element.shape)
+
+
+def check_grid(rasters: dict[str, DataArray | DataTree], root: Path, context: ReaderErrorContext) -> None:
+    """Masks and morphology images share the calibrated pixel grid."""
+    grids = {name: _scale0_shape(element)[-2:] for name, element in rasters.items()}
+    if len(set(grids.values())) > 1:
+        raise ReaderFormatError(
+            context=context,
+            path=root,
+            found=f"grids {grids}",
+            expected="masks and morphology images on one pixel grid",
+        )

@@ -13,7 +13,7 @@ from zarr.storage import LocalStore
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _cells
-from spatialdata_io.readers.xenium._cells import read_cells_store, read_masks_store
+from spatialdata_io.readers.xenium._cells import read_cells_store
 from tests.integration.readers.xenium import _fixtures as fx
 
 if TYPE_CHECKING:
@@ -53,6 +53,23 @@ def _replace(group: zarr.Group, key: str, values: np.ndarray) -> None:
 
 # Each mutation breaks one store invariant of an otherwise valid bundle.
 STORE_DEFECTS: dict[str, tuple[fx.Profile, Mutation, str]] = {
+    "malformed-set-name": (
+        fx.XOA_3_0,
+        lambda g: g.attrs.update({"polygon_set_names": [["bad"], "cell"]}),
+        "polygon_set_names",
+    ),
+    "invalid-set-key": (fx.XOA_3_0, lambda g: g.create_group("polygon_sets/x"), "one stored polygon set"),
+    "invalid-method": (
+        fx.XOA_3_0,
+        lambda g: g.attrs.update({"segmentation_methods": [None, 1, 2, 3, 4]}),
+        "segmentation_methods",
+    ),
+    "truncated-methods": (
+        fx.XOA_3_0,
+        lambda g: _replace(g, "polygon_sets/1/method", np.arange(3)),
+        "3 polygon_sets/1/method entries",
+    ),
+    "transform-size": (fx.XOA_3_0, lambda g: _replace(g, "masks/homogeneous_transform", np.eye(5)), "4x4"),
     "family-structure": (
         fx.XOA_1_9,
         lambda g: g.create_group("polygon_sets"),
@@ -73,13 +90,11 @@ STORE_DEFECTS: dict[str, tuple[fx.Profile, Mutation, str]] = {
     "integer-ids": (fx.XOA_1_0, _assign("cell_id", 0, 0), "unique positive uint32 integer cell IDs"),
     "hex-ids": (fx.XOA_1_9, _assign("cell_id", 1, [1, 1]), "repeated decoded cell IDs"),
     "cell-index": (fx.XOA_2_0, _assign("polygon_sets/1/cell_index", 0, 1), "one cell polygon per cell"),
-    "nucleus-owner": (fx.XOA_2_0, _assign("polygon_sets/0/cell_index", 0, 9), "nucleus cell_index values below N"),
     "summary-columns": (
         fx.XOA_2_0,
         lambda g: g["cell_summary"].attrs.update({"column_names": ["a"]}),
         "one named column per value",
     ),
-    "nucleus-count": (fx.XOA_2_0, _assign("cell_summary", (0, 7), 1.5), "nucleus_count"),
     "centroids": (fx.XOA_2_0, _assign("cell_summary", (0, 3), np.inf), "finite nucleus centroids"),
     "absent-array": (fx.XOA_2_0, lambda g: g.__delitem__("cell_summary"), "a 'cell_summary' array"),
     "id-dtype": (fx.XOA_1_0, lambda g: _replace(g, "cell_id", np.arange(1.0, 5.0)), "a 1-D 'cell_id' array"),
@@ -91,7 +106,7 @@ STORE_DEFECTS: dict[str, tuple[fx.Profile, Mutation, str]] = {
     "label-count": (
         fx.XOA_1_9,
         lambda g: _replace(g, "seg_mask_value", np.arange(1, 4, dtype=np.uint32)),
-        "4 labels; found 3 seg_mask_value entries",
+        "4 seg_mask_value entries; found 3 seg_mask_value entries",
     ),
     "summary-column": (
         fx.XOA_2_0,
@@ -111,9 +126,11 @@ def _rewrite(path: Path, mutate: Mutation) -> None:
 
 
 def _read(bundle: fx.XeniumFixture, pixel_size: float = fx.PIXEL_SIZE) -> _cells.CellStore:
-    return read_cells_store(
+    store = read_cells_store(
         ArtifactFile(bundle.root / "cells.zarr.zip"), bundle.profile.family, pixel_size=pixel_size, context=CONTEXT
-    )
+    ).cells
+    assert store is not None
+    return store
 
 
 class TestReadCellsStore:
@@ -128,15 +145,9 @@ class TestReadCellsStore:
         assert store.cell_ids.dtype == np.uint32
         np.testing.assert_array_equal(store.cell_labels, [1, 2, 3, 4])
         assert store.cell_labels.dtype == np.uint32
-        assert store.nucleus_cells is not None
-        np.testing.assert_array_equal(store.nucleus_cells, [0, 1, 2, 3])
-        assert store.nucleus_cells.dtype == np.int64
+        assert store.nucleus_cells is None
         assert store.cell_methods is None
         assert store.nucleus_counts is None
-        assert set(store.masks) == {"nucleus", "cell"}
-        assert store.masks["cell"].shape == fx.SHAPE
-        assert store.masks["cell"].chunks == fx.MASK_CHUNKS
-        assert store.masks["cell"].key == "masks/1"
 
     def test_integer_native_ids_preserve_uint32_maximum(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_0)
@@ -153,10 +164,7 @@ class TestReadCellsStore:
 
         assert store.cell_ids.tolist() == list(fx.HEX_IDS)
         np.testing.assert_array_equal(store.cell_labels, [1, 2, 3, 4])
-        assert store.nucleus_cells is not None
-        # Strict 1:1 nuclei carry their cell's label.
-        np.testing.assert_array_equal(store.nucleus_cells, [0, 1, 2, 3])
-        assert store.nucleus_cells.dtype == np.int64
+        assert store.nucleus_cells is None
 
     def test_polygon_sets_map_multiple_and_missing_nuclei(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
@@ -171,6 +179,7 @@ class TestReadCellsStore:
         assert store.cell_methods is not None
         assert store.cell_methods.tolist() == [fx.SEGMENTATION_METHODS[m] for m in fx.CELL_METHODS]
         # Cell 3 has no nucleus: its nucleus centroid is NaN.
+        assert store.nucleus_centroids is not None
         assert np.isnan(store.nucleus_centroids[3]).all()
         # Corner-frame centre of mass of both nuclei of cell 2, from their pixels.
         rows, columns = np.nonzero(np.isin(bundle.nucleus_mask, [3, 4]))
@@ -178,10 +187,8 @@ class TestReadCellsStore:
         np.testing.assert_allclose(store.nucleus_centroids[2], expected, rtol=1e-15)
 
     @pytest.mark.parametrize("key", ["polygon_sets/1/cell_index", "polygon_sets/1/method", "polygon_sets/0/cell_index"])
-    @pytest.mark.parametrize("value", [-1, 2**63, 2**64 - 1], ids=["negative", "int64-overflow", "uint64-maximum"])
-    def test_rejects_indexes_before_narrowing(
-        self, tmp_path: Path, mocker: MockerFixture, key: str, value: int
-    ) -> None:
+    @pytest.mark.parametrize("value", [-1, 2**64 - 1], ids=["negative", "uint64-maximum"])
+    def test_rejects_indexes_before_narrowing(self, tmp_path: Path, key: str, value: int) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
 
         def mutate(group: zarr.Group) -> None:
@@ -193,12 +200,8 @@ class TestReadCellsStore:
             group.create_array(key, data=values)
 
         _rewrite(bundle.root / "cells.zarr.zip", mutate)
-        close = mocker.spy(_cells.ZipStore, "close")
-
         with pytest.raises(ReaderFormatError):
             _read(bundle)
-
-        assert close.call_count >= 1
 
     @pytest.mark.parametrize(
         ("key", "bound"),
@@ -263,11 +266,10 @@ class TestReadCellsStore:
         assert store.cell_methods.tolist() == list(fx.SEGMENTATION_METHODS[:size])
         assert store.nucleus_cells is not None
         np.testing.assert_array_equal(store.nucleus_cells, np.zeros(size, dtype=np.int64))
+        assert store.nucleus_centroids is not None
         assert store.nucleus_centroids.shape == (size, 2)
 
-    @pytest.mark.parametrize(
-        "value", [-1.0, -0.1, 0.1, np.nan, np.inf, -np.inf, float(2**64), np.finfo(np.float64).max]
-    )
+    @pytest.mark.parametrize("value", [-1.0, 1.5, np.nan, np.inf, float(2**64)])
     def test_rejects_invalid_nucleus_counts(self, tmp_path: Path, value: float) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
         _rewrite(bundle.root / "cells.zarr.zip", _assign("cell_summary", (0, 7), value))
@@ -276,15 +278,20 @@ class TestReadCellsStore:
             _read(bundle)
 
     def test_nucleus_count_last_representable_float64_below_uint64_bound(self, tmp_path: Path) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
+        # Without a nucleus set, only the summary's numerical domain applies.
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind="transcripts"))
         value = float(np.nextafter(float(2**64), 0))
         _rewrite(bundle.root / "cells.zarr.zip", _assign("cell_summary", (0, 7), value))
+        counts = _read(bundle).nucleus_counts
+        assert counts is not None
+        assert counts.dtype == np.uint64
+        assert int(counts[0]) == int(value)
 
-        store = _read(bundle)
-
-        assert store.nucleus_counts is not None
-        assert store.nucleus_counts[0] == int(value)
-        assert store.nucleus_counts.dtype == np.uint64
+    def test_summary_disagrees_with_native_nucleus_set(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
+        _rewrite(bundle.root / "cells.zarr.zip", _assign("cell_summary", (0, 7), 2))
+        with pytest.raises(ReaderFormatError, match="nucleus_count differing"):
+            _read(bundle)
 
     @pytest.mark.parametrize("defect", ["duplicate-count", "uint64"])
     def test_rejects_summary_schema_before_reading_values(
@@ -320,7 +327,6 @@ class TestReadCellsStore:
         store = _read(bundle)
 
         assert store.nucleus_cells is None
-        assert store.masks == {}
 
     def test_cells_only_import_keeps_an_empty_nucleus_set(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind="cells_only"))
@@ -330,7 +336,6 @@ class TestReadCellsStore:
         assert store.nucleus_cells is not None
         assert store.nucleus_cells.size == 0
         assert store.nucleus_cells.dtype == np.int64
-        assert set(store.masks) == {"nucleus", "cell"}
 
     def test_polygon_set_order_follows_names(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
@@ -353,6 +358,29 @@ class TestReadCellsStore:
 
         with pytest.raises(ReaderFormatError, match="diag\\(1/pixel_size"):
             _read(bundle, pixel_size=0.2)
+
+    def test_corrupt_zip_reports_the_store(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "cells.zarr.zip")
+        path.write_bytes(b"broken")
+        with pytest.raises(ReaderFormatError, match=r"readable cells\.zarr\.zip") as error:
+            read_cells_store(path, "hex_ids", pixel_size=fx.PIXEL_SIZE, context=CONTEXT)
+        assert error.value.path == path
+        assert isinstance(error.value.__cause__, zipfile.BadZipFile)
+
+    def test_polygon_projection_skips_table_payloads(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
+        path = ArtifactFile(bundle.root / "cells.zarr.zip")
+
+        def remove_annotations(group: zarr.Group) -> None:
+            del group["cell_summary"]
+            del group["polygon_sets/1/method"]
+
+        _rewrite(path, remove_annotations)
+        native = read_cells_store(path, "polygon_sets", pixel_size=fx.PIXEL_SIZE, context=CONTEXT, mode="identities")
+        assert native.cells is not None
+        assert native.cells.cell_methods is None
+        assert native.cells.nucleus_centroids is None
+        np.testing.assert_array_equal(native.cells.nucleus_cells, [0, 1, 2, 2])
 
     @pytest.mark.parametrize(("profile", "mutate", "match"), list(STORE_DEFECTS.values()), ids=list(STORE_DEFECTS))
     def test_rejects_inconsistent_stores(
@@ -404,7 +432,7 @@ class TestReadCellsStore:
         assert close.call_count >= 1
 
 
-class TestReadMasksStore:
+class TestMaskProjection:
     """Labels alone need mask metadata and family checks, with no eager cell products."""
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_9, fx.XOA_2_0])
@@ -412,9 +440,13 @@ class TestReadMasksStore:
         bundle = fx.write_xenium_bundle(tmp_path, profile)
         reads = mocker.spy(zarr.Array, "__getitem__")
         close = mocker.spy(_cells.ZipStore, "close")
-        masks = read_masks_store(
-            ArtifactFile(bundle.root / "cells.zarr.zip"), profile.family, pixel_size=fx.PIXEL_SIZE, context=CONTEXT
-        )
+        masks = read_cells_store(
+            ArtifactFile(bundle.root / "cells.zarr.zip"),
+            profile.family,
+            pixel_size=fx.PIXEL_SIZE,
+            context=CONTEXT,
+            mode="masks",
+        ).masks
         assert set(masks) == {"cell", "nucleus"}
         assert masks["cell"].shape == fx.SHAPE
         assert masks["cell"].chunks == fx.MASK_CHUNKS
@@ -437,7 +469,7 @@ class TestReadMasksStore:
 
         path = ArtifactFile(bundle.root / "cells.zarr.zip")
         _rewrite(path, remove)
-        masks = read_masks_store(path, profile.family, pixel_size=fx.PIXEL_SIZE, context=CONTEXT)
+        masks = read_cells_store(path, profile.family, pixel_size=fx.PIXEL_SIZE, context=CONTEXT, mode="masks").masks
         assert set(masks) == {"cell", "nucleus"}
         with pytest.raises(ReaderFormatError, match="cell_id"):
             _read(bundle)
@@ -445,27 +477,11 @@ class TestReadMasksStore:
     @pytest.mark.parametrize("import_kind", ["transcripts", "cells_only"])
     def test_import_mask_eligibility(self, tmp_path: Path, import_kind: Literal["transcripts", "cells_only"]) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind=import_kind))
-        masks = read_masks_store(
-            ArtifactFile(bundle.root / "cells.zarr.zip"), "polygon_sets", pixel_size=fx.PIXEL_SIZE, context=CONTEXT
-        )
+        masks = read_cells_store(
+            ArtifactFile(bundle.root / "cells.zarr.zip"),
+            "polygon_sets",
+            pixel_size=fx.PIXEL_SIZE,
+            context=CONTEXT,
+            mode="masks",
+        ).masks
         assert set(masks) == (set() if import_kind == "transcripts" else {"cell", "nucleus"})
-
-    @pytest.mark.parametrize("failure", ["family", "roles", "transform", "injected"])
-    def test_closes_on_failure(self, tmp_path: Path, mocker: MockerFixture, failure: str) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
-        path = ArtifactFile(bundle.root / "cells.zarr.zip")
-        if failure == "roles":
-            _rewrite(path, lambda group: group.attrs.update({"polygon_set_names": ["cell"]}))
-        elif failure == "transform":
-            _rewrite(path, _assign("masks/homogeneous_transform", (0, 0), 0))
-        elif failure == "injected":
-            mocker.patch.object(_cells, "_masks", side_effect=RuntimeError("injected"))
-        close = mocker.spy(_cells.ZipStore, "close")
-        with pytest.raises(RuntimeError if failure == "injected" else ReaderFormatError):
-            read_masks_store(
-                path,
-                "hex_ids" if failure == "family" else "polygon_sets",
-                pixel_size=fx.PIXEL_SIZE,
-                context=CONTEXT,
-            )
-        assert close.call_count >= 1

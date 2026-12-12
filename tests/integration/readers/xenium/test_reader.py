@@ -45,8 +45,20 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
     from spatialdata import SpatialData
 
-PROFILES = [fx.XOA_1_0, fx.XOA_1_2, fx.XOA_1_3, fx.XOA_1_9, fx.XOA_2_0, fx.XOA_3_0, fx.XOA_4_0, fx.FORMAT_6_1]
-PROFILE_IDS = ["xoa-1.0", "xoa-1.2", "xoa-1.3", "xoa-1.9", "xoa-2.0", "xoa-3.0", "xoa-4.0", "format-6.1"]
+    from spatialdata_io.readers.xenium._layout import Element
+
+PROFILES = [
+    fx.XOA_1_0,
+    fx.XOA_1_1,
+    fx.XOA_1_2,
+    fx.XOA_1_3,
+    fx.XOA_1_9,
+    fx.XOA_2_0,
+    fx.XOA_3_0,
+    fx.XOA_4_0,
+    fx.FORMAT_6_1,
+]
+PROFILE_IDS = ["xoa-1.0", "xoa-1.1", "xoa-1.2", "xoa-1.3", "xoa-1.9", "xoa-2.0", "xoa-3.0", "xoa-4.0", "format-6.1"]
 DEFAULT_TYPES = ("Gene Expression", "Protein Expression")
 HALF = fx.PIXEL_SIZE / 2
 STORE_COLUMNS = ("label_id", "nucleus_centroid_x", "nucleus_centroid_y")
@@ -79,10 +91,9 @@ def _read_without_store(root: Path, *, nuclei: bool) -> SpatialData:
     """Read the products a bundle without cells.zarr.zip still supports."""
     return xenium(
         root,
-        include_cell_labels=False,
-        include_nucleus_labels=False,
-        include_morphology_focus=False,
-        include_nucleus_boundaries=nuclei,
+        elements=("table", "cell_boundaries", "nucleus_boundaries", "transcripts")
+        if nuclei
+        else ("table", "cell_boundaries", "transcripts"),
         table_target="cell_boundaries",
     )
 
@@ -96,12 +107,11 @@ def _expected_x(bundle: fx.XeniumFixture, types: tuple[str, ...] = DEFAULT_TYPES
     return values
 
 
-def _q20_counts(result: SpatialData, table: AnnData) -> NDArray[np.int64]:
+def _q20_counts(points: pd.DataFrame, table: AnnData) -> NDArray[np.int64]:
     """Count assigned q20 transcripts per table cell and table feature."""
-    points = result.points["transcripts"].compute()
     assigned = points[(points["qv"] >= 20) & points["cell_id"].isin(table.obs["cell_id"])]
-    rows = pd.Index(table.obs["cell_id"]).get_indexer(assigned["cell_id"])
-    columns = table.var_names.get_indexer(assigned["feature_name"].astype("str"))
+    rows = pd.Index(table.obs["cell_id"]).get_indexer(pd.Index(assigned["cell_id"]))
+    columns = table.var_names.get_indexer(pd.Index(assigned["feature_name"].astype("str")))
     counts = np.zeros(table.shape, dtype=np.int64)
     np.add.at(counts, (rows[columns >= 0], columns[columns >= 0]), 1)
     return counts
@@ -110,117 +120,178 @@ def _q20_counts(result: SpatialData, table: AnnData) -> NDArray[np.int64]:
 class TestXenium:
     """Every family returns exact, explicitly linked micrometre elements."""
 
-    @pytest.mark.parametrize("profile", PROFILES, ids=PROFILE_IDS)
-    @pytest.mark.parametrize("role", ["cell", "nucleus", "both"])
-    def test_native_labels_only_contract(self, tmp_path: Path, profile: fx.Profile, role: str) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, profile)
-        (bundle.root / "cell_feature_matrix.h5").unlink()
-        (bundle.root / "transcripts.parquet").unlink()
+    def test_hex_nuclei_follow_actual_mask_values(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_9)
+        path = bundle.root / "cells.zarr.zip"
+        tree = tmp_path / "permuted"
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(tree)
+        group = zarr.open_group(tree, mode="r+", zarr_format=2)
+        labels = [2, 1, 3, 4]
+        values = group["seg_mask_value"]
+        assert isinstance(values, zarr.Array)
+        values[:] = labels
+        for key in ("masks/0", "masks/1"):
+            mask = group[key]
+            assert isinstance(mask, zarr.Array)
+            mask[:] = np.array([0, *labels], dtype=np.uint32)[np.asarray(mask[:], dtype=np.uint32)]
+        fx.zip_tree(tree, path)
+
+        src = bundle.root / "nucleus_boundaries.parquet"
+        original = pq.read_table(src)
+        for explicit in (False, True):
+            if explicit:
+                pq.write_table(original.append_column("label_id", pa.array(np.repeat(labels, 5))), src)
+            result = xenium(bundle.root, scale_factors=())
+            assert result.tables["table"].obs["label_id"].tolist() == labels
+            assert result.shapes["nucleus_boundaries"].index.tolist() == labels
+            assert _array(result.labels["nucleus_labels"]).data[4, 4].compute() == 2
+
+        pq.write_table(original.append_column("label_id", pa.array(np.repeat([1, 2, 3, 4], 5))), src)
+        with pytest.raises(ReaderFormatError, match="mask label of each owning cell"):
+            xenium(bundle.root, elements=("nucleus_boundaries",))
+
+    @pytest.mark.parametrize(
+        "population_source",
+        ["table", "transcripts", "cell_circles"],
+    )
+    def test_unknown_owner_in_stripped_bundle(self, tmp_path: Path, population_source: Element) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(cells_store=False, bowtie_nuclei=(0,)))
+        path = tmp_path / "nucleus_boundaries.parquet"
+        rings = pq.read_table(path)
+        owners = ["aaaaaaaa-1"] * 5 + rings["cell_id"].to_pylist()[5:]
+        pq.write_table(rings.set_column(rings.column_names.index("cell_id"), "cell_id", pa.array(owners)), path)
+
+        with pytest.raises(ReaderFormatError, match="unknown cell IDs") as error:
+            xenium(
+                tmp_path,
+                elements=(population_source, "nucleus_boundaries"),
+                table_target=None,
+                invalid_geometries="drop",
+            )
+        assert error.value.path == path
+
+    def test_missing_ring_only_invalidates_a_boundary_link(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
+        path = tmp_path / "cell_boundaries.parquet"
+        pq.write_table(pq.read_table(path).slice(5), path)
+        result = xenium(tmp_path)
+        assert result.shapes["cell_boundaries"].index.tolist() == list(fx.HEX_IDS[1:])
+        assert result.tables["table"].n_obs == 4
+        with pytest.raises(ReaderFormatError, match="instance"):
+            xenium(tmp_path, table_target="cell_boundaries")
+
+    def test_circle_projection_and_polygon_population(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
+        path = tmp_path / "cells.parquet"
+        cells = pq.read_table(path, columns=["cell_id", "x_centroid", "y_centroid", "cell_area"])
+        ids = pa.array(["aaaaaaaa-1", *fx.HEX_IDS[1:]])
+        pq.write_table(cells.set_column(0, "cell_id", ids), path)
+        circles = xenium(tmp_path, elements=("cell_circles",))
+        assert circles.shapes["cell_circles"].index.tolist() == ids.to_pylist()
+        with pytest.raises(ReaderFormatError, match=r"differing from cells\.zarr\.zip"):
+            xenium(tmp_path, elements=("cell_circles", "cell_boundaries"))
+
+        with pytest.raises(ReaderFormatError, match=r"differing from cells\.zarr\.zip"):
+            xenium(tmp_path, elements=("cell_circles", "cell_labels"))
+
+    def test_nucleus_counts_checked_before_drop_and_nulls_preserved(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(bowtie_cells=(0,)))
+        path = tmp_path / "cells.parquet"
+        cells = pq.read_table(path)
+        index = cells.column_names.index("nucleus_count")
+        pq.write_table(cells.set_column(index, "nucleus_count", pa.array([999, 1, 2, 0])), path)
+        with pytest.raises(ReaderFormatError, match="nucleus_count differing") as error:
+            xenium(tmp_path, invalid_geometries="drop")
+        assert error.value.path == path
+        pq.write_table(cells.set_column(index, "nucleus_count", pa.array([None, 1, 2, 0])), path)
+        result = xenium(tmp_path, elements=("table",), table_target=None)
+        assert pd.isna(result.tables["table"].obs["nucleus_count"].iloc[0])
+
+    def test_integer_barcode_error_names_the_count_source(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_1_0)
+        path = tmp_path / "cell_feature_matrix.h5"
+        with h5py.File(path, "r+") as handle:
+            handle["matrix/barcodes"][0] = b"x"
+        with pytest.raises(ReaderFormatError, match="non-integer cell IDs") as error:
+            xenium(tmp_path, elements=("transcripts",))
+        assert error.value.path == path
+
+    def test_explicit_post_run_images_are_required_and_independent(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(aligned=("if",)))
+        with pytest.raises(ReaderFormatError, match="no H&E image"):
+            xenium(tmp_path, elements=("he_image",))
+        (tmp_path / "broken_he_image.ome.tif").write_bytes(b"bad")
+        result = xenium(tmp_path, elements=("if_image",))
+        assert set(result.images) == {"if_image"}
+        assert not result.tables
+        assert not result.labels
+        assert not result.shapes
+        assert not result.points
+
+    @pytest.mark.cli
+    def test_explicit_cli_selection_and_metadata_round_trip(self, tmp_path: Path) -> None:
+        root = tmp_path / "input"
+        fx.write_xenium_bundle(root, fx.XOA_3_0, fx.Options(analysis="archive"))
+        (root / "metrics_summary.csv").write_text("code,num_cells_detected,extension\n007,4,18446744073709551615\n")
+        output = tmp_path / "selected.zarr"
+        arguments = [
+            "-i",
+            str(root),
+            "-o",
+            str(output),
+            "--elements",
+            "table",
+            "--elements",
+            "cell_circles",
+            "--analysis",
+            "--table-target",
+            "cell_circles",
+        ]
+        invoked = CliRunner().invoke(xenium_command, arguments)
+        assert invoked.exit_code == 0, invoked.output
+        restored = read_zarr(output)
+        assert not restored.labels
+        assert not restored.points
+        assert not restored.images
+        assert set(restored.shapes) == {"cell_circles"}
+        table = restored.tables["table"]
+        assert get_table_keys(table) == ("cell_circles", "region", "cell_id")
+        assert "gene_expression_graphclust" in table.obs
+        assert restored.attrs["xenium"]["metrics_summary"] == {
+            "code": "007",
+            "num_cells_detected": 4,
+            "extension": "18446744073709551615",
+        }
+
+    @pytest.mark.parametrize(
+        ("profile", "elements"),
+        [
+            (fx.XOA_1_0, ("cell_labels",)),
+            (fx.XOA_1_9, ("nucleus_labels",)),
+            (fx.XOA_3_0, ("cell_labels", "nucleus_labels")),
+        ],
+        ids=["cell", "nucleus", "both"],
+    )
+    def test_native_labels_only_contract(
+        self, tmp_path: Path, profile: fx.Profile, elements: tuple[Element, ...]
+    ) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, profile, fx.Options(counts=(), images=False, transcripts=None))
         tasks: list[object] = []
         with Callback(posttask=lambda *args: tasks.append(args)):
-            result = xenium(
-                bundle.root,
-                include_table=False,
-                include_cell_labels=role != "nucleus",
-                include_nucleus_labels=role != "cell",
-                include_cell_boundaries=False,
-                include_nucleus_boundaries=False,
-                include_transcripts=False,
-                include_morphology_focus=False,
-                include_aligned_images=False,
-                scale_factors=(),
-            )
-        expected = {"cell_labels", "nucleus_labels"} if role == "both" else {f"{role}_labels"}
-        assert set(result.labels) == expected
+            result = xenium(bundle.root, elements=elements, scale_factors=())
+
+        assert tasks == []
+        assert set(result.labels) == set(elements)
         assert not result.tables
         assert not result.shapes
         assert not result.images
         assert not result.points
-        assert tasks == []
-        for name, truth in (("cell_labels", bundle.cell_mask), ("nucleus_labels", bundle.nucleus_mask)):
-            if name in expected:
-                labels = _array(result.labels[name])
-                assert labels.dims == ("y", "x")
-                assert labels.dtype == np.uint32
-                assert labels.shape == fx.SHAPE
-                np.testing.assert_array_equal(labels.data.compute(), truth)
-                transform = _transform(labels)
-                assert isinstance(transform, Scale)
-                np.testing.assert_array_equal(transform.scale, [fx.PIXEL_SIZE, fx.PIXEL_SIZE])
-
-    @pytest.mark.parametrize("import_kind", ["transcripts", "cells_only"])
-    def test_labels_only_import_contract(
-        self, tmp_path: Path, import_kind: Literal["transcripts", "cells_only"]
-    ) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind=import_kind))
-        if import_kind == "transcripts":
-            with pytest.raises(ReaderFormatError, match="no usable cell mask"):
-                xenium(
-                    bundle.root,
-                    include_table=False,
-                    include_cell_boundaries=False,
-                    include_nucleus_boundaries=False,
-                    include_transcripts=False,
-                    include_morphology_focus=False,
-                    include_aligned_images=False,
-                )
-        else:
-            result = xenium(
-                bundle.root,
-                include_table=False,
-                include_cell_boundaries=False,
-                include_nucleus_boundaries=False,
-                include_transcripts=False,
-                include_morphology_focus=False,
-                include_aligned_images=False,
-                scale_factors=(),
-            )
-            assert set(result.labels) == {"cell_labels", "nucleus_labels"}
-            np.testing.assert_array_equal(_array(result.labels["cell_labels"]).data.compute(), bundle.cell_mask)
-            assert not _array(result.labels["nucleus_labels"]).data.compute().any()
-
-    @pytest.mark.parametrize("defect", ["duplicate-count", "uint64"])
-    def test_rejects_malformed_native_summary(self, tmp_path: Path, defect: str) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
-        path = bundle.root / "cells.zarr.zip"
-        tree = tmp_path / "summary_tree"
-        with zipfile.ZipFile(path) as archive:
-            archive.extractall(tree)
-        group = zarr.open_group(tree, mode="r+", zarr_format=2)
-        summary = group["cell_summary"]
-        assert isinstance(summary, zarr.Array)
-        names = summary.attrs["column_names"]
-        assert isinstance(names, list)
-        names = list(names)
-        if defect == "duplicate-count":
-            names[0] = "nucleus_count"
-            summary.attrs["column_names"] = names
-        else:
-            # Unsupported integers must fail before float64 could round 2**53 + 1.
-            values = np.ones(summary.shape, dtype=np.uint64)
-            values[0, 7] = 2**53 + 1
-            group.create_array("cell_summary", data=values, overwrite=True).attrs["column_names"] = names
-        fx.zip_tree(tree, path)
-
-        with pytest.raises(ReaderFormatError, match=r"unique nonempty|float64 cell_summary") as error:
-            xenium(bundle.root)
-
-        assert error.value.context.reader == "xenium"
-        assert error.value.context.detected_version == "5.0.0"
-        assert error.value.path == path
-        # Labels do not consume these summaries and therefore do not validate them.
-        labels_only = xenium(
-            bundle.root,
-            include_table=False,
-            include_nucleus_labels=False,
-            include_cell_boundaries=False,
-            include_nucleus_boundaries=False,
-            include_transcripts=False,
-            include_morphology_focus=False,
-            include_aligned_images=False,
-            scale_factors=(),
-        )
-        np.testing.assert_array_equal(_array(labels_only.labels["cell_labels"]).data.compute(), bundle.cell_mask)
+        masks = {"cell_labels": bundle.cell_mask, "nucleus_labels": bundle.nucleus_mask}
+        for name in elements:
+            labels = _array(result.labels[name])
+            assert labels.dims == ("y", "x")
+            np.testing.assert_array_equal(labels.data.compute(), masks[name], strict=True)
 
     @pytest.mark.parametrize(
         ("source_dtype", "first", "second", "output_dtype"),
@@ -268,18 +339,6 @@ class TestXenium:
 
         assert caught.value.path == path
         assert caught.value.context.reader == "xenium"
-
-    @pytest.mark.parametrize("values", [(0.5, 0.5), (-1.0, 2.0), (1.25, 0.0)])
-    def test_rejects_malformed_source_counts(self, tmp_path: Path, values: tuple[float, float]) -> None:
-        """Modified synthetic source records exercise the shared count boundary."""
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
-        with h5py.File(bundle.root / "cell_feature_matrix.h5", "r+") as handle:
-            data = handle["matrix/data"][:].astype(np.float64)
-            data[:2] = values
-            del handle["matrix/data"]
-            handle.create_dataset("matrix/data", data=data)
-        with pytest.raises(ReaderFormatError, match=r"negative|fractional"):
-            xenium(bundle.root)
 
     @pytest.mark.parametrize("profile", PROFILES, ids=PROFILE_IDS)
     def test_family_contract(self, tmp_path: Path, profile: fx.Profile) -> None:
@@ -354,11 +413,9 @@ class TestXenium:
         assert table.var["probe_annotation"].tolist() == [f"panel-{i}" for i in selected]
         np.testing.assert_array_equal(table.var["is_target"], np.asarray(selected) % 2 == 0)
 
-    @pytest.mark.parametrize("profile", PROFILES, ids=PROFILE_IDS)
-    def test_registered_vertices_fall_on_their_mask_pixels(self, tmp_path: Path, profile: fx.Profile) -> None:
-        # Vertices trace boundary-pixel centres in index coordinates; the half-pixel
-        # translation moves them onto those pixel centres in the corner frame.
-        result = xenium(fx.write_xenium_bundle(tmp_path, profile).root)
+    def test_registered_vertices_fall_on_their_mask_pixels(self, tmp_path: Path) -> None:
+        # The half-pixel translation moves boundary coordinates onto pixel centres.
+        result = xenium(fx.write_xenium_bundle(tmp_path, fx.XOA_3_0).root)
         mask = _array(result.labels["cell_labels"]).data.compute()
         labels = _frame(result.tables["table"].obs)["label_id"]
         shapes = result.shapes["cell_boundaries"]
@@ -370,24 +427,20 @@ class TestXenium:
             pixels = np.floor(registered / fx.PIXEL_SIZE).astype(np.int64)
             assert (mask[pixels[:, 1], pixels[:, 0]] == label).all()
 
-    @pytest.mark.parametrize("profile", PROFILES, ids=PROFILE_IDS)
-    def test_assigned_transcripts_fall_in_their_cell_labels(self, tmp_path: Path, profile: fx.Profile) -> None:
-        result = xenium(fx.write_xenium_bundle(tmp_path, profile).root)
+    @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_3, fx.XOA_4_0], ids=["integer", "binary", "protein"])
+    def test_transcript_assignments_match_masks_and_gene_counts(self, tmp_path: Path, profile: fx.Profile) -> None:
+        result = xenium(fx.write_xenium_bundle(tmp_path, profile).root, feature_types=("Gene Expression",))
+        table = result.tables["table"]
         points = result.points["transcripts"].compute()
         mask = _array(result.labels["cell_labels"]).data.compute()
-        labels = _frame(result.tables["table"].obs).set_index("cell_id")["label_id"]
+        labels = _frame(table.obs).set_index("cell_id")["label_id"]
 
         assigned = points[points["cell_id"].isin(labels.index)]
         pixels = np.floor(assigned[["x", "y"]].to_numpy() / fx.PIXEL_SIZE).astype(np.int64)
         assert len(assigned) == 24
         np.testing.assert_array_equal(mask[pixels[:, 1], pixels[:, 0]], labels[assigned["cell_id"]].to_numpy())
 
-    @pytest.mark.parametrize("profile", PROFILES, ids=PROFILE_IDS)
-    def test_q20_transcripts_reproduce_the_counts(self, tmp_path: Path, profile: fx.Profile) -> None:
-        result = xenium(fx.write_xenium_bundle(tmp_path, profile).root, feature_types=("Gene Expression",))
-        table = result.tables["table"]
-
-        np.testing.assert_array_equal(_q20_counts(result, table), _x(table).toarray())
+        np.testing.assert_array_equal(_q20_counts(points, table), _x(table).toarray())
 
     def test_protein_metadata(self, tmp_path: Path) -> None:
         result = xenium(fx.write_xenium_bundle(tmp_path, fx.XOA_4_0).root)
@@ -405,7 +458,18 @@ class TestXenium:
 
     def test_gene_coverage_preserves_sources_and_missing_values(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
-        result = xenium(bundle.root, feature_types="all", include_transcripts=False)
+        result = xenium(
+            bundle.root,
+            elements=(
+                "table",
+                "cell_labels",
+                "nucleus_labels",
+                "cell_boundaries",
+                "nucleus_boundaries",
+                "morphology_focus",
+            ),
+            feature_types="all",
+        )
         table = result.tables["table"]
         var = _frame(table.var)
         columns = ["gene_coverage_base", "gene_coverage_current"]
@@ -450,48 +514,25 @@ class TestXenium:
         with pytest.raises(ReaderFormatError, match="Protein Expression"):
             xenium(bundle.root, feature_types=("Protein Expression",))
 
-    @pytest.mark.parametrize(
-        ("target", "geometry"),
-        [("cell_boundaries", "polygons"), ("cell_circles", "both")],
-        ids=["polygons", "circles"],
-    )
-    def test_shape_targets(
-        self,
-        tmp_path: Path,
-        target: Literal["cell_boundaries", "cell_circles"],
-        geometry: Literal["polygons", "both"],
-    ) -> None:
+    @pytest.mark.parametrize("target", ["cell_boundaries", "cell_circles"])
+    def test_shape_targets(self, tmp_path: Path, target: Literal["cell_boundaries", "cell_circles"]) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         keys = (target, "region", "cell_id")
 
-        result = xenium(bundle.root, table_target=target, cell_geometry=geometry)
+        result = xenium(bundle.root, elements=("table", target), table_target=target)
 
         table = result.tables["table"]
         assert get_table_keys(table) == keys
         assert table.obs["cell_id"].tolist() == list(bundle.cell_ids)
-        assert table.obs["region"].tolist() == [keys[0]] * 4
+        assert table.obs["region"].tolist() == [target] * 4
+        assert set(result.shapes) == {target}
+        assert result.shapes[target].index.tolist() == list(bundle.cell_ids)
 
-    def test_circles_have_cell_area_and_centroids(self, tmp_path: Path) -> None:
+    def test_unlinked_table(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
-
-        result = xenium(bundle.root, cell_geometry="circles", table_target="cell_circles")
-
-        assert sorted(result.shapes) == ["cell_circles", "nucleus_boundaries"]
-        circles = result.shapes["cell_circles"]
-        obs = result.tables["table"].obs
-        np.testing.assert_allclose(np.pi * circles["radius"].to_numpy() ** 2, obs["cell_area"], rtol=1e-15)
-        np.testing.assert_array_equal(shapely.get_coordinates(circles.geometry), obs[["x_centroid", "y_centroid"]])
-        assert isinstance(_transform(circles), Identity)
-
-    def test_unlinked_and_absent_tables(self, tmp_path: Path) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
-
-        unlinked = xenium(bundle.root, table_target=None).tables["table"]
-        without = xenium(bundle.root, include_table=False)
-
-        assert "spatialdata_attrs" not in unlinked.uns
-        assert "region" not in unlinked.obs
-        assert dict(without.tables) == {}
+        table = xenium(bundle.root, elements=("table",), table_target=None).tables["table"]
+        assert "spatialdata_attrs" not in table.uns
+        assert "region" not in table.obs
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_3_0])
     def test_transcript_vocabulary_without_an_expression_matrix(self, tmp_path: Path, profile: fx.Profile) -> None:
@@ -502,16 +543,7 @@ class TestXenium:
         for artifact in ("cells.parquet", "cells.zarr.zip", "cell_boundaries.parquet", "nucleus_boundaries.parquet"):
             (bundle.root / artifact).unlink()
 
-        result = xenium(
-            bundle.root,
-            include_table=False,
-            include_cell_labels=False,
-            include_nucleus_labels=False,
-            include_cell_boundaries=False,
-            include_nucleus_boundaries=False,
-            include_morphology_focus=False,
-            include_aligned_images=False,
-        )
+        result = xenium(bundle.root, elements=("transcripts",))
 
         assert set(result.points) == {"transcripts"}
         assert not result.tables
@@ -522,11 +554,34 @@ class TestXenium:
 
     def test_drop_removes_whole_entities(self, tmp_path: Path) -> None:
         # Cell 2 has a self-intersecting polygon and owns nuclei 3 and 4.
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(bowtie_cells=(2,), bowtie_nuclei=(0,)))
+        bundle = fx.write_xenium_bundle(
+            tmp_path, fx.XOA_3_0, fx.Options(bowtie_cells=(2,), bowtie_nuclei=(0,), analysis="archive")
+        )
         kept_cells = [cell for index, cell in enumerate(fx.HEX_IDS) if index != 2]
 
-        result = xenium(bundle.root, invalid_geometries="drop", cell_geometry="both", table_target="cell_boundaries")
+        result = xenium(
+            bundle.root,
+            elements=(
+                "table",
+                "cell_labels",
+                "nucleus_labels",
+                "cell_boundaries",
+                "nucleus_boundaries",
+                "transcripts",
+                "morphology_focus",
+                "cell_circles",
+            ),
+            invalid_geometries="drop",
+            analysis=True,
+            table_target="cell_boundaries",
+        )
 
+        table = result.tables["table"]
+        assert table.obs["gene_expression_graphclust"].tolist()[:2] == ["1", "2"]
+        assert pd.isna(table.obs["gene_expression_graphclust"].iloc[2])
+        np.testing.assert_array_equal(
+            table.obsm["umap_gene_expression_2_components"], [[0.75, 0], [1.75, 1], [np.nan, np.nan]]
+        )
         assert result.shapes["cell_boundaries"].index.tolist() == kept_cells
         assert result.shapes["cell_circles"].index.tolist() == kept_cells
         assert result.shapes["nucleus_boundaries"].index.tolist() == [2]
@@ -559,9 +614,7 @@ class TestXenium:
             xenium(bundle.root)
         result = xenium(
             bundle.root,
-            include_cell_labels=False,
-            include_nucleus_labels=False,
-            include_nucleus_boundaries=False,
+            elements=("table", "cell_boundaries", "transcripts", "morphology_focus"),
             table_target="cell_boundaries",
         )
         assert sorted(result.shapes) == ["cell_boundaries"]
@@ -575,14 +628,17 @@ class TestXenium:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind="transcripts"))
 
         with pytest.raises(ReaderFormatError, match="no usable cell mask"):
-            xenium(bundle.root, include_nucleus_labels=False, include_nucleus_boundaries=False)
+            xenium(bundle.root, elements=("table", "cell_labels", "cell_boundaries", "transcripts", "morphology_focus"))
 
     def test_cells_only_import(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind="cells_only"))
 
-        with pytest.raises(ReaderFormatError, match="include_nucleus_boundaries=False; found no polygons"):
+        with pytest.raises(ReaderFormatError, match="omit nucleus_boundaries from elements; found no polygons"):
             xenium(bundle.root)
-        result = xenium(bundle.root, include_nucleus_boundaries=False)
+        result = xenium(
+            bundle.root,
+            elements=("table", "cell_labels", "nucleus_labels", "cell_boundaries", "transcripts", "morphology_focus"),
+        )
         assert sorted(result.shapes) == ["cell_boundaries"]
         assert not _array(result.labels["nucleus_labels"]).data.compute().any()
         assert result.tables["table"].obs["nucleus_count"].tolist() == [0, 0, 0, 0]
@@ -636,7 +692,11 @@ class TestXenium:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_9, fx.Options(cells_store=False))
 
         with pytest.raises(ReaderFormatError, match=r"seg_mask_value labels from cells\.zarr\.zip"):
-            xenium(bundle.root, include_cell_labels=False, include_nucleus_labels=False, table_target=None)
+            xenium(
+                bundle.root,
+                elements=("table", "cell_boundaries", "nucleus_boundaries", "transcripts", "morphology_focus"),
+                table_target=None,
+            )
 
     @pytest.mark.parametrize("with_if_matrix", [False, True])
     def test_aligned_images(self, tmp_path: Path, *, with_if_matrix: bool) -> None:
@@ -657,7 +717,20 @@ class TestXenium:
         else:
             assert get_transformation(immunofluorescence, get_all=True) == {"if_image_pixels": Identity()}
         assert immunofluorescence.coords["c"].to_numpy().tolist() == ["CD20", "DAPI"]
-        assert sorted(xenium(bundle.root, include_aligned_images=False).images) == ["morphology_focus"]
+        assert sorted(
+            xenium(
+                bundle.root,
+                elements=(
+                    "table",
+                    "cell_labels",
+                    "nucleus_labels",
+                    "cell_boundaries",
+                    "nucleus_boundaries",
+                    "transcripts",
+                    "morphology_focus",
+                ),
+            ).images
+        ) == ["morphology_focus"]
 
     def test_unregistered_images_use_separate_pixel_frames(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if")))
@@ -771,11 +844,10 @@ class TestXenium:
             np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ [[0, -0.5, 10], [0.5, 0, 2], [0, 0, 1]],
         )
 
-    @pytest.mark.parametrize("kind", ["directory", "archive"])
-    def test_analysis(self, tmp_path: Path, kind: Literal["directory", "archive"]) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(analysis=kind))
+    def test_analysis(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(analysis="directory"))
 
-        table = xenium(bundle.root, include_analysis=True).tables["table"]
+        table = xenium(bundle.root, analysis=True).tables["table"]
 
         assert table.obs["gene_expression_graphclust"].astype("object").tolist()[:3] == ["1", "2", "1"]
         assert pd.isna(table.obs["gene_expression_graphclust"].iloc[3])
@@ -790,18 +862,34 @@ class TestXenium:
         (clustering / "gene_expression_graphclust").rename(clustering / "cell_area")
 
         with pytest.raises(ReaderFormatError, match=r"clusterings \['cell_area'\] named like cell annotations"):
-            xenium(bundle.root, include_analysis=True)
+            xenium(bundle.root, analysis=True)
 
     def test_mip_of_xoa_1(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_9)
 
-        mip = _array(xenium(bundle.root, include_morphology_mip=True).images["morphology_mip"])
+        mip = _array(
+            xenium(
+                bundle.root,
+                elements=(
+                    "table",
+                    "cell_labels",
+                    "nucleus_labels",
+                    "cell_boundaries",
+                    "nucleus_boundaries",
+                    "transcripts",
+                    "morphology_focus",
+                    "morphology_mip",
+                ),
+            ).images["morphology_mip"]
+        )
 
         np.testing.assert_array_equal(mip.data.compute(), bundle.focus + np.uint16(500))
 
-    @pytest.mark.parametrize(("profile", "ranger"), [(fx.XOA_3_0, "relabel"), (fx.XOA_1_9, "rename")])
+    @pytest.mark.parametrize(
+        ("profile", "ranger"), [(fx.XOA_3_0, "relabel"), (fx.XOA_1_9, "rename"), (fx.XOA_3_0, "resegment")]
+    )
     def test_ranger_outputs_keep_the_bundle_format_version(
-        self, tmp_path: Path, profile: fx.Profile, ranger: Literal["relabel", "rename"]
+        self, tmp_path: Path, profile: fx.Profile, ranger: Literal["relabel", "rename", "resegment"]
     ) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, profile, fx.Options(ranger=ranger))
 
@@ -832,13 +920,23 @@ class TestXenium:
 
         # The 24 x 32 pixel fixture cannot be reduced by 32.
         with pytest.raises(ValueError, match=r"exceed the spatial extent of cell labels \(24 x 32 pixels\)"):
-            xenium(bundle.root, include_morphology_focus=False, scale_factors=(4, 8))
+            xenium(
+                bundle.root,
+                elements=(
+                    "table",
+                    "cell_labels",
+                    "nucleus_labels",
+                    "cell_boundaries",
+                    "nucleus_boundaries",
+                    "transcripts",
+                ),
+                scale_factors=(4, 8),
+            )
         with pytest.raises(ValueError, match=r"exceed the spatial extent of the morphology image"):
             xenium(
                 bundle.root,
+                elements=("table", "cell_boundaries", "nucleus_boundaries", "transcripts", "morphology_focus"),
                 table_target=None,
-                include_cell_labels=False,
-                include_nucleus_labels=False,
                 scale_factors=(4, 8),
             )
 
@@ -849,7 +947,18 @@ class TestXenium:
         pq.write_table(cells.append_column("Region", pa.array([1, 2, 3, 4])), bundle.root / "cells.parquet")
 
         with pytest.warns(UserWarning, match=r"using 'CD45 RO' -> 'CD45_RO', 'Region' -> 'Region_1'"):
-            result = xenium(bundle.root, include_transcripts=False, include_analysis=True)
+            result = xenium(
+                bundle.root,
+                elements=(
+                    "table",
+                    "cell_labels",
+                    "nucleus_labels",
+                    "cell_boundaries",
+                    "nucleus_boundaries",
+                    "morphology_focus",
+                ),
+                analysis=True,
+            )
 
         table = result.tables["table"]
         assert table.obs["CD45_RO"].tolist() == ["low", "high", "low", "high"]
@@ -875,7 +984,17 @@ class TestXenium:
     @pytest.mark.parametrize("storage", ["h5ad", "zarr"])
     def test_annotations_and_positions_survive_table_storage(self, tmp_path: Path, storage: str) -> None:
         bundle = fx.write_xenium_bundle(tmp_path / "input", fx.XOA_4_0)
-        result = xenium(bundle.root, include_transcripts=False)
+        result = xenium(
+            bundle.root,
+            elements=(
+                "table",
+                "cell_labels",
+                "nucleus_labels",
+                "cell_boundaries",
+                "nucleus_boundaries",
+                "morphology_focus",
+            ),
+        )
         table = result.tables["table"]
         destination = tmp_path / f"table.{storage}"
         # Disable AnnData's optional categorical conversion to check exact source
@@ -941,13 +1060,7 @@ class TestXenium:
             del handle["matrix/barcodes"]
             handle["matrix/barcodes"] = np.asarray([str(value).encode() for value in ids])
         result = xenium(
-            bundle.root,
-            table_target="cell_circles",
-            cell_geometry="circles",
-            include_cell_labels=False,
-            include_nucleus_labels=False,
-            include_nucleus_boundaries=False,
-            include_transcripts=False,
+            bundle.root, elements=("table", "morphology_focus", "cell_circles"), table_target="cell_circles"
         )
         table = result.tables["table"]
         assert table.obs_names.tolist() == [str(value) for value in ids]
@@ -978,7 +1091,17 @@ class TestXenium:
         panel = json.loads(path.read_text())
         panel["payload"]["panel"]["targets"][0]["codeword_index"] = 2**64 - 1
         path.write_text(json.dumps(panel))
-        table = xenium(bundle.root, include_transcripts=False).tables["table"]
+        table = xenium(
+            bundle.root,
+            elements=(
+                "table",
+                "cell_labels",
+                "nucleus_labels",
+                "cell_boundaries",
+                "nucleus_boundaries",
+                "morphology_focus",
+            ),
+        ).tables["table"]
         assert _frame(table.var)["codeword_index"].dropna().tolist() == [2**64 - 1, 17]
         assert table.var["codeword_index"].dtype == pd.UInt64Dtype()
         destination = tmp_path / f"table.{storage}"

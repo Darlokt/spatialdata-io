@@ -1,106 +1,66 @@
-"""Assemble one Xenium bundle into SpatialData with final exact table linkage."""
+"""Read selected Xenium elements in the calibrated morphology frame.
+
+Discovery resolves the format and the shared sources of a read. Matrix axes,
+cells and native segmentation identities must agree before the shape policy
+can remove any cell. The full population remains available to transcript
+tasks and secondary analysis. Only the surviving rows participate in the
+final table link. No pixel or transcript task runs during assembly.
+
+References
+----------
+- `10x Genomics, Xenium output files at a glance
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-at-a-glance>`_
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, get_args
 
-import pandas as pd
 from spatialdata import SpatialData
-from spatialdata.transformations import Identity
-from xarray import DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._explorer.alignment import (
-    read_global_transformation,
-    select_he_alignment,
-)
-from spatialdata_io.readers._explorer.images import read_post_run_image
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.xenium._analysis import read_analysis
-from spatialdata_io.readers.xenium._cells import read_cells_store, read_masks_store
-from spatialdata_io.readers.xenium._geometry import (
-    apply_policy,
-    make_cell_polygons,
-    make_circles,
-    make_nucleus_polygons,
-    read_polygons,
-)
-from spatialdata_io.readers.xenium._images import read_morphology
-from spatialdata_io.readers.xenium._labels import read_labels
-from spatialdata_io.readers.xenium._layout import Selection, TranscriptInputs, discover_layout
-from spatialdata_io.readers.xenium._metadata import read_gene_panel, read_metrics, read_protein_panel
-from spatialdata_io.readers.xenium._schemas import integer_ids
-from spatialdata_io.readers.xenium._tables import build_table, link_table, read_cells, read_counts, read_feature_index
+from spatialdata_io.readers.xenium._cells import Segmentation, read_cells_store
+from spatialdata_io.readers.xenium._counts import read_counts, read_feature_index
+from spatialdata_io.readers.xenium._geometry import read_shapes
+from spatialdata_io.readers.xenium._images import build_images
+from spatialdata_io.readers.xenium._labels import build_labels
+from spatialdata_io.readers.xenium._layout import DEFAULT_ELEMENTS, Element, PointsSource, TableSource, discover_layout
+from spatialdata_io.readers.xenium._metadata import read_metadata
+from spatialdata_io.readers.xenium._tables import TableData, read_cells, reconcile_cells
 from spatialdata_io.readers.xenium._transcripts import read_transcripts
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from pathlib import Path
 
-    import anndata as ad
-    import dask.dataframe as dd
-    import geopandas as gpd
-    from spatialdata.transformations import BaseTransformation
-    from xarray import DataArray
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
-    from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
-    from spatialdata_io.readers.xenium._cells import CellStore, MaskRole
+    from spatialdata_io.readers.xenium._counts import FeatureSelection
     from spatialdata_io.readers.xenium._layout import TableTarget, XeniumLayout
-    from spatialdata_io.readers.xenium._metadata import Experiment, GenePanel, ProteinPanel
-    from spatialdata_io.readers.xenium._tables import Cells, Counts, FeatureSelection
-
-type CellGeometry = Literal["polygons", "circles", "both"]
-
-_TARGETS = ("cell_labels", "cell_boundaries", "cell_circles")
-_GEOMETRIES = ("polygons", "circles", "both")
 
 
-@dataclass(frozen=True, slots=True)
-class _Options:
-    """Validated public options of one read."""
-
-    selection: Selection
-    feature_types: FeatureSelection
-    invalid_geometries: InvalidGeometryPolicy
-    raster: RasterOptions
-
-
-@dataclass(frozen=True, slots=True)
-class _Shapes:
-    """Returned shapes and the IDs of cells dropped with their invalid polygons."""
-
-    elements: dict[str, gpd.GeoDataFrame]
-    dropped: pd.Index
-
-
-def _boolean(name: str, value: object) -> None:
-    """Reject non-boolean values for product selection flags."""
-    if not isinstance(value, bool):
-        message = f"{name} must be a boolean; found {type(value).__name__}."
+def _elements(value: Sequence[Element] | None) -> frozenset[Element] | None:
+    """Distinguish standard discovery from an explicit list of required elements."""
+    if value is None:
+        return None
+    if isinstance(value, str) or not isinstance(value, Sequence) or not all(isinstance(item, str) for item in value):
+        message = "elements must be a sequence of element names."
         raise TypeError(message)
-
-
-def _choice(name: str, value: object, choices: tuple[str, ...]) -> None:
-    """Validate a public string option against its allowed values."""
-    if not isinstance(value, str):
-        message = f"{name} must be one of {choices}; found {type(value).__name__}."
-        raise TypeError(message)
-    if value not in choices:
-        message = f"{name} must be one of {choices}; found {value!r}."
+    names = frozenset(value)
+    if not names or len(names) != len(value):
+        message = "elements must contain distinct names and cannot be empty."
         raise ValueError(message)
+    unknown = names.difference(get_args(Element))
+    if unknown:
+        message = f"Unknown Xenium elements {sorted(unknown)!r}."
+        raise ValueError(message)
+    return names
 
 
 def _feature_types(value: object) -> FeatureSelection:
     """Freeze explicit feature names while retaining the default and all-feature selectors."""
-    if value is None or value == "all":
+    if value is None or (isinstance(value, str) and value == "all"):
         return value
     if isinstance(value, str) or not isinstance(value, Sequence):
         message = "feature_types must be None, 'all' or a sequence of feature-type names."
@@ -115,266 +75,70 @@ def _feature_types(value: object) -> FeatureSelection:
     return selected
 
 
-def _validate_options(  # noqa: PLR0913, RUF100 - Every public product and format option is checked here.
-    *,
-    include_table: bool,
-    feature_types: Sequence[str] | Literal["all"] | None,
+def _validate_selection(
+    selected: frozenset[Element] | None,
     table_target: TableTarget | None,
-    include_cell_labels: bool,
-    include_nucleus_labels: bool,
-    include_cell_boundaries: bool,
-    cell_geometry: CellGeometry,
-    include_nucleus_boundaries: bool,
-    invalid_geometries: InvalidGeometryPolicy,
-    include_transcripts: bool,
-    include_morphology_focus: bool,
-    include_morphology_mip: bool,
-    include_aligned_images: bool,
-    he_alignment: Literal["auto", "similarity", "affine"],
-    include_analysis: bool,
-    scale_factors: Sequence[int] | Literal["auto"],
-    chunks: int | tuple[int, int, int],
-) -> _Options:
-    """Check every option in signature order, then their combination, before any I/O."""
-    _boolean("include_table", include_table)
-    features = _feature_types(feature_types)
-    if table_target is not None:
-        _choice("table_target", table_target, _TARGETS)
-    _boolean("include_cell_labels", include_cell_labels)
-    _boolean("include_nucleus_labels", include_nucleus_labels)
-    _boolean("include_cell_boundaries", include_cell_boundaries)
-    _choice("cell_geometry", cell_geometry, _GEOMETRIES)
-    _boolean("include_nucleus_boundaries", include_nucleus_boundaries)
-    policy = validate_invalid_geometry_policy(invalid_geometries)
-    _boolean("include_transcripts", include_transcripts)
-    _boolean("include_morphology_focus", include_morphology_focus)
-    _boolean("include_morphology_mip", include_morphology_mip)
-    _boolean("include_aligned_images", include_aligned_images)
-    aligned_images = select_he_alignment(he_alignment, include_aligned_images=include_aligned_images)
-    _boolean("include_analysis", include_analysis)
-    raster = make_raster_options(scale_factors, chunks)
-
-    polygons = include_cell_boundaries and cell_geometry in ("polygons", "both")
-    circles = include_cell_boundaries and cell_geometry in ("circles", "both")
-    target = table_target if include_table else None
-    returned = {"cell_labels": include_cell_labels, "cell_boundaries": polygons, "cell_circles": circles}
-    if target is not None and not returned[target]:
-        message = (
-            f"table_target={target!r} links the table to an element that is not returned. Include it "
-            "(include_cell_labels=True, or include_cell_boundaries=True with a matching cell_geometry), "
-            "or choose another table_target or None."
-        )
-        raise ValueError(message)
-    if include_analysis and not include_table:
-        message = "include_analysis annotates the table and requires include_table=True."
-        raise ValueError(message)
-    products = (
-        include_table,
-        include_cell_labels,
-        include_nucleus_labels,
-        include_cell_boundaries,
-        include_nucleus_boundaries,
-        include_transcripts,
-        include_morphology_focus,
-        include_morphology_mip,
-        include_aligned_images,
-    )
-    if not any(products):
-        message = "Select at least one product, for example include_table=True."
-        raise ValueError(message)
-
-    selection = Selection(
-        table=include_table,
-        table_target=target,
-        cell_labels=include_cell_labels,
-        nucleus_labels=include_nucleus_labels,
-        cell_polygons=polygons,
-        cell_circles=circles,
-        nucleus_polygons=include_nucleus_boundaries,
-        transcripts=include_transcripts,
-        morphology_focus=include_morphology_focus,
-        morphology_mip=include_morphology_mip,
-        aligned_images=aligned_images,
-        analysis=include_analysis,
-    )
-    return _Options(selection, features, policy, raster)
-
-
-def _shapes(
-    layout: XeniumLayout, store: CellStore | None, cells: Cells | None, *, circles: bool, policy: InvalidGeometryPolicy
-) -> _Shapes:
-    """Apply the invalid-geometry policy once; an invalid cell polygon drops its whole entity."""
-    family, pixel_size = layout.experiment.family, layout.experiment.pixel_size
-    elements: dict[str, gpd.GeoDataFrame] = {}
-    dropped = pd.Index([])
-
-    if layout.cell_boundaries is not None:
-        context = layout.experiment.context("cell boundaries")
-        polygons = read_polygons(layout.cell_boundaries, family, "cell", store, context=context)
-        kept = apply_policy(polygons, policy)
-        dropped = polygons.cell_ids[~kept]
-        elements["cell_boundaries"] = make_cell_polygons(polygons, kept, pixel_size)
-
-    if layout.nucleus_boundaries is not None:
-        context = layout.experiment.context("nucleus boundaries")
-        nuclei = read_polygons(layout.nucleus_boundaries, family, "nucleus", store, context=context)
-        kept = apply_policy(nuclei, policy) & ~nuclei.cell_ids.isin(dropped)
-        elements["nucleus_boundaries"] = make_nucleus_polygons(nuclei, kept, pixel_size)
-
-    if circles and cells is not None:
-        elements["cell_circles"] = make_circles(cells, ~cells.ids.isin(dropped))
-
-    return _Shapes(elements, dropped)
-
-
-def _labels(
-    layout: XeniumLayout, masks: Mapping[MaskRole, ZarrArraySource], selection: Selection, raster: RasterOptions
-) -> dict[str, DataArray | DataTree]:
-    """Wrap requested masks in the calibrated pixel grid and reject unusable selections."""
-    labels: dict[str, DataArray | DataTree] = {}
-    for role, requested in (("cell", selection.cell_labels), ("nucleus", selection.nucleus_labels)):
-        if not requested:
-            continue
-
-        context = layout.experiment.context(f"{role} labels")
-        mask = masks.get(role)
-        if mask is None:
-            raise ReaderFormatError(
-                context=context,
-                path=layout.cells_store,
-                found=f"no usable {role} mask (absent, or a single-polygon-set Xenium Ranger import)",
-                expected=f"a {role} mask in cells.zarr.zip; use include_{role}_labels=False",
-            )
-
-        pixel_size = layout.experiment.pixel_size
-        labels[f"{role}_labels"] = read_labels(mask, pixel_size=pixel_size, raster=raster, context=context)
-    return labels
-
-
-def _images(layout: XeniumLayout, raster: RasterOptions) -> dict[str, DataArray | DataTree]:
-    """Build morphology and post-run images with their available registrations."""
-    pixel_size = layout.experiment.pixel_size
-    images: dict[str, DataArray | DataTree] = {}
-    for name, image, artifact in (
-        ("morphology_focus", layout.focus, "morphology focus image"),
-        ("morphology_mip", layout.mip, "maximum-intensity projection"),
-    ):
-        if image is not None:
-            context = layout.experiment.context(artifact)
-            images[name] = read_morphology(image, pixel_size=pixel_size, raster=raster, context=context)
-
-    # Post-run images may have an independent pixel frame when no registration was supplied.
-    for image in layout.aligned:
-        context = layout.experiment.context(f"post-Xenium {image.kind.upper()} image")
-        transformations: dict[str, BaseTransformation] = (
-            {f"{image.name}_pixels": Identity()}
-            if image.alignment is None
-            else {"global": read_global_transformation(image.alignment, pixel_size=pixel_size, context=context)}
-        )
-        images[image.name] = read_post_run_image(
-            image.file, transformations=transformations, data_axes=None, raster=raster, context=context
-        )
-    return images
-
-
-def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:
-    """Get the full-resolution raster shape without decoding any pixels."""
-    if isinstance(element, DataTree):
-        return tuple(next(iter(element["scale0"].data_vars.values())).shape)
-    return tuple(element.shape)
-
-
-def _check_grid(rasters: dict[str, DataArray | DataTree], root: Path, context: ReaderErrorContext) -> None:
-    """Masks and morphology images share the calibrated pixel grid."""
-    grids = {name: _scale0_shape(element)[-2:] for name, element in rasters.items()}
-    if len(set(grids.values())) > 1:
-        raise ReaderFormatError(
-            context=context,
-            path=root,
-            found=f"grids {grids}",
-            expected="masks and morphology images on one pixel grid",
-        )
-
-
-def _transcripts(inputs: TranscriptInputs, experiment: Experiment, counts: Counts | None) -> dd.DataFrame:
-    """Use the count matrix vocabulary and barcodes; without a table, read only their names."""
-    if counts is not None:
-        features, barcodes = counts.features, counts.barcodes
-    else:
-        index = read_feature_index(inputs.vocabulary, context=experiment.context("cell-feature matrix"))
-        features, barcodes = index.features, index.barcodes
-    if experiment.family == "integer_ids":
-        context = experiment.context("cell-feature matrix barcodes")
-        barcodes = integer_ids(barcodes, path=inputs.source.file, context=context)
-    return read_transcripts(
-        inputs.source, experiment.family, features=features, cells=barcodes, context=experiment.context("transcripts")
-    )
-
-
-def _table(  # noqa: PLR0913, RUF100 - The table combines every table-side product.
-    layout: XeniumLayout,
-    counts: Counts,
-    cells: Cells,
+    features: FeatureSelection,
     *,
-    store: CellStore | None,
-    shapes: _Shapes,
-    target: TableTarget | None,
-) -> ad.AnnData:
-    """Build the table, remove dropped entities and link it to its target as the final mutation."""
-    analysis = None
-    if layout.analysis is not None:
-        analysis = read_analysis(layout.analysis, counts.barcodes, context=layout.experiment.context("analysis"))
-    table = build_table(
-        cells, counts, store, analysis, path=layout.root.path, context=layout.experiment.context("cells table")
+    analysis: bool,
+    he_alignment: str,
+) -> None:
+    """Reject inconsistent requests before opening the bundle."""
+    requested = DEFAULT_ELEMENTS if selected is None else selected
+    if not isinstance(analysis, bool):
+        message = "analysis must be a boolean."
+        raise TypeError(message)
+    if table_target is not None and not isinstance(table_target, str):
+        message = "table_target must be a string or None."
+        raise TypeError(message)
+    if table_target not in (None, "cell_labels", "cell_boundaries", "cell_circles"):
+        message = f"Invalid table_target {table_target!r}."
+        raise ValueError(message)
+    if "table" not in requested:
+        if analysis or features is not None or table_target not in (None, "cell_labels"):
+            message = "analysis, feature_types and shape table_target options require the table element."
+            raise ValueError(message)
+    elif table_target is not None and table_target not in requested:
+        message = f"Select table_target={table_target!r} in elements, or pass table_target=None."
+        raise ValueError(message)
+    if not isinstance(he_alignment, str):
+        message = "he_alignment must be a string."
+        raise TypeError(message)
+    if he_alignment not in ("auto", "affine", "similarity") or (
+        he_alignment != "auto" and selected is not None and "he_image" not in selected
+    ):
+        message = "he_alignment must be auto, affine or similarity. Explicit fits require he_image."
+        raise ValueError(message)
+
+
+def _segmentation(layout: XeniumLayout, requested: frozenset[Element]) -> Segmentation:
+    """Select the smallest native projection that covers the requested elements."""
+    if layout.cells_store is None:
+        return Segmentation({}, None)
+    mode: Literal["masks", "identities", "table"] = "masks"
+    if "table" in requested:
+        mode = "table"
+    elif not requested.isdisjoint(("cell_boundaries", "nucleus_boundaries", "cell_circles", "transcripts")):
+        mode = "identities"
+    experiment = layout.experiment
+    return read_cells_store(
+        layout.cells_store,
+        experiment.family,
+        pixel_size=experiment.pixel_size,
+        context=experiment.context("cells.zarr.zip"),
+        mode=mode,
     )
-
-    keep = ~cells.ids.isin(shapes.dropped)
-    if not keep.all():
-        table = table[keep].copy()
-    expected: pd.Index | None = None
-    if target == "cell_labels" and store is not None:
-        expected = pd.Index(store.cell_labels[keep])
-    elif target is not None:
-        expected = shapes.elements[target].index
-    return link_table(table, target, expected, context=layout.experiment.context("table"))
-
-
-def _attrs(
-    layout: XeniumLayout, gene_panel: GenePanel | None, panel: ProteinPanel | None, counts: Counts | None
-) -> dict[str, object]:
-    """Collect JSON-serializable dataset metadata; local paths are never stored."""
-    attrs: dict[str, object] = {"experiment": dict(layout.experiment.attrs)}
-    if layout.metrics is not None:
-        attrs["metrics_summary"] = read_metrics(
-            layout.metrics, context=layout.experiment.context("metrics_summary.csv")
-        )
-    if gene_panel is not None:
-        attrs["gene_panel"] = dict(gene_panel.identity)
-    if panel is not None:
-        attrs["protein_panel"] = dict(panel.identity)
-    if counts is not None and counts.protein is not None:
-        attrs["protein"] = counts.protein
-    return attrs
 
 
 def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format options form the public contract.
     path: str | Path,
     *,
-    include_table: bool = True,
+    elements: Sequence[Element] | None = None,
     feature_types: Sequence[str] | Literal["all"] | None = None,
     table_target: Literal["cell_labels", "cell_boundaries", "cell_circles"] | None = "cell_labels",
-    include_cell_labels: bool = True,
-    include_nucleus_labels: bool = True,
-    include_cell_boundaries: bool = True,
-    cell_geometry: Literal["polygons", "circles", "both"] = "polygons",
-    include_nucleus_boundaries: bool = True,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
-    include_transcripts: bool = True,
-    include_morphology_focus: bool = True,
-    include_morphology_mip: bool = False,
-    include_aligned_images: bool = True,
     he_alignment: Literal["auto", "similarity", "affine"] = "auto",
-    include_analysis: bool = False,
+    analysis: bool = False,
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
     path_policy: Literal["strict", "relaxed"] = "strict",
@@ -386,37 +150,33 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     version: integer cell IDs (XOA 1.0-1.2), hexadecimal cell IDs with
     ``seg_mask_value`` (1.3-1.9) and polygon sets (2.0 onwards). Stripped
     deposits with CSV twins and MatrixMarket counts are read too. The Xenium
-    format guide has the directory trees, migration notes and examples.
+    format guide has the directory trees and examples. See also
+    `10x Genomics, Understanding Xenium outputs
+    <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs>`_.
 
     Parameters
     ----------
     path
         Xenium output directory containing ``experiment.xenium``.
-    include_table
-        Return the cell table.
+    elements
+        Exact required element names from the Returns section. Omit for the
+        table, both masks, both polygon sets, transcripts, morphology focus
+        and any H&E and IF images present. Select cell_circles separately for
+        area-preserving centroid circles, or morphology_mip for the XOA 1.x
+        maximum-intensity projection. Explicit requests never add other
+        elements. Mask-only reads skip cell identities and summary arrays.
+        Combining masks with circles, transcripts or polygons also checks
+        the native cell identities against the selected sources.
     feature_types
         Feature types in ``X``. ``None`` selects Gene Expression and, when
         present, Protein Expression; ``"all"`` keeps every type; a sequence
         selects exactly those types, each of which must exist. Order follows
-        the source matrix.
+        the source matrix. A nondefault selection requires ``table``.
     table_target
         Element the table annotates: ``"cell_labels"`` (instance column
         ``label_id``), ``"cell_boundaries"`` or ``"cell_circles"`` (instance
         column ``cell_id``); ``None`` returns an unlinked table. The target must
-        be returned. Ignored without a table.
-    include_cell_labels, include_nucleus_labels
-        Return the segmentation masks of ``cells.zarr.zip``, the exact 10x
-        segmentation. Labels are never derived from polygons. Without a table
-        or boundary polygons, native cell identities and summary arrays are
-        neither loaded nor validated; mask structure and calibration are checked.
-    include_cell_boundaries
-        Return cells as shapes in the representation chosen by ``cell_geometry``.
-    cell_geometry
-        ``"polygons"`` (``cell_boundaries``), ``"circles"`` (``cell_circles``,
-        centroids with radius ``sqrt(cell_area / pi)``, so each circle has the
-        exact mask area) or ``"both"``.
-    include_nucleus_boundaries
-        Return ``nucleus_boundaries``, indexed by nucleus mask label.
+        be returned. Without a table only the default or None is accepted.
     invalid_geometries
         Boundary polygons are simplified by 10x and some are not valid
         geometries. The policy applies to the returned polygons. ``"keep"``
@@ -426,18 +186,6 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         ``cell_boundaries`` no cell is dropped. Rings with fewer than four
         coordinates (Xenium Ranger imports) cannot be represented and require
         ``"drop"``. Labels and transcripts are never modified.
-    include_transcripts
-        Return lazy transcript points with every decoded transcript.
-    include_morphology_focus
-        Return ``morphology_focus``, the 2D focus image (all channels).
-    include_morphology_mip
-        Return ``morphology_mip``, the maximum-intensity projection that only
-        XOA 1.x writes.
-    include_aligned_images
-        Return 10x-named post-Xenium images (``*he_image.ome.tif``,
-        ``*if_image.ome.tif``) at the root. Unregistered images use their own
-        pixel coordinate systems. Use :func:`xenium_aligned_image` to read a
-        post-Xenium image independently.
     he_alignment
         ``"auto"`` uses the H&E matrix when present and fits a general affine when only
         keypoints are available. For ``<sample>_he_image.ome.tif``, the reader accepts
@@ -445,11 +193,12 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         ``<sample>_he_alignment.csv`` as a matrix, and ``<sample>_keypoints.csv``
         as a keypoint table. Choose ``"similarity"`` for a 10x Explorer-style fit
         or ``"affine"`` for a general fit from matching keypoints, even if a
-        matrix exists. An explicit fit requires ``include_aligned_images=True``,
+        matrix exists. An explicit fit requires ``he_image``,
         an H&E TIFF and usable keypoints.
-    include_analysis
-        Add 10x secondary analysis to the table: clusterings as categorical
-        ``obs`` columns named by method, PCA/UMAP projections as ``obsm``.
+    analysis
+        Require a table and add 10x secondary analysis from ``analysis/``
+        or ``analysis.tar.gz``. Clusterings become categorical ``obs`` columns
+        named by method, PCA and UMAP projections become ``obsm`` arrays.
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
         images and labels; empty for a single scale.
@@ -459,14 +208,10 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         images; labels use the ``y`` and ``x`` sizes. By default one channel per
         chunk and square 1024-pixel tiles.
     path_policy
-        How symlinks inside the dataset directory are treated. ``"strict"``
-        requires every discovered artifact and relative file option to resolve
-        inside the directory. ``"relaxed"`` also accepts symlinks to targets
-        stored elsewhere, as in git-annex or DVC datasets. Relative paths may
-        not leave the directory with ``..`` in either mode, and absolute file
-        options may point anywhere. File options keep the name the caller
-        gave, and relaxed reads keep each artifact's own name rather than that
-        of its link target.
+        By default symlinks must resolve inside the bundle. Choose
+        ``"relaxed"`` for externally stored files, for example in git-annex.
+        Keep the source files accessible and unchanged until all lazy
+        elements have been computed or written.
 
     Returns
     -------
@@ -520,10 +265,11 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
           ``gene_panel.json`` adds ``gene_coverage_base`` and
           ``gene_coverage_current`` for gene features, matched by ID and name.
 
-        ``attrs["xenium"]`` holds the ``experiment``, ``metrics_summary``,
-        ``gene_panel``, ``protein_panel`` and ``protein`` metadata, and the
-        provenance records the ``experiment.xenium`` format version. Pixels
-        and transcripts stay lazy; the table and shapes are eager.
+        ``attrs["xenium"]`` contains selected experiment fields, optional
+        metrics and panel identities, and the applied protein scaling.
+        Unknown metrics retain their literal text. Provenance records the
+        format version when known. Pixels and transcripts stay lazy. The
+        table and shapes are eager.
 
     Raises
     ------
@@ -531,9 +277,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         If options are invalid or inconsistent.
     FileNotFoundError, NotADirectoryError, IsADirectoryError
         If a required artifact is missing or of the wrong kind.
-    ValueError
-        A contextual ``ReaderFormatError`` if the bundle violates its documented
-        contract: unsupported versions, ambiguous twins, gzip-only transcripts,
+    ReaderFormatError
+        If the bundle violates its documented contract, including unsupported
+        versions, ambiguous twins, gzip-only transcripts,
         identity or label mismatches, malformed tables, geometry or images, or
         protein without the HDF5 scaling factor. Its context names the detected
         format version.
@@ -550,88 +296,61 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     Notes
     -----
     Protein Expression values are the mean stain intensity per cell after the
-    100-count offset was removed, divided once by the float32 value of the HDF5
+    100-count offset was removed, divided once by the value of the HDF5
     ``protein_scaling_factor``. The count matrix
     contains assigned transcripts with ``qv >= 20``; filter points with
     ``points[points.qv >= 20]`` to match.
     """
-    options = _validate_options(
-        include_table=include_table,
-        feature_types=feature_types,
-        table_target=table_target,
-        include_cell_labels=include_cell_labels,
-        include_nucleus_labels=include_nucleus_labels,
-        include_cell_boundaries=include_cell_boundaries,
-        cell_geometry=cell_geometry,
-        include_nucleus_boundaries=include_nucleus_boundaries,
-        invalid_geometries=invalid_geometries,
-        include_transcripts=include_transcripts,
-        include_morphology_focus=include_morphology_focus,
-        include_morphology_mip=include_morphology_mip,
-        include_aligned_images=include_aligned_images,
-        he_alignment=he_alignment,
-        include_analysis=include_analysis,
-        scale_factors=scale_factors,
-        chunks=chunks,
-    )
-    selection = options.selection
-    layout = discover_layout(path, selection, path_policy=path_policy)
+    selected = _elements(elements)
+    requested = DEFAULT_ELEMENTS if selected is None else selected
+    features = _feature_types(feature_types)
+    _validate_selection(selected, table_target, features, analysis=analysis, he_alignment=he_alignment)
+    policy = validate_invalid_geometry_policy(invalid_geometries)
+    raster = make_raster_options(scale_factors, chunks)
+
+    layout = discover_layout(path, selected, analysis=analysis, he_alignment=he_alignment, path_policy=path_policy)
     experiment = layout.experiment
+    context = experiment.context
+    source = layout.expression
+    attrs, genes, proteins = read_metadata(layout, features, table=isinstance(source, TableSource))
+    native = _segmentation(layout, requested)
+    labels = build_labels(layout, native.masks, requested, raster)
+    images = build_images(layout, raster, labels)
 
-    store = None
-    masks: Mapping[MaskRole, ZarrArraySource] = {}
-    if layout.cells_store is not None:
-        context = experiment.context("cells.zarr.zip")
-        if selection.table or selection.cell_polygons or selection.nucleus_polygons:
-            store = read_cells_store(
-                layout.cells_store, experiment.family, pixel_size=experiment.pixel_size, context=context
-            )
-            masks = store.masks
-        else:
-            masks = read_masks_store(
-                layout.cells_store, experiment.family, pixel_size=experiment.pixel_size, context=context
-            )
-
-    cells = None if layout.cells is None else read_cells(layout.cells, context=experiment.context("cells table"))
-
-    gene_panel = None
-    if layout.gene_panel is not None:
-        gene_panel = read_gene_panel(
-            layout.gene_panel,
-            context=experiment.context("gene_panel.json"),
-            include_coverage=selection.table
-            and (options.feature_types in (None, "all") or "Gene Expression" in options.feature_types),
+    table_data = cells = axes = None
+    if isinstance(source, TableSource):
+        cells = read_cells(source.cells, context=context("cells table"))
+        counts = read_counts(
+            source.matrix, features, proteins, context=context("cell-feature matrix"), gene_panel=genes
         )
-    panel = None
-    if layout.protein_panel is not None:
-        panel = read_protein_panel(layout.protein_panel, context=experiment.context("protein_panel.json"))
+        table_data = TableData(cells, counts, source.analysis)
+        axes = counts.axes
+        if counts.protein is not None:
+            attrs["protein"] = counts.protein
+    else:
+        if isinstance(source, PointsSource):
+            axes = read_feature_index(source.matrix, context=context("cell-feature matrix"))
+        if layout.circle_cells is not None:
+            cells = read_cells(layout.circle_cells, context=context("cells table"), circles_only=True)
 
-    count_inputs = layout.counts
-    counts = None
-    if count_inputs is not None and selection.table:
-        matrix = count_inputs.vocabulary if isinstance(count_inputs, TranscriptInputs) else count_inputs
-        context = experiment.context("cell-feature matrix")
-        counts = read_counts(matrix, options.feature_types, panel, context=context, gene_panel=gene_panel)
-
-    shapes = _shapes(layout, store, cells, circles=selection.cell_circles, policy=options.invalid_geometries)
-    labels = _labels(layout, masks, selection, options.raster)
-    images = _images(layout, options.raster)
-
-    # Only the native morphology and masks are required to share a pixel lattice.
-    morphology = {name: image for name, image in images.items() if name.startswith("morphology")}
-    _check_grid(labels | morphology, layout.root.path, experiment.context("pixel grid"))
-
-    points = (
-        {"transcripts": _transcripts(count_inputs, experiment, counts)}
-        if isinstance(count_inputs, TranscriptInputs)
-        else {}
+    population = reconcile_cells(cells, axes, native.cells, experiment=experiment)
+    shapes, keep = read_shapes(
+        layout, native.cells, population, cells, circles="cell_circles" in requested, policy=policy
     )
-
+    points = {}
+    if source is not None and source.transcripts is not None and axes is not None and population is not None:
+        points["transcripts"] = read_transcripts(
+            source.transcripts,
+            experiment.family,
+            features=axes.features,
+            cells=population,
+            context=context("transcripts"),
+        )
     tables = {}
-    if counts is not None and cells is not None:
-        tables["table"] = _table(layout, counts, cells, store=store, shapes=shapes, target=selection.table_target)
+    if table_data is not None:
+        tables["table"] = table_data.assemble(experiment, native.cells, keep, target=table_target, shapes=shapes)
 
-    result = SpatialData(images=images, labels=labels, points=points, shapes=shapes.elements, tables=tables)
-    result.attrs["xenium"] = _attrs(layout, gene_panel, panel, counts)
+    result = SpatialData(images=images, labels=labels, points=points, shapes=shapes, tables=tables)
+    result.attrs["xenium"] = attrs
     set_reader_provenance(result.attrs, reader="xenium", format_version=experiment.version)
     return result

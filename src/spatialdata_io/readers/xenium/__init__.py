@@ -1,4 +1,10 @@
-"""Read 10x Genomics Xenium bundles, aligned post-Xenium images and Explorer selections."""
+"""Read 10x Genomics Xenium bundles, post-run images and Explorer selections.
+
+Use ``xenium`` for a bundle rooted at ``experiment.xenium``. To extend an existing
+dataset, ``xenium_aligned_image`` registers a standalone image and
+``xenium_explorer_selection`` reads exported regions. All three entry points
+use the morphology image's calibrated micrometre frame for registered data.
+"""
 
 from __future__ import annotations
 

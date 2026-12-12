@@ -67,6 +67,28 @@ instance column, because NumPy promotes the pair to float64. Source domains
 that fit in uint16 or uint32 can use those widths and combine with int64
 without promotion to floating point. [Table linkage and storage](../user/tables.md)
 
+## Check identities before filtering
+
+Identify which selected sources enumerate the complete population, which
+can omit observations and which can repeat an owner. Check complete sources
+for compatible identifiers and, before positional operations, matching order.
+Check subset membership against a complete source when available. Do this
+even when the caller requests an unlinked table or only spatial elements.
+
+In Xenium, barcodes, the cells file and native cell IDs share an order.
+Simplified cell polygons can omit cells. Multiple nucleus polygons can share
+one owner. Validate these relationships before dropping invalid polygons,
+then require exact membership for the final table target. An unknown owner
+is a source error even if the polygon would be dropped.
+
+Keep the original axes available to products that use the full population.
+For example, transcript categories follow all source features even if the
+table contains only gene expression. For points alone, the shared
+`counts.h5.read_10x_h5_axes()` and `counts.mtx.read_10x_mtx_fields()`
+avoid decoding expression. Apply the same identifier checks to either read
+path. Align secondary analysis by barcode before applying the same row
+selection to expression, observations and projections.
+
 ## Choose the table target
 
 Identify what one observation represents and which element supplies a unique

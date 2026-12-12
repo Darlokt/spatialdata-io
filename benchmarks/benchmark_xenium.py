@@ -1,68 +1,26 @@
-"""Benchmarks for SpatialData IO operations.
+"""Measure Xenium construction and end-to-end Zarr conversion on the same bundle.
 
-Configuration:
-    Edit SANDBOX_DIR and DATASET below to point to your data.
-
-Setup:
-    cd <SANDBOX_DIR>/<DATASET>
-    python download.py  # use the same env where spatialdata is installed
-
-Running:
-    cd /path/to/spatialdata-io
-
-    # Quick benchmark (single run, for testing):
-    asv run --python=same -b IOBenchmarkXenium --quick --show-stderr -v
-
-    # Full benchmark (multiple runs, for accurate results):
-    asv run --python=same -b IOBenchmarkXenium --show-stderr -v
-
-Comparing branches:
-    # Run on specific commits:
-    asv run main^! -b IOBenchmarkXenium --show-stderr -v
-    asv run xenium-labels-dask^! -b IOBenchmarkXenium --show-stderr -v
-
-    # Or compare two branches directly:
-    asv continuous main xenium-labels-dask -b IOBenchmarkXenium --show-stderr -v
-
-    # View comparison:
-    asv compare main xenium-labels-dask
-
-Results:
-    - Console output shows timing and memory after each run
-    - JSON results saved to: .asv/results/
-    - Generate HTML report: asv publish && asv preview
+Set SPATIALDATA_IO_XENIUM_BENCHMARK to the directory containing experiment.xenium.
+Use an XOA bundle with masks, both boundary files, transcripts and focus images.
+Construction leaves pixels and points lazy. Conversion includes their decoding
+and compression into a new temporary store for each invocation.
 """
 
-import shutil
-from pathlib import Path
+from __future__ import annotations
 
-from spatialdata import SpatialData
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from spatialdata_io import xenium
 
-# =============================================================================
-# CONFIGURATION - Edit these paths to match your setup
-# =============================================================================
-SANDBOX_DIR = Path(__file__).parent.parent.parent / "spatialdata-sandbox"
-DATASET = "xenium_2.0.0_io"
-# =============================================================================
-
-
-def get_paths() -> tuple[Path, Path]:
-    """Get paths for benchmark data."""
-    path = SANDBOX_DIR / DATASET
-    path_read = path / "data"
-    path_write = path / "data_benchmark.zarr"
-
-    if not path_read.exists():
-        msg = f"Data directory not found: {path_read}"
-        raise ValueError(msg)
-
-    return path_read, path_write
+if TYPE_CHECKING:
+    from spatialdata import SpatialData
 
 
 class IOBenchmarkXenium:
-    """Benchmark reading Xenium data and writing it to the SpatialData Zarr format."""
+    """Benchmark the same table, masks, polygons, circles, points and focus image."""
 
     timeout = 3600
     repeat = 3
@@ -71,27 +29,30 @@ class IOBenchmarkXenium:
     processes = 1
 
     def setup(self) -> None:
-        """Set up paths for benchmarking."""
-        self.path_read, self.path_write = get_paths()
-        if self.path_write.exists():
-            shutil.rmtree(self.path_write)
+        """Resolve the caller's bundle independently of the ASV working directory."""
+        self.root = Path(os.environ["SPATIALDATA_IO_XENIUM_BENCHMARK"]).resolve(strict=True)
 
-    def _read_xenium(self) -> SpatialData:
-        """Read every default product plus cell circles."""
-        return xenium(self.path_read, cell_geometry="both")
+    def time_read(self) -> SpatialData:
+        """Construct the selected elements without computing lazy payloads."""
+        return xenium(
+            self.root,
+            elements=(
+                "table",
+                "cell_labels",
+                "nucleus_labels",
+                "cell_boundaries",
+                "nucleus_boundaries",
+                "cell_circles",
+                "transcripts",
+                "morphology_focus",
+            ),
+        )
 
     def time_io(self) -> None:
-        """Walltime for data parsing."""
-        sdata = self._read_xenium()
-        sdata.write(self.path_write)
+        """Measure reading, writing and cleanup of a fresh store."""
+        with TemporaryDirectory() as output:
+            self.time_read().write(Path(output) / "xenium.zarr")
 
     def peakmem_io(self) -> None:
-        """Peak memory for data parsing."""
-        sdata = self._read_xenium()
-        sdata.write(self.path_write)
-
-
-if __name__ == "__main__":
-    benchmark = IOBenchmarkXenium()
-    benchmark.setup()
-    benchmark.time_io()
+        """Measure the high-water mark of the same conversion."""
+        self.time_io()

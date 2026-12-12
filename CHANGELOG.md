@@ -70,10 +70,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   an offline image tutorial, task guides and a
   per-technology reference that identifies ISS as experimental. The table and
   coordinate guides explain physical XY, native pixels and grids, and region
-  linkage. Contributors can follow a worked Visium reader through discovery,
-  parsing, linkage, CLI registration and testing. The former guide URLs redirect.
+  linkage. Contributors can follow a Xenium selection through discovery,
+  geometry, linkage, CLI conversion and verification. The former guide URLs redirect.
   [First conversion](docs/user/first-conversion.md), [Reader guides](docs/readers/index.md),
-  [Contributing](docs/contributing.md), [Developer walkthrough](docs/development/visium-walkthrough.md), [#340](https://github.com/scverse/spatialdata-io/issues/340)
+  [Contributing](docs/contributing.md), [Developer walkthrough](docs/development/reader-workflow.md), [#340](https://github.com/scverse/spatialdata-io/issues/340)
 - Contributors and CI can fetch optional test datasets by name or reader group
   using the same checksum-verified manifest. Unit and integration tests run
   offline when optional data are excluded. Contributors can register a public dataset,
@@ -166,12 +166,16 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   roles now return labels. For Visium HD use `bin_sizes`, `bin_geometry` and
   `include_*` options to select outputs, which have fixed element names.
   [Stereo-seq](docs/readers/stereoseq.md), [Visium HD](docs/readers/visium_hd.md)
-- **Xenium.** Use `include_*`, `feature_types`, `cell_geometry` and `table_target`
-  to select products. The default table includes Gene Expression and available Protein
+- **Xenium.** Select exact output names with `elements` or repeated `--elements`.
+  Circles and polygons are independent selections. Use `analysis=True` or
+  `--analysis` for secondary analysis. The reader now checks polygon owners and
+  nucleus counts before filtering and resolves XOA 1.x nucleus labels by cell.
+  Published metadata excludes arbitrary experiment fields and preserves unknown
+  metrics as text. The default table includes Gene Expression and available Protein
   Expression, and links to `cell_labels` by `label_id`. Polygon and circle targets
   link by `cell_id`. `global` is now in micrometres. [#198](https://github.com/scverse/spatialdata-io/issues/198)
   Label outputs require vendor
-  masks. For stripped deposits, disable labels and select an available shapes target or
+  masks. For stripped deposits, omit labels and select an available shapes target or
   an unlinked table. Decompress gzip-only transcript CSVs before reading them.
   `xenium_aligned_image()` requires `pixel_size`. `xenium_explorer_selection()`
   returns polygons indexed by selection with coordinates in micrometres.

@@ -264,6 +264,24 @@ class TestReadTranscripts:
         assert caught.value.context == CONTEXT
 
     @pytest.mark.parametrize("kind", ["csv", "parquet"])
+    def test_overlap_flag_is_checked_in_its_own_partition(
+        self, tmp_path: Path, mocker: MockerFixture, kind: str
+    ) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(transcript_row_group=3))
+        path = bundle.root / "transcripts.parquet"
+        flags = pq.read_table(path)["overlaps_nucleus"].to_pylist()
+        flags[-1] = 2
+        _rewrite(path, "overlaps_nucleus", pa.array(flags, pa.uint8()))
+        if kind == "csv":
+            pacsv.write_csv(pq.read_table(path), bundle.root / "transcripts.csv")
+            mocker.patch.object(_transcripts, "_BLOCK_BYTES", 256)
+        points = _read(bundle, kind)
+        assert points.npartitions > 1
+        points.get_partition(0).compute()
+        with pytest.raises(ReaderFormatError, match="nonbinary overlaps_nucleus"):
+            points.get_partition(points.npartitions - 1).compute()
+
+    @pytest.mark.parametrize("kind", ["csv", "parquet"])
     def test_codeword_index_keeps_zero_and_uint32_unknown_sentinel(self, tmp_path: Path, kind: str) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         path = bundle.root / "transcripts.parquet"

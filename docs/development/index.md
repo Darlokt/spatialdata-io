@@ -6,9 +6,13 @@ install the tools and run the tests. If you need a real instrument dataset,
 
 ## Change a reader
 
-[Add or update a reader](readers.md) covers the public Python and CLI contracts,
-module boundaries, tests and documentation. [How the Visium reader works](visium-walkthrough.md)
-follows one dataset through discovery, calibration, count decoding and linkage.
+[Reader design](readers.md) defines the [Python API](readers.md#public-python-api),
+[product selection](readers.md#choose-how-callers-select-outputs),
+[output keys](readers.md#name-the-returned-elements),
+[module responsibilities](readers.md#implement-one-path-from-layout-to-result)
+and [CLI conventions](readers.md#match-the-cli-to-the-python-reader).
+[Follow a Xenium selection](reader-workflow.md) from a script or Nextflow
+task through discovery, geometry, linkage and writing a Zarr store.
 
 ```{toctree}
 :hidden:
@@ -16,7 +20,7 @@ follows one dataset through discovery, calibration, count decoding and linkage.
 ../contributing
 ../contributing_io
 readers
-visium-walkthrough
+reader-workflow
 ```
 
 ## Implement reader outputs

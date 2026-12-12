@@ -49,18 +49,21 @@ STRUCTURAL_DEFECTS: dict[str, tuple[str, Change, str]] = {
     # Labels 1, 1, 2, 1, 1, 2, ...: polygon 1 resumes after polygon 2 began.
     "interleaved": ("label_id", lambda values: [*values[:2], values[5], *values[3:]], "interleaved polygon rows"),
     "several-cells": ("cell_id", lambda values: [values[0], "zzzzzzzz-1", *values[2:]], "spanning several cells"),
+    "duplicate-owner": ("cell_id", lambda values: [values[5]] * 5 + values[5:], "repeated cell polygon IDs"),
     "zero-label": ("label_id", lambda values: [0] * 5 + values[5:], "uint32 labels from 1"),
     "oversized-label": ("label_id", lambda values: [2**32] * 5 + values[5:], "label_id as uint32"),
 }
 
 
 def _store(bundle: fx.XeniumFixture) -> CellStore:
-    return read_cells_store(
+    store = read_cells_store(
         ArtifactFile(bundle.root / "cells.zarr.zip"),
         bundle.profile.family,
         pixel_size=fx.PIXEL_SIZE,
         context=ReaderErrorContext("xenium", "cells.zarr.zip"),
-    )
+    ).cells
+    assert store is not None
+    return store
 
 
 def _source(bundle: fx.XeniumFixture, kind: str, suffix: str = "parquet") -> TabularSource:
@@ -129,26 +132,6 @@ class TestReadPolygons:
         assert polygons.cell_ids.tolist() == [fx.HEX_IDS[0], fx.HEX_IDS[1], fx.HEX_IDS[2], fx.HEX_IDS[2]]
         np.testing.assert_array_equal(polygons.labels, [1, 2, 3, 4])
 
-    @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_9])
-    def test_nuclei_of_one_to_one_families_carry_cell_labels(self, tmp_path: Path, profile: fx.Profile) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, profile)
-
-        polygons = read_polygons(_source(bundle, "nucleus"), profile.family, "nucleus", _store(bundle), context=CONTEXT)
-
-        np.testing.assert_array_equal(polygons.labels, [1, 2, 3, 4])
-
-    @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_9])
-    def test_legacy_nucleus_boundaries_accept_explicit_labels(self, tmp_path: Path, profile: fx.Profile) -> None:
-        bundle = fx.write_xenium_bundle(tmp_path, profile)
-        path = bundle.root / "nucleus_boundaries.parquet"
-        table = pq.read_table(path)
-        labels = pa.array(np.repeat([1, 2, 3, 4], 5), type=pa.int64())
-        pq.write_table(table.append_column("label_id", labels), path)
-
-        polygons = read_polygons(_source(bundle, "nucleus"), profile.family, "nucleus", _store(bundle), context=CONTEXT)
-
-        np.testing.assert_array_equal(polygons.labels, [1, 2, 3, 4])
-
     def test_csv_twins_equal_parquet(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(csv_twins=True))
 
@@ -159,17 +142,21 @@ class TestReadPolygons:
         np.testing.assert_array_equal(parquet.labels, csv.labels)
         assert shapely.equals_exact(parquet.geometries, csv.geometries, tolerance=0).all()
 
-    def test_labels_without_the_store(self, tmp_path: Path) -> None:
-        integer = fx.write_xenium_bundle(tmp_path / "integer", fx.XOA_1_0)
-        hexadecimal = fx.write_xenium_bundle(tmp_path / "hex", fx.XOA_1_9)
-
-        np.testing.assert_array_equal(
-            read_polygons(_source(integer, "nucleus"), "integer_ids", "nucleus", None, context=CONTEXT).labels,
-            [1, 2, 3, 4],
-        )
-        assert (
-            read_polygons(_source(hexadecimal, "nucleus"), "hex_ids", "nucleus", None, context=CONTEXT).labels is None
-        )
+    def test_integer_nuclei_with_sparse_ids_and_explicit_labels(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_0, fx.Options(cells_store=False))
+        path = tmp_path / "nucleus_boundaries.parquet"
+        labels = [8, 41, 5, 23]
+        rows = pa.array(np.repeat(labels, 5))
+        _rewrite(path, "cell_id", rows.to_pylist())
+        source = _source(bundle, "nucleus")
+        implicit = read_polygons(source, "integer_ids", "nucleus", None, context=CONTEXT)
+        np.testing.assert_array_equal(implicit.labels, labels)
+        pq.write_table(pq.read_table(path).append_column("label_id", rows), path)
+        polygons = read_polygons(source, "integer_ids", "nucleus", None, context=CONTEXT)
+        np.testing.assert_array_equal(polygons.labels, labels)
+        _rewrite(path, "label_id", np.repeat([1, 2, 3, 4], 5).tolist())
+        with pytest.raises(ReaderFormatError, match="mask label of each owning cell"):
+            read_polygons(source, "integer_ids", "nucleus", None, context=CONTEXT)
 
     def test_early_xoa_2_0_nuclei_without_label_id(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(nucleus_label_id=False))
@@ -316,13 +303,12 @@ class TestElements:
 
     def test_hex_nuclei_need_the_store_and_empty_elements_raise(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_9)
-        nuclei = read_polygons(_source(bundle, "nucleus"), "hex_ids", "nucleus", None, context=CONTEXT)
         cells = read_polygons(_source(bundle, "cell"), "hex_ids", "cell", None, context=CONTEXT)
 
         with pytest.raises(ReaderFormatError, match="seg_mask_value labels") as caught:
-            make_nucleus_polygons(nuclei, np.ones(4, dtype=bool), fx.PIXEL_SIZE)
+            read_polygons(_source(bundle, "nucleus"), "hex_ids", "nucleus", None, context=CONTEXT)
         assert caught.value.context == CONTEXT
-        with pytest.raises(ReaderFormatError, match="include_cell_boundaries=False; found no polygons to return"):
+        with pytest.raises(ReaderFormatError, match="omit cell_boundaries from elements; found no polygons to return"):
             make_cell_polygons(cells, np.zeros(4, dtype=bool), fx.PIXEL_SIZE)
 
     def test_circles_have_the_exact_mask_area(self, tmp_path: Path) -> None:
@@ -338,4 +324,5 @@ class TestElements:
         pixels = np.array([fx.CELL_RECTS[i].pixels for i in (0, 1, 3)])
         np.testing.assert_allclose(np.pi * circles["radius"].to_numpy() ** 2, pixels * fx.PIXEL_SIZE**2, rtol=1e-14)
         assert isinstance(get_transformation(circles, to_coordinate_system="global"), Identity)
-        np.testing.assert_array_equal(circles.geometry.x, pd.Series(cells.frame["x_centroid"]).to_numpy()[[0, 1, 3]])
+        expected = cells.frame[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)[[0, 1, 3]]
+        np.testing.assert_array_equal(shapely.get_coordinates(circles.geometry), expected)

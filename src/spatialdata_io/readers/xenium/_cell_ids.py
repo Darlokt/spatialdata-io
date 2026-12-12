@@ -1,10 +1,15 @@
 """Decode Xenium ``(prefix, suffix)`` uint32 cell-ID pairs to their documented strings.
 
-10x stores cell IDs in ``cells.zarr.zip`` as uint32 pairs and as text everywhere
-else. The documented codec writes the prefix as eight hexadecimal digits, maps
-each digit 0-f to a-p, and appends ``-`` and the decimal suffix: prefix
-1437536272 (``55af1010``) with suffix 1 becomes ``ffkpbaba-1``.
-https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr#cellID
+From XOA 1.3, 10x stores cell IDs in ``cells.zarr.zip`` as uint32 pairs.
+Tabular files carry the text representation. Write the prefix as eight
+hexadecimal digits, map each digit 0-f to a-p, and append ``-`` and the
+decimal suffix. For example, 1437536272 (``55af1010``) with suffix 1
+becomes ``ffkpbaba-1``.
+
+References
+----------
+- `10x Genomics, Cell ID encoding
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr#cellID>`_
 """
 
 from __future__ import annotations

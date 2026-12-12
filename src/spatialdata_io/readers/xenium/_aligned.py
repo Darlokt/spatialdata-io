@@ -2,8 +2,9 @@
 
 The caller supplies a 10x Explorer matrix or keypoints, or confirms that the
 image is already on the full-resolution DAPI grid. The grid's pixel size
-converts that registration to micrometres.
-See the `10x coordinate conversion guide
+converts that registration to micrometres. The `Explorer alignment guide
+<https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment>`_
+describes how to export the matrix and paired landmarks. See also the `10x coordinate conversion guide
 <https://kb.10xgenomics.com/hc/en-us/articles/35386990499853-How-can-I-convert-coordinates-between-H-E-image-and-Xenium-data>`_.
 """
 

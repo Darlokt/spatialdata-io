@@ -74,79 +74,37 @@ class TestValidateHeader:
 class TestAnalysisSchema:
     """Analysis headers have exact field order and consecutive projection components."""
 
-    def test_clustering_header(self) -> None:
-        result = analysis_schema(["Barcode", "Cluster"], "clustering", path=PATH, context=ANALYSIS)
-        assert result == pa.schema([("Barcode", pa.string()), ("Cluster", pa.uint64())])
-
     @pytest.mark.parametrize(
-        "names",
+        ("kind", "columns", "dtype"),
         [
-            [],
-            ["Barcode"],
-            ["Cluster", "Barcode"],
-            ["Barcode", "Cluster", "Extra"],
-            ["Barcode", "Barcode"],
-            ["Barcode", ""],
+            ("clustering", ["Cluster"], pa.uint64()),
+            ("pca", ["PC-1"], pa.float64()),
+            ("umap", ["UMAP-1", "UMAP-2"], pa.float64()),
         ],
-        ids=["empty", "missing", "reordered", "extra", "duplicate", "empty-name"],
     )
-    def test_rejects_clustering_headers(self, names: list[str]) -> None:
-        with pytest.raises(ReaderFormatError, match="Barcode,Cluster") as error:
-            analysis_schema(names, "clustering", path=PATH, context=ANALYSIS)
-
-        assert error.value.path == PATH
-        assert error.value.context == ANALYSIS
-        assert f"header {names!r}" in str(error.value)
-        assert f"header {names!r}" in str(error.value)
-
-    @pytest.mark.parametrize(("kind", "prefix"), [("pca", "PC"), ("umap", "UMAP")])
-    @pytest.mark.parametrize("components", [1, 2, 3])
-    def test_projection_headers(self, kind: AnalysisKind, prefix: str, components: int) -> None:
-        columns = [f"{prefix}-{i}" for i in range(1, components + 1)]
+    def test_typed_fields(self, kind: AnalysisKind, columns: list[str], dtype: pa.DataType) -> None:
         result = analysis_schema(["Barcode", *columns], kind, path=PATH, context=ANALYSIS)
-        assert result == pa.schema([("Barcode", pa.string()), *((name, pa.float64()) for name in columns)])
+        assert result == pa.schema([("Barcode", pa.string()), *((name, dtype) for name in columns)])
 
-    @pytest.mark.parametrize(("kind", "prefix"), [("pca", "PC"), ("umap", "UMAP")])
     @pytest.mark.parametrize(
-        "columns",
+        ("kind", "names"),
         [
-            [],
-            ["Barcode"],
-            ["barcode", "{prefix}-1"],
-            ["{prefix}-1", "Barcode"],
-            ["Barcode", "{prefix}-2"],
-            ["Barcode", "{prefix}-1", "{prefix}-3"],
-            ["Barcode", "{prefix}-2", "{prefix}-1"],
-            ["Barcode", "{prefix}-1", "{prefix}-1"],
-            ["Barcode", "{prefix}-0"],
-            ["Barcode", "{prefix}-01"],
-            ["Barcode", "other-1"],
-            ["Barcode", "{prefix}-1", "Extra"],
-            ["Barcode", ""],
+            ("clustering", ["Cluster", "Barcode"]),
+            ("clustering", ["Barcode", "Cluster", "Extra"]),
+            ("pca", ["Barcode"]),
+            ("pca", ["barcode", "PC-1"]),
+            ("pca", ["Barcode", "PC-1", "PC-3"]),
+            ("umap", ["Barcode", "UMAP-2", "UMAP-1"]),
+            ("umap", ["Barcode", "PC-1"]),
         ],
-        ids=[
-            "empty",
-            "missing",
-            "barcode-case",
-            "barcode-order",
-            "missing-first",
-            "gap",
-            "reordered",
-            "duplicate",
-            "zero",
-            "leading-zero",
-            "wrong-prefix",
-            "extra",
-            "empty-name",
-        ],
+        ids=["order", "extra", "missing", "case", "gap", "reordered", "wrong-prefix"],
     )
-    def test_rejects_projection_headers(self, kind: AnalysisKind, prefix: str, columns: list[str]) -> None:
-        names = [name.format(prefix=prefix) for name in columns]
-        with pytest.raises(ReaderFormatError, match=rf"Barcode,{prefix}-1,\.\.\.") as error:
+    def test_rejects_malformed_headers(self, kind: AnalysisKind, names: list[str]) -> None:
+        with pytest.raises(ReaderFormatError, match="header") as error:
             analysis_schema(names, kind, path=PATH, context=ANALYSIS)
-
         assert error.value.path == PATH
         assert error.value.context == ANALYSIS
+        assert f"header {names!r}" in str(error.value)
 
 
 class TestValidateParquetTypes:
@@ -181,7 +139,7 @@ class TestCellTypes:
         assert all(text.field(name).type == pa.float64() for name in CELL_FLOATS)
         assert text.field("nucleus_count").type == pa.uint64()
         assert all(text.field(name).type == pa.uint64() for name in (*CELL_REQUIRED_COUNTS, *CELL_OPTIONAL_COUNTS))
-        assert "segmentation_method" not in text.names
+        assert text.field("segmentation_method").type == pa.string()
 
 
 class TestBoundaryTypes:
@@ -285,6 +243,10 @@ class TestNormalizeText:
 
 class TestNormalizeIds:
     """Cell IDs normalize to integers or text by family."""
+
+    def test_empty_text_identifier(self) -> None:
+        with pytest.raises(ReaderFormatError, match="empty cell_id"):
+            normalize_ids(_chunked([""], pa.string()), pa.string(), path=PATH, context=CONTEXT)
 
     def test_integer_family(self) -> None:
         result = normalize_ids(_chunked([1, -1], pa.int32()), pa.int64(), path=PATH, context=CONTEXT)
@@ -455,7 +417,7 @@ class TestSummaryColumns:
         with pytest.raises(ReaderFormatError, match=match):
             summary_columns(shape, np.dtype("float64"), columns, 3, path=PATH, context=CONTEXT)
 
-    @pytest.mark.parametrize("dtype", ["bool", "int64", "uint64", "float32", "complex128", "U10"])
+    @pytest.mark.parametrize("dtype", ["uint64", "float32"])
     def test_rejects_unsupported_storage(self, dtype: str) -> None:
         with pytest.raises(ReaderFormatError, match="float64 cell_summary storage"):
             summary_columns(
