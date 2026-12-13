@@ -8,7 +8,7 @@ differs by technology.
 
 ## Locate a cell in its mask
 
-Start with the [Xenium tutorial store](first-conversion.md#write-and-reopen-the-experiment).
+Start with the [Zarr store from the sample dataset](../../getting-started/first-conversion.md#write-and-reopen-the-experiment).
 The table gives each centroid in **x, y** order in micrometres. The mask
 stores pixels in **row, column** order. The transformation on the mask
 maps its intrinsic coordinates into the experiment's `global` frame.
@@ -74,23 +74,23 @@ the reader and frame. [SpatialData unit support](https://github.com/scverse/spat
 
 | Source | Interpretation |
 | --- | --- |
-| [Classic Visium](../readers/visium.md#coordinates-and-transformations) | Spots and images share the full-resolution pixel frame. A matching original OME-TIFF with equal X and Y pixel sizes adds a micrometre frame for the spots and images. |
-| [Visium HD](../readers/visium_hd.md) | The manufactured 2 µm grid establishes the slide's physical frame. |
-| [Atera](../readers/atera.md) | The ROI uses `global` in µm. The 3D morphology volume has an independent frame because its Z offset relative to transcripts is unknown. |
-| [Pyxa](../readers/pyxa.md) | The mosaic and segmentation use different native grids. Their transformations map to global µm. Cell depth is in `obs["Z_um"]`. |
-| [Xenium](../readers/xenium.md) | Vendor cell centroids and transcripts use micrometres. Morphology pixels map into the same frame. |
-| [Curio Seeker](../readers/curio.md) | `spot_circles` and `spatial_pixels` preserve native XY. The approximate 0.647 µm/pixel scale maps the circles to `global` and gives `spatial` in micrometres. |
-| [DBiT](../readers/dbit.md) | Grid centres use X=B and Y=A. Image pixels stay separate unless `image_alignment="grid_extent"` explicitly maps the full grid to the selected image. |
-| [Stereo-seq](../readers/stereoseq.md) | Chip pitch maps native grid references to micrometres. Image-only reads without a matching pitch use pixels. |
-| [PhenoCycler](../readers/phenocycler.md) | Calibrated QPTIFF pixels map to micrometres. A shared slide frame also requires matching slide identity and stage positions. |
-| [CODEX](../readers/codex.md) | Cell calibration, image registration and the table target are independent. Registered images can retain circle linkage. |
-| [CosMx](../readers/cosmx.md) | A standalone table keeps local and global pixel centres. Points and rasters require FOV placement. Supply `pixel_size_um` for micrometres. |
-| [MERSCOPE](../readers/merscope.md) | Transcripts and boundaries use micrometres. Registering the mosaic also requires its micron-to-mosaic transform. |
-| [seqFISH](../readers/seqfish.md) | One ROI uses `global` in µm. Multiple ROIs use independent `roi_<discriminator>` frames. Raster XY shifts by −0.5 before scaling. Pixel-index boundaries scale directly. |
-| [MACSima](../readers/macsima.md) | Registered images map pixel centres to micrometres in `global` or an independent `region_001`-style frame. Stage positions do not translate the local grid. |
-| [MCMICRO](../readers/mcmicro.md) and [Steinbock](../readers/steinbock.md) | MCMICRO uses registration spacing for native corrected images and local core grids. Steinbock checks acquisition metadata and selected OME sizes. Omitting a product can remove calibration evidence. Their zero-based regionprops centroids map as `(source_xy + 0.5) * spacing_xy_um`. |
-| [ISS](../readers/iss.md) | Complete OME spacing on either selected raster calibrates the registered grid. An imported table embedding retains unknown units. |
-| [Generic images and GeoJSON](../readers/generic.md) | Supply an explicit frame on every call. Complete OME spacing on the selected base series can calibrate an image. An uncalibrated image uses pixels and GeoJSON retains source units, even if the chosen frame is called `global`. |
+| [Classic Visium](../../readers/visium.md#coordinates-and-transformations) | Spots and images share the full-resolution pixel frame. A matching original OME-TIFF with equal X and Y pixel sizes adds a micrometre frame for the spots and images. |
+| [Visium HD](../../readers/visium_hd.md) | The manufactured 2 µm grid establishes the slide's physical frame. |
+| [Atera](../../readers/atera.md) | The ROI uses `global` in µm. The 3D morphology volume has an independent frame because its Z offset relative to transcripts is unknown. |
+| [Pyxa](../../readers/pyxa.md) | The mosaic and segmentation use different native grids. Their transformations map to global µm. Cell depth is in `obs["Z_um"]`. |
+| [Xenium](../../readers/xenium.md) | Vendor cell centroids and transcripts use micrometres. Morphology pixels map into the same frame. |
+| [Curio Seeker](../../readers/curio.md) | `spot_circles` and `spatial_pixels` preserve native XY. The approximate 0.647 µm/pixel scale maps the circles to `global` and gives `spatial` in micrometres. |
+| [DBiT](../../readers/dbit.md) | Grid centres use X=B and Y=A. Image pixels stay separate unless `image_alignment="grid_extent"` explicitly maps the full grid to the selected image. |
+| [Stereo-seq](../../readers/stereoseq.md) | Chip pitch maps native grid references to micrometres. Image-only reads without a matching pitch use pixels. |
+| [PhenoCycler](../../readers/phenocycler.md) | Calibrated QPTIFF pixels map to micrometres. A shared slide frame also requires matching slide identity and stage positions. |
+| [CODEX](../../readers/codex.md) | Cell calibration, image registration and the table target are independent. Registered images can retain circle linkage. |
+| [CosMx](../../readers/cosmx.md) | A standalone table keeps local and global pixel centres. Points and rasters require FOV placement. Supply `pixel_size_um` for micrometres. |
+| [MERSCOPE](../../readers/merscope.md) | Transcripts and boundaries use micrometres. Registering the mosaic also requires its micron-to-mosaic transform. |
+| [seqFISH](../../readers/seqfish.md) | One ROI uses `global` in µm. Multiple ROIs use independent `roi_<discriminator>` frames. Raster XY shifts by −0.5 before scaling. Pixel-index boundaries scale directly. |
+| [MACSima](../../readers/macsima.md) | Registered images map pixel centres to micrometres in `global` or an independent `region_001`-style frame. Stage positions do not translate the local grid. |
+| [MCMICRO](../../readers/mcmicro.md) and [Steinbock](../../readers/steinbock.md) | MCMICRO uses registration spacing for native corrected images and local core grids. Steinbock checks acquisition metadata and selected OME sizes. Omitting a product can remove calibration evidence. Their zero-based regionprops centroids map as `(source_xy + 0.5) * spacing_xy_um`. |
+| [ISS](../../readers/iss.md) | Complete OME spacing on either selected raster calibrates the registered grid. An imported table embedding retains unknown units. |
+| [Generic images and GeoJSON](../../readers/generic.md) | Supply an explicit frame on every call. Complete OME spacing on the selected base series can calibrate an image. An uncalibrated image uses pixels and GeoJSON retains source units, even if the chosen frame is called `global`. |
 
 Where a reader uses optional OME calibration, it needs positive spacing on every
 retained spatial axis. For example, XY spacing alone leaves a generic 3D image

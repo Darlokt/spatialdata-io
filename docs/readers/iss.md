@@ -1,6 +1,8 @@
-# In situ sequencing (ISS, experimental)
+(in-situ-sequencing-iss-experimental)=
+# {abbr}`ISS (In situ sequencing)` {bdg}`Experimental`
 
-Use {func}`spatialdata_io.experimental.iss` for one processed 2D field.
+Use {func}`spatialdata_io.experimental.iss` for one processed 2D field of
+in situ sequencing (ISS) data.
 You can read either raster independently or link a cell expression table
 to the segmentation. Supply files from the same registered field.
 
@@ -12,10 +14,40 @@ match [Tong Li's Cartana example](https://zenodo.org/records/10887810).
 By default each H5AD observation name must be a positive decimal mask ID.
 If the IDs are in a column, pass its exact name as `label_id_column`.
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io.experimental import iss
 
 sdata = iss("field")
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io iss -i field -o sample.zarr
+```
+:::
+::::
+
+This writes `fullres_image`, `cell_labels` and the linked `table`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io iss --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 table = sdata.tables["table"]
 links = table.obs[["region", "label_id"]].head()
 ```
@@ -56,10 +88,10 @@ remain in the mask.
   `obs["label_id"]` contains unique positive integers within the mask's
   range, stored as unsigned integers of the mask width with a 16-bit minimum.
   The reader checks the ID range without scanning the mask. Verify
-  membership on the [native grid](../user/rasters.md).
+  membership on the [native grid](../user-guide/spatialdata/rasters.md).
 - Keep the two generated names free in `obs`, including the index name.
   To reuse an existing `label_id` column, select it explicitly with
-  `label_id_column="label_id"`. Its dtype is normalized in place.
+  `label_id_column="label_id"`. Its values must fit the mask dtype.
 - `X` and optional `layers["counts"]` become canonical SciPy CSR arrays.
   Duplicate sparse entries are summed with a warning. Integer overflow
   requires an exact supported promotion or the read fails. Keep the
@@ -165,8 +197,8 @@ pixel coordinates.
 
 ## Performance and memory
 
-TIFF metadata and selected H5AD data are read eagerly. Allow memory for the
-source table and its CSR conversion. Raster construction decodes no pixels.
+Allow memory for the complete H5AD and its sparse expression array.
+Image and mask pixels load on demand.
 Keep the input files available until computation or writing finishes.
 A crop reads the intersecting tiles or whole-width row bands. A single
 indivisible strip or a full-height chunk can require the entire plane.

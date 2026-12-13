@@ -30,7 +30,7 @@ def test_root_exports() -> None:
 
 
 def test_api_reference_lists_public_functions() -> None:
-    contents = (Path(__file__).parents[2] / "docs" / "api.md").read_text(encoding="utf-8")
+    contents = (Path(__file__).parents[2] / "docs" / "reference" / "api.md").read_text(encoding="utf-8")
     summaries = re.findall(r"^\.\. autosummary::(.*?)^```", contents, flags=re.MULTILINE | re.DOTALL)
     listed = [
         line.strip()

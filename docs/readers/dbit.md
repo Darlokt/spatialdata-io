@@ -26,10 +26,40 @@ and combined acquisitions are unsupported.
 This example matches the first expression row to its square. It also opens
 `tissue_lowres_image.png` if present, in a separate pixel frame.
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io import dbit
 
 sdata = dbit("dataset")
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io dbit -i dataset -o sample.zarr
+```
+:::
+::::
+
+This writes `table`, `spot_squares` and the optional tissue image.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io dbit --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 table = sdata.tables["table"]
 first = sdata.shapes["spot_squares"].loc[table.obs["spot_id"].iloc[0]]
 ```
@@ -75,7 +105,7 @@ dataset/
 H5AD suffixes are case insensitive. Map and image basenames are exact.
 Use `table_file` to choose between tables, `barcode_positions_file` for an
 alternative plain TSV and `tissue_image_file` for a TIFF, OME-TIFF, BigTIFF,
-BTF, PNG or JPEG. The logical suffix selects the decoder, including on
+BTF, PNG or JPEG. The filename suffix determines the format, including on
 symlinks. Relative overrides resolve under `path`. Absolute caller overrides
 may point elsewhere. Use `path_policy="relaxed"` for staged links to external
 files. Neither policy allows relative traversal outside the dataset.
@@ -157,20 +187,19 @@ on the other. The H5AD may contain any nonempty subset of spots. Each
 16-base prefix must be unique even if suffixes differ. For example,
 `GGGGTTTTAACCGGTT-1` uses B sequence `GGGGTTTT` and A sequence `AACCGGTT`.
 
-Arrow parses quoted fields, including embedded newlines. Blank lines are
-ignored. A UTF-8 BOM, CRLF and an unterminated final line are accepted.
-Empty fields and `NA` remain literal and fail field validation. Arrow may
-accept an unmatched opening quote in the final field. Validation applies
-to the decoded values.
+Quoted fields may contain newlines. Blank lines are ignored. A UTF-8 BOM,
+CRLF and a final line without a newline are accepted. Empty fields and
+literal `NA` are invalid. Check that the last field closes its quotes,
+as an unmatched opening quote can go undetected.
 
 ### Expression and annotations
 
-AnnData decodes the H5AD once. Its decoded observation and feature indexes
+Observation and feature indexes
 must contain unique nonempty strings. AnnData can warn and convert numeric
 indexes to strings. Features are never renamed or combined. `X` must be
 nonempty. Its values may represent processed expression. `X` and an optional
 `counts` layer become finite canonical SciPy CSR arrays with
-[exact duplicate handling](../user/tables.md). Other layers, raw, pairwise
+[exact duplicate handling](../user-guide/spatialdata/tables.md). Other layers, raw, pairwise
 arrays, ordered categories, unused levels and annotations retain their source
 meaning. Imported `sample` and `pixel_id` remain ordinary annotations.
 
@@ -199,12 +228,11 @@ The map accepts at most 100 records of up to 4 KiB each. Allow enough
 memory for the entire H5AD, including any dense expression before sparse
 conversion. The reader builds polygons only for observed spots.
 
-Raster construction reads metadata and leaves pixel tasks deferred. Keep
-sources available until computing or writing. PNG and JPEG decode a whole
+Keep the image available until computation or writing finishes. PNG and JPEG decode a whole
 frame even for a crop. For TIFF, source tiles or strips and output chunks
 affect the amount decoded. `chunks` defaults to (1, 1024, 1024) in CYX order
 or accepts a scalar tile size. `scale_factors="auto"` uses those chunks.
-An empty sequence disables [generated levels](../user/rasters.md).
+An empty sequence disables [generated levels](../user-guide/spatialdata/rasters.md).
 
 ## CLI examples
 

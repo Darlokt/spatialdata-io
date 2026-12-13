@@ -1,7 +1,9 @@
-# Stellaromics Pyxa
+(stellaromics-pyxa)=
+(stellaromics-pyxa-experimental)=
+# Pyxa {bdg}`Experimental`
 
-The experimental {func}`spatialdata_io.experimental.pyxa` reader opens one
-Stellaromics region. Use [centroids](#anndata-tables) to query expression
+The {func}`spatialdata_io.experimental.pyxa` reader opens one Stellaromics Pyxa
+region. Use [centroids](#anndata-tables) to query expression
 in 3D, [outlines](#coordinates-and-transformations) to inspect cell geometry
 and [labels](#derived-3d-labels) to look up the cell at a voxel.
 
@@ -14,16 +16,45 @@ The examples below use the manufacturer's
 with the files under `region/`. For a larger region with Studio annotations,
 see the [workshop example](#open-the-stellaromics-workshop-export).
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io.experimental import pyxa
 
 cells = pyxa("region")
+cells.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io pyxa -i region -o sample.zarr
+```
+:::
+::::
+
+This links `table` to the XYZ points in `cell_centroids`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io pyxa --input>`.
+
+### Inspect the result in Python
+
+Continue with `cells` from the Python tab.
+
+```python
 table = cells.tables["table"]
 print(table.shape)
 ```
 
-For `xsmall`, expect 187 cells and 241 features. The default pairs this
-table with the cell centroids. For an image alone, select
+For `xsmall`, expect 187 cells and 241 features. For an image alone, select
 `elements=("mosaic_image",)` and supply only the mosaic.
 
 ## Output
@@ -125,7 +156,7 @@ These are conventions of the export. A column name or a GeoParquet null CRS
 alone cannot identify a change in those meanings. The molecule file contains
 observed genes, so it cannot identify panel genes with zero observations.
 The RNA revision and the mosaic's OME-NGFF version are independent.
-[Stellaromics workshop example](https://github.com/stellaromics/pyxa_scverse_demo/blob/9187dd9ba2af2a1b9766f2d892ce5cb9987d5d98/build_colon_a2.py) · [Dataset path options](../user/paths.md)
+[Stellaromics workshop example](https://github.com/stellaromics/pyxa_scverse_demo/blob/9187dd9ba2af2a1b9766f2d892ce5cb9987d5d98/build_colon_a2.py) · [Dataset path options](../user-guide/spatialdata/paths.md)
 
 Image-only discovery checks both mosaic locations. A mixed request uses the
 location associated with the selected RNA layout. Competing stores require
@@ -272,7 +303,7 @@ Three adjacent finest-level voxels in the manufacturer's `xsmall` crop
 illustrate how to look up a cell. In order of increasing X, their labels
 identify `Region_3666`, `Region_3666` and `Region_3641`. Two outlines cover
 the middle centre, where `Region_3666` has the higher label ID. These voxel
-indices refer to the [base array](../user/rasters.md#select-the-base-array).
+indices refer to the [base array](../user-guide/spatialdata/rasters.md#select-the-base-array).
 
 ```python
 from spatialdata_io.experimental import pyxa
@@ -320,11 +351,10 @@ Named annotation fields may be reordered. Required values must be present,
 coordinates finite and volumes nonnegative. Text IDs preserve leading zeros
 and literal strings such as `NA`.
 
-Numeric fields follow Arrow's CSV grammar. Surrounding spaces and tabs are
-accepted. Integer fields accept hexadecimal and reject `2.0`, `+1` and digit
+Numeric fields allow surrounding spaces and tabs. Integer fields accept hexadecimal and reject `2.0`, `+1` and digit
 separators. Hexadecimal values in the signed transcript field `Z_pixels`
 follow int64 wrap semantics. Transcript row and assignment errors appear
-when the affected partition is read.
+when you read or write the affected rows.
 
 ## Performance and memory
 
@@ -333,21 +363,13 @@ and transcript CSV available for lazy reads until computation or writing
 finishes. Once you reopen the written store, its data are independent of
 the source export.
 
-Selecting labels loads the candidate polygons into memory. Sampling voxels
-waits until computation or writing. A coarser native `label_level` can
-reduce memory use but may miss cells. On the 492,155-cell colon export with
-`invalid_geometries="drop"`, the serialized label graph occupied 6.35 GB
-at level 0 and 148 MB at level 6. Sampling and writing need additional
-working memory.
-
-Image and label chunks share spatial sizes. The default is 8 × 256 × 256
-voxels in ZYX order with one channel per image chunk. The default
-`scale_factors="auto"` uses the output chunks to size the pyramid. Explicit
-factors such as `(2, 2)` reduce Z, Y and X at each step and must leave at
-least one voxel on each axis. They require a selected raster.
-Use `scale_factors=()` for a single scale. For a pyramid, use the
-[base array](../user/rasters.md#select-the-base-array) at `scale0` for
-quantitative lookups on the selected native grid.
+Labels require memory for the polygons even before reading any voxels.
+A coarser native `label_level` can reduce memory use but may miss cells.
+Image and label chunks share spatial sizes. Explicit scale factors
+reduce Z, Y and X at each step and must leave at least one voxel on
+each axis. Use `scale_factors=()` for a single scale. For a pyramid, use
+the [base array](../user-guide/spatialdata/rasters.md#select-the-base-array) at `scale0`
+for measurements on the selected native grid.
 
 ```{warning}
 Shapes are eager and a full region can have millions of slices. Request only

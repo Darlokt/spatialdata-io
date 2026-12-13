@@ -33,7 +33,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   full-resolution and gridded cell outlines, and sparse counts selected by feature, cell ID or
   bounding box. Atera and experimental Pyxa
   accept `scale_factors` to generate image and label pyramids from the selected
-  native grids. [Atera reader guide](docs/readers/atera.md) · [Raster options](docs/user/rasters.md)
+  native grids. [Atera reader guide](docs/readers/atera.md) · [Raster options](docs/user-guide/spatialdata/rasters.md)
 
 - The experimental Stellaromics Pyxa reader and CLI now use `elements` to
   select centroid-linked `cells` (default), `transcripts`, `cell_boundaries`,
@@ -83,8 +83,8 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   coordinate guides explain physical XY, native pixels and grids, and region
   linkage. Contributors can follow a Xenium selection through discovery,
   geometry, linkage, CLI conversion and verification. The former guide URLs redirect.
-  [First conversion](docs/user/first-conversion.md), [Reader guides](docs/readers/index.md),
-  [Contributing](docs/contributing.md), [Developer walkthrough](docs/development/reader-workflow.md), [#340](https://github.com/scverse/spatialdata-io/issues/340)
+  [First conversion](docs/getting-started/first-conversion.md), [Reader guides](docs/readers/index.md),
+  [Contributing](docs/development/contributing.md), [Developer walkthrough](docs/development/reader-workflow.md), [#340](https://github.com/scverse/spatialdata-io/issues/340)
 - Contributors and CI can fetch optional test datasets by name or reader group
   using the same checksum-verified manifest. Unit and integration tests run
   offline when optional data are excluded. Contributors can register a public dataset,
@@ -123,7 +123,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 - Tiled TIFF reads can decode a single native tile directly through tifffile.
   This reduces per-tile overhead for crops and whole-image reads while keeping
-  pixel access lazy. [Raster I/O](docs/development/rasters.md)
+  pixel access lazy. [Raster I/O](docs/development/implementation/rasters.md)
 - **Visium HD calibration.** Visium HD uses the manufactured 2 µm grid to place
   bins, segmented cells and registered images in slide micrometres. It reports
   the maximum and RMS registration error for the microscope image’s affine
@@ -134,13 +134,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   default is a single scale, one channel per image chunk, and 1024 × 1024 spatial tiles.
   Generic 3D images also use one Z plane per chunk. Pass `data_axes` as a string such as
   `"CYX"` where supported. TIFF reads follow native tiles or strips. PNG and JPEG decode
-  an entire frame when computed. [Raster options](docs/user/rasters.md)
+  an entire frame when computed. [Raster options](docs/user-guide/spatialdata/rasters.md)
 - **Standardized spatial calibration.** Readers with verified calibration express
   registered elements in micrometres, typically in `global`. Independent samples,
   cores and ROIs retain their own frames. For example, Xenium morphology pixels
   map into the same physical frame as cell centroids and transcripts. Classic
   Visium adds micrometre coordinates when the original OME-TIFF declares
-  equal X and Y pixel sizes. [Calibration](docs/user/coordinates.md),
+  equal X and Y pixel sizes. [Calibration](docs/user-guide/spatialdata/coordinates.md),
   [#441](https://github.com/scverse/spatialdata-io/issues/441)
 - **AnnData positions and counts.** Reader-produced `obsm["spatial"]` holds
   float64 `(x, y)` coordinates in micrometres. Where available, native positions
@@ -148,17 +148,17 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   `obsm["spatial_grid"]`. For tables with declared positions,
   `uns["spatialdata_io_positions"]` records their axes, units, frame and meaning.
   Check position keys, linkage columns and identifier dtypes when combining new
-  results with existing stores. Expression uses SciPy CSR arrays. [Tables](docs/user/tables.md)
+  results with existing stores. Expression uses SciPy CSR arrays. [Tables](docs/user-guide/spatialdata/tables.md)
 - **CSV inputs.** Readers parse numeric fields using declared types and validate the full record width,
   including ignored columns. Integer fields such as the Visium spot grid reject decimal
   and exponent spellings. Undeclared annotations in CODEX CSVs and Curio cluster labels,
   metric values and defining features preserve literal text according to their schemas.
-  [Tabular sources](docs/development/tables.md#tabular-sources-and-execution),
+  [Tabular sources](docs/development/implementation/tables.md#tabular-sources-and-execution),
   [Curio Seeker](docs/readers/curio.md)
 - **Dataset paths.** Discovered artifacts and relative overrides must resolve within the
   dataset root by default. Use `path_policy="relaxed"` or `--path-policy relaxed` for
   supported layouts with externally linked files, such as git-annex or DVC datasets.
-  [Dataset paths and symlinks](docs/user/paths.md)
+  [Dataset paths and symlinks](docs/user-guide/spatialdata/paths.md)
 - **Generic.** Pass all options after `path` by keyword, including the required
   `coordinate_system` and the converter's `output`. Use integer or tuple chunks.
   Default store keys are `image` and `shapes`. Appending requires `append=True`
@@ -266,14 +266,14 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   without images. It preserves exported location IDs and names images
   `<image>_image`. Rename direct image scales to `tissue_<image>_scalef`
   after checking for conflicts. Multiple libraries require explicit row association.
-  [AnnData access and legacy conversion](docs/user/legacy_anndata.md)
+  [AnnData access and legacy conversion](docs/user-guide/spatialdata/legacy_anndata.md)
 - The CLI mirrors reader options in kebab case, including repeatable pyramid
   factors. Run `python -m spatialdata_io <reader> --help` for the available
-  options. [Command line](docs/cli.md)
+  options. [Command line](docs/reference/cli.md)
 - The package requires AnnData 0.13+, pandas 3+, PyArrow 21+, SciPy 1.15+,
   Zarr 3.2+, tifffile 2026.5.2+ and imagecodecs 2026.5.10+. Xenium conversion
   and writing to SpatialData Zarr are tested on pandas 3. Development checks
-  use Ruff and Pyrefly. [Contributing](docs/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)
+  use Ruff and Pyrefly. [Contributing](docs/development/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)
 
 ### Fixed
 
@@ -320,7 +320,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   [PhenoCycler scans](docs/readers/phenocycler.md)
 - Legacy AnnData centroid export accepts a destination frame registered on every
   linked target. Supply `coordinate_system_units` when the table has no
-  declaration for that frame. [Centroid export](docs/user/legacy_anndata.md), [#318](https://github.com/scverse/spatialdata-io/issues/318)
+  declaration for that frame. [Centroid export](docs/user-guide/spatialdata/legacy_anndata.md), [#318](https://github.com/scverse/spatialdata-io/issues/318)
 - Classic Visium preserves off-image spot centres in CytAssist runs, including
   negative microscope coordinates. [Visium](docs/readers/visium.md)
 - Classic Visium accepts MEX directories with any combination of plain and
@@ -375,11 +375,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   also read their Matrix Market inputs directly. The readers check integer precision
   before conversion to sparse floating-point arrays. Visium rejects competing modern
   and legacy feature files for the same matrix.
-  [Raw-count precision](docs/user/tables.md#raw-count-precision)
+  [Raw-count precision](docs/user-guide/spatialdata/tables.md#raw-count-precision)
 - Curio, DBiT, ISS and Steinbock combine duplicate sparse entries in imported expression
   without integer overflow. If a sum exceeds the source integer dtype, the output
   widens to an exact floating type where supported and otherwise raises an error.
-  [Expression and counts](docs/user/tables.md#expression-and-counts)
+  [Expression and counts](docs/user-guide/spatialdata/tables.md#expression-and-counts)
 - seqFISH preserves unsigned 64-bit transcript cell IDs across CSV partitions, with
   zero reserved for unassigned transcripts. Polygon-only reads can use DAPI calibration
   without building an image graph. The seqFISH reader matches polygon Feature IDs
@@ -398,7 +398,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   counts, cell annotations or boundaries. [Xenium](docs/readers/xenium.md)
 - The `include_images` export option for `to_legacy_anndata()`. Keep registered
   images and transformations in the SpatialData store.
-  [AnnData access and legacy conversion](docs/user/legacy_anndata.md)
+  [AnnData access and legacy conversion](docs/user-guide/spatialdata/legacy_anndata.md)
 - Direct dependencies on `dask-image`, `joblib`, `scanpy`, `scikit-image`
   and `xmltodict`.
 

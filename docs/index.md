@@ -1,75 +1,120 @@
 # spatialdata-io
 
-```{image} _static/img/spatialdata_horizontal.svg
-:alt: SpatialData
-:class: dark-light
+Convert spatial omics datasets to [SpatialData](user-guide/spatialdata/index.md) in Python or
+from the command line. Save images, masks, transcripts and expression tables
+together in a Zarr store.
+
+:::{div} start-actions
+
+```{button-ref} readers/index
+:color: primary
+
+Find a reader
+```
+```{button-ref} getting-started/conversion
+:color: primary
+:outline:
+
+Convert your own dataset
 ```
 
-Open an instrument export in Python or convert it to a SpatialData Zarr
-store from the command line. A dataset can include images, segmentation
-masks, transcripts, shapes and expression tables. The reader records how
-they fit together so you can match a cell to its mask or locate a spot on
-a tissue image.
+:::
 
-## Start with your data
+(start-with-your-data)=
+## Install spatialdata-io
 
-| What do you have? | Where to start |
-| --- | --- |
-| An experiment or pipeline output | [Find your reader](readers/index.md) and check which directory and files it needs. |
-| A single image or polygon file | [Read a TIFF, PNG, JPEG or GeoJSON](readers/generic.md) and choose a coordinate system. |
-| An existing AnnData object | [Import a spatial AnnData](user/legacy_anndata.md#import-an-older-spatial-anndata) with its locations and library images. |
-| A SpatialData Zarr store | Open it with [`read_zarr`](user/first-conversion.md#write-and-reopen-the-experiment) and inspect its [tables](user/tables.md) and [coordinates](user/coordinates.md). |
+Choose your package manager and use Python 3.12 or newer.
 
-## Try a conversion
+```{include} getting-started/installation.md
+:start-after: <!-- install-tabs-start -->
+:end-before: <!-- install-tabs-end -->
+```
 
-[Install spatialdata-io](user/installation.md), then choose a walkthrough.
+[Check your installation](getting-started/installation.md#check-the-installation) before converting your first dataset.
 
-- [Convert a small Xenium experiment](user/first-conversion.md). Match expression rows to segmented cells and check the counts after saving.
-- [Convert a two-channel image](user/first-image.md). Create the TIFF locally and verify a row of pixels. No dataset download is needed.
-- [Convert from the command line](cli.md). Select a table and its mask, write a store and check the result in Python.
+(try-a-conversion)=
+## Convert a dataset
 
-If a read or write fails, [troubleshoot the conversion](user/troubleshooting.md).
-For analysis and visualization after conversion, see the
-[SpatialData documentation](https://spatialdata.scverse.org/en/stable/).
+For example, start with a [Xenium export](readers/xenium.md) in `outs/`.
+Choose **one** method to save the expression table and cell mask. Keep
+the input available until the write finishes and use a new destination.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
+```python
+from spatialdata_io import xenium
+
+sdata = xenium(
+    "outs",
+    elements=("table", "cell_labels"),
+)
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io xenium \
+    -i outs -o sample.zarr \
+    --elements table --elements cell_labels
+```
+:::
+::::
+
+[Reopen the store](user-guide/spatialdata/saving.md) in Python. You should see `table` under
+Tables and `cell_labels` under Labels.
+
+```python
+from spatialdata import read_zarr
+
+stored = read_zarr("sample.zarr")
+print(stored)
+```
+
+## Where to go next
+
+- **Try a tutorial.** [Convert a sample dataset](getting-started/first-conversion.md) (12 MB download)
+  or [create a two-channel TIFF locally](getting-started/first-image.md) without a download.
+- **Start from a file.** [Read an image or GeoJSON](readers/generic.md)
+  or [import a spatial AnnData](user-guide/spatialdata/legacy_anndata.md#import-an-older-spatial-anndata).
+- **Customize the conversion.** [Choose elements](user-guide/spatialdata/selection.md), look up
+  [Python arguments](reference/api.md) or check [CLI options](reference/cli.md#commands-and-options).
+- **Check the result.** [Inspect table links](user-guide/spatialdata/tables.md), [check coordinates](user-guide/spatialdata/coordinates.md)
+  or [troubleshoot a conversion](user-guide/troubleshooting.md).
 
 ## About the project
+
+For analysis and visualization after conversion, see the
+[SpatialData documentation](https://spatialdata.scverse.org/en/stable/).
+To support a new format, [add a reader](development/add-reader.md).
 
 If you use SpatialData in your work, please cite {cite:t}`marconatoSpatialDataOpenUniversal2024`.
 spatialdata-io is part of [scverse](https://scverse.org/about/roles)
 {cite:p}`Virshup_2023` and is fiscally sponsored by
-[NumFOCUS](https://numfocus.org/project/scverse). To contribute a format,
-see the [reader submission guide](contributing_io.md).
+[NumFOCUS](https://numfocus.org/project/scverse).
 
 ```{toctree}
 :caption: Getting started
 :hidden:
 :maxdepth: 1
 
-user/installation
-user/first-conversion
-user/first-image
+Installation <getting-started/installation>
+getting-started/conversion
+getting-started/first-conversion
+TIFF image tutorial <getting-started/first-image>
 ```
 
 ```{toctree}
-:caption: Read and convert
+:caption: User guide
 :hidden:
 :maxdepth: 2
 
-readers/index
-cli
-user/paths
-user/rasters
-user/legacy_anndata
-```
-
-```{toctree}
-:caption: Understand the result
-:hidden:
-:maxdepth: 1
-
-user/tables
-user/coordinates
-user/troubleshooting
+user-guide/spatialdata/index
+user-guide/automation
+Troubleshooting <user-guide/troubleshooting>
 ```
 
 ```{toctree}
@@ -77,15 +122,55 @@ user/troubleshooting
 :hidden:
 :maxdepth: 1
 
-api
-changelog
-references
+Python API <reference/api>
+Command line (CLI) <reference/cli>
 ```
 
 ```{toctree}
-:caption: Contributing
+:caption: Readers
 :hidden:
-:maxdepth: 2
+:maxdepth: 1
 
-development/index
+Find a reader <readers/index>
+Atera <readers/atera>
+readers/codex
+readers/cosmx
+readers/curio
+readers/dbit
+Images and GeoJSON <readers/generic>
+readers/iss
+readers/macsima
+readers/mcmicro
+readers/merscope
+PhenoCycler <readers/phenocycler>
+readers/pyxa
+readers/seqfish
+readers/steinbock
+readers/stereoseq
+readers/visium
+readers/visium_hd
+readers/xenium
+```
+
+```{toctree}
+:caption: Development
+:hidden:
+:maxdepth: 3
+
+Contributing <development/contributing>
+Add a reader <development/add-reader>
+Reader design <development/readers>
+Implementation guides <development/implementation/index>
+Worked example <development/reader-workflow>
+Test a reader <development/testing>
+Test datasets <development/datasets>
+```
+
+```{toctree}
+:caption: Project
+:hidden:
+:maxdepth: 1
+
+project/changelog
+Bibliography <project/bibliography>
 ```

@@ -12,14 +12,45 @@ Pass the run directory containing `qc/params.yml` or one
 loading cell measurements, start with a run containing one registration
 and its original marker panel.
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io import mcmicro
 
 sdata = mcmicro("run", elements=("registered_image",))
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io mcmicro -i run -o sample.zarr \
+    --elements registered_image
+```
+:::
+::::
+
+This writes just the `registered_image` element.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io mcmicro --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 image_keys = list(sdata.images)
 ```
 
-This returns just `registered_image`. To include measurements, see
+To include measurements, see
 [selecting elements](#selecting-elements). Omitting `elements` requires the
 registration and marker panel, any declared Backsub outputs and, for TMA,
 the cores and their tissue masks. The default adds available segmentations
@@ -72,9 +103,8 @@ morphology fields are nullable float64. Only an empty optional numeric
 field means missing. Area is positive and bounded by the pixel count,
 axis lengths are nonnegative, shape ratios lie in [0, 1] and orientation
 is in radians between −π/2 and π/2. Additional fields retain literal text,
-including leading zeros, empty values and quoted newlines. Arrow accepts
-hexadecimal IDs and surrounding spaces or tabs. Floating values round
-directly to float64.
+including leading zeros, empty values and quoted newlines. IDs accept hexadecimal
+and surrounding spaces or tabs. Measurements use float64.
 
 ## Supported layouts
 
@@ -245,16 +275,14 @@ when calibrated, `obs["spatial_frame"]` distinguish the local coordinates.
 
 ## Performance and memory
 
-TIFF pixels stay lazy. Keep the sources available until computation or writing
-finishes. Native metadata is checked eagerly. Use `scale_factors=()` for a
-single scale. The default `"auto"` uses spatial chunk sizes to determine
-pyramid depth. The default CYX chunks are `(1, 1024, 1024)`. Small reads
-decode intersecting tiles or strip bands, which can span the whole width.
+Keep TIFFs available until computation or writing finishes. Even a small
+crop can read a full-width strip. See [image chunks and pyramids](../user-guide/spatialdata/rasters.md)
+to choose the output resolution.
 
 Allow memory for the complete MCQuant annotations and sparse intensity
 table. Each CSV record must fit in 1 MiB. The reader checks ID range and
 uniqueness within each mask. To verify that an ID occurs in the mask,
-inspect its [native label grid](../user/rasters.md).
+inspect its [native label grid](../user-guide/spatialdata/rasters.md).
 
 ## CLI examples
 

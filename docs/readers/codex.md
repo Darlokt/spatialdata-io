@@ -1,11 +1,22 @@
 # CODEX
 
+{func}`spatialdata_io.codex` reads processed images, cell measurements
+or both.
+
 ## Input
 
-{func}`spatialdata_io.codex` reads processed images, cell measurements
-or both. For [Akoya Processor output](#akoya-processor-images-and-tables)
+For [Akoya Processor output](#akoya-processor-images-and-tables)
 with a compensated table for `reg001`, start with the cells. This selection
 needs no image or segmentation mask.
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import codex
@@ -16,12 +27,34 @@ sdata = codex(
     regions=("reg001",),
     compensation="compensated",
 )
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io codex -i run -o sample.zarr \
+    --elements table --elements cell_circles \
+    --regions reg001 --compensation compensated
+```
+:::
+::::
+
+The store links `reg001_table` to `reg001_cell_circles`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io codex --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 table = sdata.tables["reg001_table"]
 centres = table.obs[["cell_id", "x", "y"]]
 ```
 
-The centres are in native table pixels. The table annotates
-`reg001_cell_circles`. To query actual cell extents,
+The centres are in native table pixels. To query actual cell extents,
 [link the table to a registered mask](#link-segmented-cells-to-a-mask).
 
 For a directory with one unambiguous export, `codex("run")` returns the
@@ -303,15 +336,13 @@ Allow memory for the complete annotations and sparse intensity array.
 Each CSV record must fit in 1 MiB. Selecting only circles skips CSV
 intensities and extra annotations. FCS events are read in full in either mode.
 
-Raster metadata is read immediately. Pixels stay lazy. A reference used
+Pixels load on demand. A reference used
 only to place a mask requires no intensity pixels. TIFF crops may decode
 complete native tiles or strip groups of up to 16 MiB, or a full frame
 for a single whole-frame strip. Rechunking may increase the area read.
 
-The default CYX chunks are `(1, 1024, 1024)`. Labels use the YX pair.
-The default `scale_factors="auto"` generates a pyramid based on chunk
-size. Use `scale_factors=()` for native resolution only. For quantitative
-label lookups, use the [native grid](../user/rasters.md).
+Use [native resolution](../user-guide/spatialdata/rasters.md#select-the-base-array) to look
+up cell IDs in a mask. Small cells can disappear at coarser resolutions.
 
 ## CLI examples
 

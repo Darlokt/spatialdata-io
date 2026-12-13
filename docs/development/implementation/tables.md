@@ -17,6 +17,8 @@ positional roles.
 | Parquet | Inspect the footer and physical types with Arrow, project supported columns and use checked casts or projected batches. |
 | Native numerical inputs | Keep HDF5 numeric data, FCS buffers and expression batches in Arrow or native numerical arrays until numerical or sparse construction. |
 
+### Parse CSV values
+
 For eager CSV reads, set `column_types`, `include_columns`, `null_values`
 and `strings_can_be_null` explicitly. With `null_values=[]` and
 `strings_can_be_null=False`, text retains its literal spelling, including
@@ -40,6 +42,8 @@ declared width, including underflow to zero. Parsed `nan` and `inf` require
 an explicit finiteness check where the format requires finite values.
 Validate other semantics such as positive identifiers, uniqueness and target
 membership at the boundary that owns them.
+
+### Preserve annotation types
 
 Build pandas annotations from Arrow with `types_mapper=pd.ArrowDtype`. Use
 Arrow-backed indexes and columns for alignment until the destination requires
@@ -66,7 +70,7 @@ Choose identifier widths from the format. Validate before casting. A table
 with uint64 instance IDs cannot be concatenated directly with an int64
 instance column, because NumPy promotes the pair to float64. Source domains
 that fit in uint16 or uint32 can use those widths and combine with int64
-without promotion to floating point. [Table linkage and storage](../user/tables.md)
+without promotion to floating point. [Table linkage and storage](../../user-guide/spatialdata/tables.md)
 
 ## Check identities before filtering
 
@@ -104,14 +108,14 @@ cell ID. In CosMx, both can repeat in another acquisition. Also check which
 coordinate system users can query through the target. For example, a CODEX
 mask can use the table's cell IDs while its registration to the measured
 centroids is unknown. The centroids still support queries in the table frame.
-[CosMx file selection](../readers/cosmx.md#selecting-elements) · [CODEX mask linkage](../readers/codex.md#link-segmented-cells-to-a-mask)
+[CosMx file selection](../../readers/cosmx.md#selecting-elements) · [CODEX mask linkage](../../readers/codex.md#link-segmented-cells-to-a-mask)
 
 A positive integer assigned to a source cell lets users look up a raster
 value in the table. The mapping alone cannot establish that the chosen grid
 contains a voxel with that value. Preserve source molecule assignments even
 when coordinates coincide, since records can carry distinct cell IDs. Where the
 producer supplies per-cell counts, comparing them by cell and feature gives
-an independent check on the interpretation. [Pyxa cell expression](../readers/pyxa.md#anndata-tables)
+an independent check on the interpretation. [Pyxa cell expression](../../readers/pyxa.md#anndata-tables)
 
 ## Write an AnnData position declaration
 
@@ -119,7 +123,10 @@ Use `spatialdata_io._positions.PositionsMetadata` and `POSITIONS_KEY` when
 constructing an owned reader table. Align coordinate rows to the **final**
 `obs` order. Canonical `obsm["spatial"]` requires finite float64 XY micrometres,
 the source definition of the position, and an established frame for every row.
-For example, Xenium records the vendor cell centroid in a single frame:
+For example, Xenium records the vendor cell centroid in a single frame.
+Here `table` is the reader's AnnData with the XY coordinates already stored
+in `table.obsm["spatial"]`. The declaration describes that array and does
+not transform its values.
 
 ```python
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
@@ -147,7 +154,7 @@ exactly as `spatial_source` without inventing a declaration for it. Check for
 occupied destinations before writing. If any contributing sample lacks
 calibration, retain all rows and their native data and omit canonical `spatial`.
 
-At the [legacy AnnData boundary](../user/legacy_anndata.md), standalone
+At the [legacy AnnData boundary](../../user-guide/spatialdata/legacy_anndata.md), standalone
 `spatial` denotes the selected pixel or physical XY. Move the version 1
 declaration with its embedding. Restore pixels to `spatial_pixels` on import.
 Require explicit units for undeclared coordinates without embedded images.
@@ -158,7 +165,7 @@ to pixel centres and applies validated XY spacing on an owned float64 array.
 Vendor-reported cell centres can have a different origin. Test native and
 physical values, XY order, frame membership and preservation after a Zarr round
 trip. Table linkage is recorded separately in `uns["spatialdata_attrs"]`.
-[AnnData fields in reader output](../user/tables.md#where-to-find-annotations-and-positions)
+[AnnData fields in reader output](../../user-guide/spatialdata/tables.md#where-to-find-annotations-and-positions)
 
 ## 10x matrix orientation
 
@@ -167,4 +174,4 @@ reader returns barcodes by features in CSR. Native Atera AnnData ZIPs already ha
 cells on the first axis, including the optional CSC file optimized for feature
 selection. For three cells and four features both Atera stores describe a 3 × 4
 matrix. Validate both annotated axes before reading a projected CSC column and
-keep the authoritative CSR annotations. [Atera reader](../readers/atera.md)
+keep the authoritative CSR annotations. [Atera reader](../../readers/atera.md)

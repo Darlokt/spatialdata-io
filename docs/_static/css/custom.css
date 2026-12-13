@@ -2,3 +2,111 @@
 div.cell_output table.dataframe {
     font-size: 0.8em;
 }
+
+.reader-filter input {
+    display: block;
+    width: 100%;
+    margin: 0.35rem 0;
+    padding: 0.5rem 0.75rem;
+    color: var(--pst-color-text-base);
+    background-color: var(--pst-color-background);
+    border: 1px solid var(--pst-color-text-muted);
+    border-radius: 0.3rem;
+}
+
+.reader-filter output {
+    margin-bottom: 0.5rem;
+    font-size: 0.9rem;
+}
+
+.reader-catalog td {
+    overflow-wrap: anywhere;
+}
+
+:is(.highlight-bash, .highlight-shell) pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* Center the badge around its capital letters, excluding space for descenders. */
+:is(.bd-links, .reader-catalog, h1, .bd-breadcrumbs) .sd-badge {
+    margin-inline-start: 0.4rem;
+    padding: 0.4em 0.45em;
+    border: 1px solid currentColor;
+    color: inherit;
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    text-box: trim-both cap alphabetic;
+    text-transform: uppercase;
+    vertical-align: middle;
+}
+
+/* All-cap abbreviations sit higher than mixed-case names. */
+abbr:has(+ .sd-badge) {
+    border: 0;
+    text-decoration: none;
+    cursor: inherit;
+}
+
+abbr + .sd-badge {
+    position: relative;
+    bottom: 0.14em;
+}
+
+:is(article h1, .bd-breadcrumbs) .sd-badge,
+nav.bd-links a:has(.sd-badge):is([aria-current="page"], :hover, :focus-visible),
+.reader-catalog tr:has(.sd-badge):is(:hover, :focus-within) a {
+    color: var(--reader-accent-color);
+}
+
+nav.bd-links a[aria-current="page"]:has(.sd-badge) {
+    --pst-color-primary: var(--reader-accent-color);
+}
+
+html[data-theme="light"] {
+    --reader-accent-color: #b54708;
+}
+
+html[data-theme="dark"] {
+    --reader-accent-color: #ff9245;
+}
+
+.start-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.start-actions p {
+    margin: 0;
+}
+
+@media (max-width: 575px) {
+    .reader-catalog thead {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+    }
+
+    .reader-catalog tr:not([hidden]),
+    .reader-catalog td {
+        display: block;
+    }
+
+    .reader-catalog td {
+        padding: 0.15rem 0.5rem;
+        border: none;
+    }
+
+    .reader-catalog td:first-child {
+        padding-top: 0.75rem;
+        font-weight: bold;
+    }
+
+    .reader-catalog td:last-child {
+        padding-bottom: 0.75rem;
+        font-size: 0.9rem;
+    }
+}

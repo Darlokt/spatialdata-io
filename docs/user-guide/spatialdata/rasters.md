@@ -12,7 +12,7 @@ that layout across sessions.
 | Add half- and quarter-resolution levels | `scale_factors=(2, 2)` | `--scale-factors 2 --scale-factors 2` |
 | Store one image channel per 512 × 512 tile | `chunks=(1, 512, 512)` | `--chunks 1 --chunks 512 --chunks 512` |
 
-For example, given the [extracted Xenium sample](first-conversion.md#get-the-experiment),
+For example, given the [extracted Xenium sample](../../getting-started/first-conversion.md#get-the-experiment),
 write two additional pyramid levels and store channels separately.
 
 ```bash
@@ -45,7 +45,7 @@ window = pixels.isel(y=slice(1300, 1400), x=slice(1900, 2000)).to_numpy()
 print(window.shape)
 ```
 
-This reads a 100 × 100 window from the [first tutorial store](first-conversion.md).
+This reads a 100 × 100 window from the [first tutorial store](../../getting-started/first-conversion.md).
 Use `pyramid.zarr` instead if you ran the command above. For a volume, also
 select a plane with `z=0`. For an image, use `c=0` to select the first channel.
 
@@ -66,7 +66,7 @@ misaligned when downsampling trims an axis. Use the base array for analysis.
 | 3D labels | `(8, 256, 256)` | z, y, x |
 
 One positive integer sets the same size on all axes. Dataset readers accept
-`(c, y, x)` sizes. Atera, Pyxa and [Generic](../readers/generic.md) also accept `(c, z, y, x)`. With three
+`(c, y, x)` sizes. Atera, Pyxa and [Generic](../../readers/generic.md) also accept `(c, z, y, x)`. With three
 sizes their volumes use the default depth of eight Z planes per chunk. Planar rasters omit Z,
 and labels omit C. Generic requires a volume for four sizes. The same chunk
 sizes apply at every generated level, up to the level's extent.
@@ -110,7 +110,7 @@ two and then one.
 
 ```{important}
 Automatic sizing keeps 64-bit labels single-scale to preserve their IDs.
-[ISS](../readers/iss.md) and [Steinbock](../readers/steinbock.md) also keep the
+[ISS](../../readers/iss.md) and [Steinbock](../../readers/steinbock.md) also keep the
 paired image single-scale so the rasters share a grid at every level. Steinbock
 image-only reads use the image grid independently. Explicit
 factors for 64-bit labels raise an error.
@@ -123,7 +123,7 @@ Any generated pyramid starts from the level you select.
 
 | Reader | How to select a native level |
 | --- | --- |
-| [Atera](../readers/atera.md#coordinates-and-transformations) | Use `morphology_focus_level` or `morphology_3d_level` for the corresponding image. Stored levels change XY resolution and keep all Z planes. |
-| [Pyxa](../readers/pyxa.md) | Use `image_level` for the mosaic and `label_level` for the grid used to derive labels. Both start at level 0 and can be set independently. |
-| [Generic](../readers/generic.md) and [DBiT](../readers/dbit.md) | Use `tiff_level` for a stored TIFF resolution. DBiT assigns each series and level a distinct pixel frame. |
-| [Visium](../readers/visium.md) and [Visium HD](../readers/visium_hd.md) | Space Ranger hires and lowres images are separate single-scale elements. Pyramid factors apply to the full-resolution tissue image. |
+| [Atera](../../readers/atera.md#coordinates-and-transformations) | Use `morphology_focus_level` or `morphology_3d_level` for the corresponding image. Stored levels change XY resolution and keep all Z planes. |
+| [Pyxa](../../readers/pyxa.md) | Use `image_level` for the mosaic and `label_level` for the grid used to derive labels. Both start at level 0 and can be set independently. |
+| [Generic](../../readers/generic.md) and [DBiT](../../readers/dbit.md) | Use `tiff_level` for a stored TIFF resolution. DBiT assigns each series and level a distinct pixel frame. |
+| [Visium](../../readers/visium.md) and [Visium HD](../../readers/visium_hd.md) | Space Ranger hires and lowres images are separate single-scale elements. Pyramid factors apply to the full-resolution tissue image. |

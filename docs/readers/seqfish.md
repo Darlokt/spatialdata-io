@@ -7,12 +7,44 @@ You can read a single product, such as a mask or molecule positions, without con
 
 To read counts and cell centres for one ROI, pass the directory containing
 `Roi1_CellxGene.csv` and `Roi1_CellCoordinates.csv`. Replace `Roi1` with the
-exact filename prefix. Use `table_target=None` for a standalone table.
+exact filename prefix. Verify that centres are in µm and areas in µm².
+Use `table_target=None` for a standalone table.
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import seqfish
 
 sdata = seqfish("dataset", elements=("table",), rois=("Roi1",), table_target=None)
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io seqfish -i dataset -o sample.zarr \
+    --elements table --rois Roi1 --table-target none
+```
+:::
+::::
+
+This writes the unlinked cell table `table_Roi1`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io seqfish --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 table = sdata.tables["table_Roi1"]
 print(table.obs["instance_id"].head())
 ```
@@ -140,7 +172,7 @@ cells.write("python-cells.zarr")
 The store contains only `table_Roi1` and `cell_circles_Roi1`. The other
 link targets are `cell_labels` (default) and `cell_boundaries`. A shape
 target requires a table. For a mask lookup use the
-[native grid](../user/rasters.md#select-the-base-array).
+[native grid](../user-guide/spatialdata/rasters.md#select-the-base-array).
 
 ## Coordinates and transformations
 
@@ -180,13 +212,12 @@ on their own labels. This crop contains a single ROI and no `cell` column.
   strictly positive area. TranscriptList requires `name`, `x` and `y`,
   with optional uint64 `cell` and `z`. Named fields can be reordered and
   additional annotations are ignored. XY values must be finite float64.
-- Numeric CSV fields follow [Arrow parsing rules](../development/tables.md#tabular-sources-and-execution).
-  Read numeric values cannot be empty. Surrounding spaces and tabs are
+- Numeric CSV fields cannot be empty. Surrounding spaces and tabs are
   trimmed. Integers accept `0x10` and reject `+1` and `2.0`. Strings are
   literal. Quoted CellCoordinates annotations can span lines. Each
   transcript occupies one physical line and must have balanced quotes.
-- Molecule names must occur in the count header. The Dask marker
-  `__UNKNOWN_CATEGORIES__` is incompatible with lazy points. When present,
+- Molecule names must occur in the count header. The name
+  `__UNKNOWN_CATEGORIES__` is reserved. When present,
   `cell` may be zero (unassigned) or any original cell ID from the same
   ROI, including repeated assignments and cells dropped from geometry.
 - Boundaries require a nonempty GeoJSON FeatureCollection. The top-level
@@ -214,7 +245,7 @@ document. The count header including its line ending and each count record
 must each fit in 1 MiB. A transcript-only read skips count values. Without a
 `cell` column it needs only the count header.
 
-Images, masks and transcript partitions stay lazy. Keep input files
+Images, masks and transcripts load on demand. Keep input files
 available until computation or writing finishes. Bad event records can
 fail during a write and leave a partial store. Output chunks default to
 `(1, 1024, 1024)` in CYX order. Labels use YX. `scale_factors="auto"`

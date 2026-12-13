@@ -16,7 +16,7 @@ python -m spatialdata_io --help
 python -m spatialdata_io xenium --help
 ```
 
-Check the [installation instructions](installation.md) if the version differs
+Check the [installation instructions](../getting-started/installation.md) if the version differs
 from your documentation. Import ISS and Pyxa from
 `spatialdata_io.experimental`. In the CLI, Python names such as `visium_hd`
 become `visium-hd`. Values such as `cell_labels` retain their underscores.
@@ -28,8 +28,8 @@ become `visium-hd`. Values such as `cell_labels` retain their underscores.
 | Missing file or directory | Compare your input with the file tree in the [reader guide](../readers/index.md). For Xenium, pass the directory containing `experiment.xenium`. Leave the inner Zarr ZIPs intact. |
 | Several matching files or samples | Select one acquisition, pass the documented sample ID or give the exact file option. Check for both compressed and uncompressed copies. |
 | A relative file option cannot be found | Resolve it from the dataset directory. If you mean a file elsewhere, pass its absolute path where supported. |
-| A symlink points outside the dataset | Check the target. For a trusted staged dataset, follow the [symlink guide](paths.md). Keep related OME-TIFF files together. |
-| A selected table needs a target | Include the mask, shapes or points it annotates. For Atera, seqFISH and Xenium use `--elements table --elements cell_labels` for the default link. If you want an unlinked table, use `--elements table --table-target none` (Python `table_target=None`). See [how rows identify spatial objects](tables.md#which-spatial-element-does-a-row-describe). |
+| A symlink points outside the dataset | Check the target. For a trusted staged dataset, follow the [symlink guide](spatialdata/paths.md). Keep related OME-TIFF files together. |
+| A selected table needs a target | Include the mask, shapes or points it annotates. For Atera, seqFISH and Xenium use `--elements table --elements cell_labels` for the default link. If you want an unlinked table, use `--elements table --table-target none` (Python `table_target=None`). See [how rows identify spatial objects](spatialdata/tables.md#which-spatial-element-does-a-row-describe). |
 | Unknown layout or missing columns | Compare the producer version and export settings with the supported layouts. Check that the selected files come from the same run and segmentation. |
 
 ## Reading succeeded but writing failed
@@ -49,7 +49,7 @@ see [appending with Generic](../readers/generic.md#coordinate-systems-and-stores
 
 ## Check a saved result
 
-Open the store from the [first conversion](first-conversion.md) or replace
+Open the store from the [first conversion](../getting-started/first-conversion.md) or replace
 the path with your own. The summary shows element names, shapes and
 coordinate systems.
 
@@ -73,12 +73,12 @@ format version `5.0.0`. A missing attribute prints `None`.
   files present at conversion time. An explicit selection replaces the defaults.
 - **Unexpected counts.** Check the table's population, feature selection and
   units. A vendor summary may include features absent from the returned
-  [expression matrix](tables.md#expression-and-counts).
-- **Shifted overlay or wrong distances.** Compare [frames and units](coordinates.md).
-  Inspect the [native image or mask](rasters.md#select-the-base-array) before
+  [expression matrix](spatialdata/tables.md#expression-and-counts).
+- **Shifted overlay or wrong distances.** Compare [frames and units](spatialdata/coordinates.md).
+  Inspect the [native image or mask](spatialdata/rasters.md#select-the-base-array) before
   measuring. Two samples called `global` can have different origins.
 - **Slow viewing.** Open the saved Zarr store for repeated analysis. For large
-  images, [choose chunks and pyramid levels](rasters.md) to suit your viewer.
+  images, [choose chunks and pyramid levels](spatialdata/rasters.md) to suit your viewer.
 
 ## Get help
 

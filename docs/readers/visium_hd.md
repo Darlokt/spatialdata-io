@@ -1,5 +1,8 @@
 # Visium HD
 
+```{index} !binned_outputs
+```
+
 {func}`spatialdata_io.visium_hd` reads one Space Ranger HD output directory.
 Use `elements` to choose the products for a workflow. Calibrated products share the `global` slide frame in micrometres.
 [Source points](#source-points) use the supplied full-resolution pixel frame. For a classic library
@@ -13,26 +16,50 @@ and reproducible placement across bin selections. The native count matrix
 is optional when reading only larger bins. See [supported layouts](#supported-layouts)
 for the Space Ranger 3.0, 3.1, 4.0 and 4.1 file trees.
 
-The default `bin_geometry="auto"` returns labels. Without a native bin
-directory the reader warns and fits registration from the finest selected
-grid. This reads **bins and their tables only**. Requests for images or
-segmentation, a missing requested size, an incomplete native directory
-or inconsistent grid evidence raise an error.
-
 To start with 8 and 16 µm bins, supply `filtered_feature_bc_matrix.h5`,
 `spatial/tissue_positions.parquet` and `spatial/scalefactors_json.json`
 in both `square_008um/` and `square_016um/`.
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import visium_hd
 
 sdata = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io visium-hd -i outs -o sample.zarr \
+    --elements bins --bin-sizes 8 --bin-sizes 16
+```
+:::
+::::
+
+This writes the 8 and 16 µm label grids and their count tables.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io visium-hd --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 table = sdata.tables["square_008um_table"]
 print(table.obs[["region", "instance_id"]].head())
 ```
 
-This returns two label grids and their count tables. The printed rows
-refer to `square_008um`. Their positive `instance_id` values identify bins
+The printed rows refer to `square_008um`. Their positive `instance_id` values identify bins
 in that grid. Zero means background.
 
 For other workflows, [choose products](#selecting-elements),
@@ -41,10 +68,19 @@ For other workflows, [choose products](#selecting-elements),
 
 ## Reduced deposits
 
-A deposit can contain one or more coarse resolutions. For example, the
-default Python call `visium_hd("outs")` and the command
-`python -m spatialdata_io visium-hd -i outs -o bins.zarr` both read all
-stored sizes. Each grid needs the three files listed below.
+The default `bin_geometry="auto"` returns labels. Without a native bin
+directory the reader warns and fits registration from the finest selected
+grid. This reads **bins and their tables only**. Requests for images or
+segmentation, a missing requested size, an incomplete native directory
+or inconsistent grid evidence raise an error.
+
+A deposit can contain one or more coarse resolutions. The default Python
+call `visium_hd("outs")` and the following command both read all stored
+sizes. Each grid needs the three files listed below.
+
+```bash
+python -m spatialdata_io visium-hd -i outs -o bins.zarr
+```
 
 The finest selected resolution sets the reference. The reader fits the
 map from array indices to full-resolution pixels, verifies **every** stored
@@ -193,7 +229,7 @@ Stored custom even sizes such as `square_006um/` use the same bin structure.
 Loose downloads may prefix `feature_slice.h5`, `hd_feature_slice.h5` and
 `barcode_mappings.parquet` with a dataset name. Discovery checks the root
 and the indicated directories. Multiple candidates for a required file raise.
-See the [dataset path policy](../user/paths.md) for staging and symlinks.
+See the [dataset path policy](../user-guide/spatialdata/paths.md) for staging and symlinks.
 
 ### Files to keep for each selection
 
@@ -421,7 +457,7 @@ feature matrix. The nested target-set membership is available in the source file
 10x supplies cell matrices but no nucleus matrix. The nucleus table sums **raw
 2 µm counts** over bins with `in_nucleus=True`, including bins outside the tissue
 mask, in the selected cell population's order. Returned counts follow the
-[completed-count dtype policy](../user/tables.md#raw-count-precision).
+[completed-count dtype policy](../user-guide/spatialdata/tables.md#raw-count-precision).
 The raw 2 µm matrix and its barcode annotations stay in memory until
 aggregation finishes. Check [matrix compatibility and precision](#nucleus-matrix-validation)
 before combining raw bin and cell counts.
@@ -479,9 +515,9 @@ available bin-level images. A malformed higher-priority entry raises instead
 of falling back. Explicitly selected images are required.
 
 All images use `(c, y, x)`, preserve source channel order and dtype, and use the
-shared [raster options](../user/rasters.md). `scale_factors` applies only to the
+shared [raster options](../user-guide/spatialdata/rasters.md). `scale_factors` applies only to the
 full-resolution image and must not reduce it below one pixel. `chunks` controls
-image chunks and the spatial chunks of labels. TIFF tasks decode overlapping
+image chunks and the spatial chunks of labels. TIFF crops can read whole
 tiles or strips. PNG and JPEG decode the whole frame. Keep the original
 files available until computation or writing finishes.
 
@@ -497,42 +533,34 @@ The channel count and dtype never make an image RGB: a four-channel
 fluorescence TIFF keeps its OME names (for example `DAPI, CD3, CD8, PanCK`) or
 positions. A CytAssist TIFF with fluorescence channels follows the same rule.
 
-`"cytassist_image"` uses a lazy projective warp into a regular physical
-grid, with bounded source windows and bilinear SciPy interpolation. It preserves
-the source dtype (integer interpolation therefore rounds to that dtype) and the
-source channel coordinates. Each output tile reads only the source window that
-can contribute to its projected footprint. Tiles outside the footprint are zero.
-The registered grid must have finite positive pixel dimensions and pitch. No
-image pixel tasks execute when the reader returns.
+The `cytassist_image` is resampled onto a regular physical grid on demand.
+Bilinear interpolation preserves the source channels and dtype, so integer
+values are rounded. Pixels outside the projected image are zero. Pixel
+dimensions and pitch must be finite and positive.
 
 ## Performance and memory
 
 Bin labels are lazy uint32 grids with zero background. Tables and selected
 polygons are eager. A complete 6.5 mm grid contains 11.2 million native bins,
 about 45 MB as uncompressed uint32 pixels alone. The 11 mm grid has about
-30.5 million bins. Exact square polygons can require several GiB even though
-the reader builds their vertices in batches. Choose only the resolutions you
-need. Imports with a native grid still scan its positions for calibration.
+30.5 million bins. Exact square polygons can require several GiB.
+Choose only the resolutions you need. The native grid still supplies
+positions for calibration.
 
-A CytAssist warp creates one clipped source window per spatial tile before
-pixel computation. The reader rejects grids above 16,384 tiles to bound
-graph construction. Check the registration and increase the spatial chunk
-sizes if needed. Keep all image inputs available until computation or writing.
+A registered CytAssist image can have at most 16,384 tiles. If you hit
+this limit, check the registration and increase the spatial chunk sizes.
+Keep all image inputs available until computation or writing finishes.
 
 ## CLI examples
 
-The first command writes the two grids and tables from the opening example.
-The second requires segmentation outputs, the raw cell matrix, raw 2 µm
+This conversion requires segmentation outputs, the raw cell matrix, raw 2 µm
 feature counts and barcode mappings. It writes the cell and nucleus tables
-with their polygons. Use a new destination for each command.
+with their polygons. Use a new destination.
 
 Repeat `--elements` once per product and `--bin-sizes` once per resolution.
 Omit `--bin-sizes` or pass `all` on its own for all stored sizes.
 
 ```bash
-python -m spatialdata_io visium-hd --input "outs" --output "bins.zarr" \
-    --elements bins --bin-sizes 8 --bin-sizes 16
-
 python -m spatialdata_io visium-hd --input "outs" --output "segmentation.zarr" \
     --elements cell_table --elements nucleus_table --cell-counts raw
 ```

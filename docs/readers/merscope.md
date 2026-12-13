@@ -1,5 +1,8 @@
 # MERSCOPE
 
+```{index} !MERFISH
+```
+
 {func}`spatialdata_io.merscope` reads one Vizgen MERSCOPE region. You can use
 the instrument segmentation or replace it with a Vizgen Post-processing Tool
 (VPT) analysis. Both use the instrument mosaics.
@@ -10,10 +13,41 @@ Pass the instrument region directory. For expression and cell outlines,
 supply `cell_by_gene.csv`, `cell_metadata.csv` and `cell_boundaries.parquet`.
 Select the linked pair and find the first cell's footprint by ID.
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io import merscope
 
 sdata = merscope("slide/region", elements=("table", "cell_boundaries"))
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io merscope -i slide/region -o sample.zarr \
+    --elements table --elements cell_boundaries
+```
+:::
+::::
+
+This links `table` to the projected `cell_boundaries` shapes.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io merscope --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 table = sdata.tables["table"]
 first_id = table.obs["EntityID"].iloc[0]
 footprint = sdata.shapes["cell_boundaries"].loc[first_id]
@@ -65,7 +99,7 @@ observation names. `var_names` follow the source feature order.
   are controls. Their measurements form the CSR array `obsm["blank"]` with
   names in `uns["blank_names"]`. Both arrays use float32 for counts through
   2²⁴ and float64 above that. Source counts above 2⁵³ fail.
-  [Raw-count precision](../user/tables.md#raw-count-precision)
+  [Raw-count precision](../user-guide/spatialdata/tables.md#raw-count-precision)
 - `obsm["spatial"]` holds the float64 XY centroids in `global` micrometres.
   `uns["spatialdata_io_positions"]` describes these positions. Available
   identifiers become categorical `slide`, `region` and `dataset_id` annotations.
@@ -108,7 +142,7 @@ Set `vpt_directory` for replacement cells or transcripts. Resolve relative
 paths against the instrument region. Absolute overrides may be elsewhere.
 Discovered artifacts must stay within their respective instrument or analysis
 roots under the default `path_policy="strict"`. Use `"relaxed"` for staged
-links to external files. [Dataset paths and symlinks](../user/paths.md)
+links to external files. [Dataset paths and symlinks](../user-guide/spatialdata/paths.md)
 
 ```text
 region/
@@ -208,8 +242,8 @@ reserved for unassigned events. Additional metadata stays literal text,
 including empty strings and `NA`. Duplicate headers fail. Both eager CSVs
 accept quoted multiline records.
 
-Counts and unsigned event indices use Arrow's integer grammar, including
-hexadecimal and surrounding spaces or tabs. Fractions, exponents, leading
+Counts and unsigned event indices accept decimal or hexadecimal integers
+with surrounding spaces or tabs. Fractions, exponents, leading
 plus signs, separators and overflow fail. Floats round directly to float64
 and can underflow to zero.
 
@@ -274,10 +308,10 @@ in paired count-header order, including controls and unused features.
 
 Without `cell_id` there is no assignment column or instance key. The reader
 omits the unnamed source index and local pixel XY. Events keep source order
-and have unique partition-dependent integer labels. Each record must occupy
+and have unique row numbers that can change between reads. Each record must occupy
 one physical line and match the header width. Quoted commas and doubled quotes
 are supported. Malformed rows, unknown genes and invalid assignments fail
-when computing the affected partition. Current assignments are checked
+when you read or write the affected rows. Current assignments are checked
 against the original table or footprint population when available. Plane
 outlines alone cannot establish that population.
 
@@ -289,13 +323,12 @@ the count file. To limit geometry memory, request just the slices you need
 and omit `cell_boundaries`. Computing footprints needs all occupied planes.
 
 Transcripts and mosaic pixels load on demand. Keep their CSV and TIFF files
-available through computation or writing. Transcript partitions target
-8 MiB and can grow to fit a long record.
+available through computation or writing.
 
 Each mosaic TIFF supplies one full-resolution grayscale plane. Selected
 planes must share a shape and dtype. A crop reads the intersecting tiles
 or strips and can decode an entire plane stored in a single compressed
-strip. See [raster options](../user/rasters.md) for output chunks and pyramids.
+strip. See [raster options](../user-guide/spatialdata/rasters.md) for output chunks and pyramids.
 
 ## CLI examples
 

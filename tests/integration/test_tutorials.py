@@ -1,4 +1,4 @@
-"""Run each getting-started tutorial in an empty working directory."""
+"""Exercise getting-started and developer examples against small datasets."""
 
 from __future__ import annotations
 
@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 from scipy import sparse
-from spatialdata import SpatialData
+from spatialdata import SpatialData, read_zarr
 from spatialdata.models import get_table_keys
 
 from spatialdata_io import __version__
 from spatialdata_io._cli import cli
 from tests.integration._guides import run_guide
+from tests.integration.readers.xenium._fixtures import XOA_3_0, write_xenium_bundle
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 @pytest.mark.generic
 def test_first_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.chdir(tmp_path)
-    run_guide("user/first-image.md", {})
+    run_guide("getting-started/first-image.md", {})
 
     assert capsys.readouterr().out.splitlines() == ["('c', 'y', 'x') (2, 3, 4)", "[4, 5, 6, 7]"]
 
@@ -41,7 +42,7 @@ def test_first_conversion(
     shutil.copytree(require_test_dataset("xenium_prime_mouse_ileum"), tmp_path / "mouse-ileum")
     monkeypatch.chdir(tmp_path)
     namespace: dict[str, object] = {}
-    run_guide("user/first-conversion.md", namespace)
+    run_guide("getting-started/first-conversion.md", namespace)
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[:3] == ["(23, 5006)", "['cell_labels']", "('c', 'y', 'x')"]
@@ -57,14 +58,82 @@ def test_first_conversion(
 
     # Each follow-up starts in a fresh session with only the saved store available.
     (tmp_path / "mouse-ileum").rename(tmp_path / "offline")
-    run_guide("user/tables.md", {})
+    run_guide("user-guide/spatialdata/tables.md", {})
     assert "['A1cf', 'A2m', 'Aatf', 'Abca1']" in capsys.readouterr().out.splitlines()
-    run_guide("user/coordinates.md", {})
+    run_guide("user-guide/spatialdata/coordinates.md", {})
     assert capsys.readouterr().out.splitlines()[0] == "1353 1988 1 1"
-    run_guide("user/rasters.md", {})
+    run_guide("user-guide/spatialdata/rasters.md", {})
     assert capsys.readouterr().out.strip() == "(100, 100)"
-    run_guide("user/troubleshooting.md", {})
+    run_guide("user-guide/troubleshooting.md", {})
     assert capsys.readouterr().out.splitlines()[-3:] == ["xenium", __version__, "5.0.0"]
+
+
+def _run_cli_example(runner: CliRunner, page: str) -> None:
+    guide = Path(__file__).parents[2] / "docs" / page
+    command = guide.read_text(encoding="utf-8").split("```bash\npython -m spatialdata_io ", 1)[1].split("```", 1)[0]
+    result = runner.invoke(cli, shlex.split(command.replace("\\\n", " ")))
+    assert result.exit_code == 0, result.output
+
+
+def _convert_both_tabs(runner: CliRunner, page: str, output: Path) -> None:
+    run_guide(page, {})
+    output.rename("python.zarr")
+    _run_cli_example(runner, page)
+
+
+@pytest.mark.cli
+@pytest.mark.xenium
+def test_homepage_conversion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner) -> None:
+    bundle = write_xenium_bundle(tmp_path / "outs", XOA_3_0)
+    monkeypatch.chdir(tmp_path)
+    _convert_both_tabs(runner, "index.md", Path("sample.zarr"))
+    bundle.root.rename("offline")
+    run_guide("user-guide/spatialdata/saving.md", {})
+    for path in ("python.zarr", "sample.zarr"):
+        stored = read_zarr(path)
+        assert {(kind, name) for kind, name, _ in stored.gen_elements()} == {
+            ("tables", "table"),
+            ("labels", "cell_labels"),
+        }
+        cells = stored.tables["table"]
+        assert get_table_keys(cells) == ("cell_labels", "region", "label_id")
+        assert cells.obs_names.tolist() == list(bundle.barcodes)
+
+
+@pytest.mark.cli
+@pytest.mark.xenium
+def test_select_circles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner) -> None:
+    bundle = write_xenium_bundle(tmp_path / "mouse-ileum", XOA_3_0)
+    monkeypatch.chdir(tmp_path)
+    _convert_both_tabs(runner, "user-guide/spatialdata/selection.md", Path("circles.zarr"))
+    for path in ("python.zarr", "circles.zarr"):
+        stored = read_zarr(path)
+        assert {(kind, name) for kind, name, _ in stored.gen_elements()} == {
+            ("tables", "table"),
+            ("shapes", "cell_circles"),
+        }
+        cells = stored.tables["table"]
+        assert get_table_keys(cells) == ("cell_circles", "region", "cell_id")
+        assert set(cells.obs["cell_id"]) == set(stored.shapes["cell_circles"].index) == set(bundle.cell_ids)
+
+
+def test_developer_tiff_example(capsys: pytest.CaptureFixture[str]) -> None:
+    run_guide("development/implementation/rasters.md", {})
+    assert capsys.readouterr().out.splitlines() == ["[[ 67  68]", " [ 99 100]]"]
+
+
+@pytest.mark.cli
+@pytest.mark.xenium
+def test_developer_reader_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    page = "development/reader-workflow.md"
+    namespace: dict[str, object] = {}
+    run_guide(page, namespace, heading="Create a synthetic export")
+    _run_cli_example(runner, page)
+    run_guide(page, namespace, heading="Check the stored result")
+    assert capsys.readouterr().out.splitlines() == ["['cell_circles']", "('cell_circles', 'region', 'cell_id')"]
 
 
 @pytest.mark.cli
@@ -78,18 +147,13 @@ def test_reference_conversion(
     shutil.copytree(require_test_dataset("xenium_prime_mouse_ileum"), tmp_path / "mouse-ileum")
     monkeypatch.chdir(tmp_path)
     namespace: dict[str, object] = {}
-    run_guide("api.md", namespace)
+    run_guide("reference/api.md", namespace)
     expected = namespace["sdata"]
     assert isinstance(expected, SpatialData)
 
-    guide = Path(__file__).parents[2] / "docs" / "cli.md"
-    command = guide.read_text(encoding="utf-8").split("```bash\n", 1)[1].split("```", 1)[0]
-    args = shlex.split(command.replace("\\\n", " "))
-    assert args[:3] == ["python", "-m", "spatialdata_io"]
-    result = runner.invoke(cli, args[3:])
-    assert result.exit_code == 0, result.output
+    _run_cli_example(runner, "reference/cli.md")
 
-    run_guide("cli.md", namespace)
+    run_guide("reference/cli.md", namespace)
     stored = namespace["stored"]
     assert isinstance(stored, SpatialData)
     assert set(stored.tables) == set(expected.tables) == {"table"}

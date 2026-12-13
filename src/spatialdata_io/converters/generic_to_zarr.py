@@ -127,7 +127,7 @@ def generic_to_zarr(  # noqa: PLR0913
 
     Examples
     --------
-    Save a two-channel TIFF from the :doc:`image tutorial </user/first-image>`
+    Save a two-channel TIFF from the :doc:`image tutorial </getting-started/first-image>`
     under the key ``slide``.
 
     >>> from spatialdata import read_zarr

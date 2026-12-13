@@ -8,10 +8,40 @@ For original cell counts, pass a [supported run directory](#supported-layouts)
 containing `<sample>.cellbin.gef`. The default read pairs a table with centroid
 points. Inspect the first cell's source ID and its XY position in micrometres.
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io import stereoseq
 
 cells = stereoseq("task")
+cells.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io stereoseq -i task -o sample.zarr
+```
+:::
+::::
+
+The store links `cell_table` to the points in `cell_centroids`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io stereoseq --input>`.
+
+### Inspect the result in Python
+
+Continue with `cells` from the Python tab.
+
+```python
 table = cells.tables["cell_table"]
 print(table.obs["instance_id"].iloc[0], table.obsm["spatial"][0])
 ```
@@ -169,7 +199,7 @@ sdata = stereoseq(
 )
 ```
 
-`adjusted_cell_counts_file` selects the source for adjusted cells. Overrides are also available in structured layouts. They resolve relative to the supplied dataset root. Absolute caller paths are permitted. An override does not select a product by itself. Paths discovered from a dataset must remain inside that dataset root unless `path_policy="relaxed"` ([Dataset paths and symlinks](../user/paths.md)).
+`adjusted_cell_counts_file` selects the source for adjusted cells. Overrides are also available in structured layouts. They resolve relative to the supplied dataset root. Absolute caller paths are permitted. An override does not select a product by itself. Paths discovered from a dataset must remain inside that dataset root unless `path_policy="relaxed"` ([Dataset paths and symlinks](../user-guide/spatialdata/paths.md)).
 
 Chip serials may contain dots. For a qualified square export such as `sample.HE.gef` or `sample.region.label.gef`, supply `dataset_id="sample"` and `square_counts_file`. The file's internal `sn` must confirm that shorter serial.
 
@@ -273,7 +303,7 @@ Square-bin names identify a unique positive numeric size. Two names for the
 same size, such as `bin1` and `bin01`, are ambiguous in both count reading and
 image-only calibration.
 
-Different selected sizes must refer to distinct HDF5 groups. When present, `bin_type` must be `Bin` for square files or `CellBin` for cell files. The reader checks the selected schemas, origins and pitches before decoding count records.
+Different selected sizes must refer to distinct HDF5 groups. When present, `bin_type` must be `Bin` for square files or `CellBin` for cell files. Selected grids must have compatible origins and pitches.
 
 Provenance includes the reader and package version. The inferred or selected chip appears in `sdata.attrs["stereoseq"]["dataset_id"]` when known. A common positive integer `version` on all selected count GEFs supplies the file-format version `gef-<n>`. Directory names do not establish the SAW release. Missing or conflicting versions omit the format version, and conflicting declared versions warn. Image-only and analysis-only reads omit it even if a companion GEF calibrates images.
 
@@ -352,11 +382,11 @@ provides the base grid. Unsupported non-singleton dimensions fail.
   use `r`, `g`, `b` and, for declared alpha, `a`. Other channels use positional
   names `0, 1, ...`.
 - Masks retain source values on `(y, x)` axes and must be single-channel,
-  boolean or integer. Use the [base array](../user/rasters.md#select-the-base-array)
+  boolean or integer. Use the [base array](../user-guide/spatialdata/rasters.md#select-the-base-array)
   to measure a mask. Small objects can disappear at coarser levels.
   Mask values have no inferred link to cell IDs.
 
-The shared [raster options](../user/rasters.md) apply to all selected
+The shared [raster options](../user-guide/spatialdata/rasters.md) apply to all selected
 images and masks. Default chunks are `(1, 1024, 1024)` for images and
 `(1024, 1024)` for labels. A product of scale factors that exceeds an image
 extent raises `ValueError`.
@@ -365,15 +395,15 @@ extent raises `ValueError`.
 
 Raster pixels remain lazy. A crop reads the TIFF tiles or strips needed by its chunks, which can include full-width strips. Keep the TIFFs available through computation or writing.
 
-GEF counts, coordinates and H5AD tables are eager. GEF expression reads target 8 MiB slices. The complete sparse arrays, coordinates and annotations still grow with the selected populations. A bin 1 read can materialize millions of sites. Choose just the required sizes and analysis files to bound the job's memory demand.
+Counts, coordinates and H5AD tables load into memory. Bin 1 can contain
+millions of sites. Limit `bin_sizes` and `analysis_files` to the data
+you need.
 
 ## CLI examples
 
-Write the default cell pair or reproduce the [mixed selection](#selecting-elements) from a staged task.
+Reproduce the [mixed selection](#selecting-elements) from a staged task.
 
 ```bash
-python -m spatialdata_io stereoseq -i task -o cells.zarr
-
 python -m spatialdata_io stereoseq -i task -o result.zarr \
     --elements bins --elements cells --elements analyses --elements registered_images \
     --bin-sizes 50 --analysis-files outs/analysis/sample.cellbin_0.5.h5ad \

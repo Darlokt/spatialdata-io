@@ -1,12 +1,16 @@
-# Convert your first dataset
+(convert-your-first-dataset)=
+# Convert a sample dataset
 
-Convert a small Xenium experiment into a SpatialData Zarr store. You will
-open its cell-by-gene table, find the segmentation it annotates, then reopen
-the saved experiment and check the result.
+Learn how to read a dataset into SpatialData, inspect the link between
+cell counts and a segmentation mask, and save and reopen a Zarr store.
+
+This tutorial uses a small Xenium experiment. For [your own dataset](conversion.md),
+choose the [reader for your format](../readers/index.md) and check its output
+names. The steps to save and reopen the store are the same across dataset readers.
 
 [Install spatialdata-io](installation.md) and start in an empty working
 directory. To run the conversion in a shell, follow the
-[command-line example](../cli.md) after extracting the sample.
+[command-line example](../reference/cli.md) after extracting the sample.
 
 ## Get the experiment
 
@@ -33,7 +37,7 @@ Leave the inner Zarr ZIPs in place.
 
 Run the Python examples in order. Pass the directory containing
 `experiment.xenium` to the Xenium reader. This experiment's morphology image
-has several resolutions. Inspect the axes at [native resolution](rasters.md#select-the-base-array)
+has several resolutions. Inspect the axes at [native resolution](../user-guide/spatialdata/rasters.md#select-the-base-array)
 using `scale0`.
 
 ```python
@@ -68,7 +72,7 @@ print(cells.obsm["spatial"][:3])
 
 In this example, the first cell is `akkfpngo-1`. Its label is `1` and
 its centroid is approximately (422.65, 287.56) µm. Use the label to find
-the cell in the mask and the [coordinate transformation](coordinates.md)
+the cell in the mask and the [coordinate transformation](../user-guide/spatialdata/coordinates.md)
 to compare its position with the image.
 
 ## Write and reopen the experiment
@@ -102,10 +106,10 @@ same 23 cells and count values, and the masks are `cell_labels` and
 
 ## Explore the saved experiment
 
-- [Inspect the features and table links](tables.md).
-- [Locate the first cell in the mask](coordinates.md#locate-a-cell-in-its-mask).
-- [Read a small window of pixels](rasters.md#select-the-base-array).
-- [Check the saved versions or troubleshoot a conversion](troubleshooting.md).
+- [Inspect the features and table links](../user-guide/spatialdata/tables.md).
+- [Locate the first cell in the mask](../user-guide/spatialdata/coordinates.md#locate-a-cell-in-its-mask).
+- [Read a small window of pixels](../user-guide/spatialdata/rasters.md#select-the-base-array).
+- [Check the saved versions or troubleshoot a conversion](../user-guide/troubleshooting.md).
 
 For a smaller selection, check the [Xenium input requirements](../readers/xenium.md).
 For a different instrument, [find its reader](../readers/index.md).

@@ -1,0 +1,252 @@
+# Contributing guide
+
+```{index} !contribute, !contributing, !development setup, !build docs
+```
+
+<span id="contributing-readers-and-converters"></span>
+
+- [Add a reader for a new format](add-reader.md) or [translate between data models](add-reader.md#add-a-converter).
+- [Change an existing reader](implementation/index.md#change-a-reader) or [report a bug](add-reader.md#report-a-reader-bug).
+- [Write and preview documentation](#writing-documentation).
+
+Check [existing issues](https://github.com/scverse/spatialdata-io/issues) and
+[open pull requests](https://github.com/scverse/spatialdata-io/pulls) for related
+work. Describe the format, feature or failure in an issue before starting a
+large change. For help with Git and pull requests, see the
+[Scientific Python contributor tutorials](https://learn.scientific-python.org/development/tutorials/).
+
+[hatch]: https://hatch.pypa.io/latest/
+
+(set-up-a-development-checkout)=
+## Installing dev dependencies
+
+Fork [spatialdata-io](https://github.com/scverse/spatialdata-io), clone your
+fork and create a branch. Run the commands below from the repository root.
+Use Python 3.12 or newer. The rest of the developer guides use uv.
+
+:::::{tab-set}
+::::{tab-item} uv
+:sync: uv
+
+[uv][] creates a project environment in `.venv`. Install the development and test dependency groups and select `.venv` as your interpreter in VS Code or your preferred editor. The `doc` group includes the tools to preview the site.
+
+```bash
+uv sync --group dev --group test --group doc
+uv run --no-sync python -m spatialdata_io --help
+uv run --no-sync python -c "import sys; print(sys.executable)"
+```
+
+::::
+
+::::{tab-item} Hatch
+:sync: hatch
+
+[Hatch][] creates the development and test environments specified in `pyproject.toml`. To set up the checkout and locate the test environment for your editor, run:
+
+```bash
+hatch env create
+hatch run python -m spatialdata_io --help
+hatch env show -i
+hatch env create hatch-test.py3.14-stable
+hatch env find hatch-test.py3.14-stable
+```
+
+Select the returned environment's Python interpreter in your IDE. In VS Code, the [Hatch extension][hatch-code] lists environments under **Python Environment Managers**.
+
+::::
+
+::::{tab-item} Pip
+:sync: pip
+
+Create a virtual environment and install the checkout in editable mode. pip 25.1 and newer can install the dependency groups from `pyproject.toml`.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e . --group dev --group test --group doc
+```
+
+Select `.venv` in your editor. On Windows, use `.venv\Scripts\activate` in Command Prompt.
+
+::::
+:::::
+
+Hatch generates `src/spatialdata_io/_version.py` during installation and builds.
+After switching branches or tags, refresh an editable install with
+`uv sync --reinstall-package spatialdata-io --group dev --group test --group doc`.
+
+[hatch-code]: https://marketplace.visualstudio.com/items?itemName=PyPA.hatch
+[uv]: https://docs.astral.sh/uv/
+
+## Writing tests
+
+Start with [one offline reader test](add-reader.md#run-an-existing-reader-test).
+Add a regression test for a bug or a small fixture for a new layout. Follow
+[the testing guide](testing.md) for directory names, pytest
+markers, public examples and coverage. [Download a test dataset](datasets.md)
+only when you need to check a real export.
+
+To run the offline suite with the same collection checks as CI, use
+
+```bash
+uv run --no-sync pytest -m "not data" --check-reader-collection
+uv run --no-sync python -m tests.check_reader_coverage
+```
+
+### Continuous integration
+
+Pull requests run the stable-dependency suite on Python 3.12 and 3.14. An advisory job on Python 3.14 also installs pre-release dependencies to catch incompatibilities before release. The matrix is defined in `pyproject.toml` and run by `.github/workflows/test.yaml`.
+
+CI runs the offline and downloaded-data selections separately. See
+[the broader checks](testing.md#run-the-broader-checks)
+for the full local test command and Hatch matrix.
+
+(code-style)=
+## Check code style and types
+
+The project uses [prek](https://prek.j178.dev/) to run the hooks in
+`.pre-commit-config.yaml`. The hooks use the tools in the checkout's
+`.venv`, including when invoked through Hatch. Install the hooks once
+to run them on commit. Review any automatic fixes and rerun the checks.
+
+:::::{tab-set}
+::::{tab-item} uv
+:sync: uv
+
+```bash
+uv sync --group dev --group test --group doc
+uv run --no-sync prek install
+uv run --no-sync prek run --all-files
+```
+::::
+
+::::{tab-item} Hatch
+:sync: hatch
+
+```bash
+hatch run uv sync --no-active --group dev --group test --group doc
+hatch run prek install
+hatch run prek run --all-files
+```
+::::
+:::::
+
+For read-only checks, run the linter, formatter check and type checker. The configurations for Ruff and Pyrefly live in `pyproject.toml`.
+
+:::::{tab-set}
+::::{tab-item} uv
+:sync: uv
+
+```bash
+uv run --no-sync ruff check --no-fix .
+uv run --no-sync ruff format --check .
+uv run --no-sync pyrefly check
+```
+::::
+
+::::{tab-item} Hatch
+:sync: hatch
+
+```bash
+hatch check code
+hatch check fmt
+hatch check types
+```
+::::
+:::::
+
+## Writing documentation
+
+The folders under `docs/` follow the sidebar. Add a new page to its section's
+toctree in `docs/index.md`. For a page under **Working with SpatialData** or
+**Implementation guides**, edit the corresponding subfolder's `index.md` instead.
+
+| What changed | Where to update the docs |
+| --- | --- |
+| Reader input or output | [Reader guide](readers.md#document-the-public-contract) in `docs/readers/`, public docstring and [executable examples](testing.md#test-public-api-examples) |
+| Public names or CLI options | `docs/reference/api.md` and the command's Click help. Sphinx regenerates `docs/reference/api/` from the public docstrings. |
+| Getting started | `docs/getting-started/` and the Getting started toctree in `docs/index.md` |
+| User task | `docs/user-guide/` for automation and troubleshooting, or `docs/user-guide/spatialdata/` for working with SpatialData |
+| Contributor workflow | `docs/development/` and the relevant link in `docs/development/implementation/index.md` or `docs/index.md` |
+| Project history or citations | `CHANGELOG.md` at the repository root or `docs/project/references.bib` |
+
+Write [MyST Markdown](https://myst-parser.readthedocs.io/) pages and
+[NumPy-style docstrings](https://numpydoc.readthedocs.io/page/format.html).
+The site uses [scverse-doc](https://github.com/scverse/scverse-doc) for its
+Sphinx theme and shared settings.
+For links to external Python objects, check `intersphinx_mapping` in
+`docs/conf.py`.
+
+(hints)=
+(tutorials-with-myst-nb-and-jupyter-notebooks)=
+### Test a tutorial
+
+Keep input setup reproducible. For Markdown examples, follow
+`tests/integration/test_tutorials.py` to run the published code against
+a fixture in a temporary directory. If you add a [MyST-NB](https://myst-nb.readthedocs.io/)
+notebook, rerun it before submitting and inspect the saved outputs.
+
+(docs-building)=
+### Building the docs locally
+
+Build with warnings treated as errors, then open the generated HTML.
+Use `-E` to rebuild the search index from all pages when checking navigation.
+
+:::::{tab-set}
+::::{tab-item} uv
+:sync: uv
+
+```bash
+uv sync --group dev --group test --group doc
+uv run --no-sync sphinx-build -M html docs docs/_build -W -E
+uv run --no-sync python -m webbrowser -t docs/_build/html/index.html
+```
+
+::::
+
+::::{tab-item} Hatch
+:sync: hatch
+
+```bash
+hatch run docs:build -E
+hatch run docs:open
+```
+
+::::
+
+::::{tab-item} Pip
+:sync: pip
+
+```bash
+source .venv/bin/activate
+python -m sphinx -M html docs docs/_build -W -E
+python -m webbrowser -t docs/_build/html/index.html
+```
+
+::::
+:::::
+
+Check the sidebar, search for your format and follow links from the reader
+guide to the API and command options. Try the examples from the rendered
+page. If you renamed a page, check the old URL too.
+
+## Submit a pull request
+
+Describe what changed and how you checked it. Link the issue, mention
+changes to names, defaults or scientific interpretation, and update
+`CHANGELOG.md` for user-facing changes. For a reader, use the
+[submission checklist](add-reader.md#before-opening-a-pull-request).
+
+## Publishing a release
+
+### Updating the version number
+
+Maintainers choose a `vX.Y.Z` tag and update `CHANGELOG.md`.
+[Hatch VCS](https://github.com/ofek/hatch-vcs) derives the package version
+from Git. The documentation displays the version installed in its build
+environment. Build the distributions locally with `uv build` or `hatch build`
+and check the release notes before tagging.
+
+Publishing a [GitHub release](https://github.com/scverse/spatialdata-io/releases)
+triggers the [PyPI publishing workflow](https://github.com/scverse/spatialdata-io/blob/main/.github/workflows/release.yaml).

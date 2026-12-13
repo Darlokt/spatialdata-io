@@ -28,6 +28,7 @@ uv.lock
 
 # docs
 /docs/generated/
+/docs/reference/api/
 /docs/_build/
 
 # benchmarks

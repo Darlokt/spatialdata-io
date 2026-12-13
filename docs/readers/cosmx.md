@@ -1,16 +1,48 @@
 # CosMx
 
+{func}`spatialdata_io.cosmx` reads one CosMx Spatial Molecular Imager acquisition.
+
 ## Input
 
-{func}`spatialdata_io.cosmx` reads one CosMx Spatial Molecular Imager acquisition.
 For cell expression, put the matching `<prefix>_metadata_file.csv` and
 `<prefix>_exprMat_file.csv` in one directory. Start with the table to inspect
 counts and cell centres without registering fields of view (FOVs).
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import cosmx
 
 sdata = cosmx("export", elements=("table",))
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io cosmx -i export -o sample.zarr \
+    --elements table
+```
+:::
+::::
+
+This writes only `table`, including the cell centres.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io cosmx --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 table = sdata.tables["table"]
 print(table.obs[["fov", "cell_ID"]].head())
 ```
@@ -205,7 +237,7 @@ Each record needs `fov`, `cell_ID`, `target`, `x_global_px`, `y_global_px`,
 `x_local_px` and `y_local_px`. Output XY and local coordinates are float64.
 Optional `z` becomes signed int64 `z_raw`. `CellComp` and `cell` retain
 literal text. Other event fields are skipped. Rows retain file order,
-including coincident events. Integer row labels can depend on partitioning.
+including coincident events. Row numbers can change between reads.
 
 Positive assignments require an exact `(fov, cell_ID)` match. If both files
 supply `cell`, the literal values must also match. Transcript-only `cell`
@@ -214,18 +246,18 @@ unplaced FOV and receives no invented local frame. FOVs must still be positive.
 Event values are checked during computation or writing.
 
 The categorical `target` uses the full matrix vocabulary, including unused
-features. A name reserved by Dask for unknown categories prevents a lazy
-points read. A wholly empty points element retains categories in memory.
+features. The feature name `__UNKNOWN_CATEGORIES__` is reserved for
+transcript reads. A wholly empty points element retains categories in memory.
 After a Parquet round trip its unused vocabulary may be lost.
 
 ### CSV grammar
 
 Headers require unique, nonempty names without NUL. Records must match the
-full header width, even with projected columns. Tables allow quoted newlines.
+full header width, including unused columns. Tables allow quoted newlines.
 Events need one physical line per record, paired quotes and LF or CRLF
 line endings. A UTF-8 BOM is removed only at the start of the header.
 
-Arrow parses IDs and counts as uint64. Integers allow hexadecimal and
+IDs and counts are unsigned 64-bit integers. Integers allow hexadecimal and
 surrounding spaces or tabs. Decimal points, exponents, leading plus signs
 and separators are invalid integer spellings. Signed hexadecimal `z` wraps
 in two's complement, so `0xffffffffffffffff` means -1. Float fields round
@@ -241,10 +273,9 @@ sparse array. A transcript-only read still scans the two matrix ID columns
 to match cells, skipping expression values.
 
 Events and pixels load on demand. Keep their files available until computing
-or writing finishes. Plain CSV partitions target 8 MiB but can grow to fit a
-long record. Gzip members must be nonempty and end at a newline. Accessing a
-later member requires decoding earlier ones. A single gzip stream puts all
-events into one partition, so plan for the entire decoded event table in memory.
+or writing finishes. Gzip members must be nonempty and end at a newline. Accessing a
+later member requires decoding earlier ones. For a single gzip stream, allow
+enough memory for the entire decoded event table.
 
 TIFF reads select the full-resolution level of a single series. RGB(A)
 samples use `r,g,b` and optional `a`. Other channels use OME names or IDs
@@ -254,7 +285,7 @@ necessary tiles or strips. PNG and JPEG decode a whole frame per selection.
 The default `chunks=(1, 1024, 1024)` applies spatial sizes to masks.
 `scale_factors="auto"` sizes generated pyramids from the chunks.
 Use `scale_factors=()` for a single scale. Look up cell IDs on the
-[native mask](../user/rasters.md#select-the-base-array), where small objects
+[native mask](../user-guide/spatialdata/rasters.md#select-the-base-array), where small objects
 remain visible.
 
 ## CLI examples

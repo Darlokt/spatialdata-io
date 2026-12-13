@@ -1,5 +1,8 @@
 # Download and register test datasets
 
+```{index} !test data, !download test data, !register a dataset
+```
+
 The repository uses small synthetic inputs for offline tests and public datasets
 to check readers against real instrument output. For local development, download
 the dataset that reproduces the format version or behavior you are changing.
@@ -16,7 +19,7 @@ bundle and check its morphology pixels against the vendor TIFF.
 :sync: uv
 
 ```bash
-uv sync --group dev --group test
+uv sync --group dev --group test --group doc
 uv run --no-sync python scripts/test_data_downloader --list
 uv run --no-sync python scripts/test_data_downloader --dataset xenium_prime_mouse_ileum
 uv run --no-sync pytest tests/integration/readers/xenium/test_data.py -k 'morphology_focus_reproduces and xenium_prime_mouse_ileum'
@@ -35,7 +38,7 @@ hatch test -- tests/integration/readers/xenium/test_data.py -k 'morphology_focus
 ::::
 :::::
 
-To follow the [first conversion](../user/first-conversion.md) with this
+To follow the [first conversion](../getting-started/first-conversion.md) with this
 download, substitute `data/Xenium_Prime_Mouse_Ileum_tiny_outs` for
 `mouse-ileum` when running the reader from the repository root.
 
@@ -71,7 +74,7 @@ datasets, and opt-in datasets still require an explicit selection.
    record the actual licence or permission in `source`. CC BY 4.0 permits
    redistribution and adaptation with attribution. Public download access
    alone does not establish those permissions.
-   [Example data and licensing](../contributing_io.md#the-importance-of-public-data-and-permissive-licenses)
+   [Example data and licensing](add-reader.md#share-example-data)
    ```
 
 2. **Register the layout.** Add a `[[datasets]]` entry to

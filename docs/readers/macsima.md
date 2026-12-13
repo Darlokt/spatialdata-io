@@ -1,16 +1,47 @@
 # MACSima
 
+{func}`spatialdata_io.macsima` reads processed MACS iQ View exports.
+
 ## Input
 
-{func}`spatialdata_io.macsima` reads processed MACS iQ View exports.
 For one region, point it at a folder of **registered, self-contained
 OME-TIFFs, one per measurement**. The reader builds a channel table
 from the annotations in these files. You need no separate metadata file.
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import macsima
 
 sdata = macsima("run")
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io macsima -i run -o sample.zarr
+```
+:::
+::::
+
+The store contains `fullres_image` and its `channel_table`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io macsima --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 channels = sdata.tables["channel_table"].var
 measurements = channels[["marker", "cycle", "image_type"]]
 ```
@@ -201,9 +232,8 @@ Headers and channel metadata are read immediately. Image pixels stay lazy,
 so keep the files available until computation or writing finishes. A crop
 can decode neighboring tiles or a whole plane stored in one compressed strip.
 
-The default `scale_factors="auto"` generates a pyramid from the native base
-level using CYX chunks of `(1, 1024, 1024)`. Set `scale_factors=()` for
-native resolution alone. See [raster options](../user/rasters.md).
+Use `scale_factors=()` to keep just the native resolution.
+See [image chunks and pyramids](../user-guide/spatialdata/rasters.md).
 
 ## CLI examples
 

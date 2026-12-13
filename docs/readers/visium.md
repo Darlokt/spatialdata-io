@@ -12,13 +12,43 @@ and `scalefactors_json.json` inside `spatial/`. The reader includes available
 tissue previews. If your data came in separate downloads, extract the spatial
 archive first.
 
-This example looks up the first matrix barcode in the returned circles.
 Replace `slide` with your [library identifier](#library-identity).
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import visium
 
 sdata = visium("outs", dataset_id="slide")
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io visium -i outs -o sample.zarr \
+    --dataset-id slide
+```
+:::
+::::
+
+This writes `table`, `spot_circles` and available tissue previews.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io visium --input>`.
+
+### Inspect the result in Python
+
+Look up the first matrix barcode in the returned circles.
+
+```python
 table = sdata.tables["table"]
 first_spot = sdata.shapes["spot_circles"].loc[table.obs["spot_id"].iloc[0]]
 ```
@@ -59,7 +89,7 @@ column names are repaired with a warning. For example, `gene ids` becomes
 
 Integer counts retain their source precision through conversion. Duplicate
 HDF5 entries for one barcode and feature fail. Repeated Matrix Market records
-add exactly. [Completed-count dtype policy](../user/tables.md#raw-count-precision)
+add exactly. [Completed-count dtype policy](../user-guide/spatialdata/tables.md#raw-count-precision)
 
 ## Supported layouts
 
@@ -111,7 +141,7 @@ Discovery looks only at the dataset root and `spatial/`.
   For example, `counts_source="raw_feature_bc_matrix.h5"` retains spots outside tissue.
 - Pass the original image used by Space Ranger as `fullres_image_file`.
   Both overrides resolve relative to the dataset root. Absolute paths can
-  point elsewhere. [Path and symlink rules](../user/paths.md) apply to the
+  point elsewhere. [Path and symlink rules](../user-guide/spatialdata/paths.md) apply to the
   MEX members too.
 
 ## Selecting elements
@@ -270,7 +300,7 @@ The full-resolution image may be a TIFF, OME-TIFF, BigTIFF (`.tif`, `.tiff`, `.b
 - A TIFF must have one series or an explicit `tiff_series`. The reader uses level zero.
 - Its axes come from the file. `data_axes` overrides them with one case-insensitive string of distinct letters including `X` and `Y`, for example `"CYX"` for a multi-page stack without axis metadata. `S` (samples) counts as a channel axis.
 - Interleaved samples become channels, named singleton dimensions are dropped and any other extra axis raises a `ReaderFormatError` for axes the file declares, a `ValueError` naming the image for `data_axes` that do not fit the file.
-- `data_axes`, `tiff_series` and explicit pyramid factors require a suitable `fullres_image_file`. Validation precedes file reads.
+- `data_axes`, `tiff_series` and explicit pyramid factors require a suitable `fullres_image_file`.
 
 Channel names follow the colour model the file declares, never the channel count or dtype.
 
@@ -284,13 +314,12 @@ A four-channel fluorescence image (for example DAPI, CD3, CD8, PanCK) therefore 
 
 ## Performance and memory
 
-Positions and the canonical CSR count array are read eagerly. Expression
-stays sparse. Images are lazy, so keep the input files available until
+Positions and sparse counts load into memory. Images load on demand, so keep the input files available until
 computation finishes. TIFF crops read the intersecting storage tiles or
 strips. PNG and JPEG decode a whole frame. `chunks` applies to all images
 in C, Y, X order. `scale_factors` controls only the original pyramid.
 Use `"auto"` for chunk-based levels or `()` for a single scale.
-[Raster options](../user/rasters.md)
+[Raster options](../user-guide/spatialdata/rasters.md)
 
 ## CLI examples
 

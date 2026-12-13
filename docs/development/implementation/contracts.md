@@ -8,6 +8,10 @@ and registration, semantic identifiers, and the returned element names.
 
 ## Choose a shared utility
 
+- For a reader with selectable products, use `elements.select_elements()`
+  to validate the caller's syntax. Pass the choices from the reader's
+  `Element` literal. The reader decides which products are present and
+  which sources each one needs. [Selection rules](../readers.md#choose-how-callers-select-outputs)
 - For HDF5 or Matrix Market counts using a supported 10x encoding, start in
   [`counts`](tables.md#expression-annotation-storage-and-linkage). For an imported
   H5AD, load an owned table and use `table.owned.normalize_owned_anndata()`.
@@ -26,7 +30,7 @@ The shared boundary gives formats the same validation and resource behavior.
 For example, `table` can check that table IDs exactly match a supplied shape
 index. The reader knows what the IDs denote, which shapes they refer to and
 whether a geometry drop removes table rows.
-[Xenium example](reader-workflow.md)
+[Xenium example](../reader-workflow.md)
 
 Import each operation from its implementation module, for example
 `from spatialdata_io.readers._utils.table.sparse import as_csr_array`.
@@ -35,6 +39,8 @@ exception and ownership details, consult the function docstrings and the
 README files in `src/spatialdata_io/readers/_utils/`. The corresponding tests
 live under `tests/unit/readers/_utils/` and
 `tests/integration/readers/_utils/`.
+
+## Decide when to share code
 
 Keep a new rule in the reader when it represents a vendor key, filename
 precedence, scientific convention or product selection. Extend a utility
@@ -79,7 +85,7 @@ also contain local paths, command lines or credentials. Keep those out of
 published attributes. For extensible CSV summaries, declare the types of known
 metrics and a policy for unknown columns. Xenium keeps unfamiliar values as
 literal text so a code such as `007` survives a store round trip. Enforce any
-documented size limit before reading a whole file. [Xenium metadata](../readers/xenium.md#metadata)
+documented size limit before reading a whole file. [Xenium metadata](../../readers/xenium.md#metadata)
 
 During discovery, interpret the selected filename and carry its meaning alongside
 the validated path. For example, a CODEX link named `reg001_compensated.csv`
@@ -92,11 +98,11 @@ available. Report invalid public option types or values with the appropriate
 `TypeError` or `ValueError`. Use regular exceptions for external validation,
 and carry validated facts forward as typed private values. Keep files and
 stores under explicit resource owners, including on error. [Dataset paths
-and symlinks](../user/paths.md)
+and symlinks](../../user-guide/spatialdata/paths.md)
 
 ## Element and annotation names
 
-Choose [stable output keys](readers.md#name-the-returned-elements) before
+Choose [stable output keys](../readers.md#name-the-returned-elements) before
 validating their spelling. A dataset identifier can distinguish coordinate
 frames without changing the product keys consumed by scripts.
 

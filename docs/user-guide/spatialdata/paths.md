@@ -2,15 +2,15 @@
 
 ## Choose the input directory
 
-Pass the directory shown in the [reader guide](../readers/index.md). A
+Pass the directory shown in the [reader guide](../../readers/index.md). A
 relative file option starts there, even when you run Python or the CLI from
 a different directory. For example, with `visium("dataset/outs", fullres_image_file="slide.tif")`
 the reader looks for `dataset/outs/slide.tif`. If the slide is stored
 elsewhere, pass its absolute path. Relative options and paths in the dataset's
 metadata cannot use `..` to escape the dataset directory.
 
-For readers that also accept a single scan, such as [CODEX](../readers/codex.md)
-and [PhenoCycler](../readers/phenocycler.md), the scan's parent directory
+For readers that also accept a single scan, such as [CODEX](../../readers/codex.md)
+and [PhenoCycler](../../readers/phenocycler.md), the scan's parent directory
 serves as the input directory.
 
 ## Choose a path policy

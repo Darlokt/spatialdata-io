@@ -62,5 +62,5 @@ sessions can open `slide.zarr` directly.
 For an instrument export, use the [reader for that technology](../readers/index.md).
 Dataset readers return a SpatialData object containing the selected products,
 so you can call its `write()` method directly. To convert files from a shell,
-see the [command-line reference](../cli.md). If reading or writing fails,
-[check the input and destination](troubleshooting.md).
+see the [command-line reference](../reference/cli.md). If reading or writing fails,
+[check the input and destination](../user-guide/troubleshooting.md).

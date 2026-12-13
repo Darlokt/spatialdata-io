@@ -1,12 +1,21 @@
-# Command-line reference
+(command-line-reference)=
+# Command-line interface (CLI)
 
-Use the Python environment where you [installed spatialdata-io](user/installation.md).
+```{index} !CLI, !command line
+```
+
+Run these commands in the Python environment where you
+[installed spatialdata-io](../getting-started/installation.md#check-the-installation).
+
 Each conversion command reads local input and writes a SpatialData Zarr store.
 Choose a new output directory. Only Generic can append to a compatible store.
 
+[Jump to commands and options](#commands-and-options) or
+[automate conversions](../user-guide/automation.md) for a batch of samples.
+
 ## Convert a dataset
 
-[Download and extract the small Xenium experiment](user/first-conversion.md#get-the-experiment).
+[Download and extract the small Xenium experiment](../getting-started/first-conversion.md#get-the-experiment).
 From the directory containing `mouse-ileum/`, save just the expression table
 and its cell mask. Choose a new destination.
 
@@ -29,12 +38,12 @@ print(get_table_keys(cells))
 
 The sample contains 23 cells and 5,006 features. The second line prints
 `('cell_labels', 'region', 'label_id')`. Each row's `label_id` identifies a
-cell in the `cell_labels` mask. The [full tutorial](user/first-conversion.md)
+cell in the `cell_labels` mask. The [full tutorial](../getting-started/first-conversion.md)
 also reads images, boundaries and transcripts.
 
 ## Adapt the command to your files
 
-Find the expected input layout in the [reader guides](readers/index.md).
+Find the expected input layout in the [reader guides](../readers/index.md).
 List commands or check a specific reader's options and defaults with
 
 ```bash
@@ -51,19 +60,19 @@ python -m spatialdata_io visium-hd --help
 | Set image chunks | Pass one size for every axis or repeat in CYX order, for example `--chunks 1 --chunks 256 --chunks 256`. Volume commands also accept CZYX order. |
 | Translate Python names | Use hyphens for command and option names. For example, `visium_hd` becomes `visium-hd` and `bin_sizes` becomes `--bin-sizes`. Keep values such as `cell_labels` unchanged. |
 | Pass a sequence | Repeat the option for each value. For example, use `--bin-sizes 8 --bin-sizes 16` for two Visium HD resolutions in µm. |
-| Choose resolution | Use `--scale-factors none` for one scale or repeat `--scale-factors 2` for successive reductions. See [raster options](user/rasters.md). |
-| Read staged files | Relative overrides and discovered files resolve inside the dataset by default. Explicit absolute overrides may point elsewhere. See [paths and symlinks](user/paths.md) before using `--path-policy relaxed`. |
+| Choose resolution | Use `--scale-factors none` for one scale or repeat `--scale-factors 2` for successive reductions. See [raster options](../user-guide/spatialdata/rasters.md). |
+| Read staged files | Relative overrides and discovered files resolve inside the dataset by default. Explicit absolute overrides may point elsewhere. See [paths and symlinks](../user-guide/spatialdata/paths.md) before using `--path-policy relaxed`. |
 
-Most dataset commands take a directory. [CODEX](readers/codex.md) and
-[PhenoCycler](readers/phenocycler.md) also accept individual scans.
-[Generic](readers/generic.md#coordinate-systems-and-stores) takes a single
+Most dataset commands take a directory. [CODEX](../readers/codex.md) and
+[PhenoCycler](../readers/phenocycler.md) also accept individual scans.
+[Generic](../readers/generic.md#coordinate-systems-and-stores) takes a single
 file and requires `--coordinate-system`. Use `--append` with Generic to add
 an unused key to an existing store.
 
 ```{important}
 Keep the input available until the command finishes. In a script or workflow,
 publish the output only on exit status zero. A failed write can leave a
-partial store. [Troubleshoot a conversion](user/troubleshooting.md)
+partial store. [Troubleshoot a conversion](../user-guide/troubleshooting.md)
 ```
 
 ## Output encoding

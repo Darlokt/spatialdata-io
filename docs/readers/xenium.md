@@ -1,5 +1,8 @@
 # Xenium
 
+```{index} !experiment.xenium, !Xenium CLI
+```
+
 {func}`spatialdata_io.xenium` reads 10x Genomics Xenium Onboard Analysis (XOA)
 1.0 to 4.x bundles and Xenium Ranger outputs with the same layouts.
 
@@ -12,21 +15,48 @@ use [Atera](atera.md).
 For the default read, keep the [count matrix](#count-sources), cells, cell
 and nucleus boundaries, transcripts, `cells.zarr.zip` and focus TIFFs together.
 See [bundle families](#bundle-families) for the filenames in each release.
-For a small public dataset, follow [Convert your first dataset](../user/first-conversion.md).
+To try the reader on a small public experiment, follow [Convert a sample dataset](../getting-started/first-conversion.md).
 
-The following example opens a complete bundle and looks up the mask value
-for each vendor cell ID.
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import xenium
 
 sdata = xenium("outs")
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io xenium -i outs -o sample.zarr
+```
+:::
+::::
+
+This writes the table, masks, boundaries, transcripts and focus image, plus available H&E and IF images.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io xenium --input>`.
+
+### Inspect the result in Python
+
+Use the table to look up the mask value for each vendor cell ID.
+
+```python
 table = sdata.tables["table"]
 cell_and_mask_ids = table.obs[["cell_id", "label_id"]]
 ```
 
 Use `cell_id` to match cells with transcripts and `label_id` to look them up
-in the [native mask](../user/rasters.md#select-the-base-array). These IDs
+in the [native mask](../user-guide/spatialdata/rasters.md#select-the-base-array). These IDs
 can differ. To work with fewer files, [select elements](#selecting-elements)
 or see [stripped deposits](#xenium-ranger-and-stripped-deposits). For
 spatial queries, [register an H&E image](#aligned-images-and-selections)
@@ -165,7 +195,7 @@ supply `transcripts.parquet` or `transcripts.csv`. If you only have
 `transcripts.csv.gz`, run `python -m gzip -d transcripts.csv.gz` in the
 staged bundle directory. Python writes `transcripts.csv` and keeps the archive.
 This lets workers seek directly to each block. A single gzip member would
-require decompressing all events to return even the first partition.
+require decompressing all events even to read a small sample.
 For events without assignments, see [Explorer archives](#explorer-archives).
 
 Keep all `.ome.tif` files beside the focus entry named in `experiment.xenium`.
@@ -298,7 +328,7 @@ Integer source counts use float32 through 2²⁴ and float64 through 2⁵³. Dup
 
 Additional `cells` columns whose names a SpatialData table does not accept are renamed once with a warning: invalid characters become `_` (`CD45 RO` becomes `CD45_RO`), `_index` becomes `index`, and a name equal to another column ignoring letter case gets a `_1`, `_2`, ... suffix. The documented columns and the reader's own `label_id`, nucleus centroids and `region` keep their names; a `cells` column named exactly like a reader column raises.
 
-Table `uns["spatialdata_io_positions"]` describes unchanged canonical float64 XY as vendor cell centroids in `global` micrometres using the vendor cells schema. Nullable nucleus summaries are separate annotations.
+Table `uns["spatialdata_io_positions"]` describes unchanged canonical float64 XY as vendor cell centroids in `global` micrometres from the cells file. Nullable nucleus summaries are separate annotations.
 
 **Protein Expression** (XOA 4.0) measures mean stain intensity per cell after
 removal of the 100-count offset. Use HDF5 for protein features. The Matrix
@@ -357,7 +387,7 @@ counts, keep only rows that meet all three conditions.
    `table.var_names`.
 
 Count those rows by cell and feature in table order. For large experiments,
-aggregate by partition to avoid loading all molecules into memory.
+aggregate in batches to avoid loading all molecules into memory.
 Protein Expression measures stain intensity and cannot be reconstructed
 from transcript points.
 
@@ -365,11 +395,16 @@ Points store float32 XYZ in µm and categorical `feature_name` with the full
 matrix vocabulary in source order. Unassigned `cell_id` is `UNASSIGNED` or
 `-1` for integer IDs. Other columns include `transcript_id`, `overlaps_nucleus`,
 `qv` and, when available, `fov_name`, `nucleus_distance`, `codeword_index`,
-`codeword_category` and `is_gene`. These annotations use Arrow storage.
+`codeword_category` and `is_gene`.
 
-Transcript rows keep file order and have unique integer index labels. Parquet has known divisions from its row groups. CSV has unknown divisions and its labels depend on the partitioning (64 MiB target). To match transcripts across files from the same bundle, join on the source `transcript_id` column and check its uniqueness.
+Transcript rows keep file order. The integer row labels can change between
+reads. To match molecules across files from the same bundle, join on
+`transcript_id` after checking that it is unique.
 
-Construction reads only the Parquet footer or the CSV header. Unknown features or cells, missing values and nonfinite coordinates, `qv` or `nucleus_distance` fail when their partition is computed. A CSV has no spelling for a missing value. Every numeric field must hold a number, so an empty or `NA` field is a malformed record, and `NaN` is a nonfinite value. Each block is parsed directly into the documented types, with the grammar described under [CSV twins](#csv-twins).
+Transcripts load on demand. Unknown features or cells, missing values and
+nonfinite coordinates, `qv` or `nucleus_distance` can surface when you
+compute or write the data. In [CSV files](#csv-twins), numeric fields
+must contain numbers. Empty fields, `NA` and `NaN` are invalid here.
 
 ### Invalid geometry
 
@@ -434,13 +469,10 @@ The archive record contains `source`, `archive_version`, `dataset_uuid` when
 present, `coordinate_space`, `spatial_units` and `number_rnas`. The top-level
 format version still describes the experiment. Other archive fields are omitted.
 
-The reader checks the final ZIP declaration of `grids/.zattrs`, positive
-tile counts against `number_rnas`, array shapes, types and chunk presence.
-Duplicate payloads fail. Row labels start at zero and follow declared tile
-order and then stored row order. Lazy partitions target 16 MiB of decoded
-array values, splitting large tiles at common row chunk boundaries. A single
-aligned chunk group can exceed this target. Each task checks finite positions
-and quality scores, FOV and gene indices and the codeword-to-gene mapping.
+The archive needs complete tiles with counts consistent with `number_rnas`.
+Row labels start at zero and follow tile order, then stored row order.
+Invalid positions, quality scores, FOV or gene indices and inconsistent
+codeword assignments can fail when you read or write the points.
 Check ID uniqueness over the full dataset before joining other sources.
 
 ## Aligned images and selections
@@ -610,7 +642,7 @@ applied to the selected protein features.
 
 ## Performance and memory
 
-`scale_factors` and `chunks` follow the shared [raster options](../user/rasters.md): images default to `(1, 1024, 1024)` chunks and labels to `(1024, 1024)` chunks; `xenium_aligned_image` takes the same options. Scale factors whose product exceeds the smaller side of an image or mask raise a `ValueError` before any pixel is read.
+`scale_factors` and `chunks` follow the shared [raster options](../user-guide/spatialdata/rasters.md): images default to `(1, 1024, 1024)` chunks and labels to `(1024, 1024)` chunks; `xenium_aligned_image` takes the same options. Scale factors whose product exceeds the smaller side of an image or mask raise a `ValueError` before any pixel is read.
 
 Tables, secondary analysis and shapes are read into memory. Images, masks
 and transcripts are lazy. Keep the bundle available until computation or
@@ -623,7 +655,7 @@ format version when known.
 Use `path_policy="relaxed"` for git-annex or DVC symlinks to external files.
 For a multi-file focus series, the channel files must stay together at their
 real location. Missing companions raise `RasterFormatError`.
-See [dataset paths and symlinks](../user/paths.md#keep-multi-file-ome-tiff-images-together).
+See [dataset paths and symlinks](../user-guide/spatialdata/paths.md#keep-multi-file-ome-tiff-images-together).
 
 ## Input reference
 
@@ -639,20 +671,21 @@ Matrix barcodes and feature names must be nonempty and unique even for a points-
 
 ### Identifier types
 
-Cell-ID indexes on cell polygons and circles, and owning `cell_id` annotations on nucleus polygons, also retain Arrow storage (`uint64[pyarrow]` or `string[pyarrow]`). Nucleus indexes derived from mask labels retain their NumPy integer type. Identifier values and order are unchanged.
+Use `cell_id` to match cells, circles and polygons. Use `label_id` to
+look up a value in the mask. Keep text IDs intact, including leading zeros.
+Older bundles use integer cell IDs. An unassigned transcript has a special
+value, so its cell ID column can be signed.
 
-Integer domains are declared per artifact, so an unassigned transcript does not change a cells-table identifier type:
-
-| Artifact / field | Parsed type and domain | Returned representation |
-| --- | --- | --- |
-| Integer-family cells and boundaries / `cell_id` | uint64, positive | Arrow-backed shapes; NumPy uint64 in final table annotations |
-| Integer-family transcript / `cell_id` | int64, known cell ID or `-1` | Arrow-backed int64 |
-| Cells / documented count columns | uint64, zero allowed; optional counts may be missing | NumPy uint64, nullable pandas UInt64 when missing |
-| Boundaries / `label_id` | uint32, positive | NumPy uint32 mask labels |
-| Transcript / `transcript_id`, `overlaps_nucleus` | uint64 and uint8 (0 or 1) | Arrow-backed unsigned integers |
-| Transcript / `codeword_index` | uint32, zero-based | Arrow-backed uint32; 2³²−1 is preserved verbatim |
-| Secondary analysis / `Cluster` | uint64, positive | Categorical decimal text, sorted numerically |
-| Protein panel / `codeword_index` | uint64, zero allowed | Nullable pandas UInt64 in `var` |
+| Field | Values |
+| --- | --- |
+| Integer cell IDs in cells and boundaries | Positive uint64 |
+| Integer cell IDs in transcripts | Known int64 cell ID or `-1` for unassigned |
+| Cell counts | Nonnegative uint64. Optional counts can be missing. |
+| Boundary `label_id` | Positive uint32 mask label |
+| Transcript `transcript_id` and `overlaps_nucleus` | uint64 ID and uint8 flag (0 or 1) |
+| Transcript `codeword_index` | Zero-based uint32 |
+| Secondary analysis `Cluster` | Positive uint64, returned as categorical text in numeric order |
+| Protein panel `codeword_index` | Nonnegative uint64, possibly missing in `var` |
 
 The [10x output descriptions](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/analysis/xoa-output-understanding-outputs)
 and [native Zarr specification](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr)
@@ -675,28 +708,33 @@ must agree with the number of native nuclei per owner and each nonmissing
 in an existing column stay missing. Filtering simplified polygons never
 changes these measurements.
 
-Polygon-set cell and segmentation-method indexes must be nonnegative and below their respective population bounds, including unsigned source values. Native `cell_summary` storage must be float64, with one unique nonempty string name per column and the required nucleus centroid columns; unsupported storage types fail before conversion. NaN nucleus centroids mark cells without a nucleus; infinite centroids fail. Stored nucleus counts must be finite nonnegative integers below 2⁶⁴; they become uint64 after validating the float64 summary. Malformed values raise a contextual `ValueError` before conversion or indexing.
+Polygon references must identify existing cells and segmentation methods.
+The native `cell_summary` must have float64 values, unique nonempty column
+names and nucleus centroid columns. NaN centroids indicate a cell without
+a nucleus. Infinite centroids are invalid. Nucleus counts must be finite
+nonnegative integers below 2⁶⁴.
 
-For cells, boundaries, and transcripts, the reader validates the names and
-types of documented Parquet fields from the footer. Text fields support UTF-8
-string and binary storage, including their large-width variants. Integer cell
-IDs use integer storage. Other numeric fields use native integer or floating
-storage and are converted with checked Arrow casts. Transcript `is_gene`
-uses boolean storage. Additional cell annotations retain their source order
-and are preserved for table construction.
+In Parquet, use UTF-8 strings or binary fields for text, integer fields
+for numeric cell IDs and booleans for transcript `is_gene`. Other numeric
+fields require integer or floating-point values. Additional cell
+annotations keep their source order.
 
 ### CSV twins
 
 Compressed cell and boundary CSVs are read sequentially. They may contain concatenated gzip members and zero padding. Corrupt gzip data raises `ReaderFormatError` with the artifact path.
 
-Arrow parses CSV twins, a plain `transcripts.csv`, the secondary-analysis CSVs, `metrics_summary.csv`, alignment matrices and Explorer selection CSVs directly into declared types. CSV twins and Parquet columns normalize to the same declared types; integer-family `cell_id` is positive uint64 in cells and boundaries, and signed int64 in transcripts to preserve `-1`; other families use text IDs. Arrow's CSV grammar is the contract:
+For cell, boundary, transcript and analysis CSVs, use unique headers
+and the same number of fields in every row. Each transcript needs one
+physical line with balanced quotes.
 
-- spaces and tabs around a number are trimmed, and integers may be hexadecimal (`0x10` reads as 16);
-- an integer field rejects `2.0`, `2e0`, `+2` and values outside its type, except that the integer-family transcript `cell_id` accepts only decimal digits or `-1` (see above);
-- floats are correctly rounded directly to their type (float32 for vertices and transcript coordinates), so `1e-400` reads as 0;
-- every record has the header's width, also for columns that are not read; some malformed quoting is accepted, but every `transcripts.csv` record occupies one physical line, and a line with an odd number of double quotes fails when its partition is computed;
-- in `cells.csv(.gz)` an empty field of a typed column is a missing value (nullable optional counts, NaN `nucleus_area`) and `NaN` reads as NaN; boundary, transcript, analysis, alignment and selection CSVs have no numeric missing values, so an empty numeric field is malformed;
-- header names must be unique.
+- Numeric fields allow surrounding spaces and tabs. Integer fields accept
+  hexadecimal values such as `0x10` (16), except for the transcript cell
+  IDs described above. They reject `2.0`, `2e0`, `+2` and overflow.
+- Vertices and transcript coordinates use float32. Very small numbers
+  such as `1e-400` can round to zero.
+- In `cells.csv(.gz)`, empty optional counts remain missing and empty
+  `nucleus_area` becomes NaN. Boundary, transcript, analysis, alignment
+  and selection files require every numeric value.
 
 `metrics_summary.csv` must contain one data record and fit within 1 MiB.
 Known counts such as `num_cells_detected` use uint64. Measurements and
@@ -707,7 +745,11 @@ text may contain newlines. Alignment matrices contain exactly three records.
 
 ## CLI examples
 
-Use `python -m spatialdata_io xenium --help` for all available options.
+List all available options with the help command.
+
+```bash
+python -m spatialdata_io xenium --help
+```
 
 ### Python and command line
 

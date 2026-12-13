@@ -1,14 +1,40 @@
-# From a reader selection to a Zarr store
+(from-a-reader-selection-to-a-zarr-store)=
+# Trace a reader from Python to Zarr
+
+Follow one selection through a reader, its command and the saved result.
+Use a [development checkout](contributing.md#installing-dev-dependencies)
+with test dependencies. This example creates its input locally. For a first
+conversion without a checkout, use the [sample dataset tutorial](../getting-started/first-conversion.md).
+
+## Run the reader offline
 
 Suppose a workflow needs expression and a circle for each cell. The
 [Xenium reader](../readers/xenium.md) can return just those two elements.
 The table normally annotates a mask, so select its target explicitly.
 
-```python
-from spatialdata_io import xenium
+### Create a synthetic export
 
-cells = xenium("outs", elements=("table", "cell_circles"), table_target="cell_circles")
+Start Python with `uv run --no-sync python` at the repository root.
+Use a fresh `reader-demo` directory. The fixture writer creates a small
+Xenium Onboard Analysis 3.0 bundle and returns the expected identifiers.
+
+```python
+from pathlib import Path
+
+from spatialdata_io import xenium
+from tests.integration.readers.xenium._fixtures import XOA_3_0, write_xenium_bundle
+
+demo = Path("reader-demo")
+demo.mkdir()
+bundle = write_xenium_bundle(demo / "outs", XOA_3_0)
+cells = xenium(demo / "outs", elements=("table", "cell_circles"), table_target="cell_circles")
+assert list(cells.tables["table"].obs["cell_id"]) == list(bundle.cell_ids)
+print(sorted(cells.shapes))
 ```
+
+You should see `['cell_circles']`. The identifiers come from the fixture,
+so the check can catch an incorrect mapping even if both the table and
+the circles use the same wrong IDs.
 
 ## Follow the inputs
 
@@ -35,9 +61,9 @@ Trace `src/spatialdata_io/readers/xenium/` in dependency order.
    assembles the result and records metadata and provenance. The Python
    call returns without writing any files.
 
-## Discover products in a variable bundle
+### Discover products in a variable bundle
 
-Use `xenium("outs", elements="all")` or `--elements all` for a conversion
+Use `xenium(demo / "outs", elements="all")` or `--elements all` for a conversion
 whose outputs can vary with the bundle. A cells file supplies circles.
 Together with a count matrix it also supplies a table. Without a cells
 file, the matrix can still supply axes for transcripts. Native archive
@@ -47,15 +73,13 @@ task depends on those two exact products.
 
 ## Run a workflow task
 
-Use the following shell command as the body of a script or a Nextflow task.
-Stage the complete dataset directory as `outs`, install `spatialdata-io` in
-the task environment and declare `cells.zarr` as the output directory.
-Keep the sample ID alongside the task input and output. Every task can use
-the same keys in its own store.
+Run the matching command in a shell at the repository root. For a
+[Nextflow task](../user-guide/automation.md#stage-a-nextflow-task), substitute
+the staged input path and declare the Zarr directory as the task output.
 
 ```bash
 python -m spatialdata_io xenium \
-    --input "outs" --output "cells.zarr" \
+    --input reader-demo/outs --output reader-demo/cells.zarr \
     --elements table --elements cell_circles \
     --table-target cell_circles
 ```
@@ -64,23 +88,32 @@ The command in `_cli/commands/xenium.py` translates the repeatable options
 and calls the same reader. Writer options apply to `write()`. Keep the
 input accessible until writing finishes, since lazy tasks can reopen files.
 For a staged directory containing links to external files, review the
-[path policy](../user/paths.md) before choosing `--path-policy relaxed`.
+[path policy](../user-guide/spatialdata/paths.md) before choosing `--path-policy relaxed`.
 A missing requested product fails the task. Propagate its exit status.
 
-## Check the stored result
+### Check the stored result
 
-Open the store in the task directory. The table must reference the actual
-circle keys, including after serialization.
+Back in the same Python session, check that the command preserved the
+counts, observation order and links to the circles.
 
 ```python
 from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 
-stored = read_zarr("cells.zarr")
+stored = read_zarr(demo / "cells.zarr")
 table = stored.tables["table"]
+assert table.obs_names.equals(cells.tables["table"].obs_names)
+assert table.var_names.equals(cells.tables["table"].var_names)
+assert (table.X != cells.tables["table"].X).nnz == 0
 assert get_table_keys(table) == ("cell_circles", "region", "cell_id")
 assert set(table.obs["cell_id"]) == set(stored.shapes["cell_circles"].index)
+print(get_table_keys(table))
 ```
+
+The expected result is `('cell_circles', 'region', 'cell_id')`.
+When adapting the test, choose a known source ID and check where it lands
+in the target. For lazy label images, check a small region around a known
+pixel instead of loading the entire mask.
 
 The corresponding workflow in `tests/integration/readers/xenium/test_cli.py`
 also selects secondary analysis and verifies that the metadata survives a

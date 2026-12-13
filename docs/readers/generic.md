@@ -10,7 +10,45 @@ For an image, supply its decoded axis order and a coordinate frame.
 For example, use `"cyx"` for a stack of channel planes, `"yxc"` for an
 interleaved RGB image or `"yx"` for a grayscale plane. Here the OME-TIFF
 has channel, row and column axes and complete micrometre calibration.
-Read a window of the first channel at native resolution.
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
+```python
+from spatialdata_io import generic_to_zarr
+
+generic_to_zarr(
+    "slide.ome.tif",
+    output="sample.zarr",
+    coordinate_system="global",
+    data_axes="cyx",
+    scale_factors=(),
+)
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io generic -i slide.ome.tif -o sample.zarr \
+    --coordinate-system global --data-axes cyx --scale-factors none
+```
+:::
+::::
+
+The store contains one image named `image` at native resolution.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io generic --input>`.
+
+## Read individual elements in Python
+
+To inspect a window of the first channel without writing a store, use `generic()`.
 
 ```python
 from spatialdata_io import generic
@@ -34,7 +72,7 @@ A frame name is literal and must contain a non-whitespace character.
 Sharing a name asserts that the coordinates already correspond. See
 [writing a store](#coordinate-systems-and-stores) to save both elements.
 
-The suffix of the supplied path selects the parser, ignoring case. This also
+The filename suffix determines the format, ignoring case. This also
 works for a symlink to a file without an extension. Python expands `~`.
 A TIFF can reference other files within its real parent directory. Keep all
 members available for lazy reads. There is no dataset discovery or download.
@@ -49,7 +87,7 @@ members available for lazy reads. There is no dataset discovery or download.
 
 Images return a `DataArray` for one scale or a `DataTree` for a generated
 pyramid. Shapes return a `GeoDataFrame` with one geometry column. Calling
-`geojson()` directly selects the polygon parser regardless of filename.
+`geojson()` directly reads polygons regardless of filename.
 The three readers return elements without a container or linked table.
 
 ## Input options
@@ -76,7 +114,7 @@ plane gains a singleton channel.
 For a TIFF with several series, select one with the zero-based
 `tiff_series` index. Use `tiff_level` to choose a stored pyramid level
 (default `0`). Both options apply only to TIFF. To generate additional
-levels, follow the [raster options](../user/rasters.md). Each generated
+levels, follow the [raster options](../user-guide/spatialdata/rasters.md). Each generated
 level must retain at least one sample on every spatial axis, including Z.
 
 Pixels stay lazy. TIFF crops read source tiles or strips. Computing

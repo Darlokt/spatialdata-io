@@ -1,20 +1,50 @@
 # PhenoCycler and Akoya QPTIFF
 
-## Input
-
 {func}`spatialdata_io.phenocycler` opens a processed QPTIFF, a directory
 of scans, or a single inForm component TIFF. A directory can contain several
 independent acquisitions. For CODEX Processor cell tables and stitched
 marker planes, see [CODEX](codex.md).
 
-Pass a file to select that exact encoding. The following example reads
-a 16 × 16 pixel window across all channels of the ordinary scan. Setting
+## Input
+
+Pass a file to select that exact encoding. Setting
 `scale_factors=()` gives a single native scale for direct pixel indexing.
+
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import phenocycler
 
 sdata = phenocycler("scans/Tonsil_Scan1.qptiff", scale_factors=())
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io phenocycler -i scans/Tonsil_Scan1.qptiff -o sample.zarr \
+    --scale-factors none
+```
+:::
+::::
+
+The store contains `fullres_image` at native resolution.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io phenocycler --input>`.
+
+### Inspect the result in Python
+
+Read a 16 × 16 pixel window across all channels of the ordinary scan.
+
+```python
 image = sdata.images["fullres_image"]
 window = image.isel(y=slice(8, 24), x=slice(16, 32)).compute()
 ```
@@ -240,7 +270,7 @@ fit in 4 MiB. Pixels stay lazy. Keep the sources available until computation
 or writing finishes. Even a narrow crop can decode an entire compressed
 strip or several tiles. The default CYX chunks are `(1, 1024, 1024)`.
 Labels use the YX pair. The default `scale_factors="auto"` generates
-levels according to chunk size. Use the [native grid](../user/rasters.md)
+levels according to chunk size. Use the [native grid](../user-guide/spatialdata/rasters.md)
 for label lookups.
 
 ## CLI examples
@@ -258,7 +288,7 @@ python -m spatialdata_io phenocycler -i scans -o tonsil.zarr \
 
 Relative masks resolve against the input directory or the direct file's
 parent. Absolute overrides are permitted. For externally staged symlinks,
-see [path policy](../user/paths.md). A mask that aliases a selected image
+see [path policy](../user-guide/spatialdata/paths.md). A mask that aliases a selected image
 fails under either policy.
 
 ## References

@@ -21,17 +21,22 @@ object that you can save to Zarr.
 
 ## Installation
 
-Install the published package in a Python 3.12 or newer environment.
+Use Python 3.12 or newer. Choose one installation method.
 
-```bash
-python -m pip install spatialdata-io
-python -c "import spatialdata_io as io; print(io.__version__)"
-python -m spatialdata_io --help
-```
+| Environment | Install |
+| --- | --- |
+| pip in an active environment | `python -m pip install spatialdata-io` |
+| uv project | `uv add spatialdata-io` |
+| Pixi workspace with conda-forge | `pixi add spatialdata-io` |
+| Active conda environment | `conda install -c conda-forge spatialdata-io` |
+
+In the active environment, run `python -m spatialdata_io --help` to list the
+readers. In Python, run `import spatialdata_io as io` and `print(io.__version__)`
+to check the installed version.
 
 Use the [documentation for your release][link-docs]. The guides in this
 repository follow the code in the same checkout and can include unreleased
-options. See the [installation guide](docs/user/installation.md) for a local
+options. See the [installation guide](docs/getting-started/installation.md) for a local
 checkout or install the development version directly from upstream.
 
 ```bash
@@ -55,10 +60,10 @@ restored = read_zarr("sample.zarr")
 print(restored)
 ```
 
-For a complete example, [download a small Xenium experiment](docs/user/first-conversion.md)
-and verify its saved counts, or [create a TIFF locally](docs/user/first-image.md).
+For a complete example, [download a small Xenium experiment](docs/getting-started/first-conversion.md)
+and verify its saved counts, or [create a TIFF locally](docs/getting-started/first-image.md).
 See the [Python API][link-api], [command-line reference][link-cli] and
-[troubleshooting guide](docs/user/troubleshooting.md).
+[troubleshooting guide](docs/user-guide/troubleshooting.md).
 
 ## Supported formats
 
@@ -120,8 +125,10 @@ Report incorrect results or other bugs in the [issue tracker][issue-tracker].
 
 1. Open a GitHub issue or comment on an existing one to describe the format and
    proposed change. See the [issue tracker][issue-tracker].
-2. Submit a pull request with an example dataset or instructions for obtaining
-   one so the reader can be tested and reviewed. See the [reader submission guide](docs/contributing_io.md).
+2. [Set up a development checkout](docs/development/contributing.md#installing-dev-dependencies)
+   and [run a reader test without downloading data](docs/development/add-reader.md#run-an-existing-reader-test).
+3. Follow [Add a reader](docs/development/add-reader.md) to implement your format,
+   verify a conversion and prepare the pull request.
 
 To find a reader in development or pick up an earlier draft, browse the
 [open pull requests][open-prs] and [closed, unmerged pull requests][unmerged-prs].

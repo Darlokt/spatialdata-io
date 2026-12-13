@@ -83,18 +83,13 @@ test = [
 doc = [
   "ipykernel",
   "ipython",
-  "myst-nb>=1.1",
   "pandas",
-  "scverse-misc[sphinx]>=0.1.2",
-  "sphinx>=8.1",
+  "scverse-doc[full]>=0.6.2",
+  "sphinx>=9.1",
   "sphinx-autodoc-typehints",
-  "sphinx-book-theme>=1",
   "sphinx-click",
-  "sphinx-copybutton",
   "sphinx-design",
   "sphinxcontrib-bibtex>=1",
-  "sphinxcontrib-katex",
-  "sphinxext-opengraph",
 ]
 
 [tool.hatch]
@@ -281,9 +276,9 @@ skip = [
   "tests",
   "src/**/__init__.py",
   "src/**/basic.py",
-  "docs/api.md",
-  "docs/changelog.md",
-  "docs/references.bib",
-  "docs/references.md",
+  "docs/reference/api.md",
+  "docs/project/changelog.md",
+  "docs/project/references.bib",
+  "docs/project/bibliography.md",
   "docs/notebooks/example.ipynb",
 ]

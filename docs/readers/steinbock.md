@@ -15,10 +15,40 @@ the published DeepCell and Ilastik masks share names and shapes but describe
 different objects. Check the pairing before reading the table. For a different
 mask directory or H5AD filename, [supply both paths](#selecting-elements).
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io import steinbock
 
 sdata = steinbock("project")
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io steinbock -i project -o sample.zarr
+```
+:::
+::::
+
+The store contains the images, masks and a single linked `table`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io steinbock --input>`.
+
+### Inspect the result in Python
+
+Continue with `sdata` from the Python tab.
+
+```python
 cells_per_mask = sdata.tables["table"].obs["region"].value_counts()
 ```
 
@@ -143,7 +173,7 @@ mask pixels. You can [check a mask against the measurements](#check-a-mask-again
 Relative overrides resolve under the project independently of the working
 directory. Absolute overrides may point elsewhere. Strict containment applies
 to children of an absolute mask directory at its canonical root. For staged
-links to external files use `path_policy="relaxed"`. See [dataset paths](../user/paths.md).
+links to external files use `path_policy="relaxed"`. See [dataset paths](../user-guide/spatialdata/paths.md).
 
 ### Check a mask against the measurements
 
@@ -235,8 +265,7 @@ retains positional feature IDs in panel-free exports.
 order, quoted multiline fields and full-width records. Extra columns are
 ignored. Literal `image` values must be nonempty, unique and NUL-free across
 all rows. A missing row contributes no evidence. Required `width_px`,
-`height_px` and `num_channels` use Arrow uint64 syntax, including hexadecimal
-integers. Selected values must be positive. Optional `acquisition_width_um`
+`height_px` and `num_channels` accept decimal or hexadecimal uint64 values. Selected values must be positive. Optional `acquisition_width_um`
 and `acquisition_height_um` are a pair of finite positive float64 values
 or two empty fields. Textual NaN is invalid.
 
@@ -251,14 +280,11 @@ can filter channels, so the input count can exceed the exported plane count.
 
 TIFF pixels stay lazy. Keep the originals accessible through computation
 or writing. A crop reads overlapping chunks. A compressed strip may require
-decoding a whole plane. The H5AD and projected CSV are eager and closed
-before return. Expression normalization and positions require memory
-proportional to the selected table. Inputs remain unchanged.
+decoding a whole plane. Allow memory for the H5AD, image metadata and cell positions.
 
-Default chunks are `(1, 1024, 1024)` in CYX order. Masks use YX. Shared
-`scale_factors="auto"` uses label-safe levels for pairs. A 64-bit mask
-keeps its pair single-scale and rejects explicit downsampling. Use `()`
-to disable generated pyramids. See [raster options](../user/rasters.md).
+A 64-bit mask keeps the image and mask at one scale. Explicit downsampling
+is unavailable for that pair. For other masks, see
+[image chunks and pyramid levels](../user-guide/spatialdata/rasters.md).
 
 ## CLI examples
 

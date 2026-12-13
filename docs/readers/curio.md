@@ -10,12 +10,40 @@ primary pipeline. Check that `obsm["X_spatial"]` still holds the original XY
 pixels. A later processing step can change the origin or units while keeping
 the same key, which would invalidate the [calibration](#coordinates-and-transformations).
 
-Use the bead ID to find the capture circle for an expression row.
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
 
 ```python
 from spatialdata_io import curio
 
 sdata = curio("sample")
+sdata.write("sample.zarr")
+```
+:::
+:::{tab-item} Command line
+:sync: cli
+
+```bash
+python -m spatialdata_io curio -i sample -o sample.zarr
+```
+:::
+::::
+
+The store links the bead measurements in `table` to `spot_circles`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io curio --input>`.
+
+### Inspect the result in Python
+
+Use the bead ID to find the capture circle for an expression row.
+
+```python
 table = sdata.tables["table"]
 first_bead = sdata.shapes["spot_circles"].loc[table.obs["bead_id"].iloc[0]]
 print(table.obsm["spatial"][0])
@@ -72,7 +100,7 @@ sample/
 Only the immediate directory is searched. Multiple matching H5ADs are
 ambiguous. The staged H5AD filename determines the exact companion names,
 even when it is a symbolic link. Files with other prefixes cannot satisfy
-a missing report. The default [path policy](../user/paths.md) confines
+a missing report. The default [path policy](../user-guide/spatialdata/paths.md) confines
 resolved files to the sample directory. Use `path_policy="relaxed"` for
 staged links to external files.
 
@@ -146,9 +174,8 @@ apart from the Moran exception. Records must match the full width.
 Quoted data may span lines. Empty physical records are skipped. Strings
 retain literal spellings such as `007`, `NA` and `TRUE`.
 
-Every supplied statistic must parse to a finite float64 value. Decimal
-numbers, exponents and surrounding spaces or tabs follow Arrow parsing,
-including rounding and underflow to zero. Empty statistics, NaN, infinity,
+Use finite float64 statistics. Decimal numbers and exponents can have
+surrounding spaces or tabs. Very small values can round to zero. Empty statistics, NaN, infinity,
 hexadecimal, booleans and digit separators are rejected.
 
 ### Names and failures
@@ -166,26 +193,18 @@ report columns cannot be `zarr.json`. Defining-feature headers also exclude
 `median reads/UMI` is valid. Nested inherited metadata and `raw` remain
 subject to AnnData's storage restrictions.
 
-Missing files and wrong path kinds raise filesystem errors. Ambiguous
-layouts, malformed reports and inconsistent IDs raise contextual
-`ReaderFormatError` exceptions. A failed read returns no partial result.
-
 ## Performance and memory
 
-The reader loads the H5AD, selected reports and circles eagerly. Allow
-memory for all imported slots, sparse conversion, annotation alignment
-and one geometry per bead. Sparse expression stays sparse. The reader
-owns the loaded table and leaves input files unchanged.
+Allow enough memory for the H5AD, selected reports and one circle per bead.
+Dense expression needs extra memory during conversion to sparse counts.
 
 ## CLI examples
 
-Choose the first command for the primary H5AD alone. Use the second
-when you have all four reports from the same run. Each command writes
-a new store with both the table and circles.
+To include all four reports from the same run with the table and circles,
+add `--analysis` and use a fresh destination.
 
 ```bash
-python -m spatialdata_io curio --input sample --output primary.zarr
-python -m spatialdata_io curio --input sample --output sample.zarr --analysis
+python -m spatialdata_io curio --input sample --output analysis.zarr --analysis
 ```
 
 ## References

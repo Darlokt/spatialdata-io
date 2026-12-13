@@ -1,6 +1,6 @@
 # Python API reference
 
-Choose a [reader by file layout](readers/index.md) or look up a function
+Choose a [reader by file layout](../readers/index.md) or look up a function
 below. Pass the input as `path` and supply additional options by keyword.
 
 ## Technology readers
@@ -10,7 +10,7 @@ below. Pass the input as `path` and supply additional options by keyword.
 
 Import these functions from `spatialdata_io`. Each returns a SpatialData
 object. For example, select the expression table and cell mask from the
-[tutorial experiment](user/first-conversion.md#get-the-experiment).
+[tutorial experiment](../getting-started/first-conversion.md#get-the-experiment).
 
 ```python
 from spatialdata_io import xenium
@@ -21,14 +21,14 @@ print(sdata)
 
 Most readers take a directory. CODEX and PhenoCycler also accept an
 individual scan and resolve relative file options from its parent directory.
-See [dataset paths](user/paths.md), [raster options](user/rasters.md) and
-[table conventions](user/tables.md) for shared behavior.
+See [dataset paths](../user-guide/spatialdata/paths.md), [raster options](../user-guide/spatialdata/rasters.md) and
+[table conventions](../user-guide/spatialdata/tables.md) for shared behavior.
 
 ```{eval-rst}
 .. currentmodule:: spatialdata_io
 
 .. autosummary::
-    :toctree: generated
+    :toctree: api
 
     atera
     codex
@@ -54,7 +54,7 @@ These operations return one image or shapes element. Use
 
 ```{eval-rst}
 .. autosummary::
-    :toctree: generated
+    :toctree: api
 
     generic
     image
@@ -70,7 +70,7 @@ include lazy 3D cell labels. Import these functions from `spatialdata_io.experim
 
 ```{eval-rst}
 .. autosummary::
-    :toctree: generated
+    :toctree: api
 
     experimental.iss
     experimental.pyxa
@@ -78,18 +78,18 @@ include lazy 3D cell labels. Import these functions from `spatialdata_io.experim
 
 ## Conversion functions
 
-Use [the AnnData converters](user/legacy_anndata.md) to import legacy library
+Use [the AnnData converters](../user-guide/spatialdata/legacy_anndata.md) to import legacy library
 images or export a table with stored positions or recalculated centroids.
 Standalone `obsm["spatial"]` holds pixel or physical XY for one frame.
 Specify `coordinate_system_units` when importing undeclared XY without images.
-Embedded previews stay in the table. Separate images stay in SpatialData. Use [Generic](readers/generic.md) to save an individual image
+Embedded previews stay in the table. Separate images stay in SpatialData. Use [Generic](../readers/generic.md) to save an individual image
 or polygon file to Zarr.
 
 ```{eval-rst}
 .. currentmodule:: spatialdata_io
 
 .. autosummary::
-    :toctree: generated
+    :toctree: api
 
     converters.legacy_anndata.from_legacy_anndata
     converters.legacy_anndata.to_legacy_anndata
@@ -99,13 +99,13 @@ or polygon file to Zarr.
 ## Xenium images and selections
 
 Use these functions to add a registered image or interpret a region exported
-from Xenium Explorer. See the [Xenium guide](readers/xenium.md) for examples.
+from Xenium Explorer. See the [Xenium guide](../readers/xenium.md) for examples.
 
 ```{eval-rst}
 .. currentmodule:: spatialdata_io
 
 .. autosummary::
-    :toctree: generated
+    :toctree: api
 
     xenium_aligned_image
     xenium_explorer_selection
@@ -114,7 +114,7 @@ from Xenium Explorer. See the [Xenium guide](readers/xenium.md) for examples.
 ## Format errors
 
 If a read fails, compare the reported path with the layout expected by the
-reader. See [troubleshooting](user/troubleshooting.md) for missing inputs,
+reader. See [troubleshooting](../user-guide/troubleshooting.md) for missing inputs,
 incompatible selections and errors that surface during a write.
 
 ```{eval-rst}

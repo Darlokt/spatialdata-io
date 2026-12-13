@@ -1,5 +1,6 @@
 # Reader design
 
+Start with [Add a reader](add-reader.md) for a first contribution.
 Use this guide to design the Python API, command, package and documentation
 for a dataset reader. [Follow a Xenium selection](reader-workflow.md) from
 a script to a linked table on disk. Each [reader guide](../readers/index.md)
@@ -33,46 +34,7 @@ any producer script used to interpret it. Identify which facts the files
 establish and which choices the reader makes. For example, two Pyxa outlines
 can contain the same voxel centre. The sample demonstrates the overlap.
 Assigning the voxel to the highest label ID is the reader's policy.
-[Experimental readers](../contributing_io.md#experimental-readers)
-
-## Bind format differences at discovery
-
-Read the version from the artifact that declares it. An ROI manifest, a nested
-store and an AnnData slot can each have a different version. The analysis
-software release identifies the producer. Keep those meanings separate in
-provenance and errors. A working example from one release establishes a
-tested version. An exact release gate needs additional evidence that the
-version changes how the reader must interpret the input.
-
-Xenium illustrates discovery across multiple format families.
-`_metadata.py` reads `experiment.xenium`. Its `Experiment` carries both
-the declared format version and the family selected by `_version.py`.
-`_layout.py` binds each selected artifact to its encoding and its family's
-column types. Integer cell IDs, encoded cell IDs and indexed polygon sets
-need different interpretations. A wrong choice can attach valid counts to
-the wrong cell. Element builders receive the resolved sources once.
-[Xenium layouts and identifiers](../readers/xenium.md)
-
-| Xenium family | How a cell maps to its mask label |
-| --- | --- |
-| Integer cell IDs | The cell ID itself is the label. |
-| Encoded cell IDs | The cells archive supplies the corresponding `seg_mask_value`. |
-| Indexed polygon sets | The label is the polygon's one-based ordinal within its set. Its `cell_index` identifies the owner. |
-
-Keep a producer label in the spelling the source provides, including release
-suffixes. If multiple files must come from the same run, compare the relevant
-identifiers across the selected files. Two artifact types in one run can
-legitimately declare different encoding versions. For example, a Space Ranger
-count matrix and an HD feature slice each carry a version for their own HDF5
-structure. [Visium HD](../readers/visium_hd.md)
-
-For a single known structure, a changed version label can use the existing
-parser when the artifact roles, units, encodings and ID conventions still
-apply. Pyxa discovers the numeric suffix of its RNA files. Atera reads its
-manifest version. Both record the input they actually read. Describe any
-scientific conventions that the files leave implicit, and identify which
-versions have vendor examples. Add a family parser when a second meaning is
-established. [Pyxa export](../readers/pyxa.md) · [Atera layout](../readers/atera.md)
+[Experimental readers](add-reader.md#experimental-readers)
 
 ## Public Python API
 
@@ -97,8 +59,8 @@ types, `Literal` values and typed sequences. Keep decoder settings internal.
 | Expression and annotations | `feature_types`, `make_var_names_unique`, `analysis` | Define the feature population and order. Default name disambiguation to `True` where repeated symbols are allowed. Use `analysis=False` for opt-in annotations. |
 | Linkage and geometry | `table_target`, `invalid_geometries` | Name the annotated element. For polygons, default to `"keep"` and define the effects of `"drop"` and `"raise"` on entities and linked rows. |
 | Raster interpretation | `data_axes`, `tiff_series`, `tiff_level` | Explicit axis string and zero-based TIFF selections when the format permits them. |
-| Raster representation | `scale_factors`, `chunks` | Use `DEFAULT_SCALE_FACTORS` and the applicable shared chunk default. [Raster conventions](../user/rasters.md) |
-| Filesystem policy | `path_policy` | Dataset roots default to `"strict"`. Allow `"relaxed"` for external symlink targets. [Path rules](../user/paths.md) |
+| Raster representation | `scale_factors`, `chunks` | Use `DEFAULT_SCALE_FACTORS` and the applicable shared chunk default. [Raster conventions](../user-guide/spatialdata/rasters.md) |
+| Filesystem policy | `path_policy` | Dataset roots default to `"strict"`. Allow `"relaxed"` for external symlink targets. [Path rules](../user-guide/spatialdata/paths.md) |
 
 Use singular names for individual choices and plural names for sequences.
 Use `_id` for identifiers, `_file` and `_directory` for specific path kinds
@@ -159,7 +121,7 @@ Xenium points need feature names and barcodes even when the caller omits
 `table`. Discovery represents this with a `PointsSource` carrying the
 transcript and count paths. A `TableSource` carries the cells and count
 paths plus any requested analysis and transcripts. This lets both outputs
-[share the original matrix axes](tables.md#check-identities-before-filtering).
+[share the original matrix axes](implementation/tables.md#check-identities-before-filtering).
 
 ### Name the returned elements
 
@@ -182,7 +144,7 @@ Use precise names for other modalities, such as `morphology_focus`.
 Choose keys for the whole format. Selecting one table from a multi-table
 dataset keeps its specific key. For repeated products in the same object,
 use a documented, deterministic discriminator such as `square_008um` and
-`square_008um_table`. Check [name collisions](contracts.md#element-and-annotation-names)
+`square_008um_table`. Check [name collisions](implementation/contracts.md#element-and-annotation-names)
 before construction. Use the actual target key in the table region and
 verify the instance IDs after filtering.
 
@@ -241,10 +203,10 @@ position. Linking the completed table after filtering and target construction
 keeps each declared region and identifier aligned with the result. In the
 [Pyxa reader](../readers/pyxa.md), the count table always targets one XYZ point
 per metadata cell. Its slice polygons and transcripts carry repeated cell IDs
-as annotations. See [choosing a table target](tables.md#choose-the-table-target)
+as annotations. See [choosing a table target](implementation/tables.md#choose-the-table-target)
 when several elements represent the same cells.
 
-Use the [implementation contracts](contracts.md#choose-a-shared-utility) to
+Use the [implementation contracts](implementation/contracts.md#choose-a-shared-utility) to
 choose the right decoder and validation boundary. Keep coordinate meaning,
 feature roles, identity and geometry filtering in the reader. Generic image
 and GeoJSON entry points build a single element directly and need no dataset
@@ -253,76 +215,44 @@ with Python reads. Only the converter checks destinations and persists elements.
 
 [Follow the Xenium workflow](reader-workflow.md) for a complete example.
 
-## Write module docstrings
+### Bind format differences at discovery
 
-Every new or substantially changed reader implementation module, including
-private modules and shared reader utilities, must have a NumPy-style module
-docstring. Start with a one-line summary. Follow it with enough detail for a
-maintainer to trace the input through the decisions the module owns to its
-output. A package initializer that only re-exports an entry point can name
-that entry point and its scope.
+Read the version from the artifact that declares it. An ROI manifest, a nested
+store and an AnnData slot can each have a different version. The analysis
+software release identifies the producer. Keep those meanings separate in
+provenance and errors. A working example from one release establishes a
+tested version. An exact release gate needs additional evidence that the
+version changes how the reader must interpret the input.
 
-Use Xenium's `_version.py`, `_cells.py` and `_transcripts.py` as examples.
-The version docstring identifies the manifest fields and the runs that
-omit them. The cell-store and transcript docstrings describe how source IDs,
-array order and physical coordinates reach the output. Cite the manufacturer
-where it defines a field or distinguishes two plausible interpretations.
-Link directly to the relevant specification or release page in the module's
-`References` section. Identify the applicable version for historical layouts.
-Distinguish documented behavior from observations on example files and from
-policies chosen by the reader.
-[Xenium formats and identifiers](../readers/xenium.md)
+Xenium illustrates discovery across multiple format families.
+`_metadata.py` reads `experiment.xenium`. Its `Experiment` carries both
+the declared format version and the family selected by `_version.py`.
+`_layout.py` binds each selected artifact to its encoding and its family's
+column types. Integer cell IDs, encoded cell IDs and indexed polygon sets
+need different interpretations. A wrong choice can attach valid counts to
+the wrong cell. Element builders receive the resolved sources once.
+[Xenium layouts and identifiers](../readers/xenium.md)
 
-- **Layout and schema.** Name the actual artifacts, fields or version markers.
-  Explain how the reader identifies alternatives and handles ambiguity. Use a
-  short file tree or an example record when the distinction depends on names.
-- **Scientific meaning.** State how source axes, units, identifiers and order
-  map to the result. Explain the evidence for a coordinate transform or table
-  linkage. For example, a polygon ordinal in the Xenium cells archive
-  identifies a segmentation instance. The transcript cell ID refers to the
-  assigned cell. Explain how each maps to the returned identifiers.
-- **Execution and ownership.** Identify what is read eagerly, what is deferred,
-  which selections bound a read, and who owns any resource needed later.
-  For example, the TIFF task reopens its file and can read several contiguous
-  one-row strips in one operation.
+| Xenium family | How a cell maps to its mask label |
+| --- | --- |
+| Integer cell IDs | The cell ID itself is the label. |
+| Encoded cell IDs | The cells archive supplies the corresponding `seg_mask_value`. |
+| Indexed polygon sets | The label is the polygon's one-based ordinal within its set. Its `cell_index` identifies the owner. |
 
-The public reader function documents the complete caller-facing contract.
-Keep each module docstring focused on that module's decisions. When those
-decisions change, update the docstring in the same change and verify its
-claims against the implementation and the fixtures for the affected formats.
+Keep a producer label in the spelling the source provides, including release
+suffixes. If multiple files must come from the same run, compare the relevant
+identifiers across the selected files. Two artifact types in one run can
+legitimately declare different encoding versions. For example, a Space Ranger
+count matrix and an HD feature slice each carry a version for their own HDF5
+structure. [Visium HD](../readers/visium_hd.md)
 
-## Document the public contract
-
-Use NumPy-style sections in the public function docstring. After the summary,
-write `Parameters` in signature order, `Returns` with element keys and links,
-`Raises`, `Warns` when needed, `Notes`, `References` and `Examples`. State
-the supported layouts, axes, units, dtypes, order, transformations, ownership,
-deferred work and scientific assumptions where callers need them.
-
-Write executable `>>>` examples for public readers, standalone helpers and
-converters. Describe the sample, import the public function and show a
-small result such as a channel name, a table key or the first two cell IDs.
-Add a second example when it explains a useful choice, such as selecting
-counts alone or linking them to a mask. Introduce each choice in prose and
-show its outcome. Bound pixel reads and keep fixture setup in the
-[integration test](testing.md#test-public-api-examples).
-
-Use these headings in the reader guide, omitting inapplicable sections.
-
-1. **Input** gives a minimal Python call and the required artifacts.
-2. **Output** lists element names, types and units. Under **AnnData tables**,
-   give the meaning and order of `X`, `obs`, `var`, positions and linkage.
-3. **Supported layouts** show one file tree per distinct layout and the
-   producer versions covered by fixtures.
-4. **Selecting elements** maps defaults, explicit requests and dependencies
-   to keys. Include a small, explicit Python example.
-5. **Coordinates and transformations** explain frames, calibration and
-   transform directions.
-6. **Format-specific behavior** covers scientific choices and limitations.
-7. **Performance and memory** identifies eager allocations, lazy sources,
-   chunk behavior and any whole-frame reads.
-8. **CLI examples** reproduce the explicit Python selection in a shell.
-9. **References** link the specifications and relevant manufacturer pages.
+For a single known structure, a changed version label can use the existing
+parser when the artifact roles, units, encodings and ID conventions still
+apply. Pyxa discovers the numeric suffix of its RNA files. Atera reads its
+manifest version. Both record the input they actually read. Describe any
+scientific conventions that the files leave implicit, and identify which
+versions have vendor examples. Add a family parser when a second meaning is
+established. [Pyxa export](../readers/pyxa.md) · [Atera layout](../readers/atera.md)
 
 ## Match the CLI to the Python reader
 
@@ -367,7 +297,7 @@ lists to select products.
 Pass reader arguments to the reader and output encoding options such as
 `raster_compressor` and `shapes_geometry_encoding` only to `sdata.write()`.
 Expose each writer option only for commands that can produce the relevant
-element type. [CLI reference](../cli.md#output-encoding)
+element type. [CLI reference](../reference/cli.md#output-encoding)
 
 ### Run unattended
 
@@ -377,6 +307,89 @@ exit status and an actionable diagnostic on invalid requests, source errors
 or write failures. A failed write can leave a partial store. Workflows
 should publish the destination only on success. See the
 [scripted conversion](reader-workflow.md#run-a-workflow-task).
+
+## Document the public contract
+
+Use NumPy-style sections in the public function docstring. After the summary,
+write `Parameters` in signature order, `Returns` with element keys and links,
+`Raises`, `Warns` when needed, `Notes`, `References` and `Examples`. State
+the supported layouts, axes, units, dtypes, order, transformations, ownership,
+deferred work and scientific assumptions where callers need them.
+
+Write executable `>>>` examples for public readers, standalone helpers and
+converters. Describe the sample, import the public function and show a
+small result such as a channel name, a table key or the first two cell IDs.
+Add a second example when it explains a useful choice, such as selecting
+counts alone or linking them to a mask. Introduce each choice in prose and
+show its outcome. Bound pixel reads and keep fixture setup in the
+[integration test](testing.md#test-public-api-examples).
+
+### Write a reader guide
+
+Start with the technology and supported exports. Use descriptive section
+headings for the page navigation. Explain file conventions
+and decisions that affect interpretation, memory or failures. Keep parser
+internals and implementation choices in the developer documentation.
+
+Use these headings in the reader guide, omitting inapplicable sections.
+
+1. **Input** identifies the required files and the path to pass. Follow it
+   with **Quick conversion**. Give matching Python and command-line tabs
+   that write a new store. Name the expected elements and link to
+   [verification](../user-guide/spatialdata/saving.md).
+2. **Output** lists element names, types and units. Under **AnnData tables**,
+   give the meaning and order of `X`, `obs`, `var`, positions and linkage.
+3. **Supported layouts** show one file tree per distinct layout and the
+   producer versions covered by fixtures.
+4. **Selecting elements** maps defaults, explicit requests and dependencies
+   to keys. Include a small, explicit Python example.
+5. **Coordinates and transformations** explain frames, calibration and
+   transform directions.
+6. **Format-specific behavior** covers scientific choices and limitations.
+7. **Performance and memory** identifies eager allocations, lazy sources,
+   chunk behavior and any whole-frame reads.
+8. **CLI examples** show additional selections and their Python equivalents.
+   Write each command once in a `bash` block starting with
+   `python -m spatialdata_io`. Sphinx adds the pip, uv, Pixi and conda tabs.
+9. **References** link the specifications and relevant manufacturer pages.
+
+### Write module docstrings
+
+Every new or substantially changed reader implementation module, including
+private modules and shared reader utilities, must have a NumPy-style module
+docstring. Start with a one-line summary. Follow it with enough detail for a
+maintainer to trace the input through the decisions the module owns to its
+output. A package initializer that only re-exports an entry point can name
+that entry point and its scope.
+
+Use Xenium's `_version.py`, `_cells.py` and `_transcripts.py` as examples.
+The version docstring identifies the manifest fields and the runs that
+omit them. The cell-store and transcript docstrings describe how source IDs,
+array order and physical coordinates reach the output. Cite the manufacturer
+where it defines a field or distinguishes two plausible interpretations.
+Link directly to the relevant specification or release page in the module's
+`References` section. Identify the applicable version for historical layouts.
+Distinguish documented behavior from observations on example files and from
+policies chosen by the reader.
+[Xenium formats and identifiers](../readers/xenium.md)
+
+- **Layout and schema.** Name the actual artifacts, fields or version markers.
+  Explain how the reader identifies alternatives and handles ambiguity. Use a
+  short file tree or an example record when the distinction depends on names.
+- **Scientific meaning.** State how source axes, units, identifiers and order
+  map to the result. Explain the evidence for a coordinate transform or table
+  linkage. For example, a polygon ordinal in the Xenium cells archive
+  identifies a segmentation instance. The transcript cell ID refers to the
+  assigned cell. Explain how each maps to the returned identifiers.
+- **Execution and ownership.** Identify what is read eagerly, what is deferred,
+  which selections bound a read, and who owns any resource needed later.
+  For example, the TIFF task reopens its file and can read several contiguous
+  one-row strips in one operation.
+
+The public reader function documents the complete caller-facing contract.
+Keep each module docstring focused on that module's decisions. When those
+decisions change, update the docstring in the same change and verify its
+claims against the implementation and the fixtures for the affected formats.
 
 ## Expose, document and verify the reader
 
@@ -391,20 +404,27 @@ should publish the destination only on success. See the
   test its explicit artifact layout.
 - **CLI.** Check the [command mapping](#match-the-cli-to-the-python-reader)
   with `python -m spatialdata_io` followed by the command name and `--help`.
-  Register the command in the shared CLI alignment tests.
+  [Check command registration and alignment](testing.md#check-reader-registration).
 - **Documentation.** Add a NumPy-style docstring and list the function in the
-  appropriate autosummary block in `docs/api.md`. Add its guide to the
-  appropriate toctree in `docs/readers/index.md`. Describe the expected file
+  appropriate autosummary block in `docs/reference/api.md`. List the guide in
+  `docs/readers/index.md` and in the alphabetical Readers toctree in
+  `docs/index.md`. Describe the expected file
   trees, reader options, products, coordinate and linkage semantics, deferred
   work and failure behavior. Show how a user can query or save the returned
   data. Put fixture download instructions and benchmark procedures in the
   developer guides. Sphinx generates the CLI reference from the
   registered command, so keep Click help and the guide's CLI examples
   consistent with the reader.
+- **Reader badges.** Append a Sphinx Design badge to the guide title and the
+  link text in the reader directory, for example
+  `` # Pyxa {bdg}`Experimental` `` and
+  ``[Pyxa {bdg}`Experimental`](pyxa.md)``. Use the bare guide path in the
+  toctree so the sidebar inherits the badge. For an uppercase abbreviation,
+  use the `` {abbr}`ISS (In situ sequencing)` `` role for the name in both places.
 - Declare new direct runtime imports in `pyproject.toml`. Check source, tests,
   CLI, docs and packaging for usages before removing a dependency.
 - Run the [checks for a reader change](testing.md#verify-a-reader-change)
-  and [build the documentation](../contributing.md#building-the-docs-locally).
+  and [build the documentation](contributing.md#building-the-docs-locally).
 
 ## Add a converter
 

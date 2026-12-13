@@ -1,5 +1,8 @@
 # 10x Genomics Atera
 
+```{index} !experiment.spatial
+```
+
 Use {func}`spatialdata_io.atera` for a native region of interest (ROI)
 with `experiment.spatial`. For a preview converted to `experiment.xenium`,
 use [Xenium](xenium.md).
@@ -11,15 +14,38 @@ OME-TIFF and its linked channel files, and `cells.zarr.zip` together.
 Leave the inner ZIPs intact. The default read returns the focus image
 and cell mask in the same physical frame.
 
+## Quick conversion
+
+Choose one method and a new output directory. Keep the input available
+until writing finishes.
+
+::::{tab-set}
+:::{tab-item} Python
+:sync: python
+
 ```python
 from spatialdata_io import atera
 
 sdata = atera("ROI")
-print(list(sdata.images), list(sdata.labels))
+sdata.write("sample.zarr")
 ```
+:::
+:::{tab-item} Command line
+:sync: cli
 
-You should see `['morphology_focus'] ['cell_labels']`. For expression,
-select the table and its target together. The following example needs
+```bash
+python -m spatialdata_io atera -i ROI -o sample.zarr
+```
+:::
+::::
+
+The store contains the focus image `morphology_focus` and the mask `cell_labels`.
+[Reopen the store](../user-guide/spatialdata/saving.md) or check the
+{option}`command options <python -m spatialdata_io atera --input>`.
+
+### Read expression for one gene
+
+Select the table and its target together. The following example needs
 `cell_feature_matrix.zarr.zip` and `cells.zarr.zip` beside the manifest, and
 a panel containing the TOX3 feature ID. The [file tree](#supported-layouts)
 shows where to find other products.
@@ -34,7 +60,7 @@ mask_ids = cells.obs[["cell_id", "label_id"]]
 ```
 
 This gives one expression column in `cells.X` and the cell mask. Use
-`label_id` for the [native mask](../user/rasters.md#select-the-base-array)
+`label_id` for the [native mask](../user-guide/spatialdata/rasters.md#select-the-base-array)
 and `cell_id` to match transcripts or outlines. To restrict a region,
 [choose a window](#selecting-elements) for the table or outlines.
 
@@ -65,7 +91,7 @@ The source files must remain accessible while lazy data are in use.
 | `obs["cell_id"]` | Exact signed 64-bit packed cell IDs. |
 | `var_names`, `var["feature_id"]` | Stable source feature IDs. Use these for `feature_ids`. |
 | `var["feature_name"]`, `var["feature_type"]` | Display name and source feature type. Display names can repeat. |
-| `obs["centroid_column"]`, `obs["centroid_row"]`, `obsm["spatial"]` | When present, the matrix columns give X and Y in `global` micrometres. You can [export these float64 centroids to AnnData](../user/legacy_anndata.md) without an image or pixel size. |
+| `obs["centroid_column"]`, `obs["centroid_row"]`, `obsm["spatial"]` | When present, the matrix columns give X and Y in `global` micrometres. You can [export these float64 centroids to AnnData](../user-guide/spatialdata/legacy_anndata.md) without an image or pixel size. |
 | `obs["region"]`, `obs["label_id"]` | For the default table target `cell_labels`, the region names the mask and `label_id` holds its positive uint32 ordinal. For `table_target="cell_boundaries"`, linkage uses `cell_id` instead of `label_id`. |
 
 Both indexes are unnamed and retain their literal columns. IDs pack the
@@ -302,23 +328,16 @@ Counts, annotations, embeddings and selected shapes use memory immediately.
 Allow for a complete cell index when matching sources. A gridded window
 limits the vertices read, but the reader still checks owners outside it.
 
-Transcripts are lazy. Selecting features requires tile offsets and checks
-against declared totals when available. Invalid codewords or cell assignments
-can surface when computing or writing selected points. Each task returns at
-most 1,048,576 rows. The 64 MiB target for selected native chunks excludes
-the output and scheduler overhead. One row can require larger chunks.
-Keep the source files available until writing finishes.
+Transcripts load on demand. Feature selection requires tile offsets.
+Invalid codewords, missing data or mismatched cell assignments can surface
+during a read or write. Keep the bundle available until writing finishes.
+An omitted chunk with a declared fill value is indistinguishable from a
+lost chunk with the same fill value. Without a fill value, accessing a
+missing chunk fails.
 
-A missing selected native chunk with null fill has undefined contents and
-fails on access. A declared fill value remains valid for omitted chunks.
-There is no way to distinguish a deliberately omitted zero-filled chunk from
-a lost one using that declaration alone. Skipped payloads are not validated.
-
-`scale_factors="auto"` uses the [output chunks](../user/rasters.md) to choose
-generated levels. An empty sequence requests one scale. Explicit factors
-reduce spatial axes including Z and must fit every selected raster. The
-selected native grid becomes `scale0`. Output chunks default to CYX
-`(1, 1024, 1024)` or CZYX `(1, 8, 256, 256)` with C omitted for labels.
+Use the [raster options](../user-guide/spatialdata/rasters.md) to choose chunks and pyramid
+levels. Explicit scale factors reduce Z as well as Y and X and must fit
+every selected raster. Use `scale_factors=()` for native resolution only.
 
 ## CLI examples
 

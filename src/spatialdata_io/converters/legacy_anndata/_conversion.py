@@ -123,7 +123,7 @@ def from_legacy_anndata(
     Examples
     --------
     Import an AnnData object ``adata`` with a single Visium library and a stored
-    hires image. See :doc:`working with AnnData </user/legacy_anndata>` for multiple libraries.
+    hires image. See :doc:`working with AnnData </user-guide/spatialdata/legacy_anndata>` for multiple libraries.
 
     >>> from spatialdata_io.converters.legacy_anndata import from_legacy_anndata
     >>> imported = from_legacy_anndata(adata)
@@ -240,7 +240,7 @@ def to_legacy_anndata(
     Examples
     --------
     Export stored cell centres from a SpatialData object ``sdata`` with a linked
-    cell table. See :doc:`working with AnnData </user/legacy_anndata>` for centroid export.
+    cell table. See :doc:`working with AnnData </user-guide/spatialdata/legacy_anndata>` for centroid export.
 
     >>> from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
     >>> exported = to_legacy_anndata(sdata, table_name="table")

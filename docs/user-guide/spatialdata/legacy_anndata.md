@@ -8,7 +8,7 @@ Choose the task that matches your starting point.
   with its original images and locations.
 
 The examples below cover different datasets. For the first example, use the
-`sdata` object from the [Xenium tutorial](first-conversion.md) or any dataset
+`sdata` object from the [sample dataset tutorial](../../getting-started/first-conversion.md) or any dataset
 with a table called `table`.
 
 ## Use or save a reader table
@@ -189,7 +189,7 @@ Images in the selected library keep their stored resolution and samples.
 A YX or YXC image named `hires` becomes a CYX image named `hires_image`.
 The original library entry keeps its name and pixels. Use `rgb=False` for
 three or four independent numerical channels. For segmentation masks, use
-the [CosMx reader](../readers/cosmx.md) with the original files.
+the [CosMx reader](../../readers/cosmx.md) with the original files.
 
 Each image requires a positive finite `tissue_<image>_scalef` in the library's
 `scalefactors`. For example, if you have only a direct `hires` scale, check
@@ -224,4 +224,4 @@ global CosMx pixels or derived pixel centroids alongside retained native
 measurement and raises an error. For shapes, label masks, external images
 and registration transforms, save the SpatialData store.
 
-See the [converter reference](../api.md#conversion-functions) for all options.
+See the [converter reference](../../reference/api.md#conversion-functions) for all options.
