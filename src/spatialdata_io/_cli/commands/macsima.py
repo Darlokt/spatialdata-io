@@ -9,6 +9,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     class _MacsimaOptions(RasterWriteOptions):
         """Describe the values normalized by Click."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         layout: Literal["single_region", "multiple_regions"]
         regions: tuple[str, ...]
         cycles: tuple[int, ...]
@@ -37,12 +38,9 @@ if TYPE_CHECKING:
 
 @click.command(name="macsima")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(["fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"]),
-    multiple=True,
-    default=(),
-    help="Repeat for each required product. Defaults to fullres_image and channel_table.",
+@elements_option(
+    ("fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"),
+    help_text=("Repeat for each required product. Defaults to fullres_image and channel_table."),
 )
 @click.option(
     "--layout",
@@ -88,7 +86,7 @@ def macsima_command(input_path: Path, output_path: Path, **options: Unpack[_Macs
 
     result = macsima(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         layout=options["layout"],
         regions=options["regions"] or None,
         cycles=options["cycles"] or None,

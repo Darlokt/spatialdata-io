@@ -88,10 +88,28 @@ def validate_overrides(
     return tissue_image_file, _IMAGE_FORMATS[suffix]
 
 
+def _table(root: DatasetRoot, table_file: str | Path | None, *, optional: bool) -> ArtifactFile | None:
+    """Choose one H5AD independently of barcode and image files."""
+    if table_file is None:
+        candidates = [p for p in list_directory(root.path, context=_LAYOUT_CONTEXT) if p.suffix.lower() == ".h5ad"]
+        if optional and not candidates:
+            return None
+        candidate = require_unique_path(candidates, context=TABLE_CONTEXT, search_path=root.path)
+        table = root.file(candidate, context=TABLE_CONTEXT)
+    else:
+        table = root.caller_file(table_file, context=TABLE_CONTEXT)
+        if Path(table_file).suffix.lower() != ".h5ad":
+            raise ReaderFormatError(
+                context=TABLE_CONTEXT, path=table, found=str(table_file), expected="an .h5ad expression table"
+            )
+
+    return table
+
+
 def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery policy.
     path: str | Path,
     *,
-    elements: frozenset[Element] | None,
+    elements: frozenset[Element] | Literal["all"] | None,
     dataset_id: str | None,
     table_file: str | Path | None,
     barcode_positions_file: str | Path | None,
@@ -100,7 +118,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
 ) -> SpotsLayout | ImageOnlyLayout:
     """Resolve required products and use the canonical directory name as the default frame ID.
 
-    Only default discovery allows a missing tissue image. An image-only
+    Default and all-product discovery allow a missing tissue image. An image-only
     request bypasses table discovery, including the requirement for a
     unique top-level H5AD when no table override is supplied.
     """
@@ -114,27 +132,24 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
         image = ImageSource(root.caller_file(filename, context=IMAGE_CONTEXT), kind)
     elif elements is not None and "tissue_image" in elements:
         image = ImageSource(root.file(_DEFAULT_IMAGE, context=IMAGE_CONTEXT), "png")
-    elif elements is None:
+    elif elements is None or elements == "all":
         optional = root.optional_file(_DEFAULT_IMAGE, context=IMAGE_CONTEXT)
         if optional is not None:
             image = ImageSource(optional, "png")
 
-    if elements is not None and "spots" not in elements and image is not None:
+    if isinstance(elements, frozenset) and "spots" not in elements and image is not None:
         return ImageOnlyLayout(root, dataset_id, image)
 
-    if table_file is None:
-        candidates = list_directory(root.path, context=_LAYOUT_CONTEXT)
-        candidate = require_unique_path(
-            (p for p in candidates if p.suffix.lower() == ".h5ad"), context=TABLE_CONTEXT, search_path=root.path
-        )
-        table = root.file(candidate, context=TABLE_CONTEXT)
-    else:
-        table = root.caller_file(table_file, context=TABLE_CONTEXT)
-        if Path(table_file).suffix.lower() != ".h5ad":
+    table = _table(root, table_file, optional=elements == "all" and barcode_positions_file is None)
+    if table is None:
+        if image is None:
             raise ReaderFormatError(
-                context=TABLE_CONTEXT, path=table, found=str(table_file), expected="an .h5ad expression table"
+                context=_LAYOUT_CONTEXT,
+                path=root.path,
+                found="no available elements",
+                expected="an H5AD or tissue image",
             )
-
+        return ImageOnlyLayout(root, dataset_id, image)
     positions = (
         root.file("barcode_list.txt", context=BARCODE_CONTEXT)
         if barcode_positions_file is None

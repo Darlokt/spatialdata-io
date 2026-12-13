@@ -147,6 +147,10 @@ other segmenters and resampled grids are unsupported.
 
 ## Selecting elements
 
+With `elements="all"`, follow the same workflow declarations as the default read.
+These already include every applicable family. Missing measurements can leave
+masks without a table. Declared corrections and TMA grids remain required.
+
 An explicit nonempty `elements` sequence replaces the defaults. Every
 requested product must be available. To count measured objects by mask,
 select `table` and provide MCQuant results with their matching segmentations.

@@ -245,11 +245,26 @@ def _fov_files(
     return directory, tuple(files[fov] for fov in sorted(files))
 
 
+def _prefix(root: DatasetRoot, file_prefix: str | None, files: dict[tuple[str, str], list[str]]) -> str:
+    """Infer a unique acquisition from the metadata candidates when needed."""
+    if file_prefix is None:
+        candidates = [prefix for prefix, suffix in files if suffix == _SUFFIXES[METADATA]]
+        if len(candidates) != 1:
+            raise _error(
+                root.path,
+                METADATA,
+                found=f"metadata prefixes {candidates!r}",
+                expected="one <prefix>_metadata_file.csv[.gz] or an explicit file_prefix",
+            )
+        file_prefix = candidates[0]
+    return file_prefix
+
+
 def discover_layout(
     path: str | Path,
     *,
     file_prefix: str | None,
-    elements: frozenset[Element] | None,
+    elements: frozenset[Element] | Literal["all"] | None,
     path_policy: PathPolicy = "strict",
 ) -> CosmxLayout:
     """Match the CSV prefix and bind the columns and rasters needed for this selection.
@@ -266,17 +281,7 @@ def discover_layout(
         if match := _FLAT_NAME.fullmatch(name):
             files.setdefault((match["prefix"], match["product"]), []).append(name)
 
-    if file_prefix is None:
-        candidates = [prefix for prefix, suffix in files if suffix == _SUFFIXES[METADATA]]
-        if len(candidates) != 1:
-            raise _error(
-                root.path,
-                METADATA,
-                found=f"metadata prefixes {candidates!r}",
-                expected="one <prefix>_metadata_file.csv[.gz] or an explicit file_prefix",
-            )
-        file_prefix = candidates[0]
-    prefix = file_prefix
+    prefix = _prefix(root, file_prefix, files)
 
     def csv(artifact: CsvRole) -> CsvFile:
         """Resolve the selected role using its logical filename for gzip detection."""
@@ -288,9 +293,15 @@ def discover_layout(
         return CsvFile(root.file(name, context=ReaderErrorContext("cosmx", artifact)), name.endswith(".gz"))
 
     cells = csv(METADATA)
-    images, labels = _rasters(root, {key[0] for key in files}, names, elements)
-    points = elements is None or "transcripts" in elements
-    table = elements is None or "table" in elements
+    images, labels = _rasters(root, {key[0] for key in files}, names, None if elements == "all" else elements)
+    if elements == "all":
+        points = (prefix, _SUFFIXES[TRANSCRIPTS]) in files
+        table = (prefix, _SUFFIXES[COUNTS]) in files
+        if not (points or table or images or labels):
+            raise _error(root.path, METADATA, found="no available elements", expected="counts, transcripts or rasters")
+    else:
+        points = elements is None or "transcripts" in elements
+        table = elements is None or "table" in elements
 
     metadata = inspect_metadata(cells, table=table, points=points)
     positions = None

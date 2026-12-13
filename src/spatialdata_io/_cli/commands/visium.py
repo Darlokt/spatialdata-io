@@ -15,6 +15,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     class _VisiumOptions(RasterWriteOptions, ShapesWriteOptions):
         """Selected Visium sources, raster settings and writer options."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         dataset_id: str | None
         counts_source: Path | None
         fullres_image_file: Path | None
@@ -44,13 +45,12 @@ if TYPE_CHECKING:
 
 @click.command(name="visium")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(["spots", "fullres_image", "hires_image", "lowres_image"]),
-    multiple=True,
-    default=(),
-    help="Repeat for each required product. Spots include table and spot_circles. "
-    "Defaults to spots, available previews and any supplied original.",
+@elements_option(
+    ("spots", "fullres_image", "hires_image", "lowres_image"),
+    help_text=(
+        "Repeat for each required product. Spots include table and spot_circles. Defaults to spots, available "
+        "previews and any supplied original."
+    ),
 )
 @click.option(
     "--dataset-id",
@@ -105,7 +105,7 @@ def visium_command(
 
     result = visium(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         dataset_id=options["dataset_id"],
         counts_source=options["counts_source"],
         fullres_image_file=options["fullres_image_file"],

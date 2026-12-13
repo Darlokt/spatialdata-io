@@ -100,6 +100,10 @@ this layout.
 
 ## Selecting elements
 
+With `elements="all"`, absent image, mask or table families can be omitted.
+Present raster families must be complete, and a table still requires matching
+masks. Keep custom table and mask overrides paired for linked reads.
+
 An explicit nonempty sequence replaces the default. Each product is required.
 List each product at most once. All selected acquisitions are read.
 

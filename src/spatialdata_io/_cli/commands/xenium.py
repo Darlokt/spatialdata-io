@@ -9,6 +9,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     feature_types_callback,
     path_policy_option,
     raster_compressor_option,
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     class _XeniumOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values normalized by Click."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         transcripts_source: Literal["auto", "explorer"]
         feature_types: tuple[str, ...] | Literal["all"] | None
         table_target: TableTarget | Literal["none"]
@@ -40,27 +41,24 @@ if TYPE_CHECKING:
 
 @click.command(name="xenium")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(
-        [
-            "table",
-            "cell_labels",
-            "nucleus_labels",
-            "cell_boundaries",
-            "nucleus_boundaries",
-            "cell_circles",
-            "transcripts",
-            "morphology_focus",
-            "morphology_mip",
-            "he_image",
-            "if_image",
-        ]
+@elements_option(
+    (
+        "table",
+        "cell_labels",
+        "nucleus_labels",
+        "cell_boundaries",
+        "nucleus_boundaries",
+        "cell_circles",
+        "transcripts",
+        "morphology_focus",
+        "morphology_mip",
+        "he_image",
+        "if_image",
     ),
-    multiple=True,
-    default=(),
-    help="Repeat for each required element. By default read the table, masks, polygons, transcripts, "
-    "focus and any H&E and IF images.",
+    help_text=(
+        "Repeat for each required element. By default read the table, masks, polygons, transcripts, focus and "
+        "any H&E and IF images."
+    ),
 )
 @click.option(
     "--transcripts-source",
@@ -115,7 +113,7 @@ def xenium_command(input_path: Path, output_path: Path, **options: Unpack[_Xeniu
     target = options["table_target"]
     result = xenium(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         transcripts_source=options["transcripts_source"],
         feature_types=options["feature_types"],
         table_target=None if target == "none" else target,

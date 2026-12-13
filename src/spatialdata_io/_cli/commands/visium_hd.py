@@ -16,6 +16,7 @@ from spatialdata_io._cli._common import (
     bin_sizes_callback,
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     class _VisiumHDOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values validated by Click and the reader's option boundary."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         bin_sizes: tuple[int, ...] | Literal["all"]
         bin_geometry: Literal["auto", "labels", "squares", "source_points"]
         bin_counts: Literal["filtered", "raw", "raw_probe"]
@@ -48,25 +49,22 @@ if TYPE_CHECKING:
 
 @click.command(name="visium-hd")
 @dataset_io_options
-@click.option(
-    "--elements",
-    multiple=True,
-    default=(),
-    type=click.Choice(
-        [
-            "bins",
-            "cell_table",
-            "nucleus_boundaries",
-            "nucleus_table",
-            "fullres_image",
-            "hires_image",
-            "lowres_image",
-            "cytassist_image",
-        ]
+@elements_option(
+    (
+        "bins",
+        "cell_table",
+        "nucleus_boundaries",
+        "nucleus_table",
+        "fullres_image",
+        "hires_image",
+        "lowres_image",
+        "cytassist_image",
     ),
-    help="Repeat to replace the defaults. Read bins, available cell tables with their boundaries, "
-    "available nucleus boundaries, PNG previews when present and a supplied original. "
-    "Request nucleus_table and cytassist_image explicitly.",
+    help_text=(
+        "Repeat to replace the defaults. Read bins, available cell tables with their boundaries, available "
+        "nucleus boundaries, PNG previews when present and a supplied original. Use all or explicit names for "
+        "nucleus counts and CytAssist."
+    ),
 )
 @click.option(
     "--bin-sizes",
@@ -140,7 +138,7 @@ def visium_hd_command(input_path: Path, output_path: Path, **options: Unpack[_Vi
 
     result = visium_hd(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         bin_sizes=options["bin_sizes"],
         bin_geometry=options["bin_geometry"],
         bin_counts=options["bin_counts"],

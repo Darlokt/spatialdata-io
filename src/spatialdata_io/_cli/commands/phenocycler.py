@@ -13,6 +13,7 @@ import click
 
 from spatialdata_io._cli._common import (
     chunks_option,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     region_affines,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     class _PhenoCyclerOptions(RasterWriteOptions):
         """Scan selections and literal region associations before grouping."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         regions: tuple[str, ...]
         label_files: tuple[tuple[str, str], ...]
         labels_to_image: tuple[tuple[str, float, float, float, float, float, float], ...]
@@ -43,12 +44,9 @@ if TYPE_CHECKING:
 
 @click.command(name="phenocycler")
 @scan_io_options
-@click.option(
-    "--elements",
-    multiple=True,
-    default=(),
-    type=click.Choice(("fullres_image", "companion_image", "instance_labels")),
-    help="Repeat to replace the default fullres_image. Request both image products for a pair.",
+@elements_option(
+    ("fullres_image", "companion_image", "instance_labels"),
+    help_text=("Repeat to replace the default fullres_image. Request both image products for a pair."),
 )
 @click.option(
     "--regions",
@@ -83,7 +81,7 @@ def phenocycler_command(input_path: Path, output_path: Path, **options: Unpack[_
 
     result = phenocycler(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         regions=options["regions"] or None,
         label_files=region_files(options["label_files"]),
         labels_to_image=region_affines(options["labels_to_image"]),

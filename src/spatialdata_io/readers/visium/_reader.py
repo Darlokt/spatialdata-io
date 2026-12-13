@@ -16,12 +16,12 @@ References
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.names import validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.visium._geometry import CIRCLES, Grid, pixel_frame
@@ -31,31 +31,14 @@ from spatialdata_io.readers.visium._metadata import dataset_metadata, read_scale
 from spatialdata_io.readers.visium._tables import build_spots
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
-
-
-def _elements(value: Sequence[Element] | None) -> frozenset[Element] | None:
-    """Distinguish standard discovery from an explicit set of required products."""
-    if value is None:
-        return None
-    if isinstance(value, str) or not isinstance(value, Sequence) or not all(isinstance(item, str) for item in value):
-        message = "elements must be a sequence of product names."
-        raise TypeError(message)
-    names = frozenset(value)
-    if not names or len(names) != len(value):
-        message = "elements must contain distinct names and cannot be empty."
-        raise ValueError(message)
-    unknown = names.difference(get_args(Element))
-    if unknown:
-        message = f"Unknown Visium elements {sorted(unknown)!r}."
-        raise ValueError(message)
-    return names
 
 
 def visium(  # noqa: PLR0913 - Explicit format choices.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     dataset_id: str | None = None,
     counts_source: str | Path | None = None,
     fullres_image_file: str | Path | None = None,
@@ -78,6 +61,8 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     path
         Dataset directory. Relative file options resolve against this root.
     elements
+        Pass ``"all"`` to discover available products, including previews
+        when the spot matrix is absent.
         By default require ``spots``, discover available ``hires_image`` and
         ``lowres_image`` previews and include a supplied ``fullres_image``.
         An explicit sequence replaces the defaults. Every product must exist.
@@ -163,13 +148,13 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     >>> slide = visium("outs", elements=("spots", "hires_image"), dataset_id="slide")  # doctest: +SKIP
     >>> centres = slide.tables["table"].obsm["spatial_pixels"]  # doctest: +SKIP
     """
-    selected = _elements(elements)
+    selected = select_elements(elements, get_args(Element))
     if dataset_id is not None:
         validate_element_name(dataset_id, parameter="dataset_id", reserved=("_",))
     if not isinstance(make_var_names_unique, bool):
         message = "make_var_names_unique must be a boolean."
         raise TypeError(message)
-    if selected is not None:
+    if isinstance(selected, frozenset):
         if "spots" not in selected and (counts_source is not None or not make_var_names_unique):
             message = "counts_source and feature name options require spots."
             raise ValueError(message)
@@ -195,6 +180,9 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         path_policy=path_policy,
     )
     spots = layout.spots if isinstance(layout, SpatialLayout) else None
+    if spots is None and not make_var_names_unique:
+        message = "Feature name options require spots."
+        raise ValueError(message)
     version = spots.version if spots else None
 
     images = {}

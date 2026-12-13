@@ -19,6 +19,7 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.stereoseq import stereoseq
+from tests.integration._elements import check_all_products
 from tests.integration.readers.stereoseq._fixtures import (
     Family,
     Profile,
@@ -699,3 +700,19 @@ class TestStereoseq:
         assert isinstance(restored, DataTree)
         assert list(restored.children) == ["scale0", "scale1"]
         assert_array_equal(restored["scale1"]["image"].data.compute(), downsampled)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_dataset(root, family="outs")
+    expected = stereoseq(root, elements=("bins", "cells"), bin_sizes=(1, 50))
+    check_all_products("stereoseq", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_rejects_bin_sizes_for_cell_only_export(tmp_path: Path) -> None:
+    write_dataset(tmp_path, family="outs", products=("cells",))
+    result = stereoseq(tmp_path, elements="all")
+    assert list(result.tables) == ["cell_table"]
+    with pytest.raises(ValueError, match="bin_sizes"):
+        stereoseq(tmp_path, elements="all", bin_sizes=(50,))

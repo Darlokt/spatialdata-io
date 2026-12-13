@@ -10,6 +10,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     class _MerscopeOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe the values normalized by Click."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         slide_id: str | None
         region_id: str | None
         vpt_directory: Path | None
@@ -40,13 +41,12 @@ if TYPE_CHECKING:
 
 @click.command(name="merscope")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(["table", "cell_boundaries", "cell_boundary_slices", "transcripts", "mosaics"]),
-    multiple=True,
-    default=(),
-    help="Repeat to replace the required defaults (table, cell_boundaries, transcripts, mosaics). "
-    "Use cell_boundary_slices with --boundary-z-layers.",
+@elements_option(
+    ("table", "cell_boundaries", "cell_boundary_slices", "transcripts", "mosaics"),
+    help_text=(
+        "Repeat to replace the required defaults (table, cell_boundaries, transcripts, mosaics). Use "
+        "cell_boundary_slices with --boundary-z-layers."
+    ),
 )
 @click.option("--slide-id", type=str, default=None, help="Slide metadata. Defaults to the input parent name.")
 @click.option("--region-id", type=str, default=None, help="Region metadata. Defaults to the input directory name.")
@@ -61,7 +61,8 @@ if TYPE_CHECKING:
     type=click.IntRange(min=0),
     multiple=True,
     default=(),
-    help="Repeat in output order for cell_boundary_slices. Defaults to no slices.",
+    help="Repeat in output order for cell_boundary_slices."
+    " With --elements all, defaults to all occupied indexed planes.",
 )
 @click.option(
     "--invalid-geometries",
@@ -95,7 +96,7 @@ def merscope_command(input_path: Path, output_path: Path, **options: Unpack[_Mer
 
     result = merscope(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         slide_id=options["slide_id"],
         region_id=options["region_id"],
         vpt_directory=options["vpt_directory"],

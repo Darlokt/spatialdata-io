@@ -92,6 +92,9 @@ external files. Relative paths cannot escape through `..`.
 
 ## Selecting elements
 
+With `elements="all"`, the intensity image and mask can each stand alone. An H5AD
+requires its mask. An explicitly supplied path must exist.
+
 An explicit nonempty sequence replaces the default. Every selected file is
 required. Omitted files are skipped, even if they could supply calibration.
 

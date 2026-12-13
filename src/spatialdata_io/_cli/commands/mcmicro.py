@@ -15,6 +15,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     class _McmicroOptions(RasterWriteOptions):
         """Describe the values normalized by Click."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         dataset_id: str | None
         core_ids: tuple[int, ...]
         segmentation_methods: tuple[str, ...]
@@ -42,16 +43,12 @@ if TYPE_CHECKING:
 
 @click.command(name="mcmicro")
 @dataset_io_options
-@click.option(
-    "--elements",
-    multiple=True,
-    default=(),
-    type=click.Choice(
-        ["registered_image", "background_subtracted_image", "core_images", "tissue_masks", "segmentations", "table"]
+@elements_option(
+    ("registered_image", "background_subtracted_image", "core_images", "tissue_masks", "segmentations", "table"),
+    help_text=(
+        "Repeat for required products. Defaults to registration, declared correction, TMA cores and masks, "
+        "and available segmentations and measurements. Table includes its target labels."
     ),
-    help="Repeat for required products. Defaults to registration, declared correction, "
-    "TMA cores and masks, and available segmentations and measurements. "
-    "Table includes its target labels.",
 )
 @click.option("--dataset-id", type=str, default=None, help="Exact sample ID. Inferred for a single registration.")
 @click.option(
@@ -90,7 +87,7 @@ def mcmicro_command(input_path: Path, output_path: Path, **options: Unpack[_Mcmi
 
     result = mcmicro(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         dataset_id=options["dataset_id"],
         core_ids=options["core_ids"] or None,
         segmentation_methods=options["segmentation_methods"] or None,

@@ -11,7 +11,6 @@ Tong Li, Cartana ISS example, https://zenodo.org/records/10887810
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
@@ -20,43 +19,31 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.experimental.iss._layout import LABELS, Element, SegmentedField, discover_layout
 from spatialdata_io.experimental.iss._rasters import read_rasters
 from spatialdata_io.experimental.iss._tables import read_table
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
 
 def _selection(
-    elements: Sequence[Element] | None,
+    elements: Sequence[Element] | Literal["all"] | None,
     *,
     label_id_column: str | None,
     make_var_names_unique: bool,
     data_axes: str | None,
-) -> frozenset[Element]:
+) -> frozenset[Element] | Literal["all"]:
     """Resolve required products and reject options that would have no effect.
 
     Table rows refer to segmentation labels. An explicit table selection
     must therefore include the mask, even when intensities are omitted.
     """
-    if elements is None:
-        elements = get_args(Element)
-    if (
-        isinstance(elements, (str, bytes))
-        or not isinstance(elements, Sequence)
-        or not all(isinstance(item, str) for item in elements)
-    ):
-        message = "elements must be a sequence of product names."
-        raise TypeError(message)
-    selected = frozenset(elements)
-    if not selected or len(selected) != len(elements) or selected.difference(get_args(Element)):
-        message = (
-            f"elements must contain distinct names from {get_args(Element)} and cannot be empty, found {elements!r}."
-        )
-        raise ValueError(message)
-
+    selection = select_elements(elements, get_args(Element))
+    selected = selection if isinstance(selection, frozenset) else frozenset[Element](get_args(Element))
     if "table" in selected and LABELS not in selected:
         message = "table requires cell_labels in elements."
         raise ValueError(message)
@@ -76,13 +63,13 @@ def _selection(
     if data_axes is not None and "fullres_image" not in selected:
         message = "data_axes requires fullres_image in elements."
         raise ValueError(message)
-    return selected
+    return "all" if selection == "all" else selected
 
 
 def iss(  # noqa: PLR0913, RUF100
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     fullres_image_file: str | Path | None = None,
     cell_labels_file: str | Path | None = None,
     table_file: str | Path | None = None,
@@ -105,6 +92,8 @@ def iss(  # noqa: PLR0913, RUF100
         Dataset directory. Relative file options resolve here. Absolute
         overrides can point elsewhere.
     elements
+        Discover available files with ``"all"``. An image or mask can stand
+        alone. A table always requires its mask.
         By default require all three products. A nonempty sequence replaces
         the default and requires exactly those keys. Choose ``fullres_image``,
         ``cell_labels`` or ``table``. Include ``cell_labels`` with ``table``.
@@ -204,6 +193,14 @@ def iss(  # noqa: PLR0913, RUF100
         table_file=table_file,
         path_policy=path_policy,
     )
+    if layout.image is None and data_axes is not None:
+        message = "data_axes requires fullres_image."
+        raise ValueError(message)
+    if (label_id_column is not None or not make_var_names_unique) and (
+        not isinstance(layout, SegmentedField) or layout.table is None
+    ):
+        message = "label_id_column and disabling make_var_names_unique require table."
+        raise ValueError(message)
     image, mask = read_rasters(
         layout.image, layout.labels if isinstance(layout, SegmentedField) else None, data_axes=axes, raster=raster
     )

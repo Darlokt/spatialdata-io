@@ -82,6 +82,10 @@ files. Neither policy allows relative traversal outside the dataset.
 
 ## Selecting elements
 
+With `elements="all"`, an image can stand alone. A discovered H5AD requires the
+barcode positions and returns both the table and spot squares. An explicit grid
+alignment requires both image and spots.
+
 | `elements` | Required | When present |
 | --- | --- | --- |
 | `None` | Table and squares | Default PNG |

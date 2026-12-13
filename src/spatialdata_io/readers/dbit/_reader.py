@@ -7,13 +7,13 @@ oriented grid fills the image. No physical spacing is inferred.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from numbers import Real
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import validate_element_name
@@ -23,6 +23,7 @@ from spatialdata_io.readers.dbit._layout import Element, SpotsLayout, discover_l
 from spatialdata_io.readers.dbit._tables import SQUARES, read_spots
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
@@ -30,24 +31,6 @@ if TYPE_CHECKING:
 
 _DEFAULT_INSET = 0.125
 _HALF_CELL = 0.5
-
-
-def _elements(value: Sequence[Element] | None) -> frozenset[Element] | None:
-    """Distinguish optional discovery from explicit required products."""
-    if value is None:
-        return None
-    if (
-        isinstance(value, (str, bytes))
-        or not isinstance(value, Sequence)
-        or not all(isinstance(item, str) for item in value)
-    ):
-        message = "elements must be a sequence of product names."
-        raise TypeError(message)
-    names = frozenset(value)
-    if not names or len(names) != len(value) or names.difference(get_args(Element)):
-        message = f"elements must contain distinct names from {get_args(Element)} and cannot be empty, got {value!r}."
-        raise ValueError(message)
-    return names
 
 
 def _validate_options(dataset_id: str | None, image_alignment: str, spot_inset: float) -> float:
@@ -71,10 +54,20 @@ def _validate_options(dataset_id: str | None, image_alignment: str, spot_inset: 
     return float(spot_inset)
 
 
+def _require_products(*, image: bool, spots: bool, image_requested: bool, spots_requested: bool) -> None:
+    """Reject options with no image or spot product to consume them."""
+    if image_requested and not image:
+        message = "Image options require tissue_image in elements."
+        raise ValueError(message)
+    if spots_requested and not spots:
+        message = "Table, barcode, spot_inset and grid_extent options require spots in elements."
+        raise ValueError(message)
+
+
 def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     dataset_id: str | None = None,
     table_file: str | Path | None = None,
     barcode_positions_file: str | Path | None = None,
@@ -99,6 +92,8 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         Dataset directory. Relative file overrides resolve here. Absolute
         overrides can point elsewhere.
     elements
+        Pass ``"all"`` to discover spots and the tissue image independently.
+        A spot table requires barcode positions.
         By default require ``spots`` and include ``tissue_image`` when present.
         An explicit nonempty sequence replaces the defaults and requires
         each named product once. Spots always include the table and squares.
@@ -184,7 +179,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     >>> sdata = dbit("dataset", elements=("spots",))  # doctest: +SKIP
     >>> centres = sdata.tables["table"].obsm["spatial_grid"][:3]  # doctest: +SKIP
     """
-    selected = _elements(elements)
+    selected = select_elements(elements, get_args(Element))
     inset = _validate_options(dataset_id, image_alignment, spot_inset)
     override = validate_overrides(table_file, barcode_positions_file, tissue_image_file)
     validate_image_options(data_axes, tiff_series, tiff_level, kind=override[1] if override else None)
@@ -202,12 +197,13 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     # An explicit image option makes the otherwise optional default image required.
     if selected is None and image_requested:
         selected = frozenset[Element](get_args(Element))
-    if selected is not None and image_requested and "tissue_image" not in selected:
-        message = "Image options require tissue_image in elements."
-        raise ValueError(message)
-    if selected is not None and spots_requested and "spots" not in selected:
-        message = "Table, barcode, spot_inset and grid_extent options require spots in elements."
-        raise ValueError(message)
+    if isinstance(selected, frozenset):
+        _require_products(
+            image="tissue_image" in selected,
+            spots="spots" in selected,
+            image_requested=image_requested,
+            spots_requested=spots_requested,
+        )
 
     layout = discover_layout(
         path,
@@ -219,6 +215,13 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
         path_policy=path_policy,
     )
 
+    if selected == "all":
+        _require_products(
+            image=layout.image is not None,
+            spots=isinstance(layout, SpotsLayout),
+            image_requested=image_requested,
+            spots_requested=spots_requested,
+        )
     images = {}
     shapes = {}
     tables = {}

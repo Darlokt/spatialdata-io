@@ -115,6 +115,7 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
     cycles: frozenset[int] | None,
     channel_names: Literal["marker", "cycle_marker"],
     nuclei_marker: str | None,
+    optional_marker: bool = False,
     path_policy: PathPolicy,
 ) -> MacsimaLayout:
     """Inspect the requested regions and select their ordered measurements.
@@ -146,7 +147,11 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
 
         headers = _inspect(root, directory, entry, files)
         channels, nuclear = select_channels(
-            headers, cycles=cycles, channel_names=channel_names, nuclei_marker=nuclei_marker
+            headers,
+            cycles=cycles,
+            channel_names=channel_names,
+            nuclei_marker=nuclei_marker,
+            optional_marker=optional_marker,
         )
 
         key = f"region_{number:03d}"

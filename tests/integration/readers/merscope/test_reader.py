@@ -30,6 +30,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.merscope import merscope
 from tests._fixtures.positions import assert_position_roundtrip
+from tests.integration._elements import check_all_products
 from tests.integration.readers.merscope._fixtures import MerscopeFixture, write_merscope_dataset
 
 if TYPE_CHECKING:
@@ -716,3 +717,27 @@ class TestProvenance:
         assert points.get_partition(0).compute()["z_raw"].eq(2.5).all()
         with pytest.raises(ReaderFormatError, match="global_z"):
             points.get_partition(points.npartitions - 1).compute()
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    root = write_merscope_dataset(root).root
+    expected = merscope(
+        root,
+        elements=("table", "transcripts", "mosaics", "cell_boundaries", "cell_boundary_slices"),
+        boundary_z_layers=(0, 2),
+    )
+    check_all_products("merscope", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_events_without_cell_metadata(tmp_path: Path) -> None:
+    root = write_merscope_dataset(tmp_path).root
+    (root / "cell_metadata.csv").unlink()
+    result = merscope(root, elements="all", boundary_z_layers=(2, 0))
+    assert not result.tables
+    assert list(result.points) == ["transcripts"]
+    assert list(result.shapes) == ["cell_boundaries", "cell_boundaries_z2", "cell_boundaries_z0"]
+    (root / "cell_by_gene.csv").unlink()
+    with pytest.raises(FileNotFoundError, match="cell_by_gene"):
+        merscope(root, elements="all")

@@ -38,6 +38,7 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._akoya._images import QpiScan, scan_attributes
 from spatialdata_io.readers._akoya._labels import read_mask
 from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.options import make_raster_options
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
 def codex(  # noqa: PLR0913 - Expose each scientific and selection option explicitly.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     regions: Sequence[str] | None = None,
     cell_table_file: str | Path | None = None,
     fullres_image_file: str | Path | None = None,
@@ -96,6 +97,8 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
         inputs select only that file and explicit companions. Relative file
         options resolve under the directory or the direct file's parent.
     elements
+        Pass ``"all"`` to discover products per region and include the masks
+        supplied through ``label_files``.
         By default read available tables with circles and available images.
         Explicit names replace defaults and require every requested product.
         Include the selected target with a table. Masks are opt-in.
@@ -190,14 +193,15 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     >>> centres = sdata.tables["reg001_table"].obs[["cell_id", "x", "y"]]  # doctest: +SKIP
     """
     names = _names(regions, "regions")
-    selected = _names(elements, "elements")
-    products = None if selected is None else frozenset(selected)
+    selection = select_elements(elements, get_args(Element))
+    # Default discovery already resolves images and cells independently per region.
+    products = None if selection == "all" else selection
     validate_calibration(pixel_size_um, image_to_table)
     axes = validate_data_axes(data_axes)
     validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
     raster = make_raster_options(scale_factors, chunks)
     _validate_masks(label_files, labels_to_image)
-    _validate_selection(products, names, table_target, label_files, image_to_table)
+    _validate_selection(selection, names, table_target, label_files, image_to_table)
 
     need_cells = (
         compensation is not None
@@ -305,7 +309,7 @@ def _names[T: str](values: Sequence[T] | None, option: str) -> tuple[T, ...] | N
 
 
 def _validate_selection(
-    elements: frozenset[Element] | None,
+    elements: frozenset[Element] | Literal["all"] | None,
     regions: tuple[str, ...] | None,
     target: str,
     files: Mapping[str, str | Path] | None,
@@ -315,18 +319,16 @@ def _validate_selection(
     if regions and not all(map(is_region_selector, regions)):
         msg = "regions must contain flat, canonical positive region names or portable scan stems."
         raise ValueError(msg)
-    if elements and not elements.issubset(get_args(Element)):
-        msg = f"Unknown CODEX elements. Choose from {get_args(Element)}."
-        raise ValueError(msg)
-
-    if target not in ("cell_circles", "cell_labels") or (elements and "table" in elements and target not in elements):
+    explicit = isinstance(elements, frozenset)
+    if target not in ("cell_circles", "cell_labels") or (explicit and "table" in elements and target not in elements):
         msg = "table_target must be a selected cell_circles or cell_labels product."
         raise ValueError(msg)
-    if target == "cell_labels" and (not elements or "table" not in elements or registration is None):
+    table = elements == "all" or (explicit and "table" in elements)
+    if target == "cell_labels" and (not table or not files or registration is None):
         msg = "table_target='cell_labels' requires table, cell_labels and image_to_table."
         raise ValueError(msg)
 
-    if bool(files) != bool(elements and "cell_labels" in elements):
+    if elements != "all" and bool(files) != bool(elements and "cell_labels" in elements):
         msg = "cell_labels and label_files require each other."
         raise ValueError(msg)
     if files:

@@ -136,6 +136,11 @@ revision.
 
 ## Selecting elements
 
+With `elements="all"`, discover compatible RNA exports, segmentation planes and
+footprints, and the mosaic. Labels require both segmentation and a mosaic grid. An
+image can stand alone. Use `analysis=True` separately to include Studio
+annotations.
+
 Omit `elements` for the cell pair alone. An explicit sequence replaces the
 default. Select each product once. A missing selected artifact fails the read.
 To save expression with a registered image and labels, include the

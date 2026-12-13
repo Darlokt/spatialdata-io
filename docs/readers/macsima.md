@@ -101,6 +101,11 @@ with both folder layouts. The producer version alone cannot identify the profile
 
 ## Selecting elements
 
+With `elements="all"`, read the image and channel table per region. Also return a
+nuclear image and nuclear channel table wherever a DAPI stain remains after cycle
+filtering. If you supply `nuclei_marker`, that marker must be present in every
+selected region.
+
 An explicit nonempty `elements` sequence replaces the defaults. Every product and
 selected cycle is required in every requested region. Use exact immediate
 directory names in `regions` and nonnegative integer IDs in `cycles`. Duplicate

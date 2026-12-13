@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
@@ -49,6 +51,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers.atera._cells import Cells
+    from spatialdata_io.readers.atera._layout import AteraLayout
 
 _BBOX_SIZE = 4
 
@@ -128,28 +132,6 @@ def _cell_boundary_grid(
         message = "cell_boundary_level must be nonnegative."
         raise ValueError(message)
     return GriddedCellSelection(level, _bbox(bbox, "cell_boundary_bbox"))
-
-
-def _elements(value: Sequence[Element] | None) -> frozenset[Element]:
-    """Distinguish standard discovery from an explicit list of required elements."""
-    if value is None:
-        return DEFAULT_ELEMENTS
-    if (
-        isinstance(value, (str, bytes))
-        or not isinstance(value, Sequence)
-        or not all(isinstance(item, str) for item in value)
-    ):
-        message = "elements must be a sequence of element names."
-        raise TypeError(message)
-    names = frozenset(value)
-    if not names or len(names) != len(value):
-        message = "elements must contain distinct names and cannot be empty."
-        raise ValueError(message)
-    unknown = names.difference(get_args(Element))
-    if unknown:
-        message = f"Unknown Atera elements {sorted(unknown)!r}."
-        raise ValueError(message)
-    return names
 
 
 def _table_query(  # noqa: PLR0913
@@ -233,10 +215,36 @@ def _raster_options(  # noqa: PLR0913
     return raster
 
 
+def _products(elements: Sequence[Element] | Literal["all"] | None) -> frozenset[Element]:
+    """Allow queries for all candidate roles until the manifest resolves their availability."""
+    selection = select_elements(elements, get_args(Element))
+    if selection == "all":
+        return frozenset(get_args(Element))
+    return DEFAULT_ELEMENTS if selection is None else selection
+
+
+def _check_available(layout: AteraLayout, cells: Cells | None, *, require_shapes: bool, require_raster: bool) -> None:
+    """Enforce active geometry and raster options on the resolved archive contents."""
+    if require_shapes and (cells is None or not cells.shapes):
+        message = "invalid_geometries requires a boundary element."
+        raise ValueError(message)
+    if not (layout.morphology or layout.volume or layout.aligned or (cells and cells.labels)):
+        if require_raster:
+            message = "chunks and scale_factors require a selected image or mask."
+            raise ValueError(message)
+        if layout.counts is None and layout.transcripts is None and not (cells and cells.shapes):
+            raise ReaderFormatError(
+                context=ReaderErrorContext("atera", "elements", layout.version),
+                path=layout.root.path,
+                found="no available elements",
+                expected="a supported ROI product",
+            )
+
+
 def atera(  # noqa: PLR0913
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     table_cell_ids: Sequence[int] | None = None,
     table_bbox: tuple[float, float, float, float] | None = None,
     cell_boundary_bbox: tuple[float, float, float, float] | None = None,
@@ -264,7 +272,9 @@ def atera(  # noqa: PLR0913
     path
         Extracted ROI directory containing the native ``experiment.spatial`` manifest.
     elements
-        Required keys, replacing the default ``("morphology_focus", "cell_labels")``.
+        Pass ``"all"`` to read declared products, available archive layers
+        and post-run images. Required manifest references must resolve.
+        A sequence replaces the default ``("morphology_focus", "cell_labels")``.
         Select ``table`` with its target or use ``table_target=None``. Select
         ``transcripts``, ``nucleus_labels``, ``cell_boundaries``, ``nucleus_boundaries``,
         ``morphology_3d``, ``he_image`` and ``if_image`` independently.
@@ -386,7 +396,7 @@ def atera(  # noqa: PLR0913
     >>> sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))  # doctest: +SKIP
     >>> ids = sdata.tables["table"].obs[["cell_id", "label_id"]]  # doctest: +SKIP
     """
-    selected = _elements(elements)
+    selected = _products(elements)
     table = _table_query(
         selected,
         target=table_target,
@@ -419,6 +429,7 @@ def atera(  # noqa: PLR0913
     layout = discover_layout(
         path,
         selected,
+        discover_all=elements == "all",
         table=table,
         grid=grid,
         he_alignment=he_alignment,
@@ -427,17 +438,29 @@ def atera(  # noqa: PLR0913
         path_policy=path_policy,
     )
 
+    if features is not None and layout.transcripts is None:
+        message = "transcript_feature_names requires transcripts."
+        raise ValueError(message)
+
     primary = open_counts(layout.counts) if layout.counts is not None else nullcontext()
     with primary as counts:
         cells = None
         if layout.cells is not None:
             cells = read_cells(
                 layout.cells,
-                selected,
+                layout.elements,
                 raster=raster,
                 invalid_geometries=policy,
                 counts=counts,
                 grid=grid,
+            )
+
+        if elements == "all":
+            _check_available(
+                layout,
+                cells,
+                require_shapes=policy != "keep",
+                require_raster=chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS,
             )
 
         # Transcript assignments refer to the full population, even for a projected table.

@@ -21,6 +21,7 @@ from spatialdata_io import atera
 from spatialdata_io._cli import cli
 from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration._elements import check_all_products
 from tests.integration.readers.atera._fixtures import (
     BARCODES,
     CELL_PAIRS,
@@ -736,3 +737,58 @@ def test_single_stain_needs_no_pitch_or_other_image(tmp_path: Path) -> None:
     frames = get_transformation(result.images["he_image"], get_all=True)
     assert isinstance(frames, dict)
     assert set(frames) == {"he_image_pixels"}
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_manifest(root)
+    write_cells(root / "cells.zarr.zip", mask_shape=(33, 35))
+    write_matrices(root, include_csc=False)
+    write_images(root)
+    write_transcripts(root / "transcripts.zarr.zip", joint=True)
+    expected = atera(
+        root,
+        elements=(
+            "table",
+            "transcripts",
+            "cell_labels",
+            "nucleus_labels",
+            "cell_boundaries",
+            "nucleus_boundaries",
+            "morphology_focus",
+            "morphology_3d",
+        ),
+    )
+    check_all_products("atera", root, tmp_path / "available.zarr", expected)
+
+
+@pytest.mark.parametrize("with_csc", [True, False])
+def test_all_authoritative_manifest_references(tmp_path: Path, *, with_csc: bool) -> None:
+    path = write_manifest(tmp_path)
+    manifest = json.loads(path.read_text())
+    manifest.pop("images")
+    manifest["explorer_files"].pop("transcripts_zarr_filepath")
+    path.write_text(json.dumps(manifest))
+    primary, _ = write_matrices(tmp_path, include_csc=with_csc)
+    write_cells(tmp_path / "cells.zarr.zip")
+
+    # The optional CSC and the fallback CSR must project the same features in source order.
+    result = atera(tmp_path, elements="all", feature_ids=["ENSG_B", "ENSG_A"])
+    table = result.tables["table"]
+    assert table.var_names.tolist() == ["ENSG_A", "ENSG_B"]
+    assert isinstance(table.X, csr_array)
+    np.testing.assert_array_equal(table.X.toarray(), [[11, 0], [0, 13], [17, 19]])
+    assert not result.images
+    assert not result.points
+
+    manifest["images"] = {"morphology_3d_filepath": "missing.ome.tif"}
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(FileNotFoundError, match=r"missing.ome.tif"):
+        atera(tmp_path, elements="all")
+
+    manifest.pop("images")
+    path.write_text(json.dumps(manifest))
+    primary.unlink()
+    with pytest.raises(FileNotFoundError, match="cell_feature_matrix"):
+        atera(tmp_path, elements="all")

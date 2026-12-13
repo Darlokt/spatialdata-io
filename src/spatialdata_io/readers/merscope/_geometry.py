@@ -116,17 +116,18 @@ def _selected_batches(
     path: ArtifactFile,
     *,
     include_footprints: bool,
-    boundary_z_layers: tuple[int, ...],
+    boundary_z_layers: tuple[int, ...] | None,
 ) -> Iterator[tuple[pa.RecordBatch, pa.Array]]:
     """Keep the original rows needed for the requested products, before WKB decoding.
 
     Footprints require all planes, including rows without a stack index.
+    For slices, ``None`` discovers every indexed plane and ``()`` skips slices.
     For plane products, validate optional physical heights only on the
     requested planes. Null out other heights when the same scan must
     also supply the full footprint population.
     """
     available: set[int] = set()
-    selector = pc.SetLookupOptions(pa.array(boundary_z_layers, type=pa.uint64()))
+    selector = pc.SetLookupOptions(pa.array(boundary_z_layers or (), type=pa.uint64()))
     for batch in source.iter_batches(batch_size=_BOUNDARY_BATCH_ROWS, columns=list(columns)):
         planes = normalize_boundary_planes(batch.column("ZIndex"), path)
         if boundary_z_layers:
@@ -135,7 +136,7 @@ def _selected_batches(
             yield batch, planes
             continue
 
-        mask = pc.call_function("is_in", [planes], options=selector)
+        mask = planes.is_valid() if boundary_z_layers is None else pc.call_function("is_in", [planes], options=selector)
         if include_footprints:
             # Keep one height slot per footprint row. Mask unrelated heights
             # before conversion so an omitted plane cannot change the result.
@@ -147,7 +148,7 @@ def _selected_batches(
             if selected.num_rows:
                 yield selected, planes.filter(mask)
 
-    missing = [plane for plane in boundary_z_layers if plane not in available]
+    missing = [plane for plane in boundary_z_layers or () if plane not in available]
     if missing:
         raise schema_error(
             path,
@@ -158,7 +159,7 @@ def _selected_batches(
 
 
 def _read_slices(
-    path: ArtifactFile, *, include_footprints: bool, boundary_z_layers: tuple[int, ...]
+    path: ArtifactFile, *, include_footprints: bool, boundary_z_layers: tuple[int, ...] | None
 ) -> gpd.GeoDataFrame:
     """Decode projected batches once into an eager geometry frame in source row order.
 
@@ -173,7 +174,7 @@ def _read_slices(
 
     try:
         with pq.ParquetFile(path) as source:
-            columns = boundary_columns(source.schema_arrow, path, include_z_level=bool(boundary_z_layers))
+            columns = boundary_columns(source.schema_arrow, path, include_z_level=boundary_z_layers != ())
             if not source.metadata.num_rows:
                 raise schema_error(
                     path, BOUNDARIES, found="no cell boundaries", expected="a nonempty cell footprint population"
@@ -184,7 +185,7 @@ def _read_slices(
             for batch, planes in _selected_batches(
                 source, columns, path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers
             ):
-                if boundary_z_layers:
+                if boundary_z_layers != ():
                     plane_batches.append(planes)
                 if "ZLevel" in columns:
                     level_batches.append(normalize_boundary_levels(batch.column("ZLevel"), path))
@@ -373,7 +374,7 @@ def read_boundaries(
     path: ArtifactFile,
     *,
     include_footprints: bool,
-    boundary_z_layers: tuple[int, ...],
+    boundary_z_layers: tuple[int, ...] | None,
     policy: InvalidGeometryPolicy,
     table_ids: pd.Index | None = None,
 ) -> BoundaryProducts:
@@ -398,6 +399,9 @@ def read_boundaries(
                     expected="at least one occupied slice for every footprint cell",
                 )
 
+    if boundary_z_layers is None:
+        # Enumerate occupied source planes before any geometry drops.
+        boundary_z_layers = tuple(sorted(int(z) for z in slices["ZIndex"].dropna().unique()))
     invalid = invalid_geometry_mask(slices.geometry.to_numpy())
     footprints = None
     if source_ids is not None:

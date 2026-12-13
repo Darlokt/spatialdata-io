@@ -16,6 +16,7 @@ from spatialdata_io._cli._common import (
     bin_sizes_callback,
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     class _StereoseqOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values produced by the command's explicit option parsers."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         dataset_id: str | None
         bin_sizes: tuple[int, ...] | Literal["all"]
         square_counts_file: Path | None
@@ -47,25 +48,20 @@ if TYPE_CHECKING:
 
 @click.command(name="stereoseq")
 @dataset_io_options
-@click.option(
-    "--elements",
-    multiple=True,
-    default=(),
-    type=click.Choice(
-        [
-            "bins",
-            "cells",
-            "adjusted_cells",
-            "analyses",
-            "registered_images",
-            "cell_masks",
-            "tissue_masks",
-            "distance_masks",
-            "expression_image",
-            "expression_tissue_mask",
-        ]
+@elements_option(
+    (
+        "bins",
+        "cells",
+        "adjusted_cells",
+        "analyses",
+        "registered_images",
+        "cell_masks",
+        "tissue_masks",
+        "distance_masks",
+        "expression_image",
+        "expression_tissue_mask",
     ),
-    help="Repeat to select required products. Defaults to cells with centroids and their linked table.",
+    help_text=("Repeat to select required products. Defaults to cells with centroids and their linked table."),
 )
 @click.option("--dataset-id", default=None, help="Exact chip serial, inferred when unique.")
 @click.option(
@@ -74,7 +70,8 @@ if TYPE_CHECKING:
     default=(),
     callback=bin_sizes_callback,
     metavar="INTEGER|all",
-    help="Repeat stored sizes to read, or pass all alone. Required for bins.",
+    help="Repeat stored sizes to read, or pass all alone. Required for explicit bins."
+    " With --elements all, defaults to all stored sizes.",
 )
 @click.option(
     "--square-counts-file",
@@ -126,7 +123,7 @@ def stereoseq_command(input_path: Path, output_path: Path, **options: Unpack[_St
 
     result = stereoseq(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         dataset_id=options["dataset_id"],
         bin_sizes=options["bin_sizes"] or None,
         square_counts_file=options["square_counts_file"],

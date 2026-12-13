@@ -17,6 +17,7 @@ from spatialdata.transformations import get_transformation
 from spatialdata_io import steinbock
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration._elements import check_all_products
 from tests.integration._guides import run_guide
 from tests.integration.readers.steinbock._fixtures import write_project
 
@@ -543,3 +544,23 @@ def test_ome_reconciled_with_table_before_scaling(tmp_path: Path) -> None:
     tifffile.imwrite(image, data, photometric="minisblack", metadata={"axes": "CYX", "PhysicalSizeX": 0.51})
     with pytest.raises(ReaderFormatError, match=r"H5AD and image OME"):
         steinbock(root)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_project(root)
+    expected = steinbock(root, elements=("table", "cell_labels", "fullres_image"))
+    check_all_products("steinbock", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_complete_families(tmp_path: Path) -> None:
+    write_project(tmp_path)
+    (tmp_path / "ome").rename(tmp_path / "hidden")
+    result = steinbock(tmp_path, elements="all")
+    assert not result.images
+    assert len(result.labels) == 2
+    assert result.tables
+    (tmp_path / "masks").rename(tmp_path / "hidden_masks")
+    with pytest.raises(FileNotFoundError, match="masks"):
+        steinbock(tmp_path, elements="all")

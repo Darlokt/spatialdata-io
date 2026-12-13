@@ -90,7 +90,7 @@ types, `Literal` values and typed sequences. Keep decoder settings internal.
 | In order | Parameters | Meaning and defaults |
 | --- | --- | --- |
 | Input | `path` | Local dataset root or documented single input. |
-| Output selection | `elements` | `None` selects the standard outputs. A sequence requires the named products. |
+| Output selection | `elements` | `None` selects the standard outputs. The scalar `"all"` discovers available products. A sequence requires the named products. |
 | Dataset selection | `dataset_id`, `regions`, `bin_sizes` | Identity and subsets of the acquisition. Specify units, valid values and ordering. |
 | Source selection | `counts_source`, `fullres_image_file` | Explicit artifacts. Resolve relative paths against the dataset root. |
 | Format interpretation | `bin_geometry`, `he_alignment` | Scientific choices such as representation or registration method. |
@@ -109,7 +109,7 @@ annotations. A plane, level or resolution option refines a selected product.
 
 ### Choose how callers select outputs
 
-Expose `elements: Sequence[Element] | None = None` when products can be
+Expose `elements: Sequence[Element] | Literal["all"] | None = None` when products can be
 selected independently. Declare the reader's closed vocabulary with
 `Literal`. A reader with one fixed result needs no selector. Give each
 product one way to select it.
@@ -121,13 +121,22 @@ product one way to select it.
 | Parameterized family | Name the family once, for example `bins`. Select resolutions with `bin_sizes` and document the key pattern for each geometry and table. |
 
 Specify the **required** and **when present** parts of the standard
-selection. An explicit sequence replaces that selection. Reject bare
-strings, empty sequences, duplicates, unknown names and incompatible
-options before I/O. Require every requested product. A missing dependency
+selection. Use `readers._utils.elements.select_elements()` to preserve the
+three modes. The scalar `"all"` discovers products within the chosen
+acquisition and source modes. Document the evidence for each product.
+A shared dependency such as a feature vocabulary alone cannot establish
+a table. Resolve archive roles and occupied planes during their normal
+read. Skip absent products and reject an empty result, broken required
+references and inconsistent populations. Keep explicit overrides binding.
+
+An explicit sequence replaces the defaults. Reject other bare strings,
+`"all"` inside a sequence, empty sequences, duplicates, unknown names
+and incompatible options before I/O. Require every requested product. A missing dependency
 of a present product is an error. Return each promised key once, in
 deterministic order independent of the order of selection.
 
-A selectable table target must be included explicitly. A linked product
+In a sequence, include a selectable table target explicitly. During discovery,
+require the chosen target whenever its table is present. A linked product
 with a fixed target includes that target by definition. Document any
 choice that permits an unlinked table and how to request it. Resolve only
 dependencies of selected products, including calibration and identity.
@@ -140,6 +149,7 @@ one discovery and assembly path.
 from spatialdata_io import xenium
 
 standard = xenium("outs")
+available = xenium("outs", elements="all")
 mask = xenium("outs", elements=("cell_labels",))
 cells = xenium("outs", elements=("table", "cell_circles"), table_target="cell_circles")
 ```
@@ -331,6 +341,7 @@ python -m spatialdata_io xenium -i outs -o cells.zarr \
 
 | Python contract | Click representation |
 | --- | --- |
+| Output selection | Use `elements_option` with the reader’s product names. Omission passes `None`, `--elements all` alone passes the scalar, and repeated names pass a tuple. |
 | A sequence of fixed product names | Use a repeatable `click.Choice` with `multiple=True, default=()`. Translate omission to `None` when that selects the reader default. Forward explicit values in order so duplicates remain detectable. |
 | A vocabulary defined by the input | Accept literal values and check them against the source in the reader. For Xenium, `--feature-types all` must appear alone. |
 | A meaningful `None` distinct from omission | Give it an explicit spelling. Xenium maps `--table-target none` to an unlinked table and defaults to `cell_labels` when omitted. |

@@ -65,6 +65,20 @@ class Manifest:
         mapping = self._fields.get(section)
         return mapping.get(key) if isinstance(mapping, dict) else None
 
+    def declares(self, section: ManifestSection, key: str) -> bool:
+        """Distinguish absent roles from invalid declared paths during discovery."""
+        if section not in self._fields:
+            return False
+        mapping = self._fields[section]
+        if not isinstance(mapping, dict):
+            raise ReaderFormatError(
+                context=ReaderErrorContext("atera", section, self.version),
+                path=self.path,
+                found=repr(mapping),
+                expected="a manifest object",
+            )
+        return key in mapping
+
     def required_reference(self, section: ManifestSection, key: str) -> tuple[str, ReaderErrorContext]:
         """Return the declared text and context for a selected required artifact."""
         value = self._value(section, key)

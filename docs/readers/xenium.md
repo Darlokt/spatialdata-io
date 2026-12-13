@@ -173,6 +173,31 @@ The reader skips the 3D `morphology.ome.tif` stack.
 
 ## Selecting elements
 
+Use `elements="all"` to include every available product, including cell circles
+and any declared maximum-intensity projection. These Python and CLI examples
+read the same products.
+
+```python
+from spatialdata_io import xenium
+
+sdata = xenium("outs", elements="all")
+```
+
+```bash
+python -m spatialdata_io xenium -i outs -o available.zarr --elements all
+```
+
+Cells supply circles. Together with a count matrix they also supply the
+table. A matrix alone can supply axes for transcript points. Explorer-only
+events require `transcripts_source="explorer"` because they lack cell
+assignments. A declared image must exist.
+
+Ranger transcript-assignment imports can contain placeholder masks.
+Choose `table_target="cell_boundaries"` when those polygons exist or
+`table_target=None` for an unlinked table. In cells-only imports with
+zero nuclei, discovery keeps both valid masks and omits the verified
+empty nucleus boundaries. Contradictory records still fail.
+
 Omit `elements` to read the standard bundle and any post-run H&E or IF image
 present. An explicit selection replaces the defaults. Supply each required
 name once in a nonempty sequence. Every named product must exist. Selection

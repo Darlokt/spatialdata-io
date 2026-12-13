@@ -6,7 +6,7 @@ an HDF5 count matrix over its MatrixMarket directory or archive. Image paths
 come from the ``images`` block of ``experiment.xenium``, never from version
 guesses, because Xenium Ranger keeps the input bundle's image files.
 
-An explicit selection requires every named output. Only default discovery
+An explicit selection requires every named output. Default and all-product discovery
 treats the post-run H&E and IF images as optional. A table and transcripts
 share a count source, while circles can use the cells file on its own.
 
@@ -198,6 +198,8 @@ class XeniumLayout:
     metrics: ArtifactFile | None
     gene_panel: ArtifactFile | None
     protein_panel: ArtifactFile | None
+    requested: frozenset[Element]
+    discover_all: bool
 
 
 def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErrorContext) -> TabularSource:
@@ -362,7 +364,11 @@ def _he_registration(
 
 
 def _aligned(
-    root: DatasetRoot, experiment: Experiment, he_alignment: HeAlignment, elements: frozenset[Element] | None
+    root: DatasetRoot,
+    experiment: Experiment,
+    he_alignment: HeAlignment,
+    elements: frozenset[Element] | None,
+    entries: tuple[Path, ...] | None,
 ) -> tuple[AlignedImage, ...]:
     """Find at most one post-Xenium image per selected stain and resolve its registration.
 
@@ -373,7 +379,8 @@ def _aligned(
     if elements is not None and elements.isdisjoint(("he_image", "if_image")):
         return ()
 
-    entries = list_directory(root.path, context=context)
+    if entries is None:
+        entries = list_directory(root.path, context=context)
     images: list[AlignedImage] = []
     for suffix, kind in _ALIGNED_SUFFIXES:
         if elements is not None and f"{kind}_image" not in elements:
@@ -424,9 +431,40 @@ def _analysis(root: DatasetRoot, context: ReaderErrorContext) -> AnalysisSource:
     return AnalysisArchive(root.file("analysis.tar.gz", context=context))
 
 
+def _available(
+    experiment: Experiment, names: set[str], transcripts_source: Literal["auto", "explorer"]
+) -> frozenset[Element]:
+    """Identify candidate products without reading shared cell or matrix payloads."""
+
+    def has_table(stem: str) -> bool:
+        """Leave encoding precedence and validation to the tabular reader."""
+        return any(f"{stem}.{suffix}" in names for suffix in ("parquet", "csv", "csv.gz"))
+
+    products: set[Element] = set()
+    if has_table("cells"):
+        products.add("cell_circles")
+        if names.intersection(("cell_feature_matrix.h5", "cell_feature_matrix", "cell_feature_matrix.tar.gz")):
+            products.add("table")
+
+    if transcripts_source == "explorer" or has_table("transcripts") or "transcripts.zarr.zip" in names:
+        products.add("transcripts")
+
+    for stem in ("cell_boundaries", "nucleus_boundaries"):
+        if has_table(stem):
+            products.add(stem)
+    if "cells.zarr.zip" in names:
+        products.update(("cell_labels", "nucleus_labels"))
+
+    if "morphology_focus_filepath" in experiment.images:
+        products.add("morphology_focus")
+    if "morphology_mip_filepath" in experiment.images:
+        products.add("morphology_mip")
+    return frozenset(products)
+
+
 def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a distinct source.
     path: str | Path,
-    elements: frozenset[Element] | None,
+    elements: frozenset[Element] | Literal["all"] | None,
     *,
     transcripts_source: Literal["auto", "explorer"] = "auto",
     analysis: bool = False,
@@ -450,7 +488,13 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
     )
 
     context, family = experiment.context, experiment.family
-    requested = DEFAULT_ELEMENTS if elements is None else elements
+    entries = None
+    if elements == "all":
+        entries = list_directory(root.path, context=context("dataset layout"))
+        requested = _available(experiment, {entry.name for entry in entries}, transcripts_source)
+    else:
+        requested = DEFAULT_ELEMENTS if elements is None else elements
+
     cells_store = None
     if "cell_labels" in requested or "nucleus_labels" in requested:
         cells_store = root.file("cells.zarr.zip", context=context("cells.zarr.zip (labels and their table link)"))
@@ -498,7 +542,9 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         mip=_morphology(root, experiment, "morphology_mip_filepath", "maximum-intensity projection")
         if "morphology_mip" in requested
         else None,
-        aligned=_aligned(root, experiment, he_alignment, elements),
+        aligned=_aligned(root, experiment, he_alignment, None if elements == "all" else elements, entries),
+        requested=requested,
+        discover_all=elements == "all",
         metrics=root.optional_file("metrics_summary.csv", context=context("metrics_summary.csv")),
         gene_panel=root.optional_file("gene_panel.json", context=context("gene_panel.json")),
         protein_panel=root.optional_file("protein_panel.json", context=context("protein_panel.json")),

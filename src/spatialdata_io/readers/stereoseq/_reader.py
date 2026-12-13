@@ -24,6 +24,7 @@ import pandas as pd
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
@@ -44,9 +45,10 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
     from spatialdata_io.readers.stereoseq._cells import CellCounts
-    from spatialdata_io.readers.stereoseq._layout import CountRole, Population
+    from spatialdata_io.readers.stereoseq._layout import CountRole, Population, StereoseqLayout
 
 
 def _choice[T: str](value: T, name: str, choices: tuple[T, ...]) -> T:
@@ -82,9 +84,11 @@ def _dataset_id(value: str | None) -> str | None:
 
 
 def _bin_selection(
-    values: Sequence[int] | Literal["all"] | None, *, selected: bool
+    values: Sequence[int] | Literal["all"] | None, *, selected: bool, discover_all: bool
 ) -> tuple[int, ...] | Literal["all"]:
     """Normalize the requested bins to sorted distinct positive sizes or the all-bins selector."""
+    if discover_all and values is None:
+        return "all"
     if selected != (values is not None):
         message = "Select bins and supply bin_sizes together."
         raise ValueError(message)
@@ -110,19 +114,6 @@ def _path(value: str | Path, name: str) -> str | Path:
         message = f"{name} must contain filesystem paths; found {type(value).__name__}."
         raise TypeError(message)
     return value
-
-
-def _elements(values: Sequence[Element] | None) -> frozenset[Element]:
-    """Normalize required products independently of caller order."""
-    if values is None:
-        return frozenset({"cells"})
-    names = _sequence(values, "elements")
-    for value in names:
-        _choice(value, "elements", get_args(Element))
-    if not names or len(set(names)) != len(names):
-        message = "elements must contain distinct names and cannot be empty."
-        raise ValueError(message)
-    return frozenset(names)
 
 
 def _paths(
@@ -167,10 +158,33 @@ def _paths(
     return overrides, files
 
 
+def _check_available(layout: StereoseqLayout, *, require_bins: bool, require_cells: bool, require_raster: bool) -> None:
+    """Enforce explicit resolution, geometry and raster choices after discovery."""
+    if require_bins and layout.square is None:
+        message = "bin_sizes requires an available square GEF."
+        raise ValueError(message)
+    if require_cells and not layout.cells:
+        message = "Polygon cell_geometry requires cells or adjusted_cells."
+        raise ValueError(message)
+    if not layout.images and require_raster:
+        message = "Non-default scale_factors and chunks require a raster product."
+        raise ValueError(message)
+
+
+def _products(elements: Sequence[Element] | Literal["all"] | None, *, analyses: bool) -> frozenset[Element]:
+    """Limit analysis discovery to caller-provided files."""
+    selection = select_elements(elements, get_args(Element))
+    if selection == "all":
+        selected = frozenset[Element](e for e in get_args(Element) if e != "analyses" or analyses)
+    else:
+        selected = selection or frozenset[Element](("cells",))
+    return selected
+
+
 def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     dataset_id: str | None = None,
     bin_sizes: Sequence[int] | Literal["all"] | None = None,
     square_counts_file: str | Path | None = None,
@@ -196,6 +210,8 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     path
         Dataset root. Relative caller paths resolve under this directory.
     elements
+        Pass ``"all"`` to discover count populations and images for one chip.
+        Flat counts and analyses still need explicit paths.
         The default ``("cells",)`` reads the original cell GEF as a table
         and centroid points. An explicit sequence replaces the default.
         Select ``bins``, ``cells``, ``adjusted_cells``, ``analyses``,
@@ -204,7 +220,8 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     dataset_id
         Exact chip serial. Inferred when unique. Never renames output keys.
     bin_sizes
-        Required for bins only. Distinct positive stored side lengths in DNA
+        Required for explicitly named bins. With ``elements="all"``, omission
+        selects all stored sizes. Distinct positive stored side lengths in DNA
         nanoball grid units or ``"all"``. Output order is numeric.
     square_counts_file
         Select a square GEF explicitly for whole-chip raw counts, a flat
@@ -289,9 +306,9 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     >>> from spatialdata_io import stereoseq
     >>> slide = stereoseq("task", elements=("bins",), bin_sizes=(50,))  # doctest: +SKIP
     """
-    selected = _elements(elements)
+    selected = _products(elements, analyses=analysis_files is not None)
     serial = _dataset_id(dataset_id)
-    bins = _bin_selection(bin_sizes, selected="bins" in selected)
+    bins = _bin_selection(bin_sizes, selected="bins" in selected, discover_all=elements == "all")
     overrides, files = _paths(selected, square_counts_file, cell_counts_file, adjusted_cell_counts_file, analysis_files)
 
     _choice(cell_geometry, "cell_geometry", ("centroid", "polygon"))
@@ -304,15 +321,15 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
         raise ValueError(message)
 
     raster = make_raster_options(scale_factors, chunks)
-    if selected.issubset({"bins", "cells", "adjusted_cells", "analyses"}) and (
-        raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
-    ):
+    custom_raster = raster.scale_factors != DEFAULT_SCALE_FACTORS or raster.chunks != DEFAULT_CHUNKS
+    if selected.issubset({"bins", "cells", "adjusted_cells", "analyses"}) and custom_raster:
         message = "Non-default scale_factors and chunks require a raster product."
         raise ValueError(message)
 
     layout = discover_layout(
         path,
         elements=selected,
+        discover_all=elements == "all",
         dataset_id=serial,
         bins=bins,
         overrides=overrides,
@@ -321,6 +338,19 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
         path_policy=path_policy,
     )
 
+    if elements == "all":
+        _check_available(
+            layout,
+            require_bins=bin_sizes is not None,
+            require_cells=cell_geometry == "polygon",
+            require_raster=custom_raster,
+        )
+
+    return _assemble(layout, policy, raster)
+
+
+def _assemble(layout: StereoseqLayout, policy: InvalidGeometryPolicy, raster: RasterOptions) -> SpatialData:
+    """Reconcile selected populations before constructing elements in the shared chip frame."""
     squares = read_square(layout.square) if layout.square is not None else ()
     cells = tuple(read_cells(source) for source in layout.cells)
     populations: dict[Population, SquareCounts | CellCounts] = {s.bin_size: s for s in squares}

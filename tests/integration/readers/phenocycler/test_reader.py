@@ -21,6 +21,7 @@ from spatialdata_io import phenocycler
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
+from tests.integration._elements import check_all_products
 from tests.integration.readers.phenocycler._fixtures import (
     CIM_PROFILE,
     FUSION_PROFILE,
@@ -598,3 +599,24 @@ class TestPhenocycler:
             transform = get_transformation(tree, "global")
             assert not isinstance(transform, dict)
             np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")) @ [0.5, 0.5, 1], centre)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_qptiff(root / "A.er.qptiff")
+    write_qptiff(root / "A.qptiff", dtype="uint8")
+    expected = phenocycler(root, elements=("fullres_image", "companion_image"))
+    check_all_products("phenocycler", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_mixed_companions(tmp_path: Path) -> None:
+    write_qptiff(tmp_path / "A.er.qptiff")
+    write_qptiff(tmp_path / "A.qptiff", dtype="uint8")
+    write_qptiff(tmp_path / "B.er.qptiff")
+    assert list(phenocycler(tmp_path, elements="all").images) == [
+        "region_001_fullres_image",
+        "region_001_companion_image",
+        "region_002_fullres_image",
+    ]
+    assert list(phenocycler(tmp_path / "A.qptiff", elements="all").images) == ["fullres_image"]

@@ -43,24 +43,17 @@ class SegmentedField:
     table: ArtifactFile | None
 
 
-def discover_layout(  # noqa: PLR0913, RUF100
-    path: str | Path,
-    *,
-    elements: frozenset[Element],
+def _validate_overrides(
+    elements: frozenset[Element] | Literal["all"],
     fullres_image_file: str | Path | None,
     cell_labels_file: str | Path | None,
     table_file: str | Path | None,
-    path_policy: PathPolicy,
-) -> ImageOnly | SegmentedField:
-    """Resolve selected file roles for a single ISS field.
-
-    A direct override must match its selected role. An intensity image
-    can stand alone, but an expression table needs a separate mask file.
-    """
+) -> None:
+    """Check file types and selection conflicts before opening the dataset."""
     for role, value in (("fullres_image", fullres_image_file), (LABELS, cell_labels_file), ("table", table_file)):
         if value is None:
             continue
-        if role not in elements:
+        if elements != "all" and role not in elements:
             message = f"{role}_file requires {role!r} in elements."
             raise ValueError(message)
         if not isinstance(value, (str, Path)):
@@ -71,21 +64,50 @@ def discover_layout(  # noqa: PLR0913, RUF100
             message = f"{role}_file must end in one of {suffixes}, found {value!r}."
             raise ValueError(message)
 
+
+def discover_layout(  # noqa: PLR0913, RUF100
+    path: str | Path,
+    *,
+    elements: frozenset[Element] | Literal["all"],
+    fullres_image_file: str | Path | None,
+    cell_labels_file: str | Path | None,
+    table_file: str | Path | None,
+    path_policy: PathPolicy,
+) -> ImageOnly | SegmentedField:
+    """Resolve selected file roles for a single ISS field.
+
+    A direct override must match its selected role. An intensity image
+    can stand alone, but an expression table needs a separate mask file.
+    """
+    _validate_overrides(elements, fullres_image_file, cell_labels_file, table_file)
     context = ReaderErrorContext("iss", "dataset layout")
     root = DatasetRoot.open(path, context=context, path_policy=path_policy)
 
-    def source(role: Element, override: str | Path | None, default: str) -> ArtifactFile:
+    def source(role: Element, override: str | Path | None, default: str) -> ArtifactFile | None:
         """Resolve a caller override against the field root or require the published filename."""
         artifact = ReaderErrorContext("iss", role)
-        if override is None:
-            return root.file(default, context=artifact)
-        return root.caller_file(override, context=artifact)
+        if elements != "all" and role not in elements:
+            return None
+        if override is not None:
+            return root.caller_file(override, context=artifact)
 
-    image = source("fullres_image", fullres_image_file, "raw.ome.tif") if "fullres_image" in elements else None
-    if image is not None and LABELS not in elements:
+        if elements == "all":
+            return root.optional_file(default, context=artifact)
+        return root.file(default, context=artifact)
+
+    image = source("fullres_image", fullres_image_file, "raw.ome.tif")
+    labels = source(LABELS, cell_labels_file, "label.ome.tif")
+    table = source("table", table_file, "iss.h5ad")
+
+    if labels is None:
+        if table is not None:
+            raise ReaderFormatError(context=context, path=table, found="table without a mask", expected="cell_labels")
+        if image is None:
+            raise ReaderFormatError(
+                context=context, path=root.path, found="no available elements", expected="an image or mask"
+            )
         return ImageOnly(image)
 
-    labels = source(LABELS, cell_labels_file, "label.ome.tif")
     if image is not None and labels.samefile(image):
         raise ReaderFormatError(
             context=context,
@@ -94,5 +116,4 @@ def discover_layout(  # noqa: PLR0913, RUF100
             expected="distinct image and cell label files",
         )
 
-    table = source("table", table_file, "iss.h5ad") if "table" in elements else None
     return SegmentedField(labels, image, table)

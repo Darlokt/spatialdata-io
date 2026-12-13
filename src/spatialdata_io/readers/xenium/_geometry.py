@@ -424,8 +424,17 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
         nuclei = read_polygons(
             layout.nucleus_boundaries, family, "nucleus", store, population=population, context=context
         )
-        kept = apply_policy(nuclei, policy) & ~nuclei.cell_ids.isin(dropped)
-        elements["nucleus_boundaries"] = make_nucleus_polygons(nuclei, kept, pixel_size)
+        # Ranger cells-only imports can declare an empty native nucleus set.
+        absent = (
+            layout.discover_all
+            and store is not None
+            and store.nucleus_cells is not None
+            and len(store.nucleus_cells) == 0
+            and nuclei.cell_ids.empty
+        )
+        if not absent:
+            kept = apply_policy(nuclei, policy) & ~nuclei.cell_ids.isin(dropped)
+            elements["nucleus_boundaries"] = make_nucleus_polygons(nuclei, kept, pixel_size)
 
     keep = ~cells.ids.isin(dropped) if cells is not None and len(dropped) else None
     if circles and cells is not None:

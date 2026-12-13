@@ -9,6 +9,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     class _SeqfishOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe the values normalized by the Click command."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         rois: tuple[str, ...]
         table_target: Literal["cell_labels", "cell_boundaries", "cell_circles", "none"]
         invalid_geometries: Literal["keep", "drop", "raise"]
@@ -36,12 +37,11 @@ if TYPE_CHECKING:
 
 @click.command(name="seqfish")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(["table", "dapi_image", "cell_labels", "transcripts", "cell_boundaries", "cell_circles"]),
-    multiple=True,
-    default=(),
-    help="Repeat to replace the default selection of table, dapi_image, cell_labels, transcripts and cell_boundaries.",
+@elements_option(
+    ("table", "dapi_image", "cell_labels", "transcripts", "cell_boundaries", "cell_circles"),
+    help_text=(
+        "Repeat to replace the default selection of table, dapi_image, cell_labels, transcripts and cell_boundaries."
+    ),
 )
 @click.option(
     "--rois",
@@ -75,7 +75,7 @@ def seqfish_command(input_path: Path, output_path: Path, **options: Unpack[_Seqf
 
     result = seqfish(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         rois=options["rois"] or None,
         table_target=None if options["table_target"] == "none" else options["table_target"],
         invalid_geometries=options["invalid_geometries"],

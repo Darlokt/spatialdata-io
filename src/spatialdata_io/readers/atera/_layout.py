@@ -132,6 +132,7 @@ class Segmentation(CellIndex):
     """Cells archive and the independent manifest calibration for its mask grid."""
 
     pixel_size: float | None
+    discover_all: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +165,7 @@ class AteraLayout:
     morphology: Morphology | None
     volume: Volume | None
     aligned: tuple[AlignedImage | RegisteredStain, ...]
+    elements: frozenset[Element]
 
 
 def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSection, key: str) -> ArtifactFile:
@@ -219,7 +221,7 @@ def _registration(
 
 
 def _post_run_images(
-    root: DatasetRoot, manifest: Manifest, selected: frozenset[Element], mode: HeAlignment
+    root: DatasetRoot, manifest: Manifest, selected: frozenset[Element], mode: HeAlignment, *, optional: bool
 ) -> tuple[AlignedImage | RegisteredStain, ...]:
     """Pair only requested stains in the logical ROI directory."""
     if selected.isdisjoint(("he_image", "if_image")):
@@ -231,6 +233,8 @@ def _post_run_images(
         if f"{kind}_image" not in selected:
             continue
         matches = [path for path in entries if path.name.endswith(suffix)]
+        if not matches and optional and (kind != "he" or mode == "auto"):
+            continue
         if len(matches) != 1:
             raise ReaderFormatError(
                 context=context,
@@ -246,11 +250,40 @@ def _post_run_images(
     return tuple(images)
 
 
+def _available(
+    manifest: Manifest, table: TableQuery | None, grid: GriddedCellSelection | None, focus_level: int, volume_level: int
+) -> tuple[frozenset[Element], TableQuery | None]:
+    """Resolve declared roles and any additional requirements of explicit queries."""
+    products: set[Element] = {"he_image", "if_image"}
+    if manifest.declares("images", "morphology_2d_filepath") or focus_level:
+        products.add("morphology_focus")
+    if manifest.declares("images", "morphology_3d_filepath") or volume_level:
+        products.add("morphology_3d")
+
+    if manifest.declares("explorer_files", "transcripts_zarr_filepath"):
+        products.add("transcripts")
+    if manifest.declares("explorer_files", "cells_zarr_filepath") or grid is not None:
+        products.update(("cell_labels", "nucleus_labels", "cell_boundaries", "nucleus_boundaries"))
+
+    if manifest.declares("explorer_files", "cell_feature_zarr_filepath"):
+        products.add("table")
+        if table is not None and table.target is not None:
+            products.add(table.target)
+    elif table == TableQuery("cell_labels"):
+        table = None
+    else:
+        message = "Row or feature selection and nondefault table_target require table."
+        raise ValueError(message)
+
+    return frozenset(products), table
+
+
 def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifact.
     path: str | Path,
     selected: frozenset[Element],
     *,
     table: TableQuery | None = None,
+    discover_all: bool = False,
     grid: GriddedCellSelection | None = None,
     he_alignment: HeAlignment = "auto",
     focus_level: int = 0,
@@ -277,6 +310,8 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
             ) from error
         raise
     manifest = read_manifest(file)
+    if discover_all:
+        selected, table = _available(manifest, table, grid, focus_level, volume_level)
 
     counts = None
     if table is not None:
@@ -289,7 +324,7 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
     cells: CellIndex | None = None
     if not selected.isdisjoint(MASKS | BOUNDARIES):
         cells = Segmentation(
-            _require_file(root, manifest, "explorer_files", "cells_zarr_filepath"), manifest.pixel_size()
+            _require_file(root, manifest, "explorer_files", "cells_zarr_filepath"), manifest.pixel_size(), discover_all
         )
     elif table is not None and table.bbox is not None:
         cells = CellIndex(_require_file(root, manifest, "explorer_files", "cells_zarr_filepath"))
@@ -322,5 +357,6 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
         else None,
         focus,
         volume,
-        _post_run_images(root, manifest, selected, he_alignment),
+        _post_run_images(root, manifest, selected, he_alignment, optional=discover_all),
+        selected,
     )

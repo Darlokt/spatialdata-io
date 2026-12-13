@@ -79,6 +79,7 @@ class RoiLayout:
     expression: TableFiles | EventFiles | None
     standalone_cells: ArtifactFile | None
     pixels: PixelFiles | None
+    elements: frozenset[Element]
 
     def key(self, element: Element) -> str:
         """Keep the ROI suffix on each product key even in a single-ROI read."""
@@ -90,13 +91,12 @@ class SeqfishLayout:
     """Validated paths in the requested acquisition order."""
 
     root: DatasetRoot
-    elements: frozenset[Element]
     rois: tuple[RoiLayout, ...]
 
 
 def discover_layout(
     path: str | Path,
-    elements: frozenset[Element],
+    elements: frozenset[Element] | Literal["all"],
     *,
     rois: tuple[str, ...] | None = None,
     path_policy: PathPolicy = "strict",
@@ -108,13 +108,17 @@ def discover_layout(
     own ROI and reject collisions after repairing the output names.
     """
     root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
-    suffixes = {suffix for kind in (_PRIMARY if rois is not None else elements) for suffix in _PRIMARY[kind]}
-    prefixes = {
-        entry.name.removesuffix(suffix)
-        for entry in list_directory(root.path, context=_CONTEXT)
-        for suffix in suffixes
-        if entry.name.endswith(suffix)
+    suffixes = {
+        suffix
+        for kind in (_PRIMARY if rois is not None or elements == "all" else elements)
+        for suffix in _PRIMARY[kind]
     }
+    # A matrix can supply transcript axes, but alone it establishes no ROI product.
+    if elements == "all" and rois is None:
+        suffixes.discard(_COUNTS)
+
+    entries = {entry.name for entry in list_directory(root.path, context=_CONTEXT)}
+    prefixes = {name.removesuffix(suffix) for name in entries for suffix in suffixes if name.endswith(suffix)}
 
     if rois is None:
         if not prefixes:
@@ -133,15 +137,32 @@ def discover_layout(
             expected=f"ROIs in {sorted(prefixes)!r}",
         )
 
-    layouts = tuple(_roi_layout(root, prefix, elements, single=len(rois) == 1) for prefix in rois)
-    if conflicts := colliding_element_names(roi.key(kind) for roi in layouts for kind in sorted(elements)):
+    def products(prefix: str) -> frozenset[Element]:
+        """Require both cell files for a table even when points use the count header."""
+        if elements != "all":
+            return elements
+
+        available = frozenset(
+            kind for kind, primary in _PRIMARY.items() if all(prefix + part in entries for part in primary)
+        )
+        if not available:
+            raise ReaderFormatError(
+                context=_CONTEXT,
+                path=root.path,
+                found=f"no available elements for {prefix!r}",
+                expected="at least one supported ROI product",
+            )
+        return available
+
+    layouts = tuple(_roi_layout(root, prefix, products(prefix), single=len(rois) == 1) for prefix in rois)
+    if conflicts := colliding_element_names(roi.key(kind) for roi in layouts for kind in sorted(roi.elements)):
         raise ReaderFormatError(
             context=_CONTEXT,
             path=root.path,
             found=f"ROIs {rois!r} produce keys {conflicts!r} equal ignoring case",
             expected="distinct repaired ROI names for keys and frames",
         )
-    return SeqfishLayout(root, elements, layouts)
+    return SeqfishLayout(root, layouts)
 
 
 def _roi_layout(root: DatasetRoot, prefix: str, elements: frozenset[Element], *, single: bool) -> RoiLayout:
@@ -170,4 +191,4 @@ def _roi_layout(root: DatasetRoot, prefix: str, elements: frozenset[Element], *,
             artifact(_MASK) if "cell_labels" in elements else None,
             artifact(_OUTLINES) if "cell_boundaries" in elements else None,
         )
-    return RoiLayout(prefix, name, "global" if single else f"roi_{name}", expression, cells, pixels)
+    return RoiLayout(prefix, name, "global" if single else f"roi_{name}", expression, cells, pixels, elements)

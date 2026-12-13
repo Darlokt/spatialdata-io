@@ -27,6 +27,7 @@ from spatialdata_io._cli.commands.visium import visium_command
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium import visium
 from tests._fixtures.positions import assert_position_roundtrip
+from tests.integration._elements import check_all_products
 from tests.integration.readers.visium._fixtures import (
     _gzip,
     _write_calibrated_grid,
@@ -733,3 +734,22 @@ class TestPathPolicy:
                 visium(tmp_path, dataset_id="sample")
             (tmp_path / artifact).unlink()
             target.rename(tmp_path / artifact)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_spots(root)
+    expected = visium(root, elements=("spots", "hires_image", "lowres_image"))
+    check_all_products("visium", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_preview_only(tmp_path: Path) -> None:
+    write_spots(tmp_path)
+    (tmp_path / "filtered_feature_bc_matrix.h5").unlink()
+    (tmp_path / "spatial/tissue_hires_image.png").unlink()
+    result = visium(tmp_path, elements="all")
+    assert list(result.images) == ["lowres_image"]
+    assert not result.tables
+    with pytest.raises(FileNotFoundError, match="missing"):
+        visium(tmp_path, elements="all", fullres_image_file="missing.tif")

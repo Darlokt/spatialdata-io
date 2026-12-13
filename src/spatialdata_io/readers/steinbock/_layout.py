@@ -16,11 +16,11 @@ https://bodenmillergroup.github.io/steinbock/latest/file-types/
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
@@ -28,6 +28,8 @@ from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.steinbock._schemas import CELL_TABLE_CONTEXT, IMAGE_METADATA_CONTEXT
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 Element = Literal["fullres_image", "cell_labels", "table"]
@@ -75,29 +77,18 @@ class MaskLayout:
     mask_name: str
 
 
-def select_elements(
-    elements: Sequence[Element] | None, mask_directory: str | Path | None, table_file: str | Path | None
-) -> frozenset[Element]:
+def validate_selection(
+    elements: Sequence[Element] | Literal["all"] | None,
+    mask_directory: str | Path | None,
+    table_file: str | Path | None,
+) -> frozenset[Element] | Literal["all"]:
     """Validate the selection and include the mask family for any table request.
 
     A custom segmentation and its measurements must be supplied together.
     Matching filenames alone cannot establish that they describe the same cells.
     """
-    allowed = get_args(Element)
-    if elements is None:
-        elements = allowed
-    if (
-        isinstance(elements, str | bytes)
-        or not isinstance(elements, Sequence)
-        or not all(isinstance(item, str) for item in elements)
-    ):
-        message = "elements must be a sequence of product names."
-        raise TypeError(message)
-    selected = frozenset(elements)
-    if not selected or selected.difference(allowed) or len(selected) != len(elements):
-        message = f"elements must contain one or more distinct choices from {allowed}, got {elements!r}."
-        raise ValueError(message)
-
+    selection = select_elements(elements, get_args(Element))
+    selected = frozenset[Element](get_args(Element)) if selection is None else selection
     for name, value in (("mask_directory", mask_directory), ("table_file", table_file)):
         if value is not None and not isinstance(value, str | Path):
             message = f"{name} must be a string or Path."
@@ -106,6 +97,11 @@ def select_elements(
             message = f"{name} cannot be blank."
             raise ValueError(message)
 
+    if selected == "all":
+        if table_file is not None and mask_directory is None:
+            message = "For a linked table, specify both mask_directory and table_file or omit both."
+            raise ValueError(message)
+        return selected
     if "table" in selected:
         if (mask_directory is None) != (table_file is None):
             message = "For a linked table, specify both mask_directory and table_file or omit both."
@@ -146,10 +142,32 @@ def _files(
     return files
 
 
+def _available(
+    root: DatasetRoot, mask_directory: str | Path | None, table_file: str | Path | None
+) -> frozenset[Element]:
+    """Resolve complete families and enforce paired segmentation overrides."""
+    names = {p.name for p in list_directory(root.path, context=_LAYOUT)}
+    products: set[Element] = set()
+    if "ome" in names:
+        products.add("fullres_image")
+    if mask_directory is not None or "masks" in names:
+        products.add("cell_labels")
+    if table_file is not None or "cells.h5ad" in names:
+        if mask_directory is not None and table_file is None:
+            message = "For a linked table, specify both mask_directory and table_file or omit both."
+            raise ValueError(message)
+        products.update(("table", "cell_labels"))
+    if not products:
+        raise ReaderFormatError(
+            context=_LAYOUT, path=root.path, found="no available elements", expected="images or masks"
+        )
+    return frozenset(products)
+
+
 def discover_layout(
     path: str | Path,
     *,
-    selected: frozenset[Element],
+    selected: frozenset[Element] | Literal["all"],
     mask_directory: str | Path | None,
     table_file: str | Path | None,
     path_policy: PathPolicy,
@@ -161,6 +179,8 @@ def discover_layout(
     opening any TIFFs or the optional H5AD.
     """
     root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
+    if selected == "all":
+        selected = _available(root, mask_directory, table_file)
     images = _files(root, "fullres_image") if "fullres_image" in selected else {}
     directory = Path(mask_directory).expanduser() if mask_directory is not None else None
     masks = _files(root, "cell_labels", directory) if "cell_labels" in selected else {}

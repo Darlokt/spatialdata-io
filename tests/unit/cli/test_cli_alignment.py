@@ -89,7 +89,29 @@ class TestDatasetCommands:
             assert elements.multiple
             assert elements.default == ()
             assert isinstance(elements.type, click.Choice)
-            assert tuple(elements.type.choices) == get_args(importlib.import_module(f"{case.module}._layout").Element)
+            assert tuple(elements.type.choices) == (
+                *get_args(importlib.import_module(f"{case.module}._layout").Element),
+                "all",
+            )
+
+    def test_available_elements(self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture) -> None:
+        command = cli.commands[case.command]
+        if case.reader == "curio":
+            assert "elements" not in {option.name for option in command.params}
+            return
+
+        reader = mocker.patch(f"{case.module}.{case.reader}")
+        args = ["-i", str(tmp_path), "-o", str(tmp_path / "out.zarr"), "--elements", "all"]
+
+        for name in ("all", get_args(importlib.import_module(f"{case.module}._layout").Element)[0]):
+            invalid = CliRunner().invoke(command, [*args, "--elements", name])
+            assert invalid.exit_code == 2
+            assert "on its own" in invalid.output
+            reader.assert_not_called()
+
+        result = CliRunner().invoke(command, args)
+        assert result.exit_code == 0, result.output
+        assert reader.call_args.kwargs["elements"] == "all"
 
     def test_omitted_options_match_python(self, case: _ReaderCase, tmp_path: Path, mocker: MockerFixture) -> None:
         function = getattr(importlib.import_module(case.module), case.reader)

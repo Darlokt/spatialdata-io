@@ -220,7 +220,9 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
     return MtxFiles(member("matrix.mtx"), member("barcodes.tsv"), member("features.tsv"))
 
 
-def _count_source(root: DatasetRoot, source: str | Path | None) -> tuple[str, H5Counts | MtxFiles]:
+def _count_source(
+    root: DatasetRoot, source: str | Path | None, *, optional: bool
+) -> tuple[str, H5Counts | MtxFiles] | None:
     """Resolve the requested count source and read any HDF5 identity metadata.
 
     Without an override, prefer standard filtered HDF5, then MEX, then a
@@ -251,6 +253,8 @@ def _count_source(root: DatasetRoot, source: str | Path | None) -> tuple[str, H5
             search_path=root.path,
         )
 
+        if optional and candidate is None:
+            return None
         # Preserve the precise missing-file diagnostic for the standard path.
         path = candidate or root.path / FILTERED_H5
         if path.name.endswith(FILTERED_MTX):
@@ -292,9 +296,11 @@ def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> Posi
     return classify_position_row(columns, path=path, context=context)
 
 
-def _discover_spots(root: DatasetRoot, source: str | Path | None, dataset_id: str | None) -> tuple[SpotSource, str]:
+def _discover_spots(
+    root: DatasetRoot, matrix: tuple[str, H5Counts | MtxFiles], dataset_id: str | None
+) -> tuple[SpotSource, str]:
     """Pair the count source with positions and resolve the library ID from caller, HDF5 or prefix."""
-    stem, counts = _count_source(root, source)
+    stem, counts = matrix
     role, prefix = _matrix_identity(stem)
     library_id = counts.metadata.library_id if isinstance(counts, H5Counts) else None
     version = counts.metadata.spaceranger_version if isinstance(counts, H5Counts) else None
@@ -320,7 +326,7 @@ def _discover_spots(root: DatasetRoot, source: str | Path | None, dataset_id: st
 def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     path: str | Path,
     *,
-    elements: frozenset[Element] | None = None,
+    elements: frozenset[Element] | Literal["all"] | None = None,
     dataset_id: str | None = None,
     counts_source: str | Path | None = None,
     original: tuple[str | Path, ImageKind] | None = None,
@@ -329,8 +335,10 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     """Resolve spot and preview dependencies, or the original alone without a scale file."""
     root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
     spots = None
-    if elements is None or "spots" in elements:
-        spots, dataset_id = _discover_spots(root, counts_source, dataset_id)
+    if elements is None or elements == "all" or "spots" in elements:
+        matrix = _count_source(root, counts_source, optional=elements == "all")
+        if matrix is not None:
+            spots, dataset_id = _discover_spots(root, matrix, dataset_id)
     version = spots.version if spots else None
 
     fullres = None
@@ -338,22 +346,33 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
         fullres = Original(
             root.caller_file(original[0], context=_context("full-resolution image", version)), original[1]
         )
-        if elements == {"fullres_image"}:
-            return OriginalOnly(root, dataset_id, fullres)
 
     def preview(name: Element, filename: str) -> ArtifactFile | None:
         """Require an explicitly selected preview and allow absent previews in the default read."""
         context = _context(name.replace("_", " "), version)
-        if elements is None:
+        if elements is None or elements == "all":
             return root.optional_file(f"spatial/{filename}", context=context)
         return root.file(f"spatial/{filename}", context=context) if name in elements else None
+
+    hires = preview("hires_image", HIRES_IMAGE)
+    lowres = preview("lowres_image", LOWRES_IMAGE)
+
+    if spots is None and hires is None and lowres is None:
+        if fullres is None:
+            raise ReaderFormatError(
+                context=_context("elements"),
+                path=root.path,
+                found="no available elements",
+                expected="a count matrix, a preview or a supplied original",
+            )
+        return OriginalOnly(root, dataset_id, fullres)
 
     return SpatialLayout(
         root,
         dataset_id,
         fullres,
         root.file(f"spatial/{SCALE_FACTORS}", context=_context("scale factors", version)),
-        preview("hires_image", HIRES_IMAGE),
-        preview("lowres_image", LOWRES_IMAGE),
+        hires,
+        lowres,
         spots,
     )

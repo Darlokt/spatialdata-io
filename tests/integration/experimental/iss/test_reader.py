@@ -20,6 +20,8 @@ from xarray import DataTree
 from spatialdata_io import __version__
 from spatialdata_io.experimental import iss
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration._elements import check_all_products
+from tests.integration.experimental.iss._fixtures import write_iss_dataset
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -187,3 +189,26 @@ def test_duplicate_report_only_after_both_slots_succeed(
         assert slot.has_canonical_format
         assert slot.dtype == np.dtype("float32")
         np.testing.assert_array_equal(slot.data, [total, 7])
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    write_iss_dataset(root)
+    expected = iss(root, elements=("fullres_image", "cell_labels", "table"))
+    check_all_products("iss", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_requires_the_table_target(tmp_path: Path) -> None:
+    root = write_iss_dataset(tmp_path / "field").root
+    (root / "label.ome.tif").unlink()
+    with pytest.raises(ReaderFormatError, match="cell_labels"):
+        iss(root, elements="all")
+    (root / "iss.h5ad").unlink()
+    assert list(iss(root, elements="all").images) == ["fullres_image"]
+    with pytest.raises(FileNotFoundError):
+        iss(root)
+    with pytest.raises(FileNotFoundError):
+        iss(root, elements="all", table_file="missing.h5ad")
+    (root / "raw.ome.tif").unlink()
+    with pytest.raises(ReaderFormatError, match="no available"):
+        iss(root, elements="all")

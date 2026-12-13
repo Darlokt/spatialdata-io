@@ -31,6 +31,7 @@ from spatialdata_io.readers._akoya._images import display_names, read_scan, scan
 from spatialdata_io.readers._akoya._labels import read_mask
 from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import colliding_element_names, validate_element_name
@@ -89,8 +90,21 @@ def _check_files(files: Mapping[str, str | Path], chosen: tuple[str, ...] | None
         raise ValueError(message)
 
 
+def _products(elements: Sequence[Element] | Literal["all"] | None, *, masks: bool) -> tuple[Element, ...]:
+    """Include supplied masks and eligible companions during discovery."""
+    selection = select_elements(elements, get_args(Element))
+    selected: tuple[Element, ...]
+    if selection == "all":
+        selected = ("fullres_image", "companion_image") if not masks else get_args(Element)
+    elif selection is None:
+        selected = ("fullres_image",)
+    else:
+        selected = tuple(e for e in get_args(Element) if e in selection)
+    return selected
+
+
 def _selection(
-    elements: Sequence[Element] | None,
+    elements: Sequence[Element] | Literal["all"] | None,
     regions: Sequence[str] | None,
     files: Mapping[str, str | Path] | None,
     registrations: Mapping[str, Affine] | None,
@@ -102,11 +116,8 @@ def _selection(
     images, the same mapping may cover a subset of selected regions.
     Each registration must refer to a supplied mask.
     """
-    selected: tuple[Element, ...] = _names(elements, "elements") or ("fullres_image",)
+    selected = _products(elements, masks=files is not None)
     chosen = _names(regions, "regions")
-    if unknown := set(selected).difference(get_args(Element)):
-        message = f"Unknown elements {sorted(unknown)}. Choose from {get_args(Element)}."
-        raise ValueError(message)
     if ("instance_labels" in selected) != (files is not None):
         message = "instance_labels and label_files must be supplied together."
         raise ValueError(message)
@@ -224,7 +235,7 @@ def _assemble(
 def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster options.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     regions: Sequence[str] | None = None,
     label_files: Mapping[str, str | Path] | None = None,
     labels_to_image: Mapping[str, Affine] | None = None,
@@ -248,7 +259,9 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
         Directory, processed QPTIFF or individual QPI component TIFF. A
         file fixes the reference. Directories prefer extended-range pixels.
     elements
-        Default requires only ``fullres_image`` per selected region. Explicit
+        Pass ``"all"`` to include each available companion and supplied mask
+        alongside its reference image.
+        The default requires only ``fullres_image`` per selected region. Explicit
         choices replace defaults. ``companion_image`` requires a matching
         ordinary uint8 encoding of every extended reference.
         ``instance_labels`` emits a mask for each entry in ``label_files``.
@@ -334,6 +347,7 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
     layout = discover_layout(
         path,
         elements=selected,
+        optional_companion=elements == "all",
         regions=chosen,
         label_files=label_files or {},
         labels_to_image=labels_to_image or {},
@@ -344,6 +358,7 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
         validate_element_name(region.prefix + product, parameter="elements")
         for region in layout.regions
         for product in selected
+        if product != "companion_image" or isinstance(region.scans, ScanPair)
         if product != "instance_labels" or region.mask is not None
     ]
     if collisions := colliding_element_names(keys):

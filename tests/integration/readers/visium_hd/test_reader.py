@@ -26,6 +26,7 @@ from spatialdata_io import visium_hd
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.visium_hd import _reader
 from tests._fixtures.positions import assert_position_roundtrip
+from tests.integration._elements import check_all_products
 from tests.integration.readers.visium_hd._fixtures import (
     CELL_IDS,
     HOMOGRAPHY,
@@ -84,7 +85,8 @@ class TestSourcePoints:
         assert isinstance(matrix, csr_array)
         assert_array_equal(matrix.toarray(), bundle.raw[16])
 
-    def test_insufficient_landmarks(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("elements", [None, "all"])
+    def test_insufficient_landmarks(self, tmp_path: Path, elements: Literal["all"] | None) -> None:
         bundle = write_bundle(tmp_path, sizes=(16,), segmented=False)
         path = tmp_path / "binned_outputs/square_016um"
         positions = path / "spatial/tissue_positions.parquet"
@@ -95,12 +97,12 @@ class TestSourcePoints:
         )
 
         with pytest.warns(UserWarning, match="too few independent sites.*fullres_pixels"):
-            result = visium_hd(tmp_path)
+            result = visium_hd(tmp_path, elements=elements)
         assert list(result.points) == ["square_016um"]
         assert result.attrs["visium_hd"]["registration_source"] == "unregistered"
 
         with pytest.raises(ReaderFormatError, match="more than four sites"):
-            visium_hd(tmp_path, bin_geometry="labels")
+            visium_hd(tmp_path, elements=elements, bin_geometry="labels")
 
     @pytest.mark.parametrize("problem", ["shift", "extent"])
     def test_cross_resolution_validation(self, tmp_path: Path, problem: str) -> None:
@@ -812,3 +814,63 @@ class TestPathPolicy:
             visium_hd(bundle.root)
 
         assert_spatial_data_objects_are_identical(visium_hd(bundle.root, path_policy="relaxed"), expected)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_bundle(root, images=True)
+    expected = visium_hd(
+        root,
+        elements=(
+            "bins",
+            "cell_table",
+            "nucleus_table",
+            "nucleus_boundaries",
+            "hires_image",
+            "lowres_image",
+            "cytassist_image",
+        ),
+    )
+    check_all_products("visium-hd", root, tmp_path / "available.zarr", expected)
+
+
+@pytest.mark.parametrize("extra", ["preview", "segmentation"])
+def test_all_coarse_calibration_requires_bins_alone(tmp_path: Path, extra: str) -> None:
+    write_bundle(tmp_path, sizes=(8,), segmented=False)
+    with pytest.warns(UserWarning, match="no native"):
+        calibrated = visium_hd(tmp_path, elements="all")
+    assert calibrated.coordinate_systems == ["global"]
+    assert list(calibrated.labels) == ["square_008um"]
+    points = visium_hd(tmp_path, elements="all", bin_geometry="source_points")
+    assert points.coordinate_systems == ["fullres_pixels"]
+    if extra == "preview":
+        (tmp_path / "spatial").mkdir()
+        _write_png(tmp_path / "spatial/tissue_hires_image.png", np.zeros((4, 4, 3), dtype=np.uint8))
+    else:
+        (tmp_path / "segmented_outputs").mkdir()
+        (tmp_path / "segmented_outputs/cell_segmentations.geojson").touch()
+    with pytest.raises(ReaderFormatError, match="native 2"):
+        visium_hd(tmp_path, elements="all")
+    with pytest.warns(UserWarning, match="no native"):
+        assert visium_hd(tmp_path, elements=("bins",)).labels
+
+
+def test_all_nucleus_boundaries_without_mappings(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+    (tmp_path / "segmented_outputs/barcode_mappings.parquet").unlink()
+    result = visium_hd(tmp_path, elements="all")
+    assert "nucleus_boundaries" in result.shapes
+    assert "nucleus_table" not in result.tables
+
+
+def test_all_native_grid_can_supply_only_calibration(tmp_path: Path) -> None:
+    write_bundle(tmp_path, sizes=(2,), segmented=False, images=True)
+    (tmp_path / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5").unlink()
+
+    result = visium_hd(tmp_path, elements="all")
+    assert set(result.images) == {"cytassist_image", "hires_image", "lowres_image"}
+    assert not result.tables
+
+    with pytest.raises(FileNotFoundError, match=r"filtered_feature_bc_matrix\.h5"):
+        visium_hd(tmp_path, elements="all", bin_sizes=(2,))

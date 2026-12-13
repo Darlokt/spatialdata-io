@@ -27,6 +27,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_reader
 from spatialdata_io.readers.mcmicro import mcmicro
+from tests.integration._elements import check_all_products
 from tests.integration.readers.mcmicro._fixtures import (
     _analytic_dataset,
     _calibrate,
@@ -553,3 +554,11 @@ def test_table_only_checks_measured_panel_and_skips_unmeasured_masks(tmp_path: P
     (tmp_path / "markers.csv").write_text("marker_name\nCD3\n")
     with pytest.raises(ReaderFormatError, match="2 channels for 1 markers"):
         mcmicro(tmp_path, elements=("table",))
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_mcmicro_dataset(root)
+    expected = mcmicro(root, elements=("registered_image", "segmentations", "table"))
+    check_all_products("mcmicro", root, tmp_path / "available.zarr", expected)

@@ -201,7 +201,10 @@ See the [dataset path policy](../user/paths.md) for staging and symlinks.
   must be complete. Its dimensions come from the feature slice if available,
   otherwise from the position columns.
 - Keep the chosen bin directories. With `bin_sizes="all"`, all bin
-  directories must be valid. If you skip cell and nucleus products, the
+  directories must be valid. For `elements="all"` with default bin options,
+  the native 2 µm directory can provide calibration alone when the filtered
+  matrix is absent. Naming that bin size requires its matrix.
+  If you skip cell and nucleus products, the
   segmentation directory is ignored.
 - Keep a feature slice when selecting CytAssist or when selecting no counts,
   including images alone or nucleus boundaries alone. Other workflows may
@@ -241,11 +244,18 @@ contract.
 
 ## Selecting elements
 
+With `elements="all"`, include available bin sizes, cell tables, nucleus
+boundaries, previews and CytAssist. Derive a nucleus table when the selected cell
+matrix, nucleus polygons, barcode mappings and raw native counts are present. A
+supplied original is included. Images and segmentation require native calibration.
+In a reduced deposit, select `elements=("bins",)` to ignore those products and use
+the coarse grid alone.
+
 With a native grid, omit `elements` to read all stored bin sizes, the cell table when cell
 boundaries exist, available nucleus boundaries and PNG previews, and a
 supplied original. Use `bin_sizes` to narrow the bin selection. Present
-products must have their required inputs. Nucleus counts and CytAssist
-always require explicit selection.
+products must have their required inputs. The default excludes nucleus counts and
+CytAssist. Use `"all"` or name them explicitly to include them.
 
 An explicit sequence replaces the defaults. Every product listed is required.
 Use distinct names and at least one product. To skip bins, omit `"bins"` from

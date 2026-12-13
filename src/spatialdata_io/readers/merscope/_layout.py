@@ -67,7 +67,7 @@ class BoundarySource:
     path: ArtifactFile
     segmentation: str
     footprints: bool
-    layers: tuple[int, ...]
+    layers: tuple[int, ...] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,10 +220,44 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
     return Mosaics(layers, transform)
 
 
+def _available(root: DatasetRoot, analysis: DatasetRoot, *, require_planes: bool) -> frozenset[Element]:
+    """Keep instrument events and mosaics distinct from VPT cell products."""
+    instrument = {path.name for path in list_directory(root.path, context=_ROOT_CONTEXT)}
+    names = (
+        instrument if analysis is root else {path.name for path in list_directory(analysis.path, context=_VPT_CONTEXT)}
+    )
+
+    products: set[Element] = set()
+    if {"cell_by_gene.csv", "cell_metadata.csv"} <= names:
+        products.add("table")
+    if "detected_transcripts.csv" in names or "detected_transcripts.csv" in instrument:
+        products.add("transcripts")
+
+    polygons = (
+        "cell_boundaries.parquet" in names
+        if analysis is root
+        else any(f"{kind}_micron_space.parquet" in names for kind in _SEGMENTATIONS)
+    )
+    if polygons or require_planes:
+        products.add("cell_boundaries")
+    if "images" in instrument:
+        products.add("mosaics")
+
+    if not products:
+        raise ReaderFormatError(
+            context=_ROOT_CONTEXT,
+            path=root.path,
+            found="no available elements",
+            expected="a supported MERSCOPE product",
+        )
+    return frozenset(products)
+
+
 def discover_layout(  # noqa: PLR0913 - Only normalized product and source choices enter discovery.
     path: str | Path,
     *,
     elements: frozenset[Element],
+    discover_all: bool = False,
     slide_id: str | None = None,
     region_id: str | None = None,
     vpt_directory: str | Path | None = None,
@@ -247,6 +281,9 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
         directory = root.caller_directory(vpt_directory, context=_VPT_CONTEXT)
         analysis = DatasetRoot.open(directory, context=_VPT_CONTEXT, path_policy=root.path_policy)
 
+    if discover_all:
+        elements = _available(root, analysis, require_planes=bool(boundary_z_layers))
+
     tables = None
     if "table" in elements:
         tables = TableFiles(_file(analysis, "cell_by_gene.csv", COUNTS), _file(analysis, "cell_metadata.csv", METADATA))
@@ -258,7 +295,12 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
             if vpt_directory is None
             else _vpt_boundaries(analysis)
         )
-        boundaries = BoundarySource(file, method, "cell_boundaries" in elements, boundary_z_layers)
+        boundaries = BoundarySource(
+            file,
+            method,
+            "cell_boundaries" in elements,
+            None if discover_all and not boundary_z_layers else boundary_z_layers,
+        )
 
     transcripts = None
     if "transcripts" in elements:

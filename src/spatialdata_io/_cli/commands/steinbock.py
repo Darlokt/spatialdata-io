@@ -9,6 +9,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     class _SteinbockOptions(RasterWriteOptions):
         """Describe Click-converted source choices and image/label options."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         mask_directory: str | None
         table_file: str | None
         scale_factors: tuple[int, ...] | Literal["auto"]
@@ -34,13 +35,12 @@ if TYPE_CHECKING:
 
 @click.command(name="steinbock")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(["fullres_image", "cell_labels", "table"]),
-    multiple=True,
-    default=(),
-    help="Repeat to replace the default of all three products. Table includes its masks. "
-    "Calibration uses images.csv and selected sources only.",
+@elements_option(
+    ("fullres_image", "cell_labels", "table"),
+    help_text=(
+        "Repeat to replace the default of all three products. Table includes its masks. Calibration uses "
+        "images.csv and selected sources only."
+    ),
 )
 @click.option(
     "--mask-directory",
@@ -64,7 +64,7 @@ def steinbock_command(input_path: Path, output_path: Path, **options: Unpack[_St
 
     result = steinbock(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         mask_directory=options["mask_directory"],
         table_file=options["table_file"],
         scale_factors=options["scale_factors"],

@@ -19,7 +19,6 @@ https://huggingface.co/datasets/Stellaromics/demo
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
@@ -35,24 +34,61 @@ from spatialdata_io.experimental.pyxa._metadata import MosaicGrids, inspect_mosa
 from spatialdata_io.experimental.pyxa._tables import align_cells, build_cells, label_ranks, read_metadata, read_studio
 from spatialdata_io.experimental.pyxa._transcripts import read_transcripts
 from spatialdata_io.experimental.pyxa._transforms import calibrate
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import dask.dataframe as dd
     import geopandas as gpd
     from anndata import AnnData
     from xarray import DataArray, DataTree
 
+    from spatialdata_io.experimental.pyxa._layout import ImageOnly
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
+
+
+def _check_available(
+    layout: ImageOnly | RnaRegion, *, require_image: bool, require_labels: bool, require_geometry: bool
+) -> None:
+    """Reject explicit levels or policies without a matching product."""
+    if layout.mosaic is None and require_image:
+        msg = "pyxa: explicit image level or raster options require a mosaic."
+        raise ValueError(msg)
+    if require_labels and (layout.mosaic is None or layout.mosaic.label_level is None):
+        msg = "pyxa: label_level requires segmentation and a mosaic grid."
+        raise ValueError(msg)
+    if require_geometry and (not isinstance(layout, RnaRegion) or layout.geometry is None):
+        msg = "pyxa: invalid_geometries requires a segmentation product."
+        raise ValueError(msg)
+
+
+def _validate_options(
+    selected: frozenset[Element], *, analysis: bool, invalid_geometries: InvalidGeometryPolicy
+) -> InvalidGeometryPolicy:
+    """Check scientific options before looking for RNA files."""
+    policy = validate_invalid_geometry_policy(invalid_geometries)
+    if not isinstance(analysis, bool):
+        msg = "pyxa: analysis must be a boolean."
+        raise TypeError(msg)
+    if analysis and "cells" not in selected:
+        msg = "pyxa: analysis requires cells."
+        raise ValueError(msg)
+    if policy != "keep" and not selected & SEGMENTATION:
+        msg = "pyxa: invalid_geometries requires a segmentation product."
+        raise ValueError(msg)
+
+    return policy
 
 
 def pyxa(  # noqa: PLR0913 - explicit choices select independent source products.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     mosaic_source: str | Path | None = None,
     analysis: bool = False,
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
@@ -74,6 +110,8 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
         Flat export directory or an instrument region with tables under
         ``ag_output/`` and a mosaic under ``Region/mosaic/``.
     elements
+        Pass ``"all"`` to discover products from a single compatible export.
+        Labels require both segmentation and a mosaic grid.
         Select distinct products. The default ``None`` loads only ``"cells"``
         (the table and centroid pair). An explicit sequence replaces the
         default and requires every selection. Other choices are ``"transcripts"``,
@@ -201,18 +239,18 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     >>> planes = region.shapes["cell_boundaries"]
     >>> first_slice = planes.loc[planes["ZIndex"] == planes["ZIndex"].min()]
     """
-    selected = _selection(elements)
-    policy = validate_invalid_geometry_policy(invalid_geometries)
-    if not isinstance(analysis, bool):
-        msg = "pyxa: analysis must be a boolean."
-        raise TypeError(msg)
-    if analysis and "cells" not in selected:
-        msg = "pyxa: analysis requires cells."
-        raise ValueError(msg)
-    if policy != "keep" and not selected & SEGMENTATION:
-        msg = "pyxa: invalid_geometries requires a segmentation product."
-        raise ValueError(msg)
+    selection = select_elements(elements, get_args(Element))
+    if selection is None:
+        selected = frozenset[Element](("cells",))
+    elif selection == "all":
+        selected = frozenset[Element](get_args(Element))
+    else:
+        selected = selection
 
+    policy = _validate_options(selected, analysis=analysis, invalid_geometries=invalid_geometries)
+
+    require_image = image_level is not None
+    require_labels = label_level is not None
     image_level = _level(image_level, "image_level", "mosaic_image", selected)
     label_level = _level(label_level, "label_level", "cell_labels", selected)
     raster = make_raster_options(scale_factors, chunks, allow_volume=True)
@@ -230,12 +268,20 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     layout = discover_layout(
         path,
         elements=selected,
+        discover_all=selection == "all",
         analysis=analysis,
         mosaic_source=mosaic_source,
         image_level=image_level,
         label_level=label_level,
         path_policy=path_policy,
     )
+    if selection == "all":
+        _check_available(
+            layout,
+            require_image=require_image or chunks is not None or raster.scale_factors != DEFAULT_SCALE_FACTORS,
+            require_labels=require_labels,
+            require_geometry=policy != "keep",
+        )
     grids = inspect_mosaic(layout.mosaic) if layout.mosaic is not None else MosaicGrids(None, None)
     images = {"mosaic_image": read_image(grids.image, raster=raster)} if grids.image is not None else {}
 
@@ -251,24 +297,6 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
 
     set_reader_provenance(result.attrs, reader="pyxa", format_version=version)
     return result
-
-
-def _selection(elements: Sequence[Element] | None) -> frozenset[Element]:
-    """Select the default cell pair or require distinct, recognized output names."""
-    if elements is None:
-        return frozenset({"cells"})
-    if (
-        isinstance(elements, str | bytes)
-        or not isinstance(elements, Sequence)
-        or not all(isinstance(item, str) for item in elements)
-    ):
-        msg = "pyxa: elements must be a sequence of strings."
-        raise TypeError(msg)
-    selected = frozenset(elements)
-    if not selected or len(selected) != len(elements) or not selected.issubset(get_args(Element)):
-        msg = f"pyxa: elements must contain distinct selections from {get_args(Element)}, found {elements!r}."
-        raise ValueError(msg)
-    return selected
 
 
 def _level(value: int | None, name: str, product: Element, selected: frozenset[Element]) -> int | None:

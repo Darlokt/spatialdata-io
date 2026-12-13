@@ -100,6 +100,10 @@ dotfiles and reject unexpected entries or repeated FOVs such as `F2` and
 
 ## Selecting elements
 
+With `elements="all"`, discover the count matrix, events, composites and masks for
+the selected acquisition. Metadata remains required. Events need count axes. A
+table links to masks when both are present.
+
 An explicit nonempty sequence replaces the defaults. Every requested product
 is required. Each selected raster family must contain at least one file.
 The output includes every available FOV in that family. Repeating a selector,

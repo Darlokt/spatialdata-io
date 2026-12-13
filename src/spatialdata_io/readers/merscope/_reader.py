@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
@@ -37,28 +38,6 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
-
-
-def _elements(value: Sequence[Element] | None) -> frozenset[Element]:
-    """Resolve the required defaults or the caller's replacement set."""
-    if value is None:
-        return frozenset(("table", "cell_boundaries", "transcripts", "mosaics"))
-    if (
-        isinstance(value, str | bytes)
-        or not isinstance(value, Sequence)
-        or not all(isinstance(item, str) for item in value)
-    ):
-        message = "elements must be an ordered sequence of product names."
-        raise TypeError(message)
-    selected = frozenset(value)
-    if not selected or len(selected) != len(value):
-        message = "elements must contain one or more unique product names."
-        raise ValueError(message)
-    unknown = selected.difference(get_args(Element))
-    if unknown:
-        message = f"Unknown elements {sorted(unknown)!r}. Choose from {get_args(Element)!r}."
-        raise ValueError(message)
-    return selected
 
 
 def _validate_identity(slide_id: str | None, region_id: str | None) -> None:
@@ -191,10 +170,25 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
     return result
 
 
+def _check_available(
+    layout: MerscopeLayout, policy: InvalidGeometryPolicy, *, require_mosaics: bool, vpt: bool
+) -> None:
+    """Require a consumer for explicit filters after discovery."""
+    if require_mosaics and layout.images is None:
+        message = "Mosaic options require mosaics."
+        raise ValueError(message)
+    if policy != "keep" and layout.boundaries is None:
+        message = "invalid_geometries requires cell boundaries."
+        raise ValueError(message)
+    if vpt and not (layout.tables or layout.boundaries or layout.transcripts):
+        message = "vpt_directory requires a cell or transcript product."
+        raise ValueError(message)
+
+
 def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundary typed.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     slide_id: str | None = None,
     region_id: str | None = None,
     vpt_directory: str | Path | None = None,
@@ -219,6 +213,8 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     path
         Region directory of the instrument output.
     elements
+        Pass ``"all"`` to discover available products including footprints
+        and occupied indexed boundary planes.
         By default require ``table``, ``cell_boundaries`` (all-plane XY
         footprints), ``transcripts`` and ``mosaics``. A nonempty sequence
         replaces these defaults and requires every named product. Include
@@ -233,7 +229,8 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
         With no reassignment, retain instrument events and their vocabulary.
         Requires at least one product other than mosaics.
     boundary_z_layers
-        Required only with ``cell_boundary_slices``. Unique uint64 plane
+        Required for explicit ``cell_boundary_slices``. With ``elements="all"``,
+        omission includes every occupied indexed plane in numeric order. Unique uint64 plane
         indices in output order. Each must contain an occupied slice.
     invalid_geometries
         For footprints, one invalid slice affects the entire cell. The
@@ -352,7 +349,12 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     >>> from spatialdata_io import merscope
     >>> data = merscope("slide/region", elements=("table", "cell_boundaries"))  # doctest: +SKIP
     """
-    selected = _elements(elements)
+    selection = select_elements(elements, get_args(Element))
+    if selection is None:
+        selected = frozenset[Element](("table", "cell_boundaries", "transcripts", "mosaics"))
+    else:
+        selected = frozenset[Element](get_args(Element)) if selection == "all" else selection
+
     _validate_identity(slide_id, region_id)
     if vpt_directory is not None:
         if not isinstance(vpt_directory, str | Path):
@@ -362,7 +364,7 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
             message = "vpt_directory requires a cell or transcript product."
             raise ValueError(message)
 
-    if ("cell_boundary_slices" in selected) != (boundary_z_layers is not None):
+    if selection != "all" and ("cell_boundary_slices" in selected) != (boundary_z_layers is not None):
         message = "Select cell_boundary_slices and boundary_z_layers together."
         raise ValueError(message)
     planes = () if boundary_z_layers is None else _validate_z_layers(boundary_z_layers, parameter="boundary_z_layers")
@@ -374,18 +376,20 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     layers = None if mosaic_z_layers is None else _validate_z_layers(mosaic_z_layers, parameter="mosaic_z_layers")
     channels = _validate_stains(stains)
     options = make_raster_options(scale_factors, chunks)
-    if "mosaics" not in selected and (
+    require_mosaics = (
         layers is not None
         or channels is not None
         or options.scale_factors != DEFAULT_SCALE_FACTORS
         or options.chunks != DEFAULT_CHUNKS
-    ):
+    )
+    if require_mosaics and "mosaics" not in selected:
         message = "mosaic_z_layers, stains and nondefault scale_factors or chunks require mosaics."
         raise ValueError(message)
 
     layout = discover_layout(
         path,
         elements=selected,
+        discover_all=selection == "all",
         slide_id=slide_id,
         region_id=region_id,
         vpt_directory=vpt_directory,
@@ -394,4 +398,6 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
         stains=channels,
         path_policy=path_policy,
     )
+    if selection == "all":
+        _check_available(layout, policy, require_mosaics=require_mosaics, vpt=vpt_directory is not None)
     return _read_products(layout, policy, options)

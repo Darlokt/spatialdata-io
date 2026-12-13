@@ -37,6 +37,32 @@ _VOLUME_RANK = 4
 _SCALE_FACTOR_RANGE = click.IntRange(min=2)
 
 
+def _elements(
+    _context: click.Context, _parameter: click.Parameter, values: tuple[str, ...]
+) -> tuple[str, ...] | Literal["all"] | None:
+    """Keep repeated names intact for reader validation."""
+    if values == ("all",):
+        return "all"
+    if "all" in values:
+        message = "Pass --elements all once, on its own."
+        raise click.BadParameter(message)
+    return values or None
+
+
+def elements_option[**P](
+    choices: tuple[str, ...], *, help_text: str
+) -> Callable[[Callable[P, None]], Callable[P, None]]:
+    """Expose the reader's choices and the exclusive discovery mode."""
+    return click.option(
+        "--elements",
+        type=click.Choice((*choices, "all")),
+        multiple=True,
+        default=(),
+        callback=_elements,
+        help=f"{help_text} Pass --elements all alone to read every available product.",
+    )
+
+
 def dataset_io_options[**P](function: Callable[P, None]) -> Callable[P, None]:
     """Add the common dataset-root and output-store options."""
     return _io_options(function, allow_file=False)

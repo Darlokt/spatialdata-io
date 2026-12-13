@@ -78,6 +78,7 @@ def select_channels(
     cycles: frozenset[int] | None,
     channel_names: Literal["marker", "cycle_marker"],
     nuclei_marker: str | None,
+    optional_marker: bool = False,
 ) -> tuple[tuple[Channel, ...], tuple[int, ...]]:
     """Order measurements and return indices of the selected nuclear stains.
 
@@ -103,7 +104,7 @@ def select_channels(
     selected.sort(key=lambda c: (c.source.cycle, c.name, c.source.path.as_posix()))
     channels = _number_repeats(selected)
     nuclear = tuple(i for i, c in enumerate(channels) if c.image_type == "stain" and c.marker == nuclei_marker)
-    if nuclei_marker and not nuclear:
+    if nuclei_marker and not nuclear and not optional_marker:
         message = f"macsima: no stain for nuclei_marker={nuclei_marker!r} in region containing {headers[0].path}."
         raise ValueError(message)
     return channels, nuclear

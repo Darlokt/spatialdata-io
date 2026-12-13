@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -41,24 +43,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.xenium._layout import TableTarget, XeniumLayout
 
 
-def _elements(value: Sequence[Element] | None) -> frozenset[Element] | None:
-    """Distinguish standard discovery from an explicit list of required elements."""
-    if value is None:
-        return None
-    if isinstance(value, str) or not isinstance(value, Sequence) or not all(isinstance(item, str) for item in value):
-        message = "elements must be a sequence of element names."
-        raise TypeError(message)
-    names = frozenset(value)
-    if not names or len(names) != len(value):
-        message = "elements must contain distinct names and cannot be empty."
-        raise ValueError(message)
-    unknown = names.difference(get_args(Element))
-    if unknown:
-        message = f"Unknown Xenium elements {sorted(unknown)!r}."
-        raise ValueError(message)
-    return names
-
-
 def _feature_types(value: object) -> FeatureSelection:
     """Validate feature types, preserving the distinct meanings of ``None`` and ``"all"``."""
     if value is None or (isinstance(value, str) and value == "all"):
@@ -77,7 +61,7 @@ def _feature_types(value: object) -> FeatureSelection:
 
 
 def _validate_selection(
-    selected: frozenset[Element] | None,
+    selected: frozenset[Element] | Literal["all"] | None,
     table_target: TableTarget | None,
     features: FeatureSelection,
     *,
@@ -95,23 +79,32 @@ def _validate_selection(
         message = f"Invalid table_target {table_target!r}."
         raise ValueError(message)
 
-    if "table" not in requested:
-        if analysis or features is not None or table_target not in (None, "cell_labels"):
-            message = "analysis, feature_types and shape table_target options require the table element."
+    if requested != "all":
+        _require_table(requested, table_target, features, analysis=analysis)
+        if "table" in requested and table_target is not None and table_target not in requested:
+            message = f"Select table_target={table_target!r} in elements, or pass table_target=None."
             raise ValueError(message)
-    elif table_target is not None and table_target not in requested:
-        message = f"Select table_target={table_target!r} in elements, or pass table_target=None."
+
+
+def _require_table(
+    requested: frozenset[Element], table_target: TableTarget | None, features: FeatureSelection, *, analysis: bool
+) -> None:
+    """Apply table-only options once the selection has been resolved."""
+    if "table" not in requested and (analysis or features is not None or table_target not in (None, "cell_labels")):
+        message = "analysis, feature_types and shape table_target options require the table element."
         raise ValueError(message)
 
 
-def _validate_sources(selected: frozenset[Element] | None, transcripts_source: str, he_alignment: str) -> None:
+def _validate_sources(
+    selected: frozenset[Element] | Literal["all"] | None, transcripts_source: str, he_alignment: str
+) -> None:
     """Check optional source choices before discovery."""
     requested = DEFAULT_ELEMENTS if selected is None else selected
     if not isinstance(transcripts_source, str):
         message = "transcripts_source must be a string."
         raise TypeError(message)
     if transcripts_source not in ("auto", "explorer") or (
-        transcripts_source != "auto" and "transcripts" not in requested
+        transcripts_source != "auto" and requested != "all" and "transcripts" not in requested
     ):
         message = "transcripts_source must be auto or explorer. Explorer requires transcripts."
         raise ValueError(message)
@@ -119,7 +112,7 @@ def _validate_sources(selected: frozenset[Element] | None, transcripts_source: s
         message = "he_alignment must be a string."
         raise TypeError(message)
     if he_alignment not in ("auto", "affine", "similarity") or (
-        he_alignment != "auto" and selected is not None and "he_image" not in selected
+        he_alignment != "auto" and isinstance(selected, frozenset) and "he_image" not in selected
     ):
         message = "he_alignment must be auto, affine or similarity. Explicit fits require he_image."
         raise ValueError(message)
@@ -146,10 +139,47 @@ def _segmentation(layout: XeniumLayout, requested: frozenset[Element]) -> Segmen
     )
 
 
+def _resolve_segmentation(
+    layout: XeniumLayout, table_target: TableTarget | None, features: FeatureSelection, *, analysis: bool
+) -> tuple[Segmentation, frozenset[Element]]:
+    """Resolve the mask roles once before validating the final table target."""
+    requested = layout.requested
+    if layout.discover_all:
+        _require_table(requested, table_target, features, analysis=analysis)
+
+    native = _segmentation(layout, requested)
+    if not layout.discover_all:
+        return native, requested
+
+    # Ranger imports can contain placeholder masks with no corresponding polygon set.
+    masks = native.masks.sources if native.masks is not None else {}
+    if "cell" not in masks:
+        requested = requested.difference(("cell_labels",))
+    if "nucleus" not in masks:
+        requested = requested.difference(("nucleus_labels",))
+
+    if "table" in requested and table_target is not None and table_target not in requested:
+        raise ReaderFormatError(
+            context=layout.experiment.context("table target"),
+            path=layout.root.path,
+            found=f"no usable {table_target}",
+            expected="the selected table target or table_target=None",
+        )
+
+    if not requested and not layout.aligned:
+        raise ReaderFormatError(
+            context=layout.experiment.context("elements"),
+            path=layout.root.path,
+            found="no available elements",
+            expected="at least one supported Xenium product",
+        )
+    return native, requested
+
+
 def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format options form the public contract.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     transcripts_source: Literal["auto", "explorer"] = "auto",
     feature_types: Sequence[str] | Literal["all"] | None = None,
     table_target: Literal["cell_labels", "cell_boundaries", "cell_circles"] | None = "cell_labels",
@@ -172,7 +202,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     path
         Xenium output directory containing ``experiment.xenium``.
     elements
-        Exact required element names from the Returns section. Omit for the
+        Pass ``"all"`` to discover available products, including cell circles
+        and a declared MIP. A table still requires its selected target.
+        Name specific products from the Returns section or omit for the
         table, both masks, both polygon sets, transcripts, morphology focus
         and any H&E and IF images present. Select cell_circles separately for
         area-preserving centroid circles, or morphology_mip for the XOA 1.x
@@ -343,8 +375,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     >>> sdata = xenium("outs", elements=("table", "cell_labels"))  # doctest: +SKIP
     >>> cells = sdata.tables["table"].obs[["cell_id", "label_id"]]  # doctest: +SKIP
     """
-    selected = _elements(elements)
-    requested = DEFAULT_ELEMENTS if selected is None else selected
+    selected = select_elements(elements, get_args(Element))
     _validate_sources(selected, transcripts_source, he_alignment)
     features = _feature_types(feature_types)
     _validate_selection(selected, table_target, features, analysis=analysis)
@@ -362,9 +393,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     experiment = layout.experiment
     context = experiment.context
     source = layout.expression
+    native, requested = _resolve_segmentation(layout, table_target, features, analysis=analysis)
     attrs, genes, proteins = read_metadata(layout, features, table=isinstance(source, TableSource))
-
-    native = _segmentation(layout, requested)
     labels = build_labels(layout, native.masks, requested, raster)
 
     images, records, recovered = build_images(layout, raster, labels, native.masks.spacing_xy if native.masks else None)

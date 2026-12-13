@@ -120,6 +120,10 @@ The producer release and QPI XML description version can differ.
 
 ## Selecting elements
 
+With `elements="all"`, read the preferred scan in each region and its ordinary
+companion wherever both encodings are present. A directly selected ordinary file
+stays independent. Only masks supplied in `label_files` are included.
+
 Omit `elements` to read only the preferred full-resolution image for each
 selected region. Every explicit selection replaces that default. An empty
 sequence, duplicate, unknown product or missing required input fails the read.

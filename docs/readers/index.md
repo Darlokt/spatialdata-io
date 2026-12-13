@@ -93,6 +93,17 @@ replaces the defaults and requires every requested product. Check the
 guide for pairs that belong together, such as a table and its segmentation.
 A single choice can create several elements.
 
+Use `elements="all"` in Python or `--elements all` once on the command line
+to read every available product within the selected dataset and sources.
+This can read a partial dataset even if some defaults are absent. It can
+also include extra products such as derived geometry. Missing dependencies,
+ambiguous matches and malformed inputs still fail. A table keeps its chosen
+target. Feature filters and opt-in analyses retain their own settings.
+
+Discovery can increase memory use and change the output keys when files
+are added. Specify exact names when a workflow requires a fixed set.
+Curio and Generic have fixed outputs and do not accept this option.
+
 Use `print(sdata)` to see the keys and coordinate systems in your result.
 Check [which spatial objects the table describes](../user/tables.md) and
 [which units the coordinates use](../user/coordinates.md) before analysis.

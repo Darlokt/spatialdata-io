@@ -177,6 +177,11 @@ The default square source is the unique tissue/full GEF. Raw whole-chip counts r
 
 ## Selecting elements
 
+With `elements="all"`, discover structured count populations and supported rasters
+for one chip. Read all stored bin sizes unless `bin_sizes` narrows them. Bin 1 can
+require substantial memory. Supply flat count overrides and `analysis_files`
+explicitly.
+
 This SAW 8 example assumes one tissue or full GEF, original cell counts, a cell clustering result at resolution 0.5 and registered HE microscopy. It yields `bin_50_table`, `cell_table` and `cell_analysis_r0_5_table`, their three point targets and `HE_registered_image`.
 
 ```python
@@ -192,7 +197,7 @@ sdata = stereoseq(
 ```
 
 - Supply `dataset_id` to select an exact chip serial when the names are ambiguous. It never prefixes output keys.
-- `bins` requires `bin_sizes`. Pass distinct positive stored sizes or `"all"`. The reader sorts sizes numerically. A bin-1-only file cannot supply bin 50.
+- An explicit `bins` selection requires `bin_sizes`. Pass distinct positive stored sizes or `"all"`. The reader sorts sizes numerically. A bin-1-only file cannot supply bin 50.
 - `analyses` requires distinct native H5AD paths in `analysis_files`. Relative paths start at the supplied root, including when a task directory contains `outs`.
 - Choose `cell_geometry="polygon"` to return literal contours for each selected cell population. The default is `"centroid"`. Policies `invalid_geometries="drop"` and `"raise"` apply only to polygons.
 - Choose a raster to customize `scale_factors` or `chunks`. Select the expression tissue mask separately from stain-derived tissue masks.

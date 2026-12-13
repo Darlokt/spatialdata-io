@@ -45,6 +45,7 @@ python -m spatialdata_io visium-hd --help
 | Task | Command-line syntax |
 | --- | --- |
 | Choose the source and destination | Pass `--input` (`-i`) and `--output` (`-o`). Quote paths containing spaces. |
+| Discover available outputs | Pass `--elements all` once, alone. Missing products are skipped. A present product with a missing dependency fails the conversion. |
 | Select outputs | Repeat `--elements` once per product. The selection replaces the default set. Include any required target for a linked table. |
 | Select an unlinked table | Atera, seqFISH and Xenium accept `--elements table --table-target none`. To keep the default link, use `--elements table --elements cell_labels`. |
 | Set image chunks | Pass one size for every axis or repeat in CYX order, for example `--chunks 1 --chunks 256 --chunks 256`. Volume commands also accept CZYX order. |

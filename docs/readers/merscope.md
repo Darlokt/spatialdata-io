@@ -137,6 +137,12 @@ paired header fails the read or deferred computation.
 
 ## Selecting elements
 
+With `elements="all"`, discover the cell table when counts and metadata coexist.
+Events require their corresponding count header. Include available mosaics,
+footprints and all occupied indexed boundary planes in numeric order. Set
+`boundary_z_layers` to narrow or reorder the planes. Unindexed rows still
+contribute to footprints.
+
 The default requires `table`, `cell_boundaries`, `transcripts` and `mosaics`.
 A nonempty sequence replaces the defaults. Every requested output is required.
 For example, read VPT cells, their source outlines at z2 and the DAPI mosaic
@@ -170,7 +176,7 @@ sdata.write("python.zarr")
   stain and layer pair must have exactly one TIFF. For example, z02 and z2
   conflict for the same selected stain. Mosaic selections and nondefault
   raster options require `mosaics`.
-- Pass sequences with unique entries. Bare strings, unordered collections,
+- Pass sequences with unique entries. Bare product names, unordered collections,
   empty sequences and unknown selectors fail before file access.
 
 ## Coordinates and transformations

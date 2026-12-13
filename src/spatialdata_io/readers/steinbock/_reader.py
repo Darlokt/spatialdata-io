@@ -20,7 +20,7 @@ from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTOR
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.steinbock._layout import MaskLayout, discover_layout, select_elements
+from spatialdata_io.readers.steinbock._layout import MaskLayout, discover_layout, validate_selection
 from spatialdata_io.readers.steinbock._rasters import build_rasters, inspect_rasters
 from spatialdata_io.readers.steinbock._tables import link_table, read_table
 
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared raster choices.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     mask_directory: str | Path | None = None,
     table_file: str | Path | None = None,
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
@@ -53,6 +53,8 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     path
         Project root with selected exports and optional ``images.csv``.
     elements
+        Pass ``"all"`` to discover available families. A measurement file
+        requires the corresponding masks.
         By default require all three products. A nonempty sequence of distinct
         choices replaces that default. ``fullres_image`` reads ``ome/*.ome.tiff``,
         ``cell_labels`` reads integer masks and ``table`` reads the concatenated
@@ -124,7 +126,7 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     ... )
     >>> cells_per_mask = sdata.tables["table"].obs["region"].value_counts()  # doctest: +SKIP
     """
-    selected = select_elements(elements, mask_directory, table_file)
+    selected = validate_selection(elements, mask_directory, table_file)
     options = make_raster_options(scale_factors, chunks)
 
     layout = discover_layout(

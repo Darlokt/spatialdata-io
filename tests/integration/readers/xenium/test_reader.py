@@ -21,6 +21,7 @@ from spatialdata.transformations import Identity, Scale, Translation, get_transf
 from spatialdata_io import __version__
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers.xenium import xenium
+from tests.integration._elements import check_all_products
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import (
     annotations_frame,
@@ -348,3 +349,63 @@ class TestXeniumPathPolicy:
         # tifffile opens the other OME files beside the target, where they do not exist.
         with pytest.raises(RasterFormatError, match="non-file TIFF source"):
             xenium(bundle.root, path_policy="relaxed")
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    fx.write_xenium_bundle(root, fx.XOA_1_9)
+    expected = xenium(
+        root,
+        elements=(
+            "table",
+            "transcripts",
+            "cell_labels",
+            "nucleus_labels",
+            "cell_circles",
+            "cell_boundaries",
+            "nucleus_boundaries",
+            "morphology_focus",
+            "morphology_mip",
+        ),
+    )
+    check_all_products("xenium", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_shared_count_axes_and_stripped_export(tmp_path: Path) -> None:
+    fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(cells_store=False))
+    with pytest.raises(ReaderFormatError, match="cell_labels"):
+        xenium(tmp_path, elements="all")
+    (tmp_path / "cells.parquet").unlink()
+    with Callback(posttask=lambda *_args: pytest.fail("unexpected eager task")):
+        result = xenium(tmp_path, elements="all")
+    assert set(result.points) == {"transcripts"}
+    assert not result.tables
+    assert not result.labels
+    assert "cell_circles" not in result.shapes
+    assert set(result.images) == {"morphology_focus"}
+    (tmp_path / "cell_feature_matrix.h5").unlink()
+    with pytest.raises(FileNotFoundError, match="cell_feature_matrix"):
+        xenium(tmp_path, elements="all")
+
+
+def test_all_requires_declared_images_and_respects_event_source(tmp_path: Path) -> None:
+    fx.write_xenium_bundle(tmp_path, fx.XOA_1_9, fx.Options(transcripts=None))
+    fx.write_explorer(tmp_path)
+    with pytest.raises(ReaderFormatError, match="only Explorer"):
+        xenium(tmp_path, elements="all")
+    (tmp_path / "transcripts.zarr.zip").unlink()
+    assert not xenium(tmp_path, elements="all").points
+    (tmp_path / "morphology_mip.ome.tif").unlink()
+    with pytest.raises(FileNotFoundError, match="morphology_mip"):
+        xenium(tmp_path, elements="all")
+    assert xenium(tmp_path, elements=("cell_circles",)).shapes
+
+
+def test_all_circles_without_counts(tmp_path: Path) -> None:
+    fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=(), transcripts=None))
+    result = xenium(tmp_path, elements="all")
+    assert "cell_circles" in result.shapes
+    assert not result.tables
+    with pytest.raises(ValueError, match="require the table"):
+        xenium(tmp_path, elements="all", analysis=True)

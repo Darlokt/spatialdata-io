@@ -18,6 +18,7 @@ from spatialdata.transformations import Scale, get_transformation
 from spatialdata_io import macsima
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration._elements import check_all_products
 from tests.integration.readers.macsima._fixtures import (
     MICS_CHANNELS,
     SCAN_CHANNELS,
@@ -332,3 +333,20 @@ def test_command_rejects_missing_or_duplicate_products(
     assert invoked.exit_code != 0
     assert not destination.exists()
     assert diagnostic in invoked.output + str(invoked.exception)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_stack(root, SCAN_CHANNELS)
+    expected = macsima(root, elements=("fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"))
+    check_all_products("macsima", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_only_selects_available_nuclear_stains(tmp_path: Path) -> None:
+    write_stack(tmp_path, SCAN_CHANNELS)
+    result = macsima(tmp_path, elements="all", cycles=(2,))
+    assert list(result.images) == ["fullres_image"]
+    assert list(result.tables) == ["channel_table"]
+    with pytest.raises(ValueError, match="nuclei_marker"):
+        macsima(tmp_path, elements="all", cycles=(2,), nuclei_marker="DAPI")

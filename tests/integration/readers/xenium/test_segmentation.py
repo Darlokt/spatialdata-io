@@ -238,6 +238,14 @@ class TestImportedSegmentation:
         )
         assert sorted(result.shapes) == ["cell_boundaries"]
         assert dict(result.labels) == {}
+        with pytest.raises(ReaderFormatError, match="cell_labels"):
+            xenium(bundle.root, elements="all")
+        discovered = xenium(bundle.root, elements="all", table_target="cell_boundaries")
+        assert not discovered.labels
+        assert set(discovered.shapes) == {"cell_boundaries", "cell_circles"}
+        assert discovered.tables["table"].obs["region"].unique().tolist() == ["cell_boundaries"]
+        unlinked = xenium(bundle.root, elements="all", table_target=None)
+        assert "region" not in unlinked.tables["table"].obs
         obs = result.tables["table"].obs
         assert obs["segmentation_method"].tolist() == ["Imported Cell Segmentation"] * 4
         # The store still defines each cell's label as its polygon index + 1.
@@ -261,6 +269,9 @@ class TestImportedSegmentation:
         assert sorted(result.shapes) == ["cell_boundaries"]
         assert not single_scale(result.labels["nucleus_labels"]).data.compute().any()
         assert result.tables["table"].obs["nucleus_count"].tolist() == [0, 0, 0, 0]
+        discovered = xenium(bundle.root, elements="all")
+        assert set(discovered.labels) == {"cell_labels", "nucleus_labels"}
+        assert "nucleus_boundaries" not in discovered.shapes
 
     def test_empty_nucleus_set_rejects_nonempty_boundaries(self, tmp_path: Path) -> None:
         imported = fx.write_xenium_bundle(tmp_path / "imported", fx.XOA_3_0, fx.Options(import_kind="cells_only"))
@@ -271,5 +282,7 @@ class TestImportedSegmentation:
 
         with pytest.raises(ReaderFormatError, match="owned by other cells") as error:
             xenium(imported.root)
+        with pytest.raises(ReaderFormatError, match="owned by other cells"):
+            xenium(imported.root, elements="all")
         assert error.value.context.reader == "xenium"
         assert error.value.context.artifact == "nucleus boundaries"

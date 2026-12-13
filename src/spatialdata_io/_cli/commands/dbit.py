@@ -10,6 +10,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     class _DbitOptions(RasterWriteOptions, ShapesWriteOptions):
         """Describe Click-converted source, grid, and image options."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         dataset_id: str | None
         table_file: Path | None
         barcode_positions_file: Path | None
@@ -42,12 +43,9 @@ if TYPE_CHECKING:
 
 @click.command(name="dbit")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(["spots", "tissue_image"]),
-    multiple=True,
-    default=(),
-    help="Repeat to require selected products. Defaults to linked spots and tissue_image when present.",
+@elements_option(
+    ("spots", "tissue_image"),
+    help_text=("Repeat to require selected products. Defaults to linked spots and tissue_image when present."),
 )
 @click.option(
     "--dataset-id", type=str, default=None, help="Frame identifier. Defaults to the sanitized dataset directory name."
@@ -102,7 +100,7 @@ def dbit_command(input_path: Path, output_path: Path, **options: Unpack[_DbitOpt
 
     result = dbit(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         dataset_id=options["dataset_id"],
         table_file=options["table_file"],
         barcode_positions_file=options["barcode_positions_file"],

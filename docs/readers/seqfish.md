@@ -105,6 +105,11 @@ for links staged from an external data store.
 
 ## Selecting elements
 
+With `elements="all"`, resolve products separately in each ROI. Coordinates alone
+supply circles. Both cell CSVs identify a table, which requires its chosen target
+unless unlinked. Events require the count vocabulary. Masks and boundaries require
+DAPI grid metadata.
+
 The default requires `table`, `dapi_image`, `cell_labels`, `transcripts`
 and `cell_boundaries`. An explicit, nonempty sequence of distinct names
 replaces that list. Every requested output must be available. Dependencies

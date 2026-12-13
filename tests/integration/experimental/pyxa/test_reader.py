@@ -18,7 +18,8 @@ from xarray import DataArray
 
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests.integration.experimental.pyxa._fixtures import write_export
+from tests.integration._elements import check_all_products
+from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -169,3 +170,43 @@ class TestPyxa:
         assert "segmentation geometries" in note
         assert "v1" in note
         assert str(path) in note
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_export(root)
+    expected = pyxa(
+        root, elements=("cells", "transcripts", "cell_boundaries", "cell_footprints", "mosaic_image", "cell_labels")
+    )
+    check_all_products("pyxa", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_segmentation_without_mosaic(tmp_path: Path) -> None:
+    write_export(tmp_path)
+    (tmp_path / "mosaic_3d.ome.zarr.zip").unlink()
+    result = pyxa(tmp_path, elements="all")
+    assert result.shapes
+    assert result.tables
+    assert not result.labels
+    assert not result.images
+    with pytest.raises(ValueError, match="label_level"):
+        pyxa(tmp_path, elements="all", label_level=0)
+    (tmp_path / "cell_by_gene_v1.csv").rename(tmp_path / "cell_by_gene_v2.csv")
+    with pytest.raises(ReaderFormatError, match="mixed versions"):
+        pyxa(tmp_path, elements="all")
+
+
+def test_all_image_only(tmp_path: Path) -> None:
+    write_mosaic(tmp_path / "mosaic_3d.ome.zarr")
+    result = pyxa(tmp_path, elements="all")
+    assert [key for _, key, _ in result.gen_elements()] == ["mosaic_image"]
+
+
+def test_all_segmentation_only(tmp_path: Path) -> None:
+    write_export(tmp_path)
+    for name in ("cell_assigned_gene_v1.csv", "cell_by_gene_v1.csv", "mosaic_3d.ome.zarr.zip"):
+        (tmp_path / name).unlink()
+
+    result = pyxa(tmp_path, elements="all")
+    assert {key for _, key, _ in result.gen_elements()} == {"cell_boundaries", "cell_footprints"}

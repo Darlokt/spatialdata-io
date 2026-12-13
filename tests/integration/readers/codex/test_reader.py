@@ -20,6 +20,7 @@ from spatialdata_io import __version__
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
+from tests.integration._elements import check_all_products
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     experiment_metadata,
@@ -509,3 +510,26 @@ def test_cim_numeric_population_requires_binding(tmp_path: Path) -> None:
     assert not result.tables
     assert result.shapes["cell_circles"].index.tolist() == [7, 2, 11]
     assert result.attrs["akoya"]["regions"]["Slide_Scan1"]["source_region"] == "1"
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_processor_markers(root, "reg001")
+    write_processor_table(root, 1)
+    expected = codex(root, elements=("table", "cell_circles", "fullres_image"))
+    check_all_products("codex", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_mapped_masks(tmp_path: Path) -> None:
+    write_processor_markers(tmp_path, "reg001")
+    write_processor_markers(tmp_path, "reg002")
+    write_processor_table(tmp_path, 1)
+    tifffile.imwrite(tmp_path / "mask.tif", np.zeros((32, 40), dtype=np.uint16))
+
+    result = codex(tmp_path, elements="all", label_files={"reg001": "mask.tif"})
+    assert list(result.images) == ["reg001_fullres_image", "reg002_fullres_image"]
+    assert list(result.labels) == ["reg001_cell_labels"]
+    assert list(result.shapes) == ["reg001_cell_circles"]
+    assert list(result.tables) == ["reg001_table"]
+    assert get_table_keys(result.tables["reg001_table"])[0] == "reg001_cell_circles"

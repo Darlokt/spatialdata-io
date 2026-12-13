@@ -57,6 +57,15 @@ class IOBenchmarkXenium:
         """Measure the high-water mark of the same conversion."""
         self.time_io()
 
+    def time_all_io(self) -> None:
+        """Discover and persist every available product, including optional images."""
+        with TemporaryDirectory() as output:
+            xenium(self.root, elements="all").write(Path(output) / "all.zarr")
+
+    def peakmem_all_io(self) -> None:
+        """Measure peak memory for the same all-products conversion."""
+        self.time_all_io()
+
     def time_analysis(self) -> SpatialData:
         """Load the selected table with all supplied secondary analysis."""
         if not any((self.root / name).exists() for name in ("analysis", "analysis.tar.gz")):

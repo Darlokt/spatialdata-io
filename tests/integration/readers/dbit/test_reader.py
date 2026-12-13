@@ -24,6 +24,7 @@ import spatialdata_io.readers._utils.image.tiff.read as tiff_tasks
 from spatialdata_io import __version__, dbit
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests.integration._elements import check_all_products
 from tests.integration.readers.dbit._fixtures import IDS, write_layout
 
 if TYPE_CHECKING:
@@ -574,3 +575,24 @@ def test_staged_external_image(tmp_path: Path, runner: CliRunner) -> None:
     for policy in ("strict", "relaxed"):
         with pytest.raises(ReaderFormatError):
             dbit(root, elements=["tissue_image"], tissue_image_file="../payload.tif", path_policy=policy)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_layout(root)
+    expected = dbit(root, elements=("spots",))
+    check_all_products("dbit", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_image_only_and_missing_positions(tmp_path: Path) -> None:
+    write_layout(tmp_path)
+    (tmp_path / "barcode_list.txt").unlink()
+    with pytest.raises(FileNotFoundError, match="barcode_list"):
+        dbit(tmp_path, elements="all")
+    (tmp_path / "sample.h5ad").unlink()
+    (tmp_path / "tissue_lowres_image.png").write_bytes(imagecodecs.png_encode(np.zeros((8, 8), dtype=np.uint8)))
+    result = dbit(tmp_path, elements="all")
+    assert list(result.images) == ["tissue_image"]
+    assert not result.tables
+    assert not result.shapes

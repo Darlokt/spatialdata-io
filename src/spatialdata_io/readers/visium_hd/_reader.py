@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -101,23 +102,6 @@ def _choice(value: object, *, parameter: str, choices: tuple[str, ...]) -> None:
         raise ValueError(message)
 
 
-def _elements(value: Sequence[Element] | None) -> frozenset[Element] | None:
-    """Distinguish optional discovery from an exact, nonempty selection."""
-    if value is None:
-        return None
-    if isinstance(value, str) or not isinstance(value, Sequence) or not all(isinstance(item, str) for item in value):
-        message = "elements must be a sequence of product names."
-        raise TypeError(message)
-    names = frozenset(value)
-    if not names or len(names) != len(value):
-        message = "elements must contain distinct names and cannot be empty."
-        raise ValueError(message)
-    if unknown := names.difference(get_args(Element)):
-        message = f"Unknown Visium HD elements {sorted(unknown)!r}."
-        raise ValueError(message)
-    return names
-
-
 def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFactors, tuple[int, int]]:
     """Check selected calibrations and registration prerequisites before a grid scan."""
     version = layout.identity.spaceranger_version
@@ -160,7 +144,7 @@ def _raw_for_nuclei(layout: VisiumHDLayout, native: Counts | None, shape: tuple[
 
 
 def _selection(  # noqa: PLR0913 - Public product choices.
-    elements: Sequence[Element] | None,
+    elements: Sequence[Element] | Literal["all"] | None,
     bin_sizes: Sequence[int] | Literal["all"],
     *,
     bin_counts: BinCounts,
@@ -169,7 +153,8 @@ def _selection(  # noqa: PLR0913 - Public product choices.
     fullres_image_file: str | Path | None,
 ) -> Selection:
     """Check product dependencies before resolving any paths."""
-    items = _elements(elements)
+    selection = select_elements(elements, get_args(Element))
+    items = None if selection == "all" else selection
     sizes = _bin_sizes(bin_sizes)
     _choice(bin_geometry, parameter="bin_geometry", choices=get_args(BinGeometry))
     _choice(bin_counts, parameter="bin_counts", choices=get_args(BinCounts))
@@ -199,13 +184,15 @@ def _selection(  # noqa: PLR0913 - Public product choices.
         message = "bin_counts='raw_probe' requires bin_sizes=(2,)."
         raise ValueError(message)
 
-    return Selection(items, sizes, bin_counts, cell_counts, fullres_image_file, bin_geometry)
+    return Selection(
+        items, sizes, bin_counts, cell_counts, fullres_image_file, bin_geometry, discover_all=selection == "all"
+    )
 
 
 def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     bin_sizes: Sequence[int] | Literal["all"] = "all",
     fullres_image_file: str | Path | None = None,
     bin_geometry: BinGeometry = "auto",
@@ -232,6 +219,8 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     path
         Space Ranger ``outs`` directory.
     elements
+        Pass ``"all"`` to discover available products including CytAssist
+        and nucleus counts when their required inputs are present.
         By default read bins, available cell tables with their boundaries,
         available nucleus boundaries and PNG previews, and a supplied original.
         An explicit sequence replaces the defaults. Each requested product

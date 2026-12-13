@@ -27,6 +27,7 @@ from spatialdata_io import __version__
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.cosmx import _transcripts, cosmx
+from tests.integration._elements import check_all_products
 from tests.integration.readers.cosmx._fixtures import (
     LANDMARKS,
     POSITIONS,
@@ -887,3 +888,23 @@ class TestCosmxMetadataColumns:
         restored = read_zarr(tmp_path / "output.zarr").tables["table"]
         assert restored.obs["Mean.CD45_RO"].tolist() == [1.5, 2.5, 3.5, 4.5]
         assert restored.obs["Region_1"].tolist() == ["a", "b", "c", "d"]
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_cosmx_dataset(root)
+    expected = cosmx(root, elements=("table", "transcripts", "composite_images", "cell_labels"))
+    check_all_products("cosmx", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_partial_export(tmp_path: Path) -> None:
+    write_cosmx_dataset(tmp_path, rasters=False)
+    (tmp_path / "Run_1_tx_file.csv").unlink()
+    result = cosmx(tmp_path, elements="all")
+    assert list(result.tables) == ["table"]
+    assert not result.points
+    assert not result.labels
+    (tmp_path / "Run_1_exprMat_file.csv").unlink()
+    with pytest.raises(ReaderFormatError, match="no available"):
+        cosmx(tmp_path, elements="all")

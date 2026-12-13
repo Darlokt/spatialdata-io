@@ -159,6 +159,10 @@ Identify the layout by its files. The experiment release alone is insufficient.
 
 ## Selecting elements
 
+With `elements="all"`, discover images and cell products per region and include
+the masks supplied through `label_files`. Each mask needs a reference grid.
+Existing registration and table target requirements apply.
+
 Omit `elements` to return each available image and each available table with
 its circles. At least one product must exist per selected region. Explicit
 selections replace the defaults. Supply distinct names in a nonempty sequence.

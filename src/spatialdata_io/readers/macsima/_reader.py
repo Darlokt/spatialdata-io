@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import colliding_element_names
@@ -66,15 +67,13 @@ def _choice(name: str, value: str, choices: tuple[str, ...]) -> None:
         raise ValueError(message)
 
 
-def _products(elements: Sequence[Element] | None, marker: str | None) -> tuple[Element, ...]:
+def _products(elements: Sequence[Element] | Literal["all"] | None, marker: str | None) -> tuple[Element, ...]:
     """Keep product order independent of the request and restrict marker selection to nuclear products."""
-    selected = _selection("elements", elements, str)
-    if selected is None:
-        selected = frozenset(("fullres_image", "channel_table"))
-    if unknown := selected.difference(get_args(Element)):
-        message = f"Unknown MACSima elements {sorted(unknown)}."
-        raise ValueError(message)
-
+    selection = select_elements(elements, get_args(Element))
+    if selection is None:
+        selected = frozenset[Element](("fullres_image", "channel_table"))
+    else:
+        selected = frozenset[Element](get_args(Element)) if selection == "all" else selection
     if marker is not None:
         if not isinstance(marker, str):
             message = "nuclei_marker must be a string."
@@ -162,9 +161,10 @@ def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: Rast
     versions: set[str | None] = set()
     regions = {}
     for region in layout.regions:
-        tables.update(_tables(region, products))
-        images.update(make_images(region, products, raster))
-        regions[region.region_id] = _provenance(region, products, versions)
+        available = tuple(p for p in products if region.indices(p))
+        tables.update(_tables(region, available))
+        images.update(make_images(region, available, raster))
+        regions[region.region_id] = _provenance(region, available, versions)
 
     result = SpatialData(images=images, tables=tables)
     set_reader_provenance(result.attrs, reader="macsima", format_version=versions.pop() if len(versions) == 1 else None)
@@ -175,7 +175,7 @@ def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: Rast
 def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     layout: Literal["single_region", "multiple_regions"] = "single_region",
     regions: Sequence[str] | None = None,
     cycles: Sequence[int] | None = None,
@@ -199,6 +199,8 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     path
         Directory containing processed regions or channel files.
     elements
+        Pass ``"all"`` to include nuclear products wherever the stain remains
+        after cycle filtering. If supplied, the marker must occur in every region.
         By default require both ``fullres_image`` and ``channel_table``.
         A nonempty sequence replaces the defaults. Each product is
         independent and required in every selected region. Request
@@ -323,6 +325,7 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         cycles=selected,
         channel_names=channel_names,
         nuclei_marker=(nuclei_marker or "DAPI") if nuclear else None,
+        optional_marker=elements == "all" and nuclei_marker is None,
         path_policy=path_policy,
     )
     return _assemble(discovered, products, raster)

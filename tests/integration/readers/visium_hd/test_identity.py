@@ -125,13 +125,23 @@ class TestSourceIdentity:
         assert result.attrs["visium_hd"]["feature_slice_format_version"] == "12.0.0-rc2"
         assert "spatialdata_io_format_version" not in result.attrs
 
-    def test_selected_raw_two_micron_identity_is_read_once(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    @pytest.mark.parametrize("discover", [False, True])
+    def test_selected_raw_two_micron_identity_is_read_once(
+        self, tmp_path: Path, mocker: MockerFixture, *, discover: bool
+    ) -> None:
         write_bundle(tmp_path)
         raw = tmp_path / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
         _set_library(raw, "raw-library")
         identity = mocker.spy(_metadata, "read_identity")
         decode = mocker.spy(_counts, "read_10x_h5")
-        result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=(2,), bin_counts="raw")
+
+        result = visium_hd(
+            tmp_path,
+            elements="all" if discover else ("bins", "cell_table", "nucleus_table"),
+            bin_sizes=(2,),
+            bin_counts="raw",
+        )
+        assert "nucleus_table" in result.tables
         assert result.attrs["visium_hd"]["library_id"] == "raw-library"
         paths = [call.args[0] for call in identity.call_args_list]
         assert paths.count(raw) == 1

@@ -20,6 +20,7 @@ from spatialdata import SpatialData
 from spatialdata.models import ShapesModel
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -77,9 +78,6 @@ def _validate_options(
     options: RasterOptions,
 ) -> None:
     """Reject missing link targets and options that have no selected consumer."""
-    if unknown := elements.difference(get_args(Element)):
-        message = f"Unknown elements {sorted(unknown)!r}. Expected {get_args(Element)!r}."
-        raise ValueError(message)
     if rois is not None and any(r in (".", "..") or any(c in r for c in "/\\\x00") for r in rois):
         message = "rois must be literal filename prefixes without paths or NUL."
         raise ValueError(message)
@@ -111,7 +109,7 @@ def _validate_options(
 def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     rois: Sequence[str] | None = None,
     table_target: Literal["cell_labels", "cell_boundaries", "cell_circles"] | None = "cell_labels",
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
@@ -134,6 +132,8 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
         For example, a standalone table for ``Roi1`` requires
         ``Roi1_CellxGene.csv`` and ``Roi1_CellCoordinates.csv``.
     elements
+        Pass ``"all"`` to discover products independently for each ROI.
+        Coordinates supply circles even when counts are absent.
         By default require ``table``, ``dapi_image``, ``cell_labels``,
         ``transcripts`` and ``cell_boundaries``. An explicit selection
         replaces these defaults. All selected products must exist for every
@@ -231,17 +231,30 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
     >>> counts = seqfish("dataset", elements=("table",), rois=("Roi1",), table_target=None)
     >>> cells = seqfish("dataset", elements=("table", "cell_circles"), rois=("Roi1",), table_target="cell_circles")
     """
-    selected = frozenset(DEFAULT_ELEMENTS if elements is None else _selection(elements, "elements"))
+    selection = select_elements(elements, get_args(Element))
+    selected = frozenset(DEFAULT_ELEMENTS) if selection is None else selection
     prefixes = None if rois is None else _selection(rois, "rois")
     policy = validate_invalid_geometry_policy(invalid_geometries)
     options = make_raster_options(scale_factors=scale_factors, chunks=chunks)
-    _validate_options(selected, prefixes, table_target, policy, options)
+    _validate_options(
+        frozenset(get_args(Element)) if selected == "all" else selected, prefixes, table_target, policy, options
+    )
 
     layout = discover_layout(path, selected, rois=prefixes, path_policy=path_policy)
+    if selected == "all":
+        available = frozenset(kind for roi in layout.rois for kind in roi.elements)
+        _validate_options(available, prefixes, table_target, policy, options)
+        for roi in layout.rois:
+            if "table" in roi.elements and table_target is not None and table_target not in roi.elements:
+                message = (
+                    f"ROI {roi.prefix!r} has no table target {table_target!r}. Choose an available target or None."
+                )
+                raise ValueError(message)
+
     output = _Elements()
     records = []
     for roi in layout.rois:
-        features = _read_roi(roi, layout.elements, output, options, policy=policy, table_target=table_target)
+        features = _read_roi(roi, roi.elements, output, options, policy=policy, table_target=table_target)
         record: dict[str, str | list[str]] = {
             "prefix": roi.prefix,
             "discriminator": roi.discriminator,

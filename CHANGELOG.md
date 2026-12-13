@@ -6,6 +6,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- Readers with selectable outputs accept `elements="all"` and
+  `--elements all` to [discover available products](docs/readers/index.md#select-and-inspect-outputs).
+  Existing defaults and explicit lists keep their behavior.
+
 - OME-TIFF calibration supports all physical OME-XML length units, including
   centimetres. Format-specific requirements still apply. Pyxa converts
   [OME-Zarr 0.5 spatial units](docs/readers/pyxa.md) for both voxel spacing

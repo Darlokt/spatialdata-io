@@ -32,6 +32,7 @@ from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from spatialdata_io.experimental.pyxa._schemas import TabularSource
@@ -115,9 +116,18 @@ def _matches(entries: tuple[Path, ...], roles: dict[str, str]) -> dict[str, str]
     return versions
 
 
+@dataclass(frozen=True, slots=True)
+class _RnaFiles:
+    """Selected RNA artifacts from one export revision and location."""
+
+    version: str
+    files: Mapping[str, ArtifactFile]
+    location: Literal["flat", "instrument"]
+
+
 def _rna_files(
-    root: DatasetRoot, entries: tuple[Path, ...], roles: dict[str, str]
-) -> tuple[str, dict[str, ArtifactFile], Literal["flat", "instrument"]]:
+    root: DatasetRoot, entries: tuple[Path, ...], roles: dict[str, str], *, discover_all: bool
+) -> _RnaFiles | None:
     """Choose one table root and require a common suffix across selected roles.
 
     Look for the selected roles at the root and under ``ag_output``.
@@ -140,6 +150,16 @@ def _rna_files(
             versions = nested
             tables = instrument
 
+    if discover_all:
+        required = set(versions) | {"cell_metadata"}
+        if "pyxa_studio" in roles:
+            required.add("pyxa_studio")
+        if required.intersection(("cell_assigned_gene", "pyxa_studio")):
+            required.add("cell_by_gene")
+        if required == {"cell_metadata"}:
+            return None
+        roles = {name: roles[name] for name in roles if name in required}
+
     if not versions:
         reason = _LAYOUT.describe_failure(found="no selected RNA artifacts", expected="cell_metadata_v<digits>.csv")
         raise FileNotFoundError(errno.ENOENT, reason, str(tables))
@@ -157,7 +177,7 @@ def _rna_files(
         role: root.file(tables / f"{role}_{version}{suffix}", context=ReaderErrorContext("pyxa", role, version))
         for role, suffix in roles.items()
     }
-    return version, files, "instrument" if tables == instrument else "flat"
+    return _RnaFiles(version, files, "instrument" if tables == instrument else "flat")
 
 
 def _mosaic_store(
@@ -166,7 +186,8 @@ def _mosaic_store(
     entries: tuple[Path, ...],
     *,
     location: Literal["flat", "instrument"] | None,
-) -> DatasetRoot | ArtifactFile:
+    optional: bool = False,
+) -> DatasetRoot | ArtifactFile | None:
     """Search both locations only when no RNA root fixes the layout.
 
     An override may name a ZIP file or an unpacked directory. A directory
@@ -182,9 +203,9 @@ def _mosaic_store(
         candidates = [] if location == "instrument" else list(entries)
         nested = root.path / "Region" / "mosaic"
         mosaic_directory = None
-        if location == "instrument":
+        if location == "instrument" and not optional:
             mosaic_directory = root.directory(nested, context=_MOSAIC)
-        elif location is None and nested.parent in entries:
+        elif location != "flat" and nested.parent in entries:
             mosaic_directory = root.optional_directory(nested, context=_MOSAIC)
         if mosaic_directory is not None:
             # Keep the logical member name when a staged parent is a symlink.
@@ -199,6 +220,8 @@ def _mosaic_store(
                 expected="one mosaic or an explicit mosaic_source",
             )
 
+        if optional and not matches:
+            return None
         default_root = nested if location == "instrument" else root.path
         path = matches[0] if matches else default_root / _MOSAIC_NAME
         if path.name.endswith(".zip"):
@@ -208,10 +231,25 @@ def _mosaic_store(
     return DatasetRoot.open(directory, context=_MOSAIC, path_policy=root.path_policy)
 
 
+def _roles(elements: frozenset[Element], *, analysis: bool) -> dict[str, str]:
+    """Match only RNA roles that can contribute to the selected products."""
+    roles = {"cell_metadata": ".csv"}
+    if elements & {"cells", "transcripts"}:
+        roles["cell_by_gene"] = ".csv"
+    if "transcripts" in elements:
+        roles["cell_assigned_gene"] = ".csv"
+    if analysis:
+        roles["pyxa_studio"] = ".csv"
+    if elements & SEGMENTATION:
+        roles["segmentation_geometries"] = ".parquet"
+    return roles
+
+
 def discover_layout(  # noqa: PLR0913 - explicit validated selections determine source requirements.
     path: str | Path,
     *,
     elements: frozenset[Element],
+    discover_all: bool = False,
     analysis: bool,
     mosaic_source: str | Path | None,
     image_level: int | None,
@@ -225,27 +263,34 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
     for segmentation calibration and the complete annotation set for cells.
     """
     root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
-    if elements == {"mosaic_image"}:
-        entries = () if mosaic_source is not None else list_directory(root.path, context=_LAYOUT)
-        store = _mosaic_store(root, mosaic_source, entries, location=None)
-        return ImageOnly(MosaicSource(store, image_level, None))
-
-    entries = list_directory(root.path, context=_LAYOUT)
-    roles = {"cell_metadata": ".csv"}
-    if elements & {"cells", "transcripts"}:
-        roles["cell_by_gene"] = ".csv"
-    if "transcripts" in elements:
-        roles["cell_assigned_gene"] = ".csv"
-    if analysis:
-        roles["pyxa_studio"] = ".csv"
-    if elements & SEGMENTATION:
-        roles["segmentation_geometries"] = ".parquet"
-    version, files, location = _rna_files(root, entries, roles)
+    image_only = elements == {"mosaic_image"}
+    entries = () if image_only and mosaic_source is not None else list_directory(root.path, context=_LAYOUT)
+    roles = _roles(elements, analysis=analysis)
+    rna = None if image_only else _rna_files(root, entries, roles, discover_all=discover_all)
 
     mosaic = None
     if image_level is not None or label_level is not None:
-        store = _mosaic_store(root, mosaic_source, entries, location=location)
-        mosaic = MosaicSource(store, image_level, label_level)
+        location = rna.location if rna is not None else None
+        store = _mosaic_store(root, mosaic_source, entries, location=location, optional=discover_all)
+        if store is not None:
+            if discover_all and (rna is None or "segmentation_geometries" not in rna.files):
+                label_level = None
+            mosaic = MosaicSource(store, image_level, label_level)
+
+    if rna is None:
+        if mosaic is None:
+            raise ReaderFormatError(
+                context=_LAYOUT, path=root.path, found="no available elements", expected="RNA products or a mosaic"
+            )
+        return ImageOnly(mosaic)
+
+    cells = "cell_by_gene" in rna.files if discover_all else "cells" in elements
+    return _bind_region(rna, mosaic, cells=cells, analysis=analysis)
+
+
+def _bind_region(rna: _RnaFiles, mosaic: MosaicSource | None, *, cells: bool, analysis: bool) -> RnaRegion:
+    """Bind the minimal metadata and count projections for the resolved products."""
+    version, files = rna.version, rna.files
 
     geometry = None
     if "segmentation_geometries" in files:
@@ -256,17 +301,17 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
     # Segmentation needs coordinates for calibration. Transcript assignments
     # only need IDs. A cell table always takes the full annotation set.
     required = CALIBRATION_TYPES if geometry is not None else ID_TYPES
-    projection = METADATA_TYPES if "cells" in elements else required
+    projection = METADATA_TYPES if cells else required
     metadata = bind_metadata(files["cell_metadata"], version=version, schema=projection)
 
     expression = None
-    if "cells" in elements:
+    if cells:
         expression = FullCounts(
             bind_counts(files["cell_by_gene"], version=version),
             bind_studio(files["pyxa_studio"], version=version) if analysis else None,
-            bind_transcripts(files["cell_assigned_gene"], version=version) if "transcripts" in elements else None,
+            bind_transcripts(files["cell_assigned_gene"], version=version) if "cell_assigned_gene" in files else None,
         )
-    elif "transcripts" in elements:
+    elif "cell_assigned_gene" in files:
         expression = AxesOnly(
             bind_counts(files["cell_by_gene"], version=version),
             bind_transcripts(files["cell_assigned_gene"], version=version),

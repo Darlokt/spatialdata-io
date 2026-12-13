@@ -11,6 +11,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     class _PyxaOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values normalized by the Pyxa command options."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         mosaic_source: Path | None
         analysis: bool
         invalid_geometries: Literal["keep", "drop", "raise"]
@@ -39,12 +40,11 @@ if TYPE_CHECKING:
 
 @click.command(name="pyxa")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(["cells", "transcripts", "cell_boundaries", "cell_footprints", "mosaic_image", "cell_labels"]),
-    multiple=True,
-    default=(),
-    help="Repeat to replace the default cells pair (table and cell_centroids). Every selected product is required.",
+@elements_option(
+    ("cells", "transcripts", "cell_boundaries", "cell_footprints", "mosaic_image", "cell_labels"),
+    help_text=(
+        "Repeat to replace the default cells pair (table and cell_centroids). Every selected product is required."
+    ),
 )
 @click.option(
     "--mosaic-source",
@@ -86,7 +86,7 @@ def pyxa_command(input_path: Path, output_path: Path, **options: Unpack[_PyxaOpt
 
     pyxa(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         mosaic_source=options["mosaic_source"],
         analysis=options["analysis"],
         invalid_geometries=options["invalid_geometries"],

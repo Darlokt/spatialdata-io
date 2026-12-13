@@ -331,6 +331,7 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
     path: str | Path,
     *,
     elements: tuple[Element, ...],
+    optional_companion: bool = False,
     regions: tuple[str, ...] | None,
     label_files: Mapping[str, str | Path],
     labels_to_image: Mapping[str, Affine],
@@ -347,7 +348,9 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
     root = DatasetRoot.open(source.parent if direct else source, context=_LAYOUT, path_policy=path_policy)
     explicit = root.caller_file(source if source.is_absolute() else source.name, context=_IMAGE) if direct else None
 
-    pair = "companion_image" in elements
+    pair = "companion_image" in elements and (
+        not optional_companion or not direct or source.name.lower().endswith(".er.qptiff")
+    )
     entries, groups = _inventory(source, root, direct=direct, companion=pair)
     selected = _select(groups, regions, root)
     if missing := label_files.keys() - {g.stem for g in selected}:
@@ -357,7 +360,9 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
     files = {
         g: (
             explicit or root.file(g.preferred(_IMAGE), context=_IMAGE),
-            root.file(g.companion(_IMAGE), context=_IMAGE) if pair else None,
+            root.file(g.companion(_IMAGE), context=_IMAGE)
+            if pair and (not optional_companion or (g.extended and g.ordinary))
+            else None,
         )
         for g in selected
     }

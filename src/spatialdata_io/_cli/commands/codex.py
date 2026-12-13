@@ -13,6 +13,7 @@ import click
 
 from spatialdata_io._cli._common import (
     chunks_option,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     region_affines,
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
         """Describe the values normalized by Click."""
 
         regions: tuple[str, ...]
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         table_target: Literal["cell_circles", "cell_labels"]
         compensation: Literal["compensated", "uncompensated"] | None
         cell_table_file: str | None
@@ -53,12 +54,9 @@ if TYPE_CHECKING:
 
 @click.command(name="codex")
 @scan_io_options
-@click.option(
-    "--elements",
-    multiple=True,
-    default=(),
-    type=click.Choice(("table", "cell_circles", "cell_labels", "fullres_image")),
-    help="Repeat to replace the default available images and tables with circles. Include the table target.",
+@elements_option(
+    ("table", "cell_circles", "cell_labels", "fullres_image"),
+    help_text=("Repeat to replace the default available images and tables with circles. Include the table target."),
 )
 @click.option(
     "--regions",
@@ -139,7 +137,7 @@ def codex_command(input_path: Path, output_path: Path, **options: Unpack[_CodexO
     transform = options["image_to_table"]
     result = codex(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         regions=options["regions"] or None,
         cell_table_file=options["cell_table_file"],
         fullres_image_file=options["fullres_image_file"],

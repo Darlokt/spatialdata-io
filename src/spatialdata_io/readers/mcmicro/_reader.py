@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, cast, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -81,17 +82,16 @@ def _sequence(name: str, values: Sequence[str] | Sequence[int] | None) -> None:
 
 
 def _selection(
-    elements: Sequence[Element] | None,
+    elements: Sequence[Element] | Literal["all"] | None,
     dataset_id: str | None,
     core_ids: Sequence[int] | None,
     methods: Sequence[str] | None,
 ) -> Selection:
     """Distinguish optional run defaults from explicitly required products and groups."""
-    _sequence("elements", elements)
-    selected = set(elements or get_args(Element))
-    if unknown := selected.difference(get_args(Element)):
-        msg = f"Unknown elements {sorted(unknown)}."
-        raise ValueError(msg)
+    selection = select_elements(elements, get_args(Element))
+    # Workflow declarations already select every applicable family by default.
+    required = None if selection == "all" else selection
+    selected = required or frozenset[Element](get_args(Element))
 
     if dataset_id is not None:
         _identifier("dataset_id", dataset_id)
@@ -104,7 +104,7 @@ def _selection(
     if methods and not selected.intersection({"segmentations", "table"}):
         msg = "segmentation_methods requires segmentations or table."
         raise ValueError(msg)
-    return Selection(frozenset(elements) if elements else None, dataset_id, tuple(core_ids or ()), tuple(methods or ()))
+    return Selection(required, dataset_id, tuple(core_ids or ()), tuple(methods or ()))
 
 
 def _validate_sources(selection: Selection, pipeline: str | None, markers_file: str | Path | None) -> None:
@@ -197,7 +197,7 @@ def _region(core: int | None, mask: Segmentation, *, corrected: bool) -> dict[st
 def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared raster options.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     dataset_id: str | None = None,
     core_ids: Sequence[int] | None = None,
     segmentation_methods: Sequence[str] | None = None,
@@ -220,6 +220,8 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
         Run directory containing ``qc/params.yml`` or an nf-core
         ``pipeline_info/params_*.json`` report.
     elements
+        Pass ``"all"`` to discover every applicable workflow product.
+        For this reader the default already performs this discovery.
         Products to require. Choose ``registered_image``,
         ``background_subtracted_image``, ``core_images``, ``tissue_masks``,
         ``segmentations`` or ``table``. A table includes the instance masks

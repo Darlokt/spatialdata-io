@@ -10,6 +10,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     feature_types_callback,
     path_policy_option,
     raster_compressor_option,
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
     class _AteraOptions(RasterWriteOptions, ShapesWriteOptions):
         """Values normalized by Click."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         table_cell_ids: tuple[int, ...]
         table_bbox: Box | None
         cell_boundary_bbox: Box | None
@@ -47,25 +48,20 @@ if TYPE_CHECKING:
 
 @click.command(name="atera")
 @dataset_io_options
-@click.option(
-    "--elements",
-    multiple=True,
-    default=(),
-    type=click.Choice(
-        [
-            "table",
-            "cell_labels",
-            "nucleus_labels",
-            "cell_boundaries",
-            "nucleus_boundaries",
-            "transcripts",
-            "morphology_focus",
-            "morphology_3d",
-            "he_image",
-            "if_image",
-        ]
+@elements_option(
+    (
+        "table",
+        "cell_labels",
+        "nucleus_labels",
+        "cell_boundaries",
+        "nucleus_boundaries",
+        "transcripts",
+        "morphology_focus",
+        "morphology_3d",
+        "he_image",
+        "if_image",
     ),
-    help="Repeat for each required output. Defaults to morphology_focus and cell_labels.",
+    help_text=("Repeat for each required output. Defaults to morphology_focus and cell_labels."),
 )
 @click.option(
     "--table-cell-ids", multiple=True, type=int, default=(), help="Packed cell ID to include. Repeat for more IDs."
@@ -154,7 +150,7 @@ def atera_command(input_path: Path, output_path: Path, **options: Unpack[_AteraO
     target = options["table_target"]
     atera(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         table_cell_ids=options["table_cell_ids"] or None,
         table_bbox=options["table_bbox"],
         cell_boundary_bbox=options["cell_boundary_bbox"],

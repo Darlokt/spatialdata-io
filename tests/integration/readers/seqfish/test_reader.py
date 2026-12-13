@@ -25,6 +25,7 @@ from spatialdata_io._cli.commands.seqfish import seqfish_command
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.seqfish._layout import DEFAULT_ELEMENTS, Element
+from tests.integration._elements import check_all_products
 from tests.integration.readers.seqfish._fixtures import invalidate_first_cell, write_dataset
 
 if TYPE_CHECKING:
@@ -385,3 +386,32 @@ def test_grid_validation_precedes_expression(tmp_path: Path) -> None:
     tifffile.imwrite(root / "Roi1_Segmentation.tiff", np.zeros((4, 4), dtype=np.uint16))
     with pytest.raises(ReaderFormatError, match="segmentation YX shape"):
         seqfish(root)
+
+
+def test_all_available_products(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    write_dataset(root)
+    expected = seqfish(
+        root, elements=("table", "cell_labels", "dapi_image", "cell_boundaries", "cell_circles", "transcripts")
+    )
+    check_all_products("seqfish", root, tmp_path / "available.zarr", expected)
+
+
+def test_all_per_roi(tmp_path: Path) -> None:
+    write_dataset(tmp_path, rois=("A", "B"))
+    (tmp_path / "C_CellxGene.csv").write_bytes(b"unused")
+    with pytest.raises(ReaderFormatError, match="no available elements"):
+        seqfish(tmp_path, elements="all", rois=("C",))
+
+    (tmp_path / "B_CellCoordinates.csv").unlink()
+    (tmp_path / "B_Segmentation.tiff").unlink()
+    result = seqfish(tmp_path, elements="all")
+    assert list(result.tables) == ["table_A"]
+    assert list(result.labels) == ["cell_labels_A"]
+    assert list(result.points) == ["transcripts_A", "transcripts_B"]
+    assert "cell_circles_A" in result.shapes
+    assert "cell_circles_B" not in result.shapes
+    (tmp_path / "A_Segmentation.tiff").unlink()
+    with pytest.raises(ValueError, match="table_target"):
+        seqfish(tmp_path, elements="all")

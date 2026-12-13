@@ -116,6 +116,10 @@ Discovery looks only at the dataset root and `spatial/`.
 
 ## Selecting elements
 
+With `elements="all"`, a count source selects the table and circles with their
+required positions. Discover previews independently, each with its required scale
+factors. Include the original only when supplied in `fullres_image_file`.
+
 Omit `elements` to read spots, available previews and any supplied original.
 An explicit sequence replaces that selection. Supply each name once.
 Missing requested products raise an error. Unselected files are skipped.

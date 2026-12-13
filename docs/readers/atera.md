@@ -120,8 +120,13 @@ one matching sibling TIFF. Unselected images and their sidecars are ignored.
 
 ## Selecting elements
 
+With `elements="all"`, read declared primary archives, available native masks and
+polygon sets, declared focus and volume images, and matching post-run stains.
+Missing required references fail. If the optional CSC copy is absent, use CSR for
+feature projection.
+
 Omit `elements` for exactly the two default products. Explicit selections
-must contain distinct names from the output table. Passing a single string,
+must contain distinct names from the output table. Passing a bare product name,
 an empty selection or options for absent products raises an error.
 
 - A linked `table` requires its target in `elements`. Select `cell_labels`

@@ -230,9 +230,12 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
     """
     artifact = source.path
     shapes: dict[str, GeoDataFrame] = {}
-    boundaries = not elements.isdisjoint(BOUNDARIES)
     with open_group(artifact) as (group, version):
         context = ReaderErrorContext("atera", "cells archive", version)
+        discover_all = isinstance(source, Segmentation) and source.discover_all
+        boundaries = not elements.isdisjoint(BOUNDARIES)
+        if discover_all and grid is None and "polygon_set_names" not in group.attrs and "polygon_sets" not in group:
+            boundaries = False
         count = _number_cells(group, artifact, context)
         need_ids = boundaries or not elements.isdisjoint(("table", "transcripts"))
         ids = _read_ids(group, artifact, context, count) if need_ids else None
@@ -249,7 +252,7 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
         masks = {
             name: _mask_source(group, artifact, context, key)
             for name, key in (("cell_labels", "masks/1"), ("nucleus_labels", "masks/0"))
-            if name in elements
+            if name in elements and (not discover_all or key in group)
         }
         grids = {mask.shape for mask in masks.values()}
         if len(grids) > 1:
@@ -266,15 +269,24 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
                 shapes["cell_boundaries"] = read_gridded_cells(
                     group, polygons, cell_ids=ids, boxes=boxes, selection=grid, policy=invalid_geometries
                 )
-            elif "cell_boundaries" in elements:
+            elif "cell_boundaries" in elements and (not discover_all or "cell" in polygons.names):
                 shapes["cell_boundaries"] = read_boundaries(
                     group, polygons, kind="cell", cell_ids=ids, policy=invalid_geometries
                 )
-            if "nucleus_boundaries" in elements:
+            if "nucleus_boundaries" in elements and (not discover_all or "nucleus" in polygons.names):
                 shapes["nucleus_boundaries"] = read_boundaries(
                     group, polygons, kind="nucleus", cell_ids=ids, policy=invalid_geometries
                 )
 
+        if (
+            counts is not None
+            and (target := counts.query.target) is not None
+            and target not in masks
+            and target not in shapes
+        ):
+            raise ReaderFormatError(
+                context=context, path=artifact, found=f"missing {target}", expected="the selected table target"
+            )
     labels = _labels(masks, pixel_sizes=spacing, version=version, raster=raster)
     return Cells(
         labels,

@@ -14,12 +14,12 @@ https://nanostring-biostats.github.io/CosMx-Analysis-Scratch-Space/posts/flat-fi
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.cosmx._counts import read_counts
@@ -30,30 +30,10 @@ from spatialdata_io.readers.cosmx._transcripts import assignment_index, read_tra
 from spatialdata_io.readers.cosmx._transforms import place_fovs
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from dask.dataframe import DataFrame
-
-
-def _selection(elements: Sequence[Element] | None) -> frozenset[Element] | None:
-    """Preserve ``None`` so discovery can distinguish optional rasters from required ones."""
-    if elements is None:
-        return None
-    if (
-        isinstance(elements, str | bytes)
-        or not isinstance(elements, Sequence)
-        or not all(isinstance(item, str) for item in elements)
-    ):
-        msg = "elements must be a sequence of product names."
-        raise TypeError(msg)
-    selected = frozenset(elements)
-    if not selected or len(selected) != len(elements):
-        msg = "elements must be nonempty and contain no duplicates."
-        raise ValueError(msg)
-    if unknown := selected.difference(get_args(Element)):
-        msg = f"Unknown elements {sorted(unknown)!r}. Choose from {get_args(Element)}."
-        raise ValueError(msg)
-    return selected
 
 
 def _pixel_size(value: float | None) -> float | None:
@@ -75,7 +55,7 @@ def _pixel_size(value: float | None) -> float | None:
 def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     path: str | Path,
     *,
-    elements: Sequence[Element] | None = None,
+    elements: Sequence[Element] | Literal["all"] | None = None,
     file_prefix: str | None = None,
     pixel_size_um: float | None = None,
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
@@ -94,6 +74,8 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
         for your selection. Both 2021 and AtoMx profiles are recognized by
         their columns. Each CSV can be plain or gzip compressed.
     elements
+        Pass ``"all"`` to discover available products for one acquisition.
+        Transcript points require the count axes.
         By default require ``"table"`` and ``"transcripts"`` and include
         ``"composite_images"`` and ``"cell_labels"`` when present. An explicit
         nonempty sequence replaces these defaults and requires every named
@@ -193,17 +175,17 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
     >>> counts = cosmx("export", elements=("table",))
     >>> cells = cosmx("export", elements=("table", "cell_labels"), file_prefix="Lung 5")
     """
-    selected = _selection(elements)
+    selected = select_elements(elements, get_args(Element))
     validate_file_prefix(file_prefix)
     size = _pixel_size(pixel_size_um)
     options = make_raster_options(scale_factors, chunks)
     custom = options.scale_factors != DEFAULT_SCALE_FACTORS or options.chunks != DEFAULT_CHUNKS
     message = "Nondefault scale_factors or chunks require composite_images or cell_labels."
-    if custom and selected is not None and selected.isdisjoint(("composite_images", "cell_labels")):
+    if custom and isinstance(selected, frozenset) and selected.isdisjoint(("composite_images", "cell_labels")):
         raise ValueError(message)
 
     layout = discover_layout(path, elements=selected, file_prefix=file_prefix, path_policy=path_policy)
-    if custom and selected is None and not layout.images and layout.labels is None:
+    if custom and not layout.images and layout.labels is None:
         raise ValueError(message)
 
     source = layout.source

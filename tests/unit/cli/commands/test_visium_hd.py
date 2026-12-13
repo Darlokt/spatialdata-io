@@ -19,7 +19,7 @@ class TestVisiumHdCommand:
     def test_help_distinguishes_optional_and_explicit_products(self, runner: CliRunner) -> None:
         help_text = " ".join(runner.invoke(visium_hd_command, ["--help"]).output.split())
         assert "available nucleus boundaries" in help_text
-        assert "Request nucleus_table and cytassist_image explicitly" in help_text
+        assert "Use all or explicit names for nucleus counts and CytAssist" in help_text
 
     def test_default_bin_selection(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:
         reader = mocker.patch("spatialdata_io.readers.visium_hd.visium_hd")

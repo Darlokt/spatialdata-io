@@ -93,6 +93,7 @@ class Selection:
     cell_counts: Literal["filtered", "raw"] = "filtered"
     fullres_image_file: str | Path | None = None
     bin_geometry: BinGeometry = "auto"
+    discover_all: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +212,7 @@ def _loose_file(
 def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entry.
     root: DatasetRoot,
     spatial: ArtifactDirectory | None,
-    base_spatial: Path,
+    base_spatial: Path | None,
     name: str,
     *,
     artifact: str,
@@ -223,6 +224,9 @@ def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entr
         image = root.optional_file(spatial / name, context=context)
         if image is not None:
             return image
+    if base_spatial is None:
+        return None
+
     path = base_spatial / name
     if required:
         return root.file(path, context=context)
@@ -270,7 +274,7 @@ def _bin_directories(
     return {size: root.directory(entry, context=context) for size, entry in candidates.items()}
 
 
-def _mappings(root: DatasetRoot, segmented: ArtifactDirectory, entries: tuple[Path, ...]) -> ArtifactFile:
+def _mappings(root: DatasetRoot, segmented: ArtifactDirectory, entries: tuple[Path, ...]) -> ArtifactFile | None:
     """Require one mapping across root and segmented outputs."""
     context = _context("barcode mappings")
     loose = _loose_file(root, ("barcode_mappings.parquet",), entries, artifact="barcode mappings", required=False)
@@ -283,7 +287,56 @@ def _mappings(root: DatasetRoot, segmented: ArtifactDirectory, entries: tuple[Pa
             path=root.path,
         )
 
-    return loose or nested or root.file("barcode_mappings.parquet", context=context)
+    return loose or nested
+
+
+def _counted_nuclei(  # noqa: PLR0913 - Mappings and raw counts can each have two source locations.
+    root: DatasetRoot,
+    nucleus: ArtifactFile,
+    directory: ArtifactDirectory,
+    entries: tuple[Path, ...],
+    *,
+    base: ArtifactDirectory,
+    native: BinMatrix | None,
+    required: bool,
+) -> CountedNuclei | None:
+    """Resolve the additional inputs for aggregation, reusing native counts when possible."""
+    mapping = _mappings(root, directory, entries)
+    if mapping is None:
+        if not required:
+            return None
+        mapping = root.file("barcode_mappings.parquet", context=_context("barcode mappings"))
+
+    if native is not None and native.role == "raw":
+        raw = native.path
+    else:
+        path = base / "raw_feature_bc_matrix.h5"
+        context = _context("raw 2 micrometre counts")
+        raw = root.file(path, context=context) if required else root.optional_file(path, context=context)
+        if raw is None:
+            return None
+
+    return CountedNuclei(nucleus, mapping, raw)
+
+
+def _polygons(
+    root: DatasetRoot, directory: ArtifactDirectory, items: frozenset[Element] | None
+) -> tuple[ArtifactFile | None, ArtifactFile | None]:
+    """Resolve paired or independent polygon sources, requiring explicitly named products."""
+    cell_path = directory / "cell_segmentations.geojson"
+    nucleus_path = directory / "nucleus_segmentations.geojson"
+
+    cell = nucleus = None
+    if items is None:
+        cell = root.optional_file(cell_path, context=_context("cell boundaries"))
+        nucleus = root.optional_file(nucleus_path, context=_context("nucleus boundaries"))
+    else:
+        if "cell_table" in items:
+            cell = root.file(cell_path, context=_context("cell boundaries"))
+        if items.intersection(("nucleus_table", "nucleus_boundaries")):
+            nucleus = root.file(nucleus_path, context=_context("nucleus boundaries"))
+
+    return cell, nucleus
 
 
 def _segmentation(
@@ -311,38 +364,31 @@ def _segmentation(
     if directory is None:
         return None
 
+    cell, nucleus = _polygons(root, directory, items)
     counts_path = directory / f"{selection.cell_counts}_feature_cell_matrix.h5"
-    cell_path = directory / "cell_segmentations.geojson"
-    nucleus_path = directory / "nucleus_segmentations.geojson"
-    if items is None:
-        cell = root.optional_file(cell_path, context=_context("cell boundaries"))
-        path = root.optional_file(nucleus_path, context=_context("nucleus boundaries"))
-        optional = NucleusBoundaries(path) if path else None
-        return (
-            optional if cell is None else Cells(root.file(counts_path, context=_context("cell counts")), cell, optional)
-        )
 
-    nuclei: CountedNuclei | NucleusBoundaries | None = None
-    if "nucleus_table" in items:
-        nucleus = root.file(nucleus_path, context=_context("nucleus boundaries"))
-        raw = (
-            native.path
-            if native is not None and native.role == "raw"
-            else root.file(base / "raw_feature_bc_matrix.h5", context=_context("raw 2 micrometre counts"))
-        )
-        nuclei = CountedNuclei(nucleus, _mappings(root, directory, entries), raw)
-        if "cell_table" not in items:
-            return NucleusTable(root.file(counts_path, context=_context("cell counts")), nuclei)
-    elif "nucleus_boundaries" in items:
-        nuclei = NucleusBoundaries(root.file(nucleus_path, context=_context("nucleus boundaries")))
-        if "cell_table" not in items:
-            return nuclei
+    # Cell boundaries always come with a table. Nucleus boundaries can stand alone.
+    boundaries = NucleusBoundaries(nucleus) if nucleus is not None else None
+    require_table = items is not None and "nucleus_table" in items
+    if cell is not None or require_table:
+        counts = root.file(counts_path, context=_context("cell counts"))
+    elif selection.discover_all and nucleus is not None:
+        counts = root.optional_file(counts_path, context=_context("cell counts"))
+        if counts is None:
+            return boundaries
+    else:
+        return boundaries
 
-    cell = root.file(cell_path, context=_context("cell boundaries"))
-    return Cells(root.file(counts_path, context=_context("cell counts")), cell, nuclei)
+    derived = None
+    if nucleus is not None and (selection.discover_all or require_table):
+        derived = _counted_nuclei(root, nucleus, directory, entries, base=base, native=native, required=require_table)
+
+    if cell is not None:
+        return Cells(counts, cell, derived or boundaries)
+    return NucleusTable(counts, derived) if derived is not None else boundaries
 
 
-def _images(root: DatasetRoot, base: ArtifactDirectory, selection: Selection) -> ImageLayout | None:
+def _images(root: DatasetRoot, base: ArtifactDirectory | None, selection: Selection) -> ImageLayout | None:
     """Resolve each image independently, preserving the original image's logical suffix."""
     items = selection.elements
     original = None
@@ -354,18 +400,21 @@ def _images(root: DatasetRoot, base: ArtifactDirectory, selection: Selection) ->
     if items is not None and items.isdisjoint({"hires_image", "lowres_image", "cytassist_image"}):
         return ImageLayout(None, None, None, original) if original else None
     spatial = root.optional_directory("spatial", context=_context("image directory"))
+    base_spatial = base / "spatial" if base is not None else None
 
     def image(key: Element, filename: str) -> ArtifactFile | None:
         """Skip unselected images and require each explicitly requested image."""
         if items is not None and key not in items:
             return None
         return _image_file(
-            root, spatial, base / "spatial", filename, artifact=key.replace("_", " "), required=items is not None
+            root, spatial, base_spatial, filename, artifact=key.replace("_", " "), required=items is not None
         )
 
     hires = image("hires_image", "tissue_hires_image.png")
     lowres = image("lowres_image", "tissue_lowres_image.png")
-    cytassist = image("cytassist_image", "cytassist_image.tiff") if items is not None else None
+    cytassist = (
+        image("cytassist_image", "cytassist_image.tiff") if items is not None or selection.discover_all else None
+    )
     if original is None and hires is None and lowres is None and cytassist is None:
         return None
     return ImageLayout(hires, lowres, cytassist, original)
@@ -381,6 +430,62 @@ def _bin_layout(root: DatasetRoot, directory: ArtifactDirectory, size: int, matr
     )
 
 
+def _require_bins_only(root: DatasetRoot, base: ArtifactDirectory | None, selection: Selection) -> None:
+    """Reduced grids cannot register images or segmentation alongside the selected bins."""
+    segmented = root.optional_directory("segmented_outputs", context=_context("segmented outputs"))
+    has_shapes = segmented is not None and any(
+        root.optional_file(segmented / name, context=_context("segmentation")) is not None
+        for name in ("cell_segmentations.geojson", "nucleus_segmentations.geojson")
+    )
+    if has_shapes or _images(root, base, selection) is not None:
+        raise ReaderFormatError(
+            context=_context("calibration"),
+            path=root.path,
+            found="images or segmentation with a bins-only layout",
+            expected="a native 2 µm grid and calibrated geometry, or an explicit bins-only selection",
+        )
+
+
+def _selected_bins(
+    root: DatasetRoot,
+    selection: Selection,
+    directories: dict[int, ArtifactDirectory],
+    sizes: tuple[int, ...] | Literal["all"],
+    *,
+    deposited: bool,
+) -> tuple[BinMatrix | None, tuple[BinLayout, ...], list[ArtifactFile]]:
+    """Select requested matrices independently of the native calibration grid."""
+    filename = (
+        "raw_probe_bc_matrix.h5"
+        if selection.bin_counts == "raw_probe"
+        else f"{selection.bin_counts}_feature_bc_matrix.h5"
+    )
+
+    native = None
+    coarse = []
+    sources = []
+    for size in sorted(directories if sizes == "all" else sizes):
+        directory = directories[size]
+
+        # Native positions and scales also calibrate images and polygons on count-free exports.
+        calibration = size == _BASE_BIN_SIZE and not deposited
+        if calibration and selection.discover_all and sizes == "all" and selection.bin_counts == "filtered":
+            path = root.optional_file(directory / filename, context=_context("bin counts"))
+            if path is None:
+                continue
+        else:
+            path = root.file(directory / filename, context=_context("bin counts"))
+
+        matrix = BinMatrix(path, selection.bin_counts)
+        sources.append(matrix.path)
+        if calibration:
+            native = matrix
+        else:
+            coarse.append(_bin_layout(root, directory, size, matrix))
+
+    return native, tuple(coarse), sources
+
+
 def discover_layout(
     path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict"
 ) -> VisiumHDLayout | DepositedBins:
@@ -393,13 +498,16 @@ def discover_layout(
 
     sizes = selection.bin_sizes if selection.elements is None or "bins" in selection.elements else ()
     explicit_points = selection.bin_geometry == "source_points"
-    directories = _bin_directories(root, sizes, include_native=not explicit_points)
+    directories = _bin_directories(root, sizes, include_native=selection.discover_all or not explicit_points)
     deposited = explicit_points or (
         _BASE_BIN_SIZE not in directories
         and (selection.elements is None or selection.elements == {"bins"})
         and selection.fullres_image_file is None
         and selection.cell_counts == "filtered"
     )
+
+    if selection.discover_all and deposited:
+        _require_bins_only(root, directories.get(_BASE_BIN_SIZE), selection)
 
     if not directories or (not deposited and _BASE_BIN_SIZE not in directories):
         raise FileNotFoundError(
@@ -408,26 +516,9 @@ def discover_layout(
             str(root.path / "binned_outputs/square_002um"),
         )
 
-    filename = (
-        "raw_probe_bc_matrix.h5"
-        if selection.bin_counts == "raw_probe"
-        else f"{selection.bin_counts}_feature_bc_matrix.h5"
-    )
-
-    native = None
-    coarse = []
-    sources = []
-    for size in sorted(directories if sizes == "all" else sizes):
-        directory = directories[size]
-        matrix = BinMatrix(root.file(directory / filename, context=_context("bin counts")), selection.bin_counts)
-        sources.append(matrix.path)
-        if size == _BASE_BIN_SIZE and not deposited:
-            native = matrix
-        else:
-            coarse.append(_bin_layout(root, directory, size, matrix))
-
+    native, coarse, sources = _selected_bins(root, selection, directories, sizes, deposited=deposited)
     if deposited:
-        return DepositedBins(reconcile_identities(sources), tuple(coarse))
+        return DepositedBins(reconcile_identities(sources), coarse)
 
     base = directories[_BASE_BIN_SIZE]
     positions = root.file(base / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
@@ -440,7 +531,27 @@ def discover_layout(
         if isinstance(segmentation.nuclei, CountedNuclei):
             sources.append(segmentation.nuclei.raw)
 
+    if (
+        selection.discover_all
+        and selection.cell_counts != "filtered"
+        and not isinstance(segmentation, Cells | NucleusTable)
+    ):
+        message = "cell_counts requires cell_table or nucleus_table."
+        raise ValueError(message)
+
     images = _images(root, base, selection)
+    if selection.discover_all and native is None and not coarse:
+        if selection.bin_geometry != "auto":
+            message = "bin_geometry requires available bins."
+            raise ValueError(message)
+        if images is None and segmentation is None:
+            raise ReaderFormatError(
+                context=_context("dataset layout"),
+                path=root.path,
+                found="no available elements",
+                expected="bins, images or segmentation",
+            )
+
     feature = _loose_file(
         root,
         ("feature_slice.h5", "hd_feature_slice.h5"),
@@ -455,7 +566,7 @@ def discover_layout(
         positions,
         scale,
         native,
-        tuple(coarse),
+        coarse,
         segmentation,
         images,
     )

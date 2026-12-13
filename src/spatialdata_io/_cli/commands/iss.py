@@ -10,6 +10,7 @@ import click
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    elements_option,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     class _IssOptions(RasterWriteOptions):
         """Describe the typed values produced by the ISS Click options."""
 
-        elements: tuple[Element, ...]
+        elements: tuple[Element, ...] | Literal["all"] | None
         fullres_image_file: Path | None
         cell_labels_file: Path | None
         table_file: Path | None
@@ -38,12 +39,9 @@ if TYPE_CHECKING:
 
 @click.command(name="iss")
 @dataset_io_options
-@click.option(
-    "--elements",
-    type=click.Choice(("fullres_image", "cell_labels", "table")),
-    multiple=True,
-    default=(),
-    help="Repeat to require selected products. Defaults to all three. Table requires cell_labels.",
+@elements_option(
+    ("fullres_image", "cell_labels", "table"),
+    help_text=("Repeat to require selected products. Defaults to all three. Table requires cell_labels."),
 )
 @click.option(
     "--fullres-image-file",
@@ -78,7 +76,7 @@ def iss_command(input_path: Path, output_path: Path, **options: Unpack[_IssOptio
 
     result = iss(
         input_path,
-        elements=options["elements"] or None,
+        elements=options["elements"],
         fullres_image_file=options["fullres_image_file"],
         cell_labels_file=options["cell_labels_file"],
         table_file=options["table_file"],

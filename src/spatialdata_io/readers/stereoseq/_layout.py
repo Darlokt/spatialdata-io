@@ -403,6 +403,7 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
     path: str | Path,
     *,
     elements: frozenset[Element],
+    discover_all: bool = False,
     dataset_id: str | None,
     bins: tuple[int, ...] | Literal["all"],
     overrides: dict[CountRole, Path],
@@ -428,10 +429,23 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
     unnamed = bool(images & _UNNAMED)
     counts, rasters = _inventory(root, set(_COUNT_ROLES) if calibrate or unnamed else missing, images)
 
+    # Flat and raw GEFs may identify the chip but need an override to supply counts.
+    candidates = [c for c in counts if c.path.parent != root.path and not c.path.name.endswith(".raw.gef")]
+    if discover_all:
+        images.intersection_update(r.role for r in rasters)
+        missing.intersection_update(c.role for c in candidates)
+
     explicit = {a.sample_id for a in analyses} | {c.serial for c in supplied.values()}
     if dataset_id is not None:
         explicit.add(dataset_id)
     serial = _owner(root, explicit, counts=counts, missing=missing, rasters=rasters, images=images)
+
+    if discover_all:
+        roles = set(supplied) | {c.role for c in candidates if c.serial == serial}
+        images.intersection_update(r.role for r in rasters if r.serial is None or r.serial == serial)
+        if not (roles or images or analyses):
+            raise _error(root.path, "no available elements", "a supported chip product or an explicit source")
+        calibrate = bool(images) and not roles and not analyses
 
     targets = _count_files(root, roles, supplied, counts, serial)
     selected = _images(root, rasters, images, serial)

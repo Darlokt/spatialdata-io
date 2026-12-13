@@ -35,6 +35,16 @@ Trace `src/spatialdata_io/readers/xenium/` in dependency order.
    assembles the result and records metadata and provenance. The Python
    call returns without writing any files.
 
+## Discover products in a variable bundle
+
+Use `xenium("outs", elements="all")` or `--elements all` for a conversion
+whose outputs can vary with the bundle. A cells file supplies circles.
+Together with a count matrix it also supplies a table. Without a cells
+file, the matrix can still supply axes for transcripts. Native archive
+metadata determines whether the masks are usable. The table still needs
+its chosen target. Keep the explicit selection above when a downstream
+task depends on those two exact products.
+
 ## Run a workflow task
 
 Use the following shell command as the body of a script or a Nextflow task.
