@@ -180,7 +180,7 @@ selected spatial axes and agree within a relative tolerance of `1e-12` in
 micrometres. Calibrated spot centres must be finite. The transforms and the
 table's micrometre positions persist when written and reopened as SpatialData Zarr.
 
-Ordinary Space Ranger outputs, missing or unequal OME spacings, and reassignments of the OME spatial axes use the pixel frames. Anisotropic spacing would turn the pixel circles into ellipses. Space Ranger's estimated display diameter supplies the circle radii and OME supplies physical calibration. You can attach a known isotropic calibration to a pixel-frame dataset with `spatialdata.transformations.set_transformation` as shown below. This changes the image and shape transforms. The stored table coordinates remain unchanged.
+The reader warns when a supplied OME original cannot provide isotropic calibration on the selected axes. Ordinary Space Ranger outputs, missing or unequal OME spacings, and reassignments of the OME spatial axes use the pixel frames. Anisotropic spacing would turn the pixel circles into ellipses. Space Ranger's estimated display diameter supplies the circle radii and OME supplies physical calibration. You can attach a known isotropic calibration to a pixel-frame dataset with `spatialdata.transformations.set_transformation` as shown below. This changes the image and shape transforms. The stored table coordinates remain unchanged.
 
 ```python
 from spatialdata.transformations import Scale, get_transformation, set_transformation

@@ -200,7 +200,7 @@ class TableData:
         context = experiment.context
         analysis = self.analysis
         extra = (
-            read_analysis(analysis, self.counts.axes.barcodes, context=context("analysis"))
+            read_analysis(analysis, self.counts.axes.barcodes, self.counts.feature_ids, context=context("analysis"))
             if analysis is not None
             else None
         )
@@ -304,6 +304,8 @@ def _add_analysis(
     )
     for name, values in zip(methods, analysis.clusters.values(), strict=True):
         obs[name] = values if keep is None else values[keep]
+    if analysis.diffexp:
+        table.uns["diffexp"] = analysis.diffexp
     for name, values in analysis.projections.items():
         table.obsm[name] = values if keep is None else values[keep]
 

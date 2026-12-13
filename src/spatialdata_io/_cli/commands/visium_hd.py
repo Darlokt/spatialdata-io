@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
         elements: tuple[Element, ...]
         bin_sizes: tuple[int, ...] | Literal["all"]
-        bin_geometry: Literal["squares", "labels"]
+        bin_geometry: Literal["auto", "labels", "squares", "source_points"]
         bin_counts: Literal["filtered", "raw", "raw_probe"]
         cell_counts: Literal["filtered", "raw"]
         make_var_names_unique: bool
@@ -85,10 +85,10 @@ if TYPE_CHECKING:
 )
 @click.option(
     "--bin-geometry",
-    type=click.Choice(["squares", "labels"]),
-    default="labels",
+    type=click.Choice(["auto", "labels", "squares", "source_points"]),
+    default="auto",
     show_default=True,
-    help="Represent nominal bins as exact squares or a grid of labels.",
+    help="Auto uses labels on a calibrated grid and source_points when a reduced grid has too few sites to fit.",
 )
 @click.option(
     "--bin-counts",

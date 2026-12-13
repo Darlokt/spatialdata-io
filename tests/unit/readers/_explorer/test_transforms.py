@@ -2,14 +2,62 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pytest
 
-from spatialdata_io.readers._explorer.transforms import fit_keypoints, invertible_xy, physical_transform
+from spatialdata_io.readers._explorer.transforms import (
+    fit_keypoints,
+    invertible_xy,
+    mask_spacing,
+    ome_pitch,
+    physical_transform,
+    recover_pitch,
+)
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 pytestmark = [pytest.mark.atera, pytest.mark.xenium]
+
+
+class TestPitch:
+    def test_mask_only(self, tmp_path: Path) -> None:
+        context = ReaderErrorContext("xenium", "calibration")
+        gain = float(np.float32(1 / 0.2125))
+        spacing = mask_spacing(np.diag([gain, gain, 1, 1]), pixel_size=None, context=context, path=tmp_path)
+        assert spacing == (1 / gain, 1 / gain)
+
+        with pytest.warns(UserWarning, match="mask.*homogeneous_transform"):
+            assert recover_pitch([], spacing, context=context, path=tmp_path) == {
+                "pixel_size_um": 1 / gain,
+                "source": "mask_transform",
+            }
+
+        with pytest.warns(UserWarning, match="native morphology"):
+            assert recover_pitch([0.2125], spacing, context=context, path=tmp_path) == {
+                "pixel_size_um": 0.2125,
+                "source": "morphology_ome",
+            }
+
+        assert recover_pitch([], None, context=context, path=tmp_path) is None
+
+    def test_reject_ambiguous_evidence(self, tmp_path: Path) -> None:
+        context = ReaderErrorContext("atera", "calibration")
+
+        for gains in ((0, 0), (-1, -1), (4, 5)):
+            with pytest.raises(ReaderFormatError, match="diagonal"):
+                mask_spacing(np.diag([*gains, 1.0, 1.0]), pixel_size=None, context=context, path=tmp_path)
+
+        for xy in ((None, 0.2), (0.2, None), (0.2, 0.3)):
+            with pytest.raises(ReaderFormatError, match="isotropic"):
+                ome_pitch(*xy, context=context, path=tmp_path)
+
+        for ome in ([0.2, 0.3], [0.3]):
+            with pytest.raises(ReaderFormatError, match="one common"):
+                recover_pitch(ome, (0.2, 0.2), context=context, path=tmp_path)
 
 
 class TestFitKeypoints:

@@ -1,21 +1,23 @@
 # Visium HD
 
 {func}`spatialdata_io.visium_hd` reads one Space Ranger HD output directory.
-Use `elements` to choose the products for a workflow. Every returned element
-maps to the same `global` slide frame in micrometres. For a classic library
+Use `elements` to choose the products for a workflow. Calibrated products share the `global` slide frame in micrometres.
+[Source points](#source-points) use the supplied full-resolution pixel frame. For a classic library
 with spot positions in a CSV file, use [Visium](visium.md).
 
 ## Input
 
 Pass the directory containing `binned_outputs/`. Keep the native
-`square_002um/spatial/` positions and scale factors for calibration even
-when you only need larger bins. See [supported layouts](#supported-layouts)
+`square_002um/spatial/` positions and scale factors for images, segmentation
+and reproducible placement across bin selections. The native count matrix
+is optional when reading only larger bins. See [supported layouts](#supported-layouts)
 for the Space Ranger 3.0, 3.1, 4.0 and 4.1 file trees.
 
-An 8 µm export alone cannot establish the exact slide extent. The last bin
-can contain fewer than four native sites along an axis. Obtain the matching
-2 µm spatial files from the same run, even for `bin_geometry="squares"`.
-You can omit the 2 µm matrix when reading only larger bins.
+The default `bin_geometry="auto"` returns labels. Without a native bin
+directory the reader warns and fits registration from the finest selected
+grid. This reads **bins and their tables only**. Requests for images or
+segmentation, a missing requested size, an incomplete native directory
+or inconsistent grid evidence raise an error.
 
 To start with 8 and 16 µm bins, supply `filtered_feature_bc_matrix.h5`,
 `spatial/tissue_positions.parquet` and `spatial/scalefactors_json.json`
@@ -37,11 +39,81 @@ For other workflows, [choose products](#selecting-elements),
 [derive nucleus counts](#derived-nucleus-counts) or
 [query bins with a QuPath annotation](#query-bins-with-a-qupath-annotation).
 
+## Reduced deposits
+
+A deposit can contain one or more coarse resolutions. For example, the
+default Python call `visium_hd("outs")` and the command
+`python -m spatialdata_io visium-hd -i outs -o bins.zarr` both read all
+stored sizes. Each grid needs the three files listed below.
+
+The finest selected resolution sets the reference. The reader fits the
+map from array indices to full-resolution pixels, verifies **every** stored
+site including background, and removes the fixed Space Ranger bin offset
+to check the other grids. All grids must admit a common native extent.
+Nominal centre spacing and square side lengths use the bin size in µm.
+No native barcodes or counts are reconstructed.
+
+A partial edge bin hides the precise native extent. The fit uses the
+observed grid to orient `global` and place its origin. These can differ
+slightly from a full import or a different choice of reference. Keep
+the same reference when comparing separate imports. Inspect
+`attrs["visium_hd"]["registration_source"]` (`coarse_positions`),
+`registration_bin_size_um` and the affine residuals. The residuals measure
+the image approximation on the selected grid, not the uncertainty of the
+missing native edge.
+
+Fitting requires at least two rows, two columns and more than four sites.
+For a smaller grid `auto` warns and returns pixel points. Explicit
+`labels` and `squares` require a verified fit. A singular or inconsistent
+fit fails. Choose `source_points` to read stored positions directly.
+
+## Source points
+
+For a reduced deposit supply these files for each stored positive even
+size under `outs/binned_outputs/square_XXXum/`. Stage prefixed or compressed
+GEO files under their unprefixed, decompressed names first.
+
+- `filtered_feature_bc_matrix.h5` by default, or the selected raw matrix
+- `spatial/tissue_positions.parquet`
+- `spatial/scalefactors_json.json` with positive preview scales and consistent
+  bin size, diameter and microns per pixel
+
+```python
+from spatialdata_io import visium_hd
+
+sdata = visium_hd("outs", elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
+```
+
+```bash
+python -m spatialdata_io visium-hd -i outs -o points.zarr \
+    --elements bins --bin-sizes 8 --bin-geometry source_points
+```
+
+The example explicitly reads one size. Omit `bin_sizes` to read all
+stored sizes as points, even on a complete export. This explicit choice
+skips registration and the automatic fallback warning. Each size returns
+`points["square_XXXum"]` linked to `tables["square_XXXum_table"]` by
+one-based uint32 `instance_id` in matrix order. Barcodes remain observation
+names. XY in `fullres_pixels` and `obsm["spatial_pixels"]` come directly
+from `pxl_col_in_fullres` and `pxl_row_in_fullres`. The table retains those
+columns, grid indices and tissue flags. There is no physical `spatial`
+embedding or `global` transform. `attrs["visium_hd"]` identifies this mode
+and records the common `microns_per_pixel` plus per-grid bin size and
+preview scales under `bins["square_XXXum"]`. The reader checks the pixel
+scale against bin size divided by the full-resolution diameter. This scalar
+alone cannot describe rotation or projective distortion. Source points have
+`registration_source="unregistered"` and no registration residuals.
+
+Every observed site in the zero-origin rectangle must occur once, including
+off-tissue rows. Each filtered barcode must be in tissue. The observed bounds
+cannot prove whether a complete outer row was omitted. Source points skip the
+feature slice, images, segmentation and unselected grids.
+
 ## Output
 
 | `elements` entry | Spatial element | Linked table |
 | --- | --- | --- |
-| `bins` | `labels["square_XXXum"]` or `shapes["square_XXXum"]` with `bin_geometry="squares"` | `tables["square_XXXum_table"]` |
+| `bins` | `labels["square_XXXum"]`, `shapes["square_XXXum"]` or source points | `tables["square_XXXum_table"]` |
 | `cell_table` | `shapes["cell_boundaries"]` | `tables["cell_table"]` |
 | `nucleus_boundaries` | `shapes["nucleus_boundaries"]` | — |
 | `nucleus_table` | `shapes["nucleus_boundaries"]` | `tables["nucleus_table"]` |
@@ -49,7 +121,7 @@ For other workflows, [choose products](#selecting-elements),
 
 Bin sizes are returned in ascending order. `XXX` is the size in micrometres,
 padded to at least three digits. For example, `square_008um_table` refers to
-`square_008um` whether the spatial element is a label grid or polygons.
+`square_008um` for labels, squares or source points.
 
 ### AnnData tables
 
@@ -125,7 +197,7 @@ See the [dataset path policy](../user/paths.md) for staging and symlinks.
 
 ### Files to keep for each selection
 
-- Every selection needs the native 2 µm positions and scale factors. The grid
+- Images and segmentation require native 2 µm positions and scale factors. The grid
   must be complete. Its dimensions come from the feature slice if available,
   otherwise from the position columns.
 - Keep the chosen bin directories. With `bin_sizes="all"`, all bin
@@ -159,7 +231,7 @@ The reader identifies the layout from filenames and fields. The two HDF5
 format versions have distinct meanings. See the [10x HDF5 matrix writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/python/cellranger/matrix.py#L506-L518)
 and [10x feature-slice writer](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/hd_feature_slice/src/io.rs#L121-L137).
 
-The reader checks the declared microscope registration against the 2 µm
+On a native grid the reader checks the declared microscope registration against the 2 µm
 positions. When the feature slice is absent or its microscope matrix pair is
 null, the reader fits the projective registration directly from 2 µm
 positions. CytAssist placement
@@ -169,7 +241,7 @@ contract.
 
 ## Selecting elements
 
-Omit `elements` to read all stored bin sizes, the cell table when cell
+With a native grid, omit `elements` to read all stored bin sizes, the cell table when cell
 boundaries exist, available nucleus boundaries and PNG previews, and a
 supplied original. Use `bin_sizes` to narrow the bin selection. Present
 products must have their required inputs. Nucleus counts and CytAssist
@@ -229,7 +301,7 @@ orientation, including reflection. Bin squares, segmentation vertices and
 The bin source `pxl_col_in_fullres` and `pxl_row_in_fullres` columns remain in
 `obs` for traceability.
 
-Every selected positions file must agree with the 2 µm registration, including
+For calibrated products, every selected positions file must agree with the common registration, including
 rows absent from filtered counts. For bin factor `k = size_um / 2`, Space Ranger
 writes the source pixel position as `H(k * col, k * row) + offset`, where
 `offset = (H(k - 1, k - 1) - H(0, 0)) / 2` and `H` is the 2 µm homography.
@@ -249,6 +321,12 @@ uint32 grids carry exact scale and rigid orientation transforms, without a
 half-bin shift. Use the labels for large grids and select `bin_geometry="squares"`
 when you need polygon operations.
 
+On native exports, when the feature slice is absent or its microscope matrix
+pair is null, the reader warns that it fitted a homography using native grid landmarks.
+`attrs["visium_hd"]["registration_source"]` records `positions` for this
+fit or `feature_slice` for a supplied transform. Malformed or inconsistent
+matrices fail validation.
+
 Segmentation vertices and vendor centroids are reprojected through the inverse
 microscope homography. The reader checks the declared or fitted homography
 against every native bin position at a maximum error of 1e-9 pixels.
@@ -259,15 +337,16 @@ including the outer half-pitch, makes the registration invalid.
 Microscope pixels retain their source values and carry a least-squares affine
 into the physical frame. Projective registration makes this approximate:
 `attrs["visium_hd"]["image_affine_max_residual_um"]` and
-`image_affine_rms_residual_um` report its error over the complete capture grid.
-The residuals describe the capture grid. To retrieve the nominal size of a
+`image_affine_rms_residual_um` report its error over the complete native grid.
+For reduced exports, these residuals cover the finest selected bin grid.
+To retrieve the nominal size of a
 full-resolution microscopy pixel, use `sdata.attrs["visium_hd"]["microns_per_pixel"]`.
 For positions and measurements in the calibrated slide frame, use the image's
 transformation to `global`.
 Hires and lowres transforms compose the affine with the supplied inverse scale
 factor; padded short dimensions do not change that scale.
 
-Each final table describes float64 XY micrometres in `uns["spatialdata_io_positions"]`, distinguishing nominal bin centres, vendor cell centroids and vendor nucleus centroids in the calibrated `global` slide frame. Missing centroid properties yield no canonical array or declaration for that product. Nucleus tables never inherit cell positions; polygon centroids are not substituted.
+Each calibrated table describes float64 XY micrometres in `uns["spatialdata_io_positions"]`, distinguishing nominal bin centres, vendor cell centroids and vendor nucleus centroids in the calibrated `global` slide frame. Missing centroid properties yield no canonical array or declaration for that product. Nucleus tables never inherit cell positions; polygon centroids are not substituted.
 
 ### Query bins with a QuPath annotation
 
@@ -423,7 +502,7 @@ polygons are eager. A complete 6.5 mm grid contains 11.2 million native bins,
 about 45 MB as uncompressed uint32 pixels alone. The 11 mm grid has about
 30.5 million bins. Exact square polygons can require several GiB even though
 the reader builds their vertices in batches. Choose only the resolutions you
-need. The reader still scans native positions to calibrate the slide.
+need. Imports with a native grid still scan its positions for calibration.
 
 A CytAssist warp creates one clipped source window per spatial tile before
 pixel computation. The reader rejects grids above 16,384 tiles to bound

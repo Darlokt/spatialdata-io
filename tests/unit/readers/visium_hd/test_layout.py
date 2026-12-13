@@ -9,7 +9,14 @@ from typing import Literal
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers.visium_hd._layout import Cells, CountedNuclei, NucleusTable, Selection, discover_layout
+from spatialdata_io.readers.visium_hd._layout import (
+    Cells,
+    CountedNuclei,
+    NucleusTable,
+    Selection,
+    VisiumHDLayout,
+    discover_layout,
+)
 from tests.integration.readers.visium_hd._fixtures import write_bundle
 
 _DEFAULT = Selection()
@@ -29,6 +36,7 @@ class TestDiscoverLayout:
             tmp_path, version=version, prefix=prefix, feature_slice_name=name, segmented=version.startswith("4")
         )
         layout = discover_layout(tmp_path, _DEFAULT)
+        assert isinstance(layout, VisiumHDLayout)
         assert layout.native is not None
         assert [item.size_um for item in layout.coarse] == [8, 16]
         assert layout.feature_slice is not None
@@ -48,6 +56,7 @@ class TestDiscoverLayout:
                 elements=frozenset({"bins", "cell_table", "nucleus_table"}),
             ),
         )
+        assert isinstance(layout, VisiumHDLayout)
         assert layout.coarse[0].matrix.path.name == "raw_feature_bc_matrix.h5"
         assert isinstance(layout.segmentation, Cells)
         assert layout.segmentation.counts.name == "raw_feature_cell_matrix.h5"
@@ -67,6 +76,7 @@ class TestDiscoverLayout:
         nested = tmp_path / "segmented_outputs/barcode_mappings.parquet"
         nested.rename(tmp_path / "abc_barcode_mappings.parquet")
         layout = discover_layout(tmp_path, Selection(elements=frozenset({"nucleus_table"})))
+        assert isinstance(layout, VisiumHDLayout)
         assert isinstance(layout.segmentation, NucleusTable)
         assert layout.segmentation.nuclei.mappings.name == "abc_barcode_mappings.parquet"
 
@@ -86,6 +96,7 @@ class TestDiscoverLayout:
             for key in root_images:
                 (spatial / names[key]).touch()
         layout = discover_layout(tmp_path, _IMAGES)
+        assert isinstance(layout, VisiumHDLayout)
         assert layout.images is not None
         for key, name in names.items():
             directory = (
@@ -117,6 +128,7 @@ class TestDiscoverLayout:
         spatial.mkdir()
         (spatial / "tissue_hires_image.png").mkdir()
         layout = discover_layout(tmp_path, Selection(elements=frozenset({"cytassist_image"})))
+        assert isinstance(layout, VisiumHDLayout)
         assert layout.images is not None
         assert layout.images.hires is None
         assert layout.images.lowres is None
@@ -147,6 +159,7 @@ class TestDiscoverLayout:
         for matrix in tmp_path.glob("binned_outputs/*/*feature_bc_matrix.h5"):
             matrix.unlink()
         layout = discover_layout(tmp_path, Selection(elements=frozenset({"nucleus_boundaries"})))
+        assert isinstance(layout, VisiumHDLayout)
         assert not layout.coarse
         assert layout.native is None
         assert layout.segmentation is not None
@@ -167,6 +180,7 @@ class TestDiscoverLayout:
         for matrix in tmp_path.glob("binned_outputs/*/*feature_bc_matrix.h5"):
             matrix.unlink()
         layout = discover_layout(tmp_path, Selection(elements=frozenset({"cell_table"})))
+        assert isinstance(layout, VisiumHDLayout)
         assert layout.feature_slice is None
         assert isinstance(layout.segmentation, Cells)
 
@@ -213,7 +227,7 @@ class TestDiscoverLayout:
                     elements=frozenset({"nucleus_table"})
                     if mode in {"mapping", "missing-mapping"}
                     else frozenset({"cell_table"})
-                    if mode == "missing-segment"
+                    if mode in {"missing-segment", "missing-base"}
                     else None,
                 ),
             )
@@ -230,6 +244,7 @@ class TestDiscoverLayout:
 
         selected = replace(_DEFAULT, bin_sizes=(8,), elements=frozenset({"bins"}))
         layout = discover_layout(tmp_path, selected)
+        assert isinstance(layout, VisiumHDLayout)
         assert tuple(source.size_um for source in layout.coarse) == (8,)
         assert layout.segmentation is None
         with pytest.raises(ReaderFormatError, match="unique positive even bin sizes"):
@@ -249,7 +264,9 @@ class TestDiscoverLayout:
     def test_fullres_requires_explicit_source(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, fullres="root")
         (tmp_path / "other_tissue_image.tiff").touch()
-        assert discover_layout(tmp_path, _DEFAULT).images is None
+        layout = discover_layout(tmp_path, _DEFAULT)
+        assert isinstance(layout, VisiumHDLayout)
+        assert layout.images is None
         spatial = tmp_path / "spatial"
         spatial.mkdir()
         (spatial / "cytassist_image.tiff").touch()
@@ -257,6 +274,7 @@ class TestDiscoverLayout:
             layout = discover_layout(
                 tmp_path, Selection(fullres_image_file=source, elements=frozenset({"fullres_image", "cytassist_image"}))
             )
+            assert isinstance(layout, VisiumHDLayout)
             assert layout.images is not None
             assert layout.images.fullres is not None
             assert layout.images.fullres.path == tmp_path / "tissue_image.tif"
@@ -266,6 +284,8 @@ class TestDiscoverLayout:
     def test_bins_without_feature_slice(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         (tmp_path / "feature_slice.h5").unlink()
-        assert discover_layout(tmp_path, _DEFAULT).feature_slice is None
+        layout = discover_layout(tmp_path, _DEFAULT)
+        assert isinstance(layout, VisiumHDLayout)
+        assert layout.feature_slice is None
         with pytest.raises(FileNotFoundError):
             discover_layout(tmp_path, Selection(elements=frozenset({"nucleus_boundaries"})))

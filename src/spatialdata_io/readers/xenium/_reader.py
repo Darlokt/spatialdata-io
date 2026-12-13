@@ -25,6 +25,7 @@ from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.xenium._cells import Segmentation, read_cells_store
 from spatialdata_io.readers.xenium._counts import read_counts, read_feature_index
+from spatialdata_io.readers.xenium._explorer_transcripts import read_explorer_transcripts
 from spatialdata_io.readers.xenium._geometry import read_shapes
 from spatialdata_io.readers.xenium._images import build_images
 from spatialdata_io.readers.xenium._labels import build_labels
@@ -81,7 +82,6 @@ def _validate_selection(
     features: FeatureSelection,
     *,
     analysis: bool,
-    he_alignment: str,
 ) -> None:
     """Reject inconsistent requests before opening the bundle."""
     requested = DEFAULT_ELEMENTS if selected is None else selected
@@ -103,6 +103,18 @@ def _validate_selection(
         message = f"Select table_target={table_target!r} in elements, or pass table_target=None."
         raise ValueError(message)
 
+
+def _validate_sources(selected: frozenset[Element] | None, transcripts_source: str, he_alignment: str) -> None:
+    """Check optional source choices before discovery."""
+    requested = DEFAULT_ELEMENTS if selected is None else selected
+    if not isinstance(transcripts_source, str):
+        message = "transcripts_source must be a string."
+        raise TypeError(message)
+    if transcripts_source not in ("auto", "explorer") or (
+        transcripts_source != "auto" and "transcripts" not in requested
+    ):
+        message = "transcripts_source must be auto or explorer. Explorer requires transcripts."
+        raise ValueError(message)
     if not isinstance(he_alignment, str):
         message = "he_alignment must be a string."
         raise TypeError(message)
@@ -120,7 +132,9 @@ def _segmentation(layout: XeniumLayout, requested: frozenset[Element]) -> Segmen
     mode: Literal["masks", "identities", "table"] = "masks"
     if "table" in requested:
         mode = "table"
-    elif not requested.isdisjoint(("cell_boundaries", "nucleus_boundaries", "cell_circles", "transcripts")):
+    elif isinstance(layout.expression, PointsSource) or not requested.isdisjoint(
+        ("cell_boundaries", "nucleus_boundaries", "cell_circles")
+    ):
         mode = "identities"
     experiment = layout.experiment
     return read_cells_store(
@@ -136,6 +150,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     path: str | Path,
     *,
     elements: Sequence[Element] | None = None,
+    transcripts_source: Literal["auto", "explorer"] = "auto",
     feature_types: Sequence[str] | Literal["all"] | None = None,
     table_target: Literal["cell_labels", "cell_boundaries", "cell_circles"] | None = "cell_labels",
     invalid_geometries: Literal["keep", "drop", "raise"] = "keep",
@@ -165,6 +180,14 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         elements. Mask-only reads skip cell identities and summary arrays.
         Combining masks with circles, transcripts or polygons also checks
         the native cell identities against the selected sources.
+    transcripts_source
+        "auto" reads assigned and unassigned events from Parquet or plain CSV
+        with matrix axes. "explorer" requires transcripts and reads only
+        level zero of transcripts.zarr.zip (4.2, 5.0 or 5.2). No matrix is
+        needed for these events. They have XYZ, qv, transcript_id, fov_name,
+        codeword_index and feature_name in archive order, without cell
+        assignments or nucleus overlap. Archive provenance is stored under
+        ``attrs["xenium"]["transcripts"]``.
     feature_types
         Feature types in ``X``. ``None`` selects Gene Expression and, when
         present, Protein Expression. ``"all"`` keeps every type. A sequence
@@ -194,6 +217,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         Require a table and add 10x secondary analysis from ``analysis/``
         or ``analysis.tar.gz``. Clusterings become categorical ``obs`` columns
         named by method, PCA and UMAP projections become ``obsm`` arrays.
+        Supplied differential-expression reports retain their original
+        feature subsets in ``uns["diffexp"][method]``, regardless of table filters.
     scale_factors
         Integer factors of at least two, one per generated pyramid level of the
         images and labels; empty for a single scale.
@@ -213,7 +238,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     spatialdata.SpatialData
         The requested elements. The Xenium morphology coordinate system is
         ``global`` in micrometres with its origin at the top-left corner of the
-        morphology image. ``pixel_size`` is the ``experiment.xenium`` value.
+        morphology image. The native pitch comes from ``experiment.xenium``
+        or the selected morphology or mask if the field is missing.
 
         - Images ``morphology_focus`` and ``morphology_mip``: lazy ``c, y, x``
           in the source dtype with OME channel names, ``Scale(pixel_size)``.
@@ -230,7 +256,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
           half-pixel ``Translation``.
         - Shapes ``cell_circles``: index ``cell_id``, column ``radius``,
           ``Identity()``.
-        - Points ``transcripts``: lazy float32 XYZ positions in micrometres,
+        - Points ``transcripts``: lazy float32 XYZ positions in micrometres.
+          For regular sources these come
           with categorical ``feature_name`` in matrix order, source ``cell_id``
           including unassigned molecules, ``qv`` and other annotations.
         - Table ``table`` with the selected features and cell annotations.
@@ -258,6 +285,8 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
         ``attrs["xenium"]`` contains selected experiment fields, optional
         metrics and panel identities, and the applied protein scaling.
+        For selected post-run images, ``image_registration`` records the
+        source, frame, units, fit model and landmark checks as applicable.
         Unknown metrics retain their text, with empty fields stored as
         ``None`` and absolute paths excluded. Provenance records the format
         version when known. Tables and shapes are eager. Pixel reads and
@@ -279,6 +308,11 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     Warns
     -----
     UserWarning
+        If native OME spacing or the mask transform supplies a missing
+        manifest pixel size. The reader records the source and value in
+        ``attrs["xenium"]["pixel_calibration"]``.
+        If a post-run image stays in its own pixel frame or the reader
+        automatically fits keypoints in the absence of an alignment matrix.
         If cells-table columns, HDF5 feature annotations or analysis
         clustering methods are renamed to usable SpatialData column names.
         Also if paired H&E keypoints are unreadable or malformed, or their median
@@ -287,7 +321,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     Notes
     -----
-    To compare transcript points with Gene Expression counts, keep rows
+    For Parquet and plain CSV, to compare transcript points with Gene Expression counts, keep rows
     with ``qv >= 20`` whose assigned cell ID and gene name occur in the
     selected table. Count by cell and feature in table order. See
     :ref:`Comparing transcripts with counts <xenium-transcripts>`.
@@ -311,12 +345,20 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     """
     selected = _elements(elements)
     requested = DEFAULT_ELEMENTS if selected is None else selected
+    _validate_sources(selected, transcripts_source, he_alignment)
     features = _feature_types(feature_types)
-    _validate_selection(selected, table_target, features, analysis=analysis, he_alignment=he_alignment)
+    _validate_selection(selected, table_target, features, analysis=analysis)
     policy = validate_invalid_geometry_policy(invalid_geometries)
     raster = make_raster_options(scale_factors, chunks)
 
-    layout = discover_layout(path, selected, analysis=analysis, he_alignment=he_alignment, path_policy=path_policy)
+    layout = discover_layout(
+        path,
+        selected,
+        transcripts_source=transcripts_source,
+        analysis=analysis,
+        he_alignment=he_alignment,
+        path_policy=path_policy,
+    )
     experiment = layout.experiment
     context = experiment.context
     source = layout.expression
@@ -324,7 +366,12 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     native = _segmentation(layout, requested)
     labels = build_labels(layout, native.masks, requested, raster)
-    images = build_images(layout, raster, labels)
+
+    images, records, recovered = build_images(layout, raster, labels, native.masks.spacing_xy if native.masks else None)
+    if recovered:
+        attrs["pixel_calibration"] = recovered
+    if records:
+        attrs["image_registration"] = records
 
     table_data = cells = axes = None
     if isinstance(source, TableSource):
@@ -344,12 +391,24 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     population = reconcile_cells(cells, axes, native.cells, experiment=experiment)
     shapes, keep = read_shapes(
-        layout, native.cells, population, cells, circles="cell_circles" in requested, policy=policy
+        layout,
+        native.cells,
+        population,
+        cells,
+        pixel_size=recovered["pixel_size_um"] if recovered else experiment.pixel_size,
+        circles="cell_circles" in requested,
+        policy=policy,
     )
 
     # Transcripts keep their original assignments, including cells removed by the geometry policy.
     points = {}
-    if source is not None and source.transcripts is not None and axes is not None and population is not None:
+    if layout.explorer_transcripts is not None:
+        points["transcripts"], attrs["transcripts"] = read_explorer_transcripts(
+            layout.explorer_transcripts,
+            features=axes.features if axes is not None else None,
+            context=context("Explorer transcripts"),
+        )
+    elif source is not None and source.transcripts is not None and axes is not None and population is not None:
         points["transcripts"] = read_transcripts(
             source.transcripts,
             experiment.family,

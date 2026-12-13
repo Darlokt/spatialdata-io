@@ -67,11 +67,13 @@ class Counts:
     """Selected expression in source order and every source feature name.
 
     ``axes.features`` lists all matrix features, the transcript categories. ``protein``
-    records the applied protein scaling when protein is selected.
+    records the applied protein scaling when protein is selected. The full
+    ``feature_ids`` index validates supplied differential-expression results.
     """
 
     matrix: sparse.csr_array
     axes: FeatureIndex
+    feature_ids: pd.Index
     var: pd.DataFrame
     protein: dict[str, object] | None
 
@@ -346,7 +348,7 @@ def read_counts(
         if panel is not None:
             _protein_annotations(var, is_protein, panel, path, context)
 
-    return Counts(matrix, axes, var, protein)
+    return Counts(matrix, axes, pd.Index(source_var["gene_ids"]), var, protein)
 
 
 def _mtx_feature_index(

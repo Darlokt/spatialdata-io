@@ -63,7 +63,8 @@ class TestMcmicro:
 
     def test_wsi_values(self, tmp_path: Path) -> None:
         fixture = write_mcmicro_dataset(tmp_path)
-        result = mcmicro(fixture.root)
+        with pytest.warns(UserWarning, match="mcmicro.*incomplete.*pixels"):
+            result = mcmicro(fixture.root)
 
         assert list(result.images) == ["registered_image"]
         assert list(result.labels) == ["mccellpose_cell_labels"]

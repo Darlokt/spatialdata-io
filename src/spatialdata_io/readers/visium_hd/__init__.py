@@ -2,7 +2,8 @@
 
 Use ``visium_hd`` for one output directory. The native 2 µm grid calibrates
 all selected products in a common physical frame, even when only coarser bins,
-nucleus counts or images are requested.
+nucleus counts or images are requested. With no native grid, the default
+fits registration from the finest selected bin positions and warns.
 
 References
 ----------

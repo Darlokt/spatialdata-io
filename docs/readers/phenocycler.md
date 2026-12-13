@@ -174,6 +174,9 @@ resolution to obtain XY spacing in micrometres. Pixel centre (column
 `(j + 0.5, i + 0.5)`. An absent origin leaves the scale at the local
 origin. A 96 dpi image remains in pixels even if XML describes a nominal pitch.
 
+The reader warns when a QPTIFF scan lacks measured spacing or when incomplete
+slide identity or stage positions prevent shared placement of related scans.
+
 One calibrated acquisition uses `global`. Several share `global` when
 all have a common known slide ID, calibrated pixels and measured stage
 origins. Otherwise they use independent frames such as `region_001_um`

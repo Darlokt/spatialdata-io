@@ -78,7 +78,7 @@ import numpy as np
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
-from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM, SlideFrame
+from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers.visium_hd._layout import DepositedBins
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,15 +396,41 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
     )
 
 
-def dataset_metadata(identity: Identity, scales: ScaleFactors, frame: SlideFrame) -> dict[str, object]:
-    """Publish declared producer information and measured affine residuals."""
-    source_attrs: dict[str, object] = {
-        "library_id": identity.library_id,
-        "microns_per_pixel": scales.microns_per_pixel,
-        "coordinate_units": "micrometres",
-        "image_affine_max_residual_um": frame.max_residual_um,
-        "image_affine_rms_residual_um": frame.rms_residual_um,
+def deposited_metadata(layout: DepositedBins) -> dict[str, object]:
+    """Require one pixel scale across grids before combining their stored positions."""
+    version = layout.identity.spaceranger_version
+    bins: dict[str, object] = {}
+    pixel_size = None
+
+    for source in layout.bins:
+        scales = read_bin_scale_factors(source.scale_factors, source.size_um, version=version)
+        if pixel_size is None:
+            pixel_size = scales.microns_per_pixel
+        elif not math.isclose(scales.microns_per_pixel, pixel_size, rel_tol=1e-12):
+            raise ReaderFormatError(
+                context=ReaderErrorContext("visium_hd", "scale factors", version),
+                path=source.scale_factors,
+                found=f"microns_per_pixel={scales.microns_per_pixel}",
+                expected=f"the same microns_per_pixel={pixel_size} across selected grids",
+            )
+
+        bins[f"square_{source.size_um:03d}um"] = {
+            "bin_size_um": source.size_um,
+            "tissue_hires_scalef": scales.hires,
+            "tissue_lowres_scalef": scales.lowres,
+        }
+
+    return {
+        "bin_counts": layout.bins[0].matrix.role,
+        "microns_per_pixel": pixel_size,
+        "bins": bins,
     }
+
+
+def dataset_metadata(identity: Identity) -> dict[str, object]:
+    """Publish reconciled producer information for the selected artifacts."""
+    source_attrs: dict[str, object] = {"library_id": identity.library_id}
+
     if (version := identity.spaceranger_version) is not None:
         source_attrs["spaceranger_version"] = version
         source_attrs["source_software_versions"] = list(identity.source_software_versions)

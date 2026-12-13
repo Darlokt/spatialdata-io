@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         """Values normalized by Click."""
 
         elements: tuple[Element, ...]
+        transcripts_source: Literal["auto", "explorer"]
         feature_types: tuple[str, ...] | Literal["all"] | None
         table_target: TableTarget | Literal["none"]
         invalid_geometries: Literal["keep", "drop", "raise"]
@@ -62,6 +63,13 @@ if TYPE_CHECKING:
     "focus and any H&E and IF images.",
 )
 @click.option(
+    "--transcripts-source",
+    type=click.Choice(["auto", "explorer"]),
+    default="auto",
+    show_default=True,
+    help="Use Parquet or plain CSV (auto), or Explorer ZIP events without cell assignments.",
+)
+@click.option(
     "--feature-types",
     multiple=True,
     default=(),
@@ -90,7 +98,10 @@ if TYPE_CHECKING:
     help="Use the H&E matrix or fit a similarity from keypoints in auto mode. Explicit fits require H&E keypoints.",
 )
 @click.option(
-    "--analysis", is_flag=True, show_default="off", help="Add 10x clusterings and projections to the selected table."
+    "--analysis",
+    is_flag=True,
+    show_default="off",
+    help="Add 10x clusterings, projections and differential-expression reports to the table.",
 )
 @scale_factors_option
 @chunks_option
@@ -105,6 +116,7 @@ def xenium_command(input_path: Path, output_path: Path, **options: Unpack[_Xeniu
     result = xenium(
         input_path,
         elements=options["elements"] or None,
+        transcripts_source=options["transcripts_source"],
         feature_types=options["feature_types"],
         table_target=None if target == "none" else target,
         invalid_geometries=options["invalid_geometries"],

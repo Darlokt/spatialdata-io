@@ -129,7 +129,7 @@ exports are ignored.
 
 Check `sdata.attrs["merscope"]["event_origin"]` before joining transcripts
 to VPT cells. A VPT event file uses the VPT count header. If that file is
-absent, the reader uses the original instrument events and their count
+absent, the reader warns and uses the original instrument events and their count
 header. In that case `analysis` is `vpt` and `event_origin` is `instrument`.
 The original assignments in `original_cell_id`, when available, refer to
 the instrument segmentation. A dangling symlink, malformed file or missing
@@ -188,7 +188,7 @@ of three finite coefficients forming an invertible homogeneous matrix.
 
 This maps (2, 2) µm to mosaic pixel (14.5, −1). The image transform maps that
 pixel back to (2, 2) µm. Pixel values are unchanged. Without calibration,
-images stay in `mosaic_pixels` and vectors remain in `global`.
+the reader warns that images stay in `mosaic_pixels` and vectors remain in `global`.
 
 ## Format-specific behavior
 

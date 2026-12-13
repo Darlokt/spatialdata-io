@@ -191,7 +191,7 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     transformation: BaseTransformation = (
         Scale([pixel_size, pixel_size], axes=("y", "x"))
         if alignment is None
-        else read_global_transformation(alignment, pixel_size=float(pixel_size), context=_CONTEXT)
+        else read_global_transformation(alignment, pixel_size=float(pixel_size), context=_CONTEXT)[0]
     )
     return read_post_run_image(
         image, transformations={"global": transformation}, data_axes=axes, raster=raster, context=_CONTEXT

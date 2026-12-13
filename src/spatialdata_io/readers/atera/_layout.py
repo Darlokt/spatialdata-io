@@ -110,7 +110,7 @@ class Morphology:
 
     path: ArtifactFile
     level: int
-    pixel_size: float
+    pixel_size: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +131,7 @@ class CellIndex:
 class Segmentation(CellIndex):
     """Cells archive and the independent manifest calibration for its mask grid."""
 
-    pixel_size: float
+    pixel_size: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +148,7 @@ class RegisteredStain:
     """Post-run image with the source of its registration and the fixed DAPI pitch."""
 
     image: AlignedImage
-    pixel_size: float
+    pixel_size: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +215,7 @@ def _registration(
         return matrix
     if matrix is not None:
         return AlignmentPair(matrix, points)
-    return AlignmentKeypoints(points)
+    return AlignmentKeypoints(points, automatic=True)
 
 
 def _post_run_images(
@@ -242,7 +242,7 @@ def _post_run_images(
         file = root.file(path, context=context)
         alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
         image = AlignedImage(file, kind, alignment)
-        images.append(image if alignment is None else RegisteredStain(image, manifest.spacing("pixel_size")))
+        images.append(image if alignment is None else RegisteredStain(image, manifest.pixel_size()))
     return tuple(images)
 
 
@@ -289,7 +289,7 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
     cells: CellIndex | None = None
     if not selected.isdisjoint(MASKS | BOUNDARIES):
         cells = Segmentation(
-            _require_file(root, manifest, "explorer_files", "cells_zarr_filepath"), manifest.spacing("pixel_size")
+            _require_file(root, manifest, "explorer_files", "cells_zarr_filepath"), manifest.pixel_size()
         )
     elif table is not None and table.bbox is not None:
         cells = CellIndex(_require_file(root, manifest, "explorer_files", "cells_zarr_filepath"))
@@ -299,7 +299,7 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
         focus = Morphology(
             _require_file(root, manifest, "images", "morphology_2d_filepath"),
             focus_level,
-            manifest.spacing("pixel_size"),
+            manifest.pixel_size(),
         )
 
     volume = None
@@ -307,7 +307,7 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
         volume = Volume(
             _require_file(root, manifest, "images", "morphology_3d_filepath"),
             volume_level,
-            manifest.spacing("pixel_size"),
+            manifest.pixel_size(),
             manifest.spacing("z_step_size"),
         )
 

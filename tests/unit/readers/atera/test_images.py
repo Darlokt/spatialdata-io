@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 def _read(source: Morphology, *, version: str) -> DataArray:
-    result = read_morphology(source, version=version, raster=make_raster_options())
+    result, _ = read_morphology(source, version=version, raster=make_raster_options())
     assert isinstance(result, DataArray)
     return result
 

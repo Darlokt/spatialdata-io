@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
@@ -163,6 +163,11 @@ def read_rasters(
             )
 
     frame, transform = _grid(image, mask, data_axes)
+    if frame == "image_pixels" and (image is not None or mask is not None):
+        warn_user(
+            "iss: no complete OME XY calibration on the selected axes. Keeping rasters in image_pixels "
+            "without a global micrometre transform."
+        )
     segmentation = None
     factors = None
     if labels is not None:

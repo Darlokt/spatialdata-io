@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pytest
 from dask.callbacks import Callback
+from spatialdata import read_zarr
 from spatialdata.transformations import Affine, Identity, get_transformation
 from xarray import DataTree
 
@@ -18,6 +20,47 @@ from tests.integration.readers.xenium._assertions import global_transform, singl
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+class TestMissingPitch:
+    def test_selected_calibration(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
+        path = bundle.root / "experiment.xenium"
+        manifest = json.loads(path.read_text())
+        del manifest["pixel_size"]
+        path.write_text(json.dumps(manifest))
+
+        with pytest.warns(UserWarning, match="xenium.*native morphology OME"):
+            both = xenium(bundle.root, elements=("morphology_focus", "cell_labels", "he_image"))
+        attrs = both.attrs["xenium"]
+        assert "pixel_size" not in attrs["experiment"]
+        assert attrs["pixel_calibration"] == {"source": "morphology_ome", "pixel_size_um": fx.PIXEL_SIZE}
+        assert both.coordinate_systems == ["global"]
+
+        target = tmp_path / "recovered.zarr"
+        both.write(target)
+        reopened = read_zarr(target)
+        assert reopened.attrs["xenium"]["pixel_calibration"] == attrs["pixel_calibration"]
+
+        # NGFF includes the existing channel axis in the transform. Compare both maps in CYX order.
+        axes = ("c", "y", "x")
+        assert reopened.images["he_image"].dims == both.images["he_image"].dims == axes
+        assert reopened.images["he_image"].sizes == both.images["he_image"].sizes
+        np.testing.assert_array_equal(
+            global_transform(reopened.images["he_image"]).to_affine_matrix(axes, axes),
+            global_transform(both.images["he_image"]).to_affine_matrix(axes, axes),
+        )
+
+        with pytest.warns(UserWarning, match="xenium.*masks/homogeneous_transform"):
+            mask = xenium(bundle.root, elements=("cell_labels",))
+        assert mask.attrs["xenium"]["pixel_calibration"]["source"] == "mask_transform"
+        assert global_transform(mask.labels["cell_labels"]) == global_transform(both.labels["cell_labels"])
+
+        transcripts = xenium(bundle.root, elements=("transcripts",))
+        assert transcripts.coordinate_systems == ["global"]
+
+        with pytest.raises(ReaderFormatError, match="pixel_size"):
+            xenium(bundle.root, elements=("he_image",))
 
 
 class TestAlignedImages:
@@ -43,6 +86,21 @@ class TestAlignedImages:
 
         result = xenium(bundle.root)
 
+        records = result.attrs["xenium"]["image_registration"]
+        assert set(records) == {"he_image", "if_image"}
+        assert records["he_image"] == {
+            "source": "matrix",
+            "coordinate_system": "global",
+            "units": "micrometres",
+            "landmark_check": "not_supplied",
+        }
+        if not with_if_matrix:
+            assert records["if_image"] == {
+                "source": "unregistered",
+                "coordinate_system": "if_image_pixels",
+                "units": "pixels",
+                "landmark_check": "not_applicable",
+            }
         assert sorted(result.images) == ["he_image", "if_image", "morphology_focus"]
         assert isinstance(global_transform(result.images["he_image"]), Affine)
         immunofluorescence = single_scale(result.images["if_image"])
@@ -73,7 +131,12 @@ class TestAlignedImages:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if")))
         (tmp_path / "synthetic_he_imagealignment.csv").unlink()
 
-        result = xenium(bundle.root)
+        with pytest.warns(UserWarning, match="unregistered") as caught:
+            result = xenium(bundle.root)
+        warnings = [str(w.message) for w in caught if "unregistered" in str(w.message)]
+        assert len(warnings) == 2
+        for frame in ("he_image_pixels", "if_image_pixels"):
+            assert any("xenium" in w and frame in w for w in warnings)
 
         he, immunofluorescence = (single_scale(result.images[name]) for name in ("he_image", "if_image"))
         assert get_transformation(he, get_all=True) == {"he_image_pixels": Identity()}
@@ -106,11 +169,19 @@ class TestAlignedImages:
             if uses_matrix
             else nullcontext()
         )
+        if mode == "auto" and not with_matrix:
+            warning = pytest.warns(UserWarning, match="xenium.*HE image.*no alignment matrix.*similarity")
         with warning:
             result = xenium(bundle.root, he_alignment=mode)
 
         transform = global_transform(result.images["he_image"])
         assert isinstance(transform, Affine)
+        record = result.attrs["xenium"]["image_registration"]["he_image"]
+        if uses_matrix:
+            assert record["landmark_check"] == "high_residual"
+            assert record["landmark_count"] == 4
+        else:
+            assert record["fit_model"] == ("similarity" if mode == "auto" else mode)
         if uses_matrix:
             expected = [[0.25, -0.5, 30], [0.5, 0, 2], [0, 0, 1]]
         elif mode != "affine":

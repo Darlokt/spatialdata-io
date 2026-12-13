@@ -25,6 +25,10 @@ class TestXeniumCommand:
             str(tmp_path),
             "-o",
             str(tmp_path / "output.zarr"),
+            "--transcripts-source",
+            "explorer",
+            "--elements",
+            "transcripts",
             "--feature-types",
             "Protein Expression",
             "--feature-types",
@@ -44,7 +48,8 @@ class TestXeniumCommand:
 
         assert result.exit_code == 0, result.output
         options = reader.call_args.kwargs
-        assert options["elements"] == ("cell_circles", "table")
+        assert options["elements"] == ("transcripts", "cell_circles", "table")
+        assert options["transcripts_source"] == "explorer"
         assert options["analysis"] is True
         assert options["feature_types"] == ("Protein Expression", "Gene Expression")
         assert options["table_target"] is None

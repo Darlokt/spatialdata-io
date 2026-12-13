@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.steinbock._layout import MaskLayout, discover_layout, select_elements
@@ -96,6 +97,7 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
     Warns
     -----
     UserWarning
+        If a selected acquisition lacks complete XY calibration and remains in pixels.
         For sanitized names or combined duplicate sparse entries.
 
     Notes
@@ -161,6 +163,13 @@ def _attributes(
                 spacing_xy_um=list(grid.calibration.spacing),
             )
         acquisitions[key] = entry
+
+    missing = [item.grid.frame for item in rasters.values() if item.grid.calibration is None]
+    if missing:
+        warn_user(
+            f"steinbock: {len(missing)} acquisition(s) lack complete XY calibration. "
+            f"Keeping their pixel frames, starting with {missing[0]}. See attrs['steinbock']['acquisitions']."
+        )
 
     attrs: dict[str, object] = {"acquisitions": acquisitions}
     if isinstance(layout, MaskLayout) and layout.table is not None:

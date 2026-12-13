@@ -31,7 +31,7 @@ from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_ind
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.atera._cells import read_cells
 from spatialdata_io.readers.atera._counts import open_counts
-from spatialdata_io.readers.atera._images import read_aligned_images, read_morphology
+from spatialdata_io.readers.atera._images import build_images
 from spatialdata_io.readers.atera._layout import (
     BOUNDARIES,
     DEFAULT_ELEMENTS,
@@ -47,8 +47,6 @@ from spatialdata_io.readers.atera._transcripts import read_transcripts
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
 
@@ -333,6 +331,8 @@ def atera(  # noqa: PLR0913
         with stable source row ordinals. ``morphology_3d`` uses the separately
         calibrated ``morphology_3d_um`` frame. Post-run ``he_image`` and ``if_image``
         use global µm when registered and independent pixel frames otherwise.
+        For these images, ``attrs["atera"]["image_registration"]`` records
+        source, frame, units and any fit model or landmark checks.
 
     Raises
     ------
@@ -348,6 +348,11 @@ def atera(  # noqa: PLR0913
     Warns
     -----
     UserWarning
+        If native OME spacing or the mask transform supplies a missing
+        manifest pixel size. The reader records the source and value in
+        ``attrs["atera"]["pixel_calibration"]``.
+        If a post-run image stays in its own pixel frame or the reader
+        automatically fits keypoints in the absence of an alignment matrix.
         Paired H&E keypoints are unreadable or malformed, or their median
         residual against the supplied matrix exceeds 10 morphology pixels.
         The reader keeps the supplied transform.
@@ -443,14 +448,7 @@ def atera(  # noqa: PLR0913
         else:
             population = cells.cell_ids if cells is not None else None
 
-    images: dict[str, DataArray | DataTree] = {}
-    if layout.morphology is not None:
-        images["morphology_focus"] = read_morphology(
-            layout.morphology, version=layout.version, raster=raster, mask_grid=cells.mask_grid if cells else None
-        )
-    if layout.volume is not None:
-        images["morphology_3d"] = read_morphology(layout.volume, version=layout.version, raster=raster)
-    images.update(read_aligned_images(layout.aligned, version=layout.version, raster=raster))
+    images, image_attrs = build_images(layout, cells, raster)
 
     points = {}
     if layout.transcripts is not None:
@@ -463,7 +461,11 @@ def atera(  # noqa: PLR0913
         points=points,
         tables=tables,
     )
+
+    if image_attrs:
+        result.attrs["atera"] = image_attrs
     if layout.analysis_version is not None:
         result.attrs["atera_analysis_sw_version"] = layout.analysis_version
+
     set_reader_provenance(result.attrs, reader="atera", format_version=layout.version)
     return result

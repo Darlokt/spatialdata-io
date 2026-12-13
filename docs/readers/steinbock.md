@@ -191,7 +191,7 @@ and measurement units before using the table.
 
 A raster uses local XY pixel corners. With complete calibration its transform
 scales XY by micrometres per pixel into `global` for one acquisition or
-`um_<stem>` for several. Otherwise identity maps to `pixels_<stem>`.
+`um_<stem>` for several. Otherwise the reader warns and maps by identity to `pixels_<stem>`.
 Independent acquisitions remain separate. No stage offset or registration
 is inferred.
 

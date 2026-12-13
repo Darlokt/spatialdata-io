@@ -328,7 +328,8 @@ class TestCoordinates:
     def test_uncalibrated_images_stay_in_mosaic_pixels_and_vectors_in_global(self, tmp_path: Path) -> None:
         fixture = write_merscope_dataset(tmp_path)
         (fixture.root / "images" / "micron_to_mosaic_pixel_transform.csv").unlink()
-        result = merscope(fixture.root)
+        with pytest.warns(UserWarning, match="merscope.*micron_to_mosaic_pixel_transform.*mosaic_pixels"):
+            result = merscope(fixture.root)
         for image in result.images.values():
             assert get_transformation(image, get_all=True) == {"mosaic_pixels": Identity()}
         for element in (result.shapes["cell_boundaries"], result.points["transcripts"]):
@@ -667,7 +668,8 @@ class TestProvenance:
         fixture = write_merscope_dataset(tmp_path, profile="cellpose2")
         counts = fixture.root / "cell_by_gene.csv"
         counts.write_text("cell,Unused,ZeroGene,GeneA,GeneB,Blank-1\nbroken body\n")
-        data = merscope(fixture.root, elements=("table", "transcripts"), vpt_directory="vpt")
+        with pytest.warns(UserWarning, match="merscope.*VPT.*instrument transcripts.*original_cell_id"):
+            data = merscope(fixture.root, elements=("table", "transcripts"), vpt_directory="vpt")
         assert data.tables["table"].var_names.tolist() == ["GeneB", "GeneA", "ZeroGene"]
         assert data.attrs["merscope"]["analysis"] == "vpt"
         assert data.attrs["merscope"]["event_origin"] == "instrument"

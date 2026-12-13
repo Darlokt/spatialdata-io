@@ -23,6 +23,8 @@ import numpy as np
 from spatialdata.transformations import Identity, Scale, Translation
 from spatialdata.transformations import Sequence as TransformSequence
 
+from spatialdata_io.readers._utils.errors import warn_user
+
 if TYPE_CHECKING:
     import numpy.typing as npt
     from spatialdata.transformations import BaseTransformation
@@ -36,7 +38,13 @@ def physical_positions(native: npt.NDArray[np.integer | np.floating], pitch_nm: 
 def transformations(pitch_nm: int | None, *, raster: bool = False) -> dict[str, BaseTransformation]:
     """Map native sites to micrometres or keep uncalibrated rasters in image pixels."""
     if pitch_nm is None:
+        if raster:
+            warn_user(
+                "stereoseq: no matching GEF calibration for the selected rasters. "
+                "Keeping images and masks in image_pixels without a global micrometre transform."
+            )
         return {"image_pixels": Identity()}
+
     scale = Scale([pitch_nm / 1000, pitch_nm / 1000], axes=("x", "y"))
     if raster:
         # A registered TIFF pixel at array index (y, x) corresponds to DNB site (x, y).

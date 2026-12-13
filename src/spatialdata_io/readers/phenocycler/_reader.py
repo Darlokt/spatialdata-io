@@ -179,7 +179,9 @@ def _assemble(
     images. Preserve measured channel identities separately from any
     display labels supplied by the caller.
     """
-    grids = scan_placements({region.prefix.removesuffix("_"): region.reference for region in regions})
+    grids = scan_placements(
+        {region.prefix.removesuffix("_"): region.reference for region in regions}, reader="phenocycler"
+    )
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
     attrs: dict[str, dict[str, object]] = {}
@@ -297,6 +299,7 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
     Warns
     -----
     UserWarning
+        If QPTIFF scans lack measured spacing or shared slide placement.
         A nonempty marker panel differs from the measured source names.
 
     Notes

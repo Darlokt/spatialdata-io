@@ -77,6 +77,51 @@ def _nucleus_oracle(root: Path, names: pd.Index[str], nvars: int) -> csr_array:
 class TestVisiumHDData:
     """Exact source counts and geometry on the public tiny bundle."""
 
+    def test_coarse_registration_against_native(
+        self, tmp_path: Path, require_test_dataset: Callable[[str], Path]
+    ) -> None:
+        root = require_test_dataset("visium_hd_tiny")
+        native = visium_hd(root, elements=("bins",), bin_sizes=(8, 16))
+        staged = tmp_path / "binned_outputs"
+        staged.mkdir()
+        for size in (8, 16):
+            name = f"square_{size:03d}um"
+            (staged / name).symlink_to((root / "binned_outputs" / name).resolve(), target_is_directory=True)
+
+        # The tiny export has 3350 sites per axis. Both grids end in a partial bin.
+        for sizes in ((8, 16), (16,)):
+            with pytest.warns(UserWarning, match=f"Fitted registration from the {sizes[0]} µm grid"):
+                reduced = visium_hd(tmp_path, bin_sizes=sizes, path_policy="relaxed")
+
+            assert reduced.attrs["visium_hd"]["registration_bin_size_um"] == sizes[0]
+            for size in sizes:
+                key = f"square_{size:03d}um"
+                table = reduced.tables[key + "_table"]
+                reference = native.tables[key + "_table"]
+                assert_array_equal(table.obs_names, reference.obs_names)
+
+                actual, expected = table.obsm["spatial"], reference.obsm["spatial"]
+                assert isinstance(actual, np.ndarray)
+                assert isinstance(expected, np.ndarray)
+                assert_allclose(actual, expected, atol=0.001, rtol=0)
+                assert_array_equal(reduced.labels[key].to_numpy(), native.labels[key].to_numpy())
+
+    @pytest.mark.parametrize("size", [8, 16])
+    def test_source_points(self, require_test_dataset: Callable[[str], Path], size: int) -> None:
+        root = require_test_dataset("visium_hd_tiny")
+        name = f"square_{size:03d}um"
+        base = root / "binned_outputs" / name
+        source, names = _source_counts(base / "filtered_feature_bc_matrix.h5")
+        expected = pq.read_table(base / "spatial/tissue_positions.parquet").to_pandas().set_index("barcode").loc[names]
+        result = visium_hd(root, elements=("bins",), bin_sizes=(size,), bin_geometry="source_points")
+        table = result.tables[name + "_table"]
+        assert isinstance(table.X, csr_array)
+        assert_array_equal(table.obs_names, names)
+        assert_array_equal(table.X.data, source.data)
+        assert_array_equal(table.X.indices, source.indices)
+        assert_array_equal(table.X.indptr, source.indptr)
+        assert_array_equal(table.obsm["spatial_pixels"], expected[["pxl_col_in_fullres", "pxl_row_in_fullres"]])
+
     @pytest.mark.parametrize("kind", ["raw", "filtered"])
     def test_bin_counts_and_order(
         self, require_test_dataset: Callable[[str], Path], kind: Literal["raw", "filtered"]

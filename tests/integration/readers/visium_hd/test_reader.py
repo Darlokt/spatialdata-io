@@ -32,6 +32,7 @@ from tests.integration.readers.visium_hd._fixtures import (
     _write_png,
     invalidate_polygons,
     write_bundle,
+    write_counts,
 )
 
 if TYPE_CHECKING:
@@ -39,6 +40,170 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
+
+
+class TestSourcePoints:
+    """Check supplied image positions without extrapolating a physical grid."""
+
+    def test_auto_multiple_sizes(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
+        bundle = write_bundle(tmp_path, sizes=(16, 6, 8), segmented=False)
+
+        with pytest.warns(UserWarning, match="no native 2 µm grid.*6 µm grid") as caught:
+            result = visium_hd(tmp_path)
+        assert len([w for w in caught if "no native" in str(w.message)]) == 1
+        assert result.coordinate_systems == ["global"]
+        assert list(result.labels) == ["square_006um", "square_008um", "square_016um"]
+
+        attrs = result.attrs["visium_hd"]
+        assert attrs["registration_source"] == "coarse_positions"
+        assert attrs["registration_bin_size_um"] == 6
+
+        for size in (6, 8, 16):
+            name = f"square_{size:03d}um"
+            assert attrs["bins"][name]["bin_size_um"] == size
+            table = result.tables[name + "_table"]
+            assert get_table_keys(table) == (name, "region", "instance_id")
+            assert isinstance(table.X, csr_array)
+            assert_array_equal(table.X.toarray(), bundle.raw[size][bundle.filtered_rows[size]])
+
+        explicit = visium_hd(tmp_path, bin_geometry="source_points")
+        assert explicit.coordinate_systems == ["fullres_pixels"]
+        assert set(explicit.points) == set(result.labels)
+        assert not any("no native" in str(w.message) for w in recwarn)
+
+        with pytest.warns(UserWarning, match="16 µm grid"):
+            raw = visium_hd(tmp_path, elements=("bins",), bin_sizes=(16,), bin_counts="raw", bin_geometry="squares")
+        shape = raw.shapes["square_016um"]
+        assert_allclose(shape.geometry.area, 256)
+        xy = raw.tables["square_016um_table"].obsm["spatial"]
+        assert isinstance(xy, np.ndarray)
+        assert_allclose(np.linalg.norm(xy[1] - xy[0]), 16)
+        assert_allclose(xy, np.column_stack((shape.geometry.centroid.x, shape.geometry.centroid.y)))
+
+        matrix = raw.tables["square_016um_table"].X
+        assert isinstance(matrix, csr_array)
+        assert_array_equal(matrix.toarray(), bundle.raw[16])
+
+    def test_insufficient_landmarks(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path, sizes=(16,), segmented=False)
+        path = tmp_path / "binned_outputs/square_016um"
+        positions = path / "spatial/tissue_positions.parquet"
+        subset = pq.read_table(positions).take([0, 1, 3, 4])
+        pq.write_table(subset, positions)
+        write_counts(
+            path / "filtered_feature_bc_matrix.h5", bundle.raw[16][[0]], subset["barcode"][:1].to_pylist(), "4.1.0"
+        )
+
+        with pytest.warns(UserWarning, match="too few independent sites.*fullres_pixels"):
+            result = visium_hd(tmp_path)
+        assert list(result.points) == ["square_016um"]
+        assert result.attrs["visium_hd"]["registration_source"] == "unregistered"
+
+        with pytest.raises(ReaderFormatError, match="more than four sites"):
+            visium_hd(tmp_path, bin_geometry="labels")
+
+    @pytest.mark.parametrize("problem", ["shift", "extent"])
+    def test_cross_resolution_validation(self, tmp_path: Path, problem: str) -> None:
+        write_bundle(tmp_path, sizes=(6, 16), segmented=False)
+        path = tmp_path / "binned_outputs/square_016um/spatial/tissue_positions.parquet"
+        source = pq.read_table(path)
+
+        if problem == "extent":
+            source = source.take([0])
+        else:
+            field = "pxl_col_in_fullres"
+            source = source.set_column(
+                source.schema.get_field_index(field), source.schema.field(field), pa.array(source[field].to_numpy() + 1)
+            )
+
+        pq.write_table(source, path)
+        with pytest.raises(ReaderFormatError, match="common native extent" if problem == "extent" else "cross-bin"):
+            visium_hd(tmp_path)
+
+    def test_auto_requires_consistent_scales(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(8, 16), segmented=False)
+        path = tmp_path / "binned_outputs/square_016um/spatial/scalefactors_json.json"
+        values = json.loads(path.read_text())
+        values["microns_per_pixel"] *= 2
+        values["spot_diameter_fullres"] /= 2
+        path.write_text(json.dumps(values))
+
+        with pytest.raises(ReaderFormatError, match="same microns_per_pixel"):
+            visium_hd(tmp_path)
+
+    def test_auto_preserves_required_products(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(16,), segmented=False)
+
+        with pytest.raises(FileNotFoundError, match="square_002um"):
+            visium_hd(tmp_path, elements=("bins", "hires_image"))
+        with pytest.raises(ReaderFormatError, match="missing sizes"):
+            visium_hd(tmp_path, bin_sizes=(2, 16))
+
+        (tmp_path / "binned_outputs/square_002um").mkdir()
+        with pytest.raises(FileNotFoundError, match="tissue_positions"):
+            visium_hd(tmp_path, bin_sizes=(16,))
+
+    @pytest.mark.parametrize("statistics", [True, False])
+    def test_selected_pixel_rows(self, tmp_path: Path, *, statistics: bool) -> None:
+        bundle = write_bundle(tmp_path, sizes=(8,), segmented=False)
+        (tmp_path / "feature_slice.h5").unlink()
+        base = tmp_path / "binned_outputs/square_008um"
+        (base / "raw_feature_bc_matrix.h5").unlink()
+        path = base / "spatial/tissue_positions.parquet"
+        source = pq.read_table(path)
+        # Full-resolution positions may have no physical registration evidence.
+        x = np.arange(len(source), dtype=np.float64) * 1.25 + 3
+        y = x / 2 + 17
+        for field, values in (("pxl_col_in_fullres", x), ("pxl_row_in_fullres", y)):
+            source = source.set_column(
+                source.schema.get_field_index(field), source.schema.field(field), pa.array(values)
+            )
+        pq.write_table(source.take(list(reversed(range(len(source))))), path, write_statistics=statistics)
+        result = visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
+        assert result.coordinate_systems == ["fullres_pixels"]
+        table = result.tables["square_008um_table"]
+        points = result.points["square_008um"].compute()
+        selected = bundle.filtered_rows[8]
+        assert isinstance(table.X, csr_array)
+        assert_array_equal(table.X.toarray(), bundle.raw[8][selected])
+        assert_array_equal(table.obs_names, source["barcode"].take(selected).to_pylist())
+        assert_array_equal(table.obs["instance_id"], points.index)
+        assert_array_equal(points[["x", "y"]].to_numpy(), np.column_stack((x, y))[selected])
+        assert_array_equal(table.obsm["spatial_pixels"], points[["x", "y"]].to_numpy())
+        assert "spatial" not in table.obsm
+        assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial_pixels"]["units"] == "pixel"
+        assert "image_affine_max_residual_um" not in result.attrs["visium_hd"]
+        with pytest.raises(ReaderFormatError):
+            visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="squares")
+        (tmp_path / "binned_outputs/square_002um").touch()
+        (tmp_path / "feature_slice.h5").touch()
+        again = visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
+        assert_spatial_data_objects_are_identical(result, again)
+
+    @pytest.mark.parametrize("problem", ["hole", "duplicate", "nan", "scale", "missing_scale", "missing_barcode"])
+    def test_integrity(self, tmp_path: Path, problem: str) -> None:
+        write_bundle(tmp_path, sizes=(8,), segmented=False)
+        base = tmp_path / "binned_outputs/square_008um"
+        path = base / "spatial/tissue_positions.parquet"
+        source = pq.read_table(path)
+        if problem == "hole":
+            pq.write_table(source.take([0, *range(2, len(source))]), path)
+        elif problem == "duplicate":
+            pq.write_table(source.take([0, 2, *range(2, len(source))]), path)
+        elif problem == "nan":
+            column = source.schema.get_field_index("pxl_row_in_fullres")
+            values = source.column(column).to_pylist()
+            values[1] = np.nan
+            pq.write_table(source.set_column(column, source.schema.field(column), pa.array(values)), path)
+        elif problem == "missing_barcode":
+            with h5py.File(base / "filtered_feature_bc_matrix.h5", "r+") as h:
+                h["matrix/barcodes"][0] = b"s_008um_00008_00009-1"
+        elif problem == "scale":
+            (base / "spatial/scalefactors_json.json").write_text("{}")
+        else:
+            (base / "spatial/scalefactors_json.json").unlink()
+        with pytest.raises(FileNotFoundError if problem == "missing_scale" else ReaderFormatError):
+            visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
 
 
 class TestVisiumHD:
@@ -74,7 +239,13 @@ class TestVisiumHD:
             feature_slice_name=feature_slice_name,
             null_pair=null_pair,
         )
-        result = visium_hd(bundle.root, bin_geometry="squares")
+        if null_pair == "microscope":
+            with pytest.warns(UserWarning, match="null microscope transforms.*Fitted"):
+                result = visium_hd(bundle.root, bin_geometry="squares")
+            assert result.attrs["visium_hd"]["registration_source"] == "positions"
+        else:
+            result = visium_hd(bundle.root, bin_geometry="squares")
+            assert result.attrs["visium_hd"]["registration_source"] == "feature_slice"
         bin_names = {f"square_{size:03d}um" for size in sizes}
         assert set(result.tables) == {f"{name}_table" for name in bin_names} | ({"cell_table"} if segmented else set())
         assert set(result.shapes) == bin_names | ({"cell_boundaries", "nucleus_boundaries"} if segmented else set())
@@ -436,7 +607,9 @@ class TestRegistration:
     def test_bins_without_feature_slice(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, segmented=False)
         (tmp_path / "feature_slice.h5").unlink()
-        result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
+        with pytest.warns(UserWarning, match="missing feature slice.*Fitted"):
+            result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
+        assert result.attrs["visium_hd"]["registration_source"] == "positions"
         table = result.tables["square_008um_table"]
         assert isinstance(table.X, csr_array)
         assert_array_equal(table.X.toarray(), bundle.raw[8][bundle.filtered_rows[8]])

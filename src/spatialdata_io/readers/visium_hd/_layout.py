@@ -5,7 +5,7 @@ Space Ranger 3.0 and 3.1 write binned outputs::
     outs/
     ├── hd_feature_slice.h5                    # or feature_slice.h5
     ├── binned_outputs/
-    │   ├── square_002um/                      # native grid; always required
+    │   ├── square_002um/                      # native grid for calibrated reads
     │   │   ├── filtered_feature_bc_matrix.h5
     │   │   ├── raw_feature_bc_matrix.h5
     │   │   ├── raw_probe_bc_matrix.h5         # probe-based assays, 2 µm only
@@ -33,8 +33,8 @@ Space Ranger 4.0 and 4.1 add segmentation::
 
 Each selected preview prefers the root spatial directory and falls back
 to the native grid. A microscope original is supplied explicitly. Root
-feature slices and barcode mappings may have a sample prefix. Every read
-requires the native grid and scales. A count-free read or CytAssist
+feature slices and barcode mappings may have a sample prefix. Images and segmentation
+require the native grid and scales. A count-free read or CytAssist
 registration also requires the feature slice. Only consumed HDF5 sources
 establish the library identity.
 
@@ -50,6 +50,7 @@ References
 
 from __future__ import annotations
 
+import errno
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,6 +79,7 @@ Element = Literal[
     "lowres_image",
     "cytassist_image",
 ]
+BinGeometry = Literal["auto", "labels", "squares", "source_points"]
 BinCounts = Literal["filtered", "raw", "raw_probe"]
 
 
@@ -90,6 +92,7 @@ class Selection:
     bin_counts: BinCounts = "filtered"
     cell_counts: Literal["filtered", "raw"] = "filtered"
     fullres_image_file: str | Path | None = None
+    bin_geometry: BinGeometry = "auto"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,12 +105,20 @@ class BinMatrix:
 
 @dataclass(frozen=True, slots=True)
 class BinLayout:
-    """A coarser grid with its own positions and scale declarations."""
+    """A bin grid with its own positions and scale declarations."""
 
     size_um: int
     matrix: BinMatrix
     positions: ArtifactFile
     scale_factors: ArtifactFile
+
+
+@dataclass(frozen=True, slots=True)
+class DepositedBins:
+    """Selected grids read independently of a native calibration directory."""
+
+    identity: Identity
+    bins: tuple[BinLayout, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,11 +229,15 @@ def _image_file(  # noqa: PLR0913, RUF100 - each image prefers its own root entr
     return root.optional_file(path, context=context)
 
 
-def _bin_directories(root: DatasetRoot, selection: tuple[int, ...] | Literal["all"]) -> dict[int, ArtifactDirectory]:
+def _bin_directories(
+    root: DatasetRoot, selection: tuple[int, ...] | Literal["all"], *, include_native: bool
+) -> dict[int, ArtifactDirectory]:
     """Resolve the directly nested selected bins and the native calibration bin."""
     context = _context("bin directories")
     binned = root.directory("binned_outputs", context=context)
-    needed = None if selection == "all" else {_BASE_BIN_SIZE, *selection}
+    needed = None if selection == "all" else set(selection)
+    if needed is not None and include_native:
+        needed.add(_BASE_BIN_SIZE)
     candidates: dict[int, Path] = {}
     available: set[int] = set()
 
@@ -356,28 +371,49 @@ def _images(root: DatasetRoot, base: ArtifactDirectory, selection: Selection) ->
     return ImageLayout(hires, lowres, cytassist, original)
 
 
-def discover_layout(path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict") -> VisiumHDLayout:
+def _bin_layout(root: DatasetRoot, directory: ArtifactDirectory, size: int, matrix: BinMatrix) -> BinLayout:
+    """Bind the selected matrix to its own grid and scale declarations."""
+    return BinLayout(
+        size,
+        matrix,
+        root.file(directory / "spatial/tissue_positions.parquet", context=_context("tissue positions")),
+        root.file(directory / "spatial/scalefactors_json.json", context=_context("scale factors")),
+    )
+
+
+def discover_layout(
+    path: str | Path, selection: Selection, *, path_policy: PathPolicy = "strict"
+) -> VisiumHDLayout | DepositedBins:
     """Resolve the calibration grid once and reconcile the selected HDF5 sources.
 
-    Native positions and scales are required even when 2 µm counts are
-    omitted. A feature slice supplies run identity when no count source is
-    selected, and provides the registration needed for CytAssist.
+    Only bins can be read from deposited coarse grids alone. A feature slice supplies run
+    identity when no count source is selected, and provides the registration needed for CytAssist.
     """
     root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
-    entries = list_directory(root.path, context=_context("dataset root"))
+
     sizes = selection.bin_sizes if selection.elements is None or "bins" in selection.elements else ()
-    directories = _bin_directories(root, sizes)
-    base = directories.get(_BASE_BIN_SIZE) or root.directory(
-        "binned_outputs/square_002um", context=_context("2 micrometre bins")
+    explicit_points = selection.bin_geometry == "source_points"
+    directories = _bin_directories(root, sizes, include_native=not explicit_points)
+    deposited = explicit_points or (
+        _BASE_BIN_SIZE not in directories
+        and (selection.elements is None or selection.elements == {"bins"})
+        and selection.fullres_image_file is None
+        and selection.cell_counts == "filtered"
     )
-    positions = root.file(base / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
-    scale = root.file(base / "spatial/scalefactors_json.json", context=_context("scale factors"))
+
+    if not directories or (not deposited and _BASE_BIN_SIZE not in directories):
+        raise FileNotFoundError(
+            errno.ENOENT,
+            "Visium HD needs a native 2 µm grid for images or segmentation, or a stored grid for bins",
+            str(root.path / "binned_outputs/square_002um"),
+        )
 
     filename = (
         "raw_probe_bc_matrix.h5"
         if selection.bin_counts == "raw_probe"
         else f"{selection.bin_counts}_feature_bc_matrix.h5"
     )
+
     native = None
     coarse = []
     sources = []
@@ -385,18 +421,19 @@ def discover_layout(path: str | Path, selection: Selection, *, path_policy: Path
         directory = directories[size]
         matrix = BinMatrix(root.file(directory / filename, context=_context("bin counts")), selection.bin_counts)
         sources.append(matrix.path)
-        if size == _BASE_BIN_SIZE:
+        if size == _BASE_BIN_SIZE and not deposited:
             native = matrix
         else:
-            coarse.append(
-                BinLayout(
-                    size,
-                    matrix,
-                    root.file(directory / "spatial/tissue_positions.parquet", context=_context("tissue positions")),
-                    root.file(directory / "spatial/scalefactors_json.json", context=_context("scale factors")),
-                )
-            )
+            coarse.append(_bin_layout(root, directory, size, matrix))
 
+    if deposited:
+        return DepositedBins(reconcile_identities(sources), tuple(coarse))
+
+    base = directories[_BASE_BIN_SIZE]
+    positions = root.file(base / "spatial/tissue_positions.parquet", context=_context("tissue positions"))
+    scale = root.file(base / "spatial/scalefactors_json.json", context=_context("scale factors"))
+
+    entries = list_directory(root.path, context=_context("dataset root"))
     segmentation = _segmentation(root, selection, base, entries, native)
     if isinstance(segmentation, Cells | NucleusTable):
         sources.append(segmentation.counts)

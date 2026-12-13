@@ -133,6 +133,7 @@ outs/
 ├── cell_boundaries.parquet            # or cell_boundaries.csv(.gz)
 ├── nucleus_boundaries.parquet         # or nucleus_boundaries.csv(.gz)
 ├── transcripts.parquet                # or transcripts.csv
+├── transcripts.zarr.zip               # optional Explorer events
 ├── cell_feature_matrix.h5             # or cell_feature_matrix/ or cell_feature_matrix.tar.gz
 ├── cells.zarr.zip                     # masks; required for labels
 ├── morphology_focus.ome.tif
@@ -159,10 +160,13 @@ outs/
 ```
 
 For cells and boundaries, the reader prefers Parquet. Without it, supply
-exactly one corresponding CSV, plain or compressed. For transcripts,
+exactly one corresponding CSV, plain or compressed. For transcripts with assignments,
 supply `transcripts.parquet` or `transcripts.csv`. If you only have
 `transcripts.csv.gz`, run `python -m gzip -d transcripts.csv.gz` in the
-bundle directory. Python writes `transcripts.csv` and keeps the archive.
+staged bundle directory. Python writes `transcripts.csv` and keeps the archive.
+This lets workers seek directly to each block. A single gzip member would
+require decompressing all events to return even the first partition.
+For events without assignments, see [Explorer archives](#explorer-archives).
 
 Keep all `.ome.tif` files beside the focus entry named in `experiment.xenium`.
 The reader skips the 3D `morphology.ome.tif` stack.
@@ -183,7 +187,7 @@ counts = xenium("outs", elements=("table",), table_target=None)
 - **Masks only** need the experiment file and native segmentation archive.
   This checks the mask grids, dtypes, polygon sets and calibration without
   validating unused cell IDs and summary arrays.
-- **Transcripts only** still need the matrix barcodes and feature names
+- **Parquet and CSV transcripts** need the matrix barcodes and feature names
   to identify assignments. See [how to compare counts](#transcripts).
 - **Expression only** needs the cells file and count matrix.
   With `table_target=None`, the table has no region link. For a linked table,
@@ -207,6 +211,19 @@ Xenium measurements share the `global` coordinate system in micrometres, with it
 | Explorer selections | `Identity()` for CSV, the selected image's transform for GeoJSON |
 
 `pixel_size` comes from `experiment.xenium` (0.2125 µm in the public bundles).
+
+When the manifest omits `pixel_size`, the reader can recover the native
+XY pitch from a selected morphology image with complete isotropic OME
+spacing or from the inverse XY gains of a validated mask transform.
+When both are available, they must agree within float32 rounding.
+Morphology and post-run alignment use the native OME pitch in preference
+to rounded mask gains. Masks retain their exact inverse gains. The reader
+warns and records `source` (`morphology_ome` or `mask_transform`) and
+`pixel_size_um` in `attrs["xenium"]["pixel_calibration"]`. An invalid declared
+pitch or conflicting evidence still fails validation. A post-run matrix
+or keypoint fit needs the native pitch from the manifest or another
+selected product. Transcript coordinates already in µm need no pitch.
+
 The [mask transform](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr)
 in `cells.zarr.zip` stores the X and Y gains in pixels per micrometre.
 Rounding can put an event near a cell edge on a different pixel if you
@@ -269,10 +286,37 @@ Methods differing only in case conflict. A clustering name matching a
 `cells` column exactly raises an error. Other unusable names are renamed
 with a warning. Malformed or truncated archives fail.
 
+When present, `diffexp/<method>/differential_expression.csv` is stored in
+`table.uns["diffexp"][method]`. Each DataFrame is indexed by the original
+`Feature ID`. The report retains its source rows and column order even
+when the returned expression table is filtered. A protein-based clustering
+can have a report of gene statistics. Missing genes stay absent. Report
+method names use ASCII letters, digits, underscores, hyphens and periods.
+
+Each report must have nonempty feature IDs and names, unique IDs drawn
+from the full matrix and complete groups of `Cluster N Mean Counts`,
+`Cluster N Log2 fold change` and `Cluster N Adjusted p value` for positive
+cluster numbers. Fields may be reordered. Unknown or repeated columns,
+missing statistics and nonfinite numbers fail. Values use float64 with
+nonnegative means and adjusted probabilities in [0, 1]. A valid header
+alone yields an empty report. Malformed reports fail when analysis is enabled.
+
+```python
+from spatialdata_io import xenium
+
+cells = xenium("outs", elements=("table",), table_target=None, analysis=True)
+reports = cells.tables["table"].uns.get("diffexp", {})
+```
+
+```bash
+python -m spatialdata_io xenium -i outs -o reports.zarr --elements table --table-target none --analysis
+```
+
 (xenium-transcripts)=
 ### Transcripts
 
-The reader keeps every decoded transcript, including unassigned molecules,
+With `transcripts_source="auto"` the reader uses Parquet or plain CSV.
+It keeps every decoded transcript, including unassigned molecules,
 controls and low-quality calls. To compare points with **Gene Expression**
 counts, keep only rows that meet all three conditions.
 
@@ -327,9 +371,46 @@ sdata = xenium(
 
 Without `cells.zarr.zip`, masks are unavailable. Hexadecimal-ID nuclei
 also need that store to resolve `seg_mask_value`. Use `table_target=None`
-for an unlinked table. If only `transcripts.zarr.zip` is present, omit
-`transcripts`. The tiled Explorer store lacks the `cell_id` and
-`overlaps_nucleus` fields required for the points element.
+for an unlinked table. With only `transcripts.zarr.zip`, explicitly select
+[Explorer events](#explorer-archives) or omit transcripts.
+
+### Explorer archives
+
+To read events from just `experiment.xenium` and `transcripts.zarr.zip`,
+choose the Explorer source explicitly. This ignores Parquet and CSV files.
+
+```python
+from spatialdata_io import xenium
+
+events = xenium("outs", elements=("transcripts",), transcripts_source="explorer")
+archive = events.attrs["xenium"]["transcripts"]
+```
+
+```bash
+python -m spatialdata_io xenium -i outs -o explorer.zarr --elements transcripts --transcripts-source explorer
+```
+
+Archives 4.2, 5.0 and 5.2 store level-zero events in global micrometres.
+The reader keeps float32 XYZ and `qv`, the uint64 `transcript_id` from both
+UUID words, the string `fov_name`, the first codeword column as uint32
+`codeword_index` and categorical `feature_name` in archive vocabulary order.
+The ZIP lacks `cell_id` and `overlaps_nucleus`. These points have no instance
+key and cannot be used for the assigned-event recount above. If you also
+request a table, the archive names must occur in the full matrix vocabulary.
+Table filters leave the events unchanged.
+
+The archive record contains `source`, `archive_version`, `dataset_uuid` when
+present, `coordinate_space`, `spatial_units` and `number_rnas`. The top-level
+format version still describes the experiment. Other archive fields are omitted.
+
+The reader checks the final ZIP declaration of `grids/.zattrs`, positive
+tile counts against `number_rnas`, array shapes, types and chunk presence.
+Duplicate payloads fail. Row labels start at zero and follow declared tile
+order and then stored row order. Lazy partitions target 16 MiB of decoded
+array values, splitting large tiles at common row chunk boundaries. A single
+aligned chunk group can exceed this target. Each task checks finite positions
+and quality scores, FOV and gene indices and the codeword-to-gene mapping.
+Check ID uniqueness over the full dataset before joining other sources.
 
 ## Aligned images and selections
 
@@ -365,6 +446,21 @@ columns `alignmentX`, `alignmentY`, `fixedX` and `fixedY` may appear in any orde
 At least three finite, noncollinear pairs must constrain an invertible fit.
 
 In `"auto"` mode with both H&E sidecars present, `xenium()` checks the supplied matrix against the landmarks. A median residual above 10 full-resolution morphology pixels warns with the median and maximum distances in pixels and micrometres and the landmark count. Unreadable or malformed paired keypoints also warn. The check uses only the CSVs.
+
+The reader warns for each selected post-run image that remains in its own
+pixel frame. It also warns when automatic registration fits a similarity
+transform from landmarks because the matrix is absent. An explicit
+`he_alignment="similarity"` or `"affine"` requests a fit directly.
+
+
+For each selected post-run image, `sdata.attrs["xenium"]["image_registration"][image_key]`
+records the effective `source` (`matrix`, `keypoints` or `unregistered`),
+`coordinate_system`, `units` and, for fitted transforms, `fit_model`.
+The `landmark_check` field distinguishes `passed` and `high_residual` from
+`unavailable` (the check failed), `not_supplied` (matrix alone) and
+`not_applicable` (fitted or unregistered). A completed matrix check also stores
+`landmark_count`, `median_residual_px` and `max_residual_px` in full-resolution
+morphology pixels. The image retains its actual transform.
 
 Use `he_alignment="similarity"` for the [10x Explorer model](https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-image-alignment#image-alignment-algorithm), which uses one scale and permits reflection. Use `he_alignment="affine"` to allow unequal scales and shear. Either choice fits the landmarks even when a matrix exists, and requires the `he_image` element, an H&E TIFF and usable keypoints. Missing or unusable landmarks in an explicit fit raise `ReaderFormatError`.
 

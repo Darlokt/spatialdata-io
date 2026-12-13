@@ -16,6 +16,7 @@ Artifacts, with the alternatives discovery accepts::
     ├── experiment.xenium                    # format version, pixel size, image paths
     ├── cells.parquet | cells.csv | cells.csv.gz
     ├── cell_boundaries.*, nucleus_boundaries.*   # same twins as cells
+    ├── transcripts.zarr.zip                      # explicit Explorer selection
     ├── transcripts.parquet | transcripts.csv     # a gzip CSV alone is rejected
     ├── cell_feature_matrix.h5 | cell_feature_matrix/ | cell_feature_matrix.tar.gz
     ├── cells.zarr.zip                       # masks and cell-ID mappings
@@ -190,6 +191,7 @@ class XeniumLayout:
     cell_boundaries: TabularSource | None
     nucleus_boundaries: TabularSource | None
     expression: TableSource | PointsSource | None
+    explorer_transcripts: ArtifactFile | None
     focus: MorphologyImage | None
     mip: MorphologyImage | None
     aligned: tuple[AlignedImage, ...]
@@ -226,6 +228,19 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
     if plain is not None:
         return TabularSource(plain, "csv", types)
     if compressed is None:
+        if (
+            stem == "transcripts"
+            and (archive := root.optional_file("transcripts.zarr.zip", context=context)) is not None
+        ):
+            raise ReaderFormatError(
+                context=context,
+                path=archive,
+                found="only Explorer transcript events",
+                expected=(
+                    'Parquet or plain CSV for assignments, or transcripts_source="explorer" '
+                    "(--transcripts-source explorer) for events without assignments"
+                ),
+            )
         return TabularSource(root.file(parquet_name, context=context), "parquet", types)
 
     if stem == "transcripts":
@@ -335,7 +350,7 @@ def _he_registration(
             return AlignmentPair(matrix, points) if points is not None else matrix
 
     if points is not None:
-        return AlignmentKeypoints(points) if mode == "auto" else AlignmentKeypoints(points, model=mode)
+        return AlignmentKeypoints(points, automatic=True) if mode == "auto" else AlignmentKeypoints(points, model=mode)
     if mode == "auto":
         return None
     raise ReaderFormatError(
@@ -409,10 +424,11 @@ def _analysis(root: DatasetRoot, context: ReaderErrorContext) -> AnalysisSource:
     return AnalysisArchive(root.file("analysis.tar.gz", context=context))
 
 
-def discover_layout(
+def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a distinct source.
     path: str | Path,
     elements: frozenset[Element] | None,
     *,
+    transcripts_source: Literal["auto", "explorer"] = "auto",
     analysis: bool = False,
     he_alignment: HeAlignment = "auto",
     path_policy: PathPolicy = "strict",
@@ -441,11 +457,12 @@ def discover_layout(
     elif not requested.isdisjoint(("table", "cell_boundaries", "nucleus_boundaries")):
         cells_store = root.optional_file("cells.zarr.zip", context=context("cells.zarr.zip"))
 
-    transcripts = (
-        _tabular(root, "transcripts", transcript_types(family), context("transcripts"))
-        if "transcripts" in requested
-        else None
-    )
+    transcripts = explorer_transcripts = None
+    if "transcripts" in requested:
+        if transcripts_source == "explorer":
+            explorer_transcripts = root.file("transcripts.zarr.zip", context=context("Explorer transcripts"))
+        else:
+            transcripts = _tabular(root, "transcripts", transcript_types(family), context("transcripts"))
 
     expression: TableSource | PointsSource | None = None
     circle_cells = None
@@ -467,6 +484,7 @@ def discover_layout(
         experiment=experiment,
         cells_store=cells_store,
         circle_cells=circle_cells,
+        explorer_transcripts=explorer_transcripts,
         expression=expression,
         cell_boundaries=_tabular(root, "cell_boundaries", boundary_types(family), context("cell boundaries"))
         if "cell_boundaries" in requested

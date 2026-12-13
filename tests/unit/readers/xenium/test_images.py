@@ -42,7 +42,7 @@ def _focus_set(directory: Path, channels: tuple[str, ...]) -> tuple[MorphologyIm
 def _read(
     image: MorphologyImage, *, pixel_size: float = fx.PIXEL_SIZE, raster: RasterOptions = DEFAULT_OPTIONS
 ) -> DataArray | DataTree:
-    return read_morphology(image, pixel_size=pixel_size, raster=raster, context=CONTEXT)
+    return read_morphology(image, pixel_size=pixel_size, raster=raster, context=CONTEXT)[0]
 
 
 class TestReadMorphology:

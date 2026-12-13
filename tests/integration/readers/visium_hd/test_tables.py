@@ -143,6 +143,17 @@ class TestCountMatrices:
 
 
 class TestProbeCounts:
+    def test_native_probe_points(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
+        write_probe_counts(bundle.root)
+        result = visium_hd(tmp_path, bin_geometry="source_points", bin_sizes=(2,), bin_counts="raw_probe")
+        assert result.coordinate_systems == ["fullres_pixels"]
+        table = result.tables["square_002um_table"]
+        assert isinstance(table.X, csr_array)
+        assert_array_equal(table.X.toarray(), PROBE_COUNTS)
+        assert table.obs["filtered_barcodes"].tolist() == [False, True, True]
+        assert_array_equal(table.obs["instance_id"], result.points["square_002um"].compute().index)
+
     @pytest.mark.parametrize(("version", "geometry"), [("3.0.0", "squares"), ("4.1.0", "labels")])
     def test_native_probe_product(self, tmp_path: Path, version: str, geometry: Literal["squares", "labels"]) -> None:
         segmented = version == "4.1.0"

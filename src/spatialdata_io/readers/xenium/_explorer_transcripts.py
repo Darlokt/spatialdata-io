@@ -1,0 +1,322 @@
+"""Read level-zero Xenium Explorer events in declared grid order.
+
+Explorer provides neither cell assignments nor the nucleus overlap flag.
+The ZIP owns its own gene, codeword and acquisition vocabularies. Only
+declarations are inspected eagerly. Each task reopens its archive and
+decodes consecutive chunk-aligned slices, preserving all quality scores.
+
+References
+----------
+- `10x Genomics, Xenium Zarr outputs
+  <https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/advanced/xoa-output-zarr>`_
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+from zipfile import BadZipFile, ZipFile
+
+import dask
+import dask.dataframe as dd
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import zarr
+from spatialdata.models import PointsModel
+from spatialdata.transformations import Identity
+from zarr.storage import ZipStore
+
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.metadata.json import parse_json_object
+from spatialdata_io.readers.xenium._schemas import explorer_arrays
+
+if TYPE_CHECKING:
+    from zarr.core.metadata import ArrayMetadata
+
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+
+_TARGET_BYTES = 16 * 1024**2
+
+
+@dataclass(frozen=True, slots=True)
+class _Archive:
+    path: ArtifactFile
+    context: ReaderErrorContext
+    genes: pd.Index
+    fovs: pa.Array
+    mapping: pa.Array
+
+
+@dataclass(frozen=True, slots=True)
+class _Slice:
+    key: str
+    start: int
+    stop: int
+
+
+def _names(value: object, field: str) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(item, str) and item for item in value)
+        or len(set(value)) != len(value)
+    ):
+        message = f"expected distinct nonempty names in {field}"
+        raise ValueError(message)
+    return tuple(value)
+
+
+def _declarations(
+    path: ArtifactFile, context: ReaderErrorContext, root: dict[str, object], features: pd.Index | None
+) -> tuple[_Archive, dict[str, object]]:
+    for field in ("major_version", "minor_version", "number_genes", "codeword_count"):
+        if type(root[field]) is not int:
+            message = f"expected integer {field}"
+            raise ValueError(message)
+
+    version = f"{root['major_version']}.{root['minor_version']}"
+    if version not in ("4.2", "5.0", "5.2"):
+        message = f"unsupported archive version {version}, expected 4.2, 5.0 or 5.2"
+        raise ValueError(message)
+    if root["spatial_units"] != "micron" or root["coordinate_space"] != "refined-final_global_micron":
+        message = "expected spatial_units micron and coordinate_space refined-final_global_micron"
+        raise ValueError(message)
+
+    genes = pd.Index(_names(root["gene_names"], "gene_names"))
+    fovs = _names(root["fov_names"], "fov_names")
+    if features is not None and not genes.isin(features).all():
+        message = "gene_names outside the full matrix feature names"
+        raise ValueError(message)
+
+    mapping = root["codeword_gene_mapping"]
+    if not isinstance(mapping, list) or not mapping or not all(type(i) is int and 0 <= i < len(genes) for i in mapping):
+        message = "invalid codeword_gene_mapping"
+        raise ValueError(message)
+    if len(genes) != root["number_genes"] or len(mapping) != root["codeword_count"]:
+        message = "number_genes or codeword_count disagrees with vocabularies"
+        raise ValueError(message)
+
+    facts = {name: root[name] for name in ("spatial_units", "coordinate_space", "number_rnas")}
+    facts.update(source="explorer", archive_version=version)
+
+    if "dataset_uuid" in root:
+        identifier = root["dataset_uuid"]
+        if not isinstance(identifier, str) or not re.fullmatch(
+            r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", identifier
+        ):
+            message = "invalid dataset_uuid"
+            raise ValueError(message)
+        facts["dataset_uuid"] = identifier
+
+    return _Archive(path, context, genes, pa.array(fovs, type=pa.string()), pa.array(mapping, type=pa.uint32())), facts
+
+
+def _tiles(grids: dict[str, object], total: object) -> tuple[tuple[str, int], ...]:
+    keys = grids["grid_keys"]
+    counts = grids["grid_number_objects"]
+    if (
+        not isinstance(keys, list)
+        or not keys
+        or not isinstance(counts, list)
+        or not counts
+        or not isinstance(counts[0], list)
+    ):
+        message = "missing level-zero grid_keys or grid_number_objects"
+        raise ValueError(message)
+
+    names = _names(keys[0], "grid_keys")
+    sizes = counts[0]
+    if not all(re.fullmatch(r"[0-9]+,[0-9]+", name) for name in names):
+        message = "expected numeric grid_keys"
+        raise ValueError(message)
+    if (
+        type(total) is not int
+        or len(names) != len(sizes)
+        or not all(type(n) is int and n > 0 for n in sizes)
+        or sum(sizes) != total
+    ):
+        message = "expected positive tile counts summing to number_rnas"
+        raise ValueError(message)
+
+    return tuple(zip(names, sizes, strict=True))
+
+
+def _chunk_alignment(group: zarr.Group, members: Counter[str], rows: int, arrays: dict[str, tuple[int, str]]) -> int:
+    alignment = 1
+    for name, (width, dtype) in arrays.items():
+        array = _array(group, name)
+        if array.shape != (rows, width) or np.dtype(array.dtype) != np.dtype(dtype):
+            message = f"expected {group.path}/{name} shape {(rows, width)} with dtype {dtype}"
+            raise ValueError(message)
+
+        height, columns = array.chunks
+        alignment = math.lcm(alignment, height)
+
+        # Zarr would silently substitute fill values for missing chunks.
+        for i in range(math.ceil(rows / height)):
+            for j in range(math.ceil(width / columns)):
+                key = f"{array.path}/{array.metadata.encode_chunk_key((i, j))}"
+                if members[key] != 1:
+                    message = f"expected one chunk {key}, found {members[key]}"
+                    raise ValueError(message)
+    return alignment
+
+
+def _inspect(
+    spec: _Archive, archive: ZipFile, tiles: tuple[tuple[str, int], ...], grids: dict[str, object], version: str
+) -> list[tuple[_Slice, ...]]:
+    members = Counter(archive.namelist())
+    for name, count in members.items():
+        if count > 1 and name != "grids/.zattrs":
+            message = f"duplicate ZIP member {name}"
+            raise ValueError(message)
+
+    keys = {match[1] for name in members if (match := re.fullmatch(r"grids/0/([^/]+)/\.zgroup", name))}
+    if keys != set(dict(tiles)):
+        message = "level-zero grid_keys disagree with stored tiles"
+        raise ValueError(message)
+
+    arrays = explorer_arrays(version)
+    target = _TARGET_BYTES // sum(width * np.dtype(dtype).itemsize for width, dtype in arrays.values())
+    batches: list[tuple[_Slice, ...]] = []
+    batch: list[_Slice] = []
+    used = 0
+
+    with ZipStore(spec.path, read_only=True) as store:
+        group = zarr.open_group(store=store, path="grids", mode="r", zarr_format=2, use_consolidated=False)
+        if group.attrs.asdict() != grids:
+            message = "ZIP store must expose the final grids/.zattrs revision"
+            raise ValueError(message)
+
+        for key, rows in tiles:
+            tile = group[f"0/{key}"]
+            if not isinstance(tile, zarr.Group):
+                message = f"expected tile group {key}"
+                raise TypeError(message)
+
+            alignment = _chunk_alignment(tile, members, rows, arrays)
+            step = max(1, target // alignment) * alignment
+            for start in range(0, rows, step):
+                stop = min(rows, start + step)
+                if batch and used + stop - start > target:
+                    batches.append(tuple(batch))
+                    batch = []
+                    used = 0
+                batch.append(_Slice(key, start, stop))
+                used += stop - start
+    batches.append(tuple(batch))
+    return batches
+
+
+def _array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
+    array = group[name]
+    if not isinstance(array, zarr.Array):
+        message = f"expected array {group.path}/{name}"
+        raise TypeError(message)
+    return array
+
+
+def _events(group: zarr.Group, part: _Slice, spec: _Archive) -> pd.DataFrame:
+    tile = group[part.key]
+    if not isinstance(tile, zarr.Group):
+        message = f"missing group {part.key}"
+        raise TypeError(message)
+
+    rows = slice(part.start, part.stop)
+    xyz = np.asarray(_array(tile, "location")[rows, :])
+    quality = np.asarray(_array(tile, "quality_score")[rows, 0])
+    genes = np.asarray(_array(tile, "gene_identity")[rows, 0])
+    codes = np.asarray(_array(tile, "codeword_identity")[rows, 0])
+    fovs = np.asarray(_array(tile, "id")[rows, 1])
+    words = np.asarray(_array(tile, "uuid")[rows, :])
+
+    if not np.isfinite(xyz).all() or not np.isfinite(quality).all():
+        message = f"nonfinite location or quality_score in {part.key}"
+        raise ValueError(message)
+    if (fovs >= len(spec.fovs)).any() or (codes >= len(spec.mapping)).any() or (genes >= len(spec.genes)).any():
+        message = f"out-of-range FOV, gene or codeword in {part.key}"
+        raise ValueError(message)
+    if not np.array_equal(spec.mapping.take(codes).to_numpy(), genes):
+        message = f"codeword and gene disagree in {part.key}"
+        raise ValueError(message)
+
+    ids = (words[:, 1].astype(np.uint64) << 32) | words[:, 0]
+    return pd.DataFrame(
+        {
+            "x": xyz[:, 0],
+            "y": xyz[:, 1],
+            "z": xyz[:, 2],
+            "feature_name": pd.Categorical.from_codes(genes, categories=spec.genes),
+            "transcript_id": pd.arrays.ArrowExtensionArray(pa.array(ids, type=pa.uint64())),
+            "fov_name": pd.arrays.ArrowExtensionArray(spec.fovs.take(fovs)),
+            "codeword_index": pd.arrays.ArrowExtensionArray(pa.array(codes, type=pa.uint32())),
+            "qv": pd.arrays.ArrowExtensionArray(pa.array(quality, type=pa.float32())),
+        }
+    )
+
+
+def _partition(spec: _Archive, batch: tuple[_Slice, ...], offset: int) -> pd.DataFrame:
+    try:
+        with ZipStore(spec.path, read_only=True) as store:
+            group = zarr.open_group(store=store, path="grids/0", mode="r", zarr_format=2, use_consolidated=False)
+            frame = pd.concat([_events(group, part, spec) for part in batch], ignore_index=True)
+    except (BadZipFile, KeyError, ValueError, OSError, TypeError, RuntimeError) as error:
+        raise ReaderFormatError(
+            context=spec.context, path=spec.path, found=str(error), expected="valid Explorer event arrays"
+        ) from error
+
+    frame.index = pd.RangeIndex(offset, offset + len(frame))
+    return frame
+
+
+def read_explorer_transcripts(
+    path: ArtifactFile, *, features: pd.Index | None, context: ReaderErrorContext
+) -> tuple[dd.DataFrame, dict[str, object]]:
+    """Validate the ZIP declarations and return lazy events with archive provenance."""
+    try:
+        with ZipFile(path) as archive:
+            root = parse_json_object(archive.read(".zattrs").decode(), context=context, path=path)
+            grids = parse_json_object(archive.read("grids/.zattrs").decode(), context=context, path=path)
+            spec, facts = _declarations(path, context, root, features)
+            tiles = _tiles(grids, root["number_rnas"])
+            batches = _inspect(spec, archive, tiles, grids, str(facts["archive_version"]))
+    except ReaderFormatError:
+        raise
+    except (BadZipFile, KeyError, ValueError, OSError, TypeError) as error:
+        raise ReaderFormatError(
+            context=context, path=path, found=str(error), expected="valid level-zero Explorer transcript archive"
+        ) from error
+
+    meta = pd.DataFrame(
+        {
+            "x": np.empty(0, np.float32),
+            "y": np.empty(0, np.float32),
+            "z": np.empty(0, np.float32),
+            "feature_name": pd.Categorical([], categories=spec.genes),
+            "transcript_id": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.uint64())),
+            "fov_name": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.string())),
+            "codeword_index": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.uint32())),
+            "qv": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.float32())),
+        }
+    )
+
+    shared = dask.delayed(spec, pure=True)
+    parts = []
+    offsets = [0]
+    for batch in batches:
+        parts.append(dask.delayed(_partition)(shared, batch, offsets[-1]))
+        offsets.append(offsets[-1] + sum(s.stop - s.start for s in batch))
+
+    frame = dd.from_delayed(parts, meta=meta, divisions=(*offsets[:-1], offsets[-1] - 1))
+    return PointsModel.parse(
+        frame,
+        coordinates={"x": "x", "y": "y", "z": "z"},
+        feature_key="feature_name",
+        transformations={"global": Identity()},
+        sort=True,
+    ), facts

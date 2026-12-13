@@ -71,6 +71,19 @@ class TestValidateHeader:
             validate_header(names, ("a", "b"), path=PATH, context=CONTEXT)
 
 
+@pytest.mark.parametrize("extra", ["extra", "Cluster 2 Mean Counts", "Cluster 0 Mean Counts", "Cluster 1 Mean Counts"])
+def test_diffexp_columns(extra: str) -> None:
+    header = [
+        "Feature ID",
+        "Feature Name",
+        "Cluster 1 Mean Counts",
+        "Cluster 1 Log2 fold change",
+        "Cluster 1 Adjusted p value",
+    ]
+    with pytest.raises(ReaderFormatError):
+        analysis_schema([*header, extra], "diffexp", path=PATH, context=ANALYSIS)
+
+
 class TestAnalysisSchema:
     """Analysis headers have exact field order and consecutive projection components."""
 

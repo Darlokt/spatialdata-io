@@ -337,7 +337,11 @@ class TestStereoseq:
         fixture.cells.parent.mkdir(exist_ok=True)
         (fixture.cells.parent / "other.cellbin.gef").write_bytes(b"unselected sample")
 
-        result = stereoseq(fixture.root, elements=("registered_images",))
+        if with_companion:
+            result = stereoseq(fixture.root, elements=("registered_images",))
+        else:
+            with pytest.warns(UserWarning, match="stereoseq.*no matching GEF.*image_pixels"):
+                result = stereoseq(fixture.root, elements=("registered_images",))
 
         image = result.images["HE_registered_image"]
         assert image.data[0, 6, 5].compute() == 149

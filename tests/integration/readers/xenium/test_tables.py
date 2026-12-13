@@ -187,6 +187,42 @@ class TestExpression:
         assert get_table_keys(table) == ("cell_labels", "region", "label_id")
         assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame"] == "global"
 
+    @pytest.mark.parametrize("counts", ["h5", "mtx", "mtx_archive"])
+    def test_feature_reports(self, tmp_path: Path, counts: fx.CountFormat) -> None:
+        profile = fx.XOA_4_0 if counts == "h5" else fx.XOA_3_0
+        fx.write_xenium_bundle(tmp_path, profile, fx.Options(analysis="archive", counts=(counts,)))
+        table = xenium(
+            tmp_path,
+            elements=("table",),
+            table_target=None,
+            analysis=True,
+            feature_types=("Protein Expression",) if counts == "h5" else None,
+        ).tables["table"]
+        report = table.uns["diffexp"]["gene_expression_graphclust"]
+        assert report.index.tolist() == [fx.GENES[2][0], fx.GENES[0][0]]
+        assert report.columns.tolist() == [
+            "Cluster 2 Adjusted p value",
+            "Feature Name",
+            "Cluster 2 Log2 fold change",
+            "Cluster 2 Mean Counts",
+        ]
+        np.testing.assert_array_equal(report["Cluster 2 Mean Counts"], [4.5, 0])
+        np.testing.assert_array_equal(report["Cluster 2 Log2 fold change"], [-2, 1])
+        np.testing.assert_array_equal(report["Cluster 2 Adjusted p value"], [0.5, 0.25])
+        dest = tmp_path / "report.h5ad"
+        table.write_h5ad(dest)
+        pd.testing.assert_frame_equal(
+            report, ad.read_h5ad(dest).uns["diffexp"]["gene_expression_graphclust"], check_exact=True
+        )
+
+    def test_bad_report_requires_analysis(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(analysis="directory"))
+        report = tmp_path / "analysis/diffexp/gene_expression_graphclust/differential_expression.csv"
+        report.write_text("Feature ID,Feature Name\n")
+        assert "diffexp" not in xenium(tmp_path).tables["table"].uns
+        with pytest.raises(ReaderFormatError, match="gene_expression_graphclust"):
+            xenium(tmp_path, analysis=True)
+
     def test_analysis_names_must_not_shadow_annotations(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(analysis="directory"))
         clustering = bundle.root / "analysis" / "clustering"

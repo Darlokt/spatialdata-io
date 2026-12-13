@@ -26,6 +26,7 @@ References
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -127,7 +128,7 @@ BOUNDARY_REQUIRED = (CELL_ID, *VERTICES)
 
 BARCODE = "Barcode"
 CLUSTER = "Cluster"
-type AnalysisKind = Literal["clustering", "pca", "umap"]
+type AnalysisKind = Literal["clustering", "pca", "umap", "diffexp"]
 _ANALYSIS_PROJECTION_PREFIXES = {"pca": "PC", "umap": "UMAP"}
 _DECIMAL_ID = r"-1|[0-9]+"
 _MIN_PROJECTION_COLUMNS = 2
@@ -196,8 +197,54 @@ def summary_columns(  # noqa: PLR0913, RUF100 - Native metadata and the external
     return names
 
 
+_REPORT_TEXT = ("Feature ID", "Feature Name")
+_STATISTICS = ("Mean Counts", "Log2 fold change", "Adjusted p value")
+
+
+def _report_schema(names: Sequence[str], path: Path, context: ReaderErrorContext) -> pa.Schema:
+    """Bind the physical header by name and require complete cluster statistic groups."""
+    validate_header(names, _REPORT_TEXT, path=path, context=context)
+    clusters = {match[1] for name in names if (match := re.fullmatch(r"Cluster ([1-9][0-9]*) .+", name))}
+    expected = {*_REPORT_TEXT, *(f"Cluster {n} {field}" for n in clusters for field in _STATISTICS)}
+    if not clusters or set(names) != expected:
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=f"header {list(names)!r}",
+            expected="Feature ID, Feature Name and complete cluster mean, log2 fold change and adjusted p value groups",
+        )
+    return pa.schema([(name, STRING if name in _REPORT_TEXT else FLOAT64) for name in names])
+
+
+def validate_report(table: pa.Table, feature_ids: pd.Index, *, path: Path, context: ReaderErrorContext) -> None:
+    """Check original report IDs and numeric domains independently of expression filtering."""
+    require_no_nulls(table, path=path, context=context)
+    for name in _REPORT_TEXT:
+        if (arrow_series(table[name]) == "").any():
+            raise ReaderFormatError(context=context, path=path, found=f"empty {name}", expected="nonempty feature text")
+    ids = arrow_series(table["Feature ID"])
+    if not feature_ids.is_unique or not ids.is_unique:
+        raise ReaderFormatError(
+            context=context, path=path, found="duplicate feature IDs", expected="unique IDs in matrix and report"
+        )
+    validate_membership(ids, feature_ids, "Feature ID", path=path, context=context)
+    for name in table.column_names:
+        if name in _REPORT_TEXT:
+            continue
+        values = table[name].to_numpy()
+        require_finite(values, name, path=path, context=context)
+        if name.endswith("Mean Counts") and (values < 0).any():
+            raise ReaderFormatError(context=context, path=path, found=f"negative {name}", expected="nonnegative means")
+        if name.endswith("Adjusted p value") and ((values < 0) | (values > 1)).any():
+            raise ReaderFormatError(
+                context=context, path=path, found=f"out-of-range {name}", expected="probabilities in [0, 1]"
+            )
+
+
 def analysis_schema(names: Sequence[str], kind: AnalysisKind, *, path: Path, context: ReaderErrorContext) -> pa.Schema:
-    """Return the typed projection for exact clustering or consecutive PCA/UMAP fields."""
+    """Bind clustering, projection or report fields in their physical order."""
+    if kind == "diffexp":
+        return _report_schema(names, path, context)
     names = list(names)
     if kind == "clustering":
         if names != [BARCODE, CLUSTER]:
@@ -497,3 +544,15 @@ def require_no_nulls(table: pa.Table, *, path: Path, context: ReaderErrorContext
         raise ReaderFormatError(
             context=context, path=path, found=f"missing values in {missing!r}", expected="complete source records"
         )
+
+
+def explorer_arrays(version: str) -> dict[str, tuple[int, str]]:
+    """Return column counts and on-disk dtypes for level-zero event arrays."""
+    return {
+        "location": (3, "<f4"),
+        "quality_score": (1, "<f4"),
+        "gene_identity": (1, "<u2"),
+        "codeword_identity": (2, "<u4" if version == "5.2" else "<u2"),
+        "id": (2, "<u4"),
+        "uuid": (2, "<u4"),
+    }

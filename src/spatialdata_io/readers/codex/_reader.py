@@ -163,6 +163,7 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
     Warns
     -----
     UserWarning
+        If QPTIFF scans lack measured spacing or shared slide placement.
         Unsupported annotation names are sanitized.
 
     Notes
@@ -396,7 +397,7 @@ def _assemble(
         for entry in layout.regions
         if entry.raster and isinstance(entry.raster.image, QpiScan)
     }
-    placements = scan_placements(scans)
+    placements = scan_placements(scans, reader="codex")
     multiple = len(layout.regions) > 1
 
     tables: dict[str, AnnData] = {}

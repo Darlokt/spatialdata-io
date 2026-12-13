@@ -38,7 +38,8 @@ def test_selected_products_and_calibration(iss_dataset: IssDataset) -> None:
         affine = transform.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
         np.testing.assert_allclose(affine @ [raster.x[3].item(), raster.y[2].item(), 1], [1.05, 1.75, 1])
     (root / "label.ome.tif").unlink()
-    image = iss(root, elements=("fullres_image",))
+    with pytest.warns(UserWarning, match="iss.*OME XY.*image_pixels"):
+        image = iss(root, elements=("fullres_image",))
     assert not image.labels
     assert not image.tables
     assert get_transformation(image.images["fullres_image"], get_all=True) == {"image_pixels": Identity()}

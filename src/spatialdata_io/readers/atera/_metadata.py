@@ -87,6 +87,10 @@ class Manifest:
             )
         return value, context
 
+    def pixel_size(self) -> float | None:
+        """Permit independent native calibration only when the manifest key is absent."""
+        return self.spacing("pixel_size") if "pixel_size" in self._fields else None
+
     def spacing(self, field: SpacingField) -> float:
         """Return one positive finite physical spacing in micrometres."""
         value = self._fields.get(field)
@@ -127,7 +131,9 @@ def read_manifest(path: ArtifactFile) -> Manifest:
             context=context, path=path, expected="nonempty analysis_sw_version release token", found=repr(analysis)
         )
 
-    selected_fields = {key: fields.get(key) for key in ("explorer_files", "images", "pixel_size", "z_step_size")}
+    selected_fields = {
+        key: fields[key] for key in ("explorer_files", "images", "pixel_size", "z_step_size") if key in fields
+    }
     return Manifest(path, version, analysis, selected_fields)
 
 

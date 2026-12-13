@@ -38,10 +38,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from spatialdata.models import Image2DModel, Image3DModel
-from spatialdata.transformations import Identity, Scale
+from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._explorer.alignment import read_global_transformation
+from spatialdata_io.readers._explorer.alignment import image_registration
 from spatialdata_io.readers._explorer.images import read_post_run_image
+from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
@@ -51,13 +52,13 @@ from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.atera._layout import RegisteredStain, Volume
 
 if TYPE_CHECKING:
-    from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._explorer.alignment import AlignedImage
+    from spatialdata_io.readers._explorer.alignment import AlignedImage, ImageRegistration
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-    from spatialdata_io.readers.atera._layout import Morphology
+    from spatialdata_io.readers.atera._cells import Cells
+    from spatialdata_io.readers.atera._layout import AteraLayout, Morphology
 
 
 def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErrorContext, path: ArtifactFile) -> int:
@@ -85,22 +86,28 @@ def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErro
 
 
 def read_aligned_images(
-    sources: tuple[AlignedImage | RegisteredStain, ...], *, version: str, raster: RasterOptions
-) -> dict[str, DataArray | DataTree]:
+    sources: tuple[AlignedImage | RegisteredStain, ...],
+    *,
+    version: str,
+    raster: RasterOptions,
+    recovered_pitch: float | None,
+) -> tuple[dict[str, DataArray | DataTree], dict[str, ImageRegistration]]:
     """Register each stain to ROI micrometres when possible, otherwise retain its own pixel frame."""
+    records: dict[str, ImageRegistration] = {}
     images: dict[str, DataArray | DataTree] = {}
     for source in sources:
         image = source.image if isinstance(source, RegisteredStain) else source
         context = ReaderErrorContext("atera", f"post-Atera {image.kind.upper()} image", version)
-        transformations: dict[str, BaseTransformation] = (
-            {f"{image.name}_pixels": Identity()}
-            if not isinstance(source, RegisteredStain) or image.alignment is None
-            else {"global": read_global_transformation(image.alignment, pixel_size=source.pixel_size, context=context)}
+        transformations, records[image.name] = image_registration(
+            image.alignment,
+            pixel_frame=f"{image.name}_pixels",
+            pixel_size=(source.pixel_size or recovered_pitch) if isinstance(source, RegisteredStain) else None,
+            context=context,
         )
         images[image.name] = read_post_run_image(
             image.file, transformations=transformations, data_axes=None, raster=raster, context=context
         )
-    return images
+    return images, records
 
 
 def read_morphology(
@@ -109,8 +116,8 @@ def read_morphology(
     version: str,
     raster: RasterOptions,
     mask_grid: tuple[ArtifactFile, tuple[int, ...]] | None = None,
-) -> DataArray | DataTree:
-    """Return the selected native XY level with all channels and, for volumes, all Z planes.
+) -> tuple[DataArray | DataTree, float | None]:
+    """Return the selected native level and any native pitch recovered from OME.
 
     Check the focus image against the mask at full resolution even for
     a coarser selection. The native reduction changes XY spacing only.
@@ -181,13 +188,20 @@ def read_morphology(
     )
 
     channels = ome_channel_names(metadata, series=selection.series, count=pixels.size_c, samples=False, context=context)
-    decoded = read_tiff(selection, context=context)
-    xy = source.pixel_size * factor
 
+    # OME spacing describes the finest level. Scale only the returned image.
+    recovered = None
+    if source.pixel_size is None:
+        recovered = ome_pitch(calibration[0], calibration[1], context=context, path=source.path)
+        xy = recovered * factor
+    else:
+        xy = source.pixel_size * factor
+
+    decoded = read_tiff(selection, context=context)
     if z_step is None:
         dims = ("c", "y", "x")
         cyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims, add_missing={"c"})
-        return Image2DModel.parse(
+        image = Image2DModel.parse(
             cyx,
             dims=dims,
             c_coords=channels,
@@ -197,10 +211,12 @@ def read_morphology(
             chunks=raster.image_chunks(),
         )
 
+        return image, recovered
+
     dims_3d = ("c", "z", "y", "x")
     czyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims_3d, add_missing={"c", "z"})
     # The export calibrates Z spacing but does not locate plane centres against the transcript Z origin.
-    return Image3DModel.parse(
+    volume = Image3DModel.parse(
         czyx,
         dims=dims_3d,
         c_coords=channels,
@@ -209,3 +225,51 @@ def read_morphology(
         scale_factors=raster.image_scale_factors(czyx, element=context.artifact),
         chunks=raster.image_chunks(volume=True),
     )
+    return volume, recovered
+
+
+def build_images(
+    layout: AteraLayout,
+    cells: Cells | None,
+    raster: RasterOptions,
+) -> tuple[dict[str, DataArray | DataTree], dict[str, object]]:
+    """Resolve the native ROI pitch before registering any post-run stains."""
+    images: dict[str, DataArray | DataTree] = {}
+    pitches = []
+
+    if layout.morphology is not None:
+        images["morphology_focus"], pitch = read_morphology(
+            layout.morphology, version=layout.version, raster=raster, mask_grid=cells.mask_grid if cells else None
+        )
+        if pitch is not None:
+            pitches.append(pitch)
+
+    if layout.volume is not None:
+        images["morphology_3d"], pitch = read_morphology(layout.volume, version=layout.version, raster=raster)
+        if pitch is not None:
+            pitches.append(pitch)
+
+    # Post-run alignment is expressed on the native grid even when the user
+    # requests a coarser morphology level.
+    recovered = recover_pitch(
+        pitches,
+        cells.recovered_spacing if cells else None,
+        context=ReaderErrorContext("atera", "pixel grid", layout.version),
+        path=layout.root.path,
+    )
+
+    aligned, records = read_aligned_images(
+        layout.aligned,
+        version=layout.version,
+        raster=raster,
+        recovered_pitch=recovered["pixel_size_um"] if recovered else None,
+    )
+    images.update(aligned)
+
+    attrs: dict[str, object] = {}
+    if records:
+        attrs["image_registration"] = records
+    if recovered:
+        attrs["pixel_calibration"] = recovered
+
+    return images, attrs

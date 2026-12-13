@@ -109,8 +109,9 @@ class TestReadExperiment:
     def test_missing_pixel_size(self, tmp_path: Path) -> None:
         experiment = {key: value for key, value in EXPERIMENT.items() if key != "pixel_size"}
 
-        with pytest.raises(ReaderFormatError, match="pixel_size = None"):
-            read_experiment(_json(tmp_path / "experiment.xenium", experiment))
+        result = read_experiment(_json(tmp_path / "experiment.xenium", experiment))
+        assert result.pixel_size is None
+        assert "pixel_size" not in result.attrs
 
     def test_optional_blocks_may_be_absent(self, tmp_path: Path) -> None:
         minimal = {"major_version": 4, "minor_version": 0, "pixel_size": 0.2125, "analysis_sw_version": "R&D"}

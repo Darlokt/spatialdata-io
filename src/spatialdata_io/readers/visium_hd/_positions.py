@@ -3,7 +3,7 @@
 Each bin size stores its positions beside its counts::
 
     binned_outputs/
-    ├── square_002um/spatial/tissue_positions.parquet   # native 2 µm grid, calibrates every read
+    ├── square_002um/spatial/tissue_positions.parquet   # native 2 µm grid, calibrates physical reads
     ├── square_008um/spatial/tissue_positions.parquet   # one row per 8 µm bin
     └── square_XXXum/spatial/tissue_positions.parquet   # any stored even size
 
@@ -57,7 +57,6 @@ from spatialdata_io.readers.visium_hd._schemas import (
     validate_schema,
 )
 from spatialdata_io.readers.visium_hd._transforms import (
-    SPOT_PITCH_UM,
     SlideFrame,
     apply_projective,
     check_footprint,
@@ -279,12 +278,12 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     shape: tuple[int, int],
     names: pd.Index[str],
     size_um: int,
-    frame: SlideFrame,
+    frame: SlideFrame | None,
     *,
     version: str | None,
     matrix_path: ArtifactFile,
 ) -> pd.DataFrame:
-    """Validate registration on every source bin and align selected matrix rows.
+    """Align verified grid rows and check registration when a slide frame is available.
 
     Returns the selected rows' ``in_tissue``, grid indices and source pixel
     positions in the order of ``names`` (the count matrix barcodes).
@@ -292,24 +291,28 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     selected = _PositionSelection(matrix_path, shape, names, size_um, version=version)
     registration = ReaderErrorContext("visium_hd", f"{size_um} micrometre positions", version)
     factor = size_um // 2
-    # Space Ranger offsets coarse centres by half the image span of the first block of native sites.
-    corners = apply_projective(
-        frame.spot_to_image, np.array([[0, 0], [factor - 1, factor - 1]], dtype=np.float64), context=registration
-    )
-    offset = (corners[1] - corners[0]) / 2
+    if frame is not None:
+        # Space Ranger offsets coarse centres by half the image span of the first block of native sites.
+        corners = apply_projective(
+            frame.spot_to_image, np.array([[0, 0], [factor - 1, factor - 1]], dtype=np.float64), context=registration
+        )
+        offset = (corners[1] - corners[0]) / 2
+    else:
+        offset = None
 
-    # Prove registration against the full source grid before using selected rows.
+    # Verify the entire observed grid, including positions outside the matrix.
     with _open(positions, version=version) as source:
         _check_grid_size(source, positions, shape, version=version)
         for batch, indices in _verified_batches(source, positions, shape, size_um=size_um, version=version):
-            _check_registration(
-                frame.spot_to_image,
-                factor * _grid(batch),
-                _pixels(batch) - offset,
-                positions=positions,
-                registration=registration,
-                description="cross-bin",
-            )
+            if frame is not None and offset is not None:
+                _check_registration(
+                    frame.spot_to_image,
+                    factor * _grid(batch),
+                    _pixels(batch) - offset,
+                    positions=positions,
+                    registration=registration,
+                    description="cross-bin",
+                )
             selected.add(batch, indices)
     return selected.to_frame()
 
@@ -351,9 +354,10 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
     version: str | None,
     microscope: NDArray[np.float64] | None = None,
     matrix: Counts | None = None,
+    size_um: int = 2,
     registration_path: ArtifactFile | None = None,
 ) -> tuple[SlideFrame, pd.DataFrame | None]:
-    """Fit the physical image frame in two bounded scans of all 2 µm positions.
+    """Fit the physical image frame in two bounded scans of the reference grid.
 
     A centered covariance reduction fits the affine using every source bin.
     The first scan verifies the complete grid and fills any selected matrix
@@ -362,7 +366,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
     when needed and measures the affine residual, using the same open Parquet
     source and only the four coordinate columns.
     """
-    registration = ReaderErrorContext("visium_hd", "2 micrometre positions", version)
+    registration = ReaderErrorContext("visium_hd", f"{size_um} micrometre positions", version)
     if min(shape) <= 1:
         raise ReaderFormatError(
             context=registration, path=positions, found=f"grid {shape}", expected="a two-dimensional calibration grid"
@@ -371,7 +375,9 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
     with _open(positions, version=version) as source:
         _check_grid_size(source, positions, shape, version=version)
         selected = (
-            _PositionSelection(matrix.path, shape, matrix.obs.index, 2, version=version) if matrix is not None else None
+            _PositionSelection(matrix.path, shape, matrix.obs.index, size_um, version=version)
+            if matrix is not None
+            else None
         )
 
         try:
@@ -382,6 +388,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
                     shape,
                     selected,
                     microscope,
+                    size_um=size_um,
                     registration_path=registration_path,
                     registration=registration,
                 )
@@ -426,12 +433,13 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     selected: _PositionSelection | None,
     microscope: NDArray[np.float64] | None,
     *,
+    size_um: int,
     registration_path: ArtifactFile | None,
     registration: ReaderErrorContext,
 ) -> SlideFrame:
     """Reduce all source sites, then verify the fitted map in a projected pass.
 
-    Use the declared homography or fit one from landmarks on the 2 µm
+    Use the declared homography or fit one from landmarks on the reference
     grid. Independently fit an affine approximation from every site for
     microscope images. A second scan measures its maximum and RMS errors
     in micrometres and checks any inferred homography against every site.
@@ -446,7 +454,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     covariance = np.zeros((4, 4), dtype=np.float64)
     count = 0
 
-    for batch, indices in _verified_batches(source, positions, shape, size_um=2, version=version):
+    for batch, indices in _verified_batches(source, positions, shape, size_um=size_um, version=version):
         if selected is not None:
             selected.add(batch, indices)
         grid, pixels = _grid(batch), _pixels(batch)
@@ -465,7 +473,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
             )
 
         # Fit image pixels to manufactured bin centres in micrometres.
-        values = np.column_stack((pixels, SPOT_PITCH_UM * (grid + 0.5)))
+        values = np.column_stack((pixels, size_um * (grid + 0.5)))
         batch_count = len(values)
         batch_mean = values.mean(axis=0)
         centered = values - batch_mean
@@ -504,7 +512,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
                 homography, grid, pixels, positions=positions, registration=registration, description="fitted"
             )
 
-        residual = pixels @ linear.T + origin - SPOT_PITCH_UM * (grid + 0.5)
+        residual = pixels @ linear.T + origin - size_um * (grid + 0.5)
         squared = np.einsum("ij,ij->i", residual, residual)
         maximum = max(maximum, float(np.sqrt(np.max(squared, initial=0.0))))
         squared_sum += float(squared.sum())
@@ -515,7 +523,29 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
         )
     for matrix in (rigid, affine):
         matrix.flags.writeable = False
-    return SlideFrame(homography, rigid, affine, maximum, float(np.sqrt(squared_sum / count)))
+    return SlideFrame(
+        _native_map(homography, size_um // 2, registration), rigid, affine, maximum, float(np.sqrt(squared_sum / count))
+    )
+
+
+def _native_map(coarse: NDArray[np.float64], factor: int, context: ReaderErrorContext) -> NDArray[np.float64]:
+    """Recover the native homography from the producer's fixed coarse-bin offset.
+
+    For C(u) = H(k u) + d, the offset d cancels in
+    (C((k-1)/k, (k-1)/k) - C(0, 0)) / 2. Undo it before predicting
+    positions at other resolutions. No native edge count is needed.
+    """
+    if factor == 1:
+        return coarse
+    t = (factor - 1) / factor
+    corners = apply_projective(coarse, np.array([[0, 0], [t, t]]), context=context)
+
+    translation = np.eye(3)
+    translation[:2, 2] = (corners[0] - corners[1]) / 2
+
+    native = translation @ coarse @ np.diag([1 / factor, 1 / factor, 1])
+    native.flags.writeable = False
+    return native
 
 
 def _orient_frame(

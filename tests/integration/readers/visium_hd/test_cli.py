@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 from click.testing import CliRunner
 from numpy.testing import assert_array_equal
 from scipy.sparse import csr_array, csr_matrix
@@ -18,11 +19,57 @@ from tests.integration.readers.visium_hd._fixtures import PROBE_COUNTS, PROBE_ID
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
-
 
 class TestVisiumHDCommand:
     """Exercise the real command, reader and Zarr writer together."""
+
+    def test_auto_coarse_labels(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path / "outs", sizes=(6, 16), segmented=False)
+        target = tmp_path / "auto.zarr"
+
+        with pytest.warns(UserWarning, match="no native.*6 µm grid"):
+            result = CliRunner().invoke(visium_hd_command, ["-i", str(bundle.root), "-o", str(target)])
+        assert result.exit_code == 0, result.output
+
+        reopened = read_zarr(target)
+        assert reopened.coordinate_systems == ["global"]
+        assert set(reopened.labels) == {"square_006um", "square_016um"}
+
+        for name, labels in reopened.labels.items():
+            table = reopened.tables[name + "_table"]
+            assert get_table_keys(table) == (name, "region", "instance_id")
+            assert isinstance(labels, DataArray)
+            grid = labels.data.compute()
+            assert_array_equal(grid[table.obs["array_row"], table.obs["array_col"]], table.obs["instance_id"])
+            assert reopened.attrs["visium_hd"]["registration_source"] == "coarse_positions"
+            assert reopened.attrs["visium_hd"]["bins"][name]["bin_size_um"] in (6, 16)
+
+    def test_source_points(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path / "outs", sizes=(8,), segmented=False)
+        target = tmp_path / "points.zarr"
+        result = CliRunner().invoke(
+            visium_hd_command,
+            [
+                "-i",
+                str(bundle.root),
+                "-o",
+                str(target),
+                "--elements",
+                "bins",
+                "--bin-sizes",
+                "8",
+                "--bin-geometry",
+                "source_points",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        reopened = read_zarr(target)
+        assert reopened.attrs["visium_hd"]["bin_geometry"] == "source_points"
+        table = reopened.tables["square_008um_table"]
+        assert table.uns["spatialdata_attrs"]["region"] == "square_008um"
+        points = reopened.points["square_008um"].compute()
+        assert_array_equal(points.index, np.arange(1, 5, dtype=np.uint32), strict=True)
+        assert_array_equal(points[["x", "y"]], table.obsm["spatial_pixels"])
 
     def test_staged_bins_to_zarr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         bundle = write_bundle(tmp_path / "staged outs", sizes=(2, 8, 16), segmented=False)

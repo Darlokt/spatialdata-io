@@ -128,7 +128,7 @@ A `Scale` maps XY from the local upper-left pixel edge to `global`. At
 spacing (0.3, 0.7) µm, the centre of row 2, column 3 is (3.5, 2.5) pixels,
 or (1.05, 1.75) µm. No stage offset or crop translation is inferred.
 
-Without one complete declaration, `image_pixels` uses the identity.
+Without one complete declaration, the reader warns and uses identity in `image_pixels`.
 Two partial records cannot supply a joint calibration. A plain image paired
 with a calibrated mask inherits its spacing. Reading that image alone keeps
 pixel coordinates.

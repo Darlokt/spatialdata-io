@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
 from typing import TYPE_CHECKING, Literal
 from zipfile import ZipFile
 
@@ -45,6 +44,39 @@ if TYPE_CHECKING:
 
 
 class TestAtera:
+    def test_selected_native_pitch(self, tmp_path: Path) -> None:
+        path = write_manifest(tmp_path)
+        manifest = json.loads(path.read_text())
+        del manifest["pixel_size"]
+        path.write_text(json.dumps(manifest))
+        write_cells(tmp_path / "cells.zarr.zip")
+        write_images(tmp_path)
+
+        with pytest.warns(UserWarning, match="atera.*mask.*homogeneous_transform"):
+            mask = atera(tmp_path, elements=["cell_labels"])
+        assert mask.attrs["atera"]["pixel_calibration"] == {"source": "mask_transform", "pixel_size_um": 0.25}
+
+        with pytest.warns(UserWarning, match="atera.*native morphology OME"):
+            img = atera(tmp_path, elements=["morphology_focus"], morphology_focus_level=1)
+        assert img.attrs["atera"]["pixel_calibration"] == {"source": "morphology_ome", "pixel_size_um": 0.25}
+
+        transform = get_transformation(img.images["morphology_focus"], to_coordinate_system="global")
+        assert not isinstance(transform, dict)
+        np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.5, 1]))
+
+        target = tmp_path / "recovered.zarr"
+        img.write(target)
+        reopened = read_zarr(target)
+        assert reopened.attrs["atera"]["pixel_calibration"] == img.attrs["atera"]["pixel_calibration"]
+
+        axes = ("c", "y", "x")
+        image = reopened.images["morphology_focus"]
+        assert image.dims == img.images["morphology_focus"].dims == axes
+        assert image.sizes == img.images["morphology_focus"].sizes
+        restored = get_transformation(image, to_coordinate_system="global")
+        assert not isinstance(restored, dict)
+        np.testing.assert_array_equal(restored.to_affine_matrix(axes, axes), np.diag([1, 0.5, 0.5, 1]))
+
     @pytest.mark.parametrize("registration", ["matrix", "paired", "keypoints", "none"])
     def test_post_run_images_use_the_finest_morphology_spacing(self, tmp_path: Path, *, registration: str) -> None:
         write_manifest(tmp_path)
@@ -77,15 +109,45 @@ class TestAtera:
             (tmp_path / "sample_if_image_keypoints.csv").write_text(keypoints)
         (tmp_path / "other_keypoints.csv").write_text("ignored\n")
         tasks = []
-        warning = (
-            pytest.warns(UserWarning, match=r"could not check H&E alignment using 'sample_keypoints\.csv'")
-            if registration == "matrix"
-            else nullcontext()
-        )
-        with warning, Callback(pretask=lambda *args: tasks.append(args)):
+        expected = {
+            "none": "atera.*unregistered in .*_image_pixels",
+            "keypoints": "atera.*no alignment matrix.*similarity",
+            "matrix": r"could not check H&E alignment using 'sample_keypoints\.csv'",
+            "paired": "atera.*unregistered in if_image_pixels",
+        }
+        with (
+            pytest.warns(UserWarning, match=expected[registration]),
+            Callback(pretask=lambda *args: tasks.append(args)),
+        ):
             data = atera(tmp_path, elements=["morphology_focus", "he_image", "if_image"], morphology_focus_level=1)
         assert not tasks
         assert set(data.images) == {"he_image", "if_image", "morphology_focus"}
+        records = data.attrs["atera"]["image_registration"]
+        assert set(records) == {"he_image", "if_image"}
+        he_record = records["he_image"]
+        if registration == "none":
+            assert he_record == {
+                "source": "unregistered",
+                "coordinate_system": "he_image_pixels",
+                "units": "pixels",
+                "landmark_check": "not_applicable",
+            }
+        elif registration == "keypoints":
+            assert he_record["fit_model"] == "similarity"
+            assert records["if_image"]["source"] == "keypoints"
+        elif registration == "matrix":
+            assert he_record["landmark_check"] == "unavailable"
+            assert "median_residual_px" not in he_record
+        else:
+            assert he_record == {
+                "source": "matrix",
+                "coordinate_system": "global",
+                "units": "micrometres",
+                "landmark_check": "passed",
+                "landmark_count": 4,
+                "median_residual_px": 0.25,
+                "max_residual_px": 0.5,
+            }
         image = data.images["he_image"]
         assert isinstance(image, DataArray)
         assert image.c.to_numpy().tolist() == ["r", "g", "b"]
@@ -518,6 +580,16 @@ def test_cli_writes_selected_table_and_fitted_he_image(tmp_path: Path, runner: C
     )
     assert result.exit_code == 0, result.output
     restored = read_zarr(output)
+    assert restored.attrs["spatialdata_io_reader"] == "atera"
+    assert restored.attrs["atera"]["image_registration"] == {
+        "he_image": {
+            "source": "keypoints",
+            "fit_model": "similarity",
+            "coordinate_system": "global",
+            "units": "micrometres",
+            "landmark_check": "not_applicable",
+        }
+    }
     assert restored.tables["table"].var_names.tolist() == ["CONTROL_A"]
     assert restored.tables["table"].shape == (3, 1)
     assert not restored.labels

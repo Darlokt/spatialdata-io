@@ -201,6 +201,7 @@ pixel coordinates.
 | Core | `core_<n>` | `core_<n>_pixels` |
 | Tissue mask | `core_<n>_mask` | `core_<n>_mask_pixels` |
 
+The reader warns when a selected grid lacks complete XY spacing and remains in pixels.
 The original registered TIFF supplies spacing for the native corrected
 grid and full-resolution crops, even when omitted from the result.
 Backsub can copy the X spacing to Y, and version 0.4.1 can write a numeric

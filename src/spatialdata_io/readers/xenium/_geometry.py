@@ -392,6 +392,7 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
     cells: Cells | None,
     *,
     circles: bool,
+    pixel_size: float | None,
     policy: InvalidGeometryPolicy,
 ) -> tuple[dict[str, gpd.GeoDataFrame], NDArray[np.bool_] | None]:
     """Build selected shapes and return the cell filter for table rows.
@@ -399,18 +400,26 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
     Dropping a cell boundary also removes its circle and nucleus polygons.
     Dropping a nucleus boundary leaves the owning cell intact.
     """
-    family, pixel_size = layout.experiment.family, layout.experiment.pixel_size
+    family = layout.experiment.family
+    if pixel_size is None and (layout.cell_boundaries or layout.nucleus_boundaries):
+        raise ReaderFormatError(
+            context=layout.experiment.context("boundaries"),
+            path=layout.root.path,
+            found="no pixel_size",
+            expected="manifest, mask or morphology pitch for the boundary half-pixel translation",
+        )
+
     elements: dict[str, gpd.GeoDataFrame] = {}
     dropped = pd.Index([])
 
-    if layout.cell_boundaries is not None:
+    if layout.cell_boundaries is not None and pixel_size is not None:
         context = layout.experiment.context("cell boundaries")
         polygons = read_polygons(layout.cell_boundaries, family, "cell", store, population=population, context=context)
         kept = apply_policy(polygons, policy)
         dropped = polygons.cell_ids[~kept]
         elements["cell_boundaries"] = make_cell_polygons(polygons, kept, pixel_size)
 
-    if layout.nucleus_boundaries is not None:
+    if layout.nucleus_boundaries is not None and pixel_size is not None:
         context = layout.experiment.context("nucleus boundaries")
         nuclei = read_polygons(
             layout.nucleus_boundaries, family, "nucleus", store, population=population, context=context

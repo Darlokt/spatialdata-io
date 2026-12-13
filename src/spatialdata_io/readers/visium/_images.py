@@ -28,7 +28,7 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import BaseTransformation, Identity
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
@@ -183,6 +183,12 @@ def read_fullres(
                 )
             microns_per_pixel = x
             transformations["global"] = isotropic_scale(x)
+
+    if selection is not None and selection.metadata.ome is not None and microns_per_pixel is None:
+        warn_user(
+            "visium: the original OME image lacks usable isotropic XY spacing on the selected axes. "
+            f"Keeping coordinates in pixels ({frame}) without global micrometre calibration."
+        )
 
     parsed = _parse(
         image,

@@ -236,6 +236,9 @@ or supply an `experiment_file` with `xyResolution` in nm per pixel,
 exactly after division by 1000. Calibrated positions are float64 micrometres
 with their frame and calibration recorded in the table position metadata.
 
+The reader warns when a QPTIFF scan lacks measured spacing or when incomplete
+slide identity or stage positions prevent shared placement of related scans.
+
 A single calibrated cell population uses `global`. Unregistered images use
 `image_pixels`, or `image_um` with verified spacing. A lone calibrated image
 uses `global`. Independent acquisitions have region-qualified frames.

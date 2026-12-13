@@ -24,7 +24,13 @@ from spatialdata_io.readers.visium_hd._images import (
     make_image_options,
     read_images,
 )
-from spatialdata_io.readers.visium_hd._layout import FullresImageSource, ImageLayout, Selection, discover_layout
+from spatialdata_io.readers.visium_hd._layout import (
+    FullresImageSource,
+    ImageLayout,
+    Selection,
+    VisiumHDLayout,
+    discover_layout,
+)
 from spatialdata_io.readers.visium_hd._metadata import (
     ScaleFactors,
     SourceMetadata,
@@ -58,6 +64,7 @@ def _bundle(root: Path) -> tuple[ImageLayout, SlideFrame, ScaleFactors, SourceMe
         fullres_image_file="tissue_image.tif",
     )
     layout = discover_layout(root, selection)
+    assert isinstance(layout, VisiumHDLayout)
     assert layout.images is not None
     assert layout.feature_slice is not None
     return (

@@ -56,6 +56,7 @@ def test_explicit_cli_selection_and_metadata_round_trip(
     assert not (tmp_path / "missing.zarr").exists()
     root.rename(tmp_path / "offline")
     restored = read_zarr(output)
+    assert "image_registration" not in restored.attrs["xenium"]
     assert not restored.labels
     assert not restored.points
     assert not restored.images
@@ -69,6 +70,11 @@ def test_explicit_cli_selection_and_metadata_round_trip(
     pd.testing.assert_series_equal(
         annotations_frame(table.obs)["gene_expression_graphclust"],
         annotations_frame(expected.tables["table"].obs)["gene_expression_graphclust"],
+    )
+    pd.testing.assert_frame_equal(
+        table.uns["diffexp"]["gene_expression_graphclust"],
+        expected.tables["table"].uns["diffexp"]["gene_expression_graphclust"],
+        check_exact=True,
     )
     assert restored.attrs["xenium"]["metrics_summary"] == {
         "code": "007",
@@ -87,6 +93,15 @@ def test_zarr_round_trip_through_the_cli(tmp_path: Path, runner: CliRunner) -> N
     assert invoked.exit_code == 0, invoked.output
     bundle.root.rename(tmp_path / "offline")
     restored = read_zarr(output)
+    assert restored.attrs["xenium"]["image_registration"] == {
+        "he_image": {
+            "source": "keypoints",
+            "fit_model": "affine",
+            "coordinate_system": "global",
+            "units": "micrometres",
+            "landmark_check": "not_applicable",
+        }
+    }
     affine = global_transform(restored.images["he_image"])
     assert isinstance(affine, Affine)
     expected = np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ [[2, 0, 10], [0, 4, 20], [0, 0, 1]]
@@ -109,3 +124,40 @@ def test_zarr_round_trip_through_the_cli(tmp_path: Path, runner: CliRunner) -> N
     translation = global_transform(restored.shapes["cell_boundaries"])
     assert isinstance(translation, Translation)
     np.testing.assert_array_equal(translation.translation, [HALF, HALF])
+
+
+def test_explorer_transcripts_cli(tmp_path: Path, runner: CliRunner) -> None:
+    root = tmp_path / "outs"
+    fx.write_xenium_bundle(root, fx.XOA_4_0)
+    fx.write_explorer(root)
+    (root / "transcripts.parquet").write_bytes(b"broken")
+    mixed = xenium(
+        root,
+        elements=("transcripts", "table"),
+        table_target=None,
+        feature_types=("Protein Expression",),
+        transcripts_source="explorer",
+    )
+    assert set(mixed.tables["table"].var["feature_types"]) == {"Protein Expression"}
+    expected = mixed.points["transcripts"].compute()
+    minimal = tmp_path / "minimal"
+    minimal.mkdir()
+    for name in ("experiment.xenium", "transcripts.zarr.zip"):
+        (root / name).rename(minimal / name)
+    output = tmp_path / "events.zarr"
+    args = ["xenium", "-i", str(minimal), "-o", str(output), "--elements", "transcripts"]
+    failed = runner.invoke(cli, args)
+    assert failed.exit_code != 0
+    assert "--transcripts-source explorer" in str(failed.exception)
+    result = runner.invoke(cli, [*args, "--transcripts-source", "explorer"])
+    assert result.exit_code == 0, result.exception
+    minimal.rename(tmp_path / "offline")
+    restored = read_zarr(output)
+    assert restored.attrs["xenium"]["transcripts"] == mixed.attrs["xenium"]["transcripts"]
+    assert restored.attrs["spatialdata_io_format_version"] == "6.0.0"
+    assert not restored.tables
+    points = restored.points["transcripts"]
+    assert points.attrs["spatialdata_attrs"] == {"feature_key": "feature_name"}  # pyrefly: ignore[unsupported-operation] - SpatialData attaches a dict to the Dask frame.
+    assert "cell_id" not in points
+    assert "overlaps_nucleus" not in points
+    pd.testing.assert_frame_equal(expected, points.compute(), check_dtype=False, check_exact=True)

@@ -69,6 +69,7 @@ class TestPyxa:
         store = tmp_path / "region.zarr"
         data.write(store)
         for obj in (data, sd.read_zarr(store)):
+            assert obj.attrs["pyxa"]["assumed_micrometre_axes"] == ["z", "y", "x"]
             assert obj.attrs["spatialdata_io_format_version"] == "v1"
             table = obj.tables["table"]
             assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]

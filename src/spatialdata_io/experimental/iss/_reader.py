@@ -170,6 +170,7 @@ def iss(  # noqa: PLR0913, RUF100
     Warns
     -----
     UserWarning
+        If selected rasters lack a usable OME XY calibration.
         Invalid obs, var or top-level uns names are repaired. Duplicate
         sparse entries are summed with one summary after successful assembly.
 

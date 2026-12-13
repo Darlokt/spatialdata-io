@@ -13,9 +13,10 @@ XOA writes an extracted ``analysis/`` directory (1.0.x) or ``analysis.tar.gz``
 
 10x omits cells it filtered before clustering; they become missing values.
 Each kind and method must name exactly one CSV. Methods are compared ignoring
-letter case, as SpatialData compares annotation names. Differential expression,
-PCA loadings and protein z-score summaries are not per-cell data and stay
-unread.
+letter case, as SpatialData compares annotation names. Supplied
+``diffexp/<method>/differential_expression.csv`` reports keep their feature
+subsets and column order in ``uns["diffexp"][method]``. PCA loadings and
+protein z-score summaries stay unread.
 
 References
 ----------
@@ -30,7 +31,7 @@ import re
 import tarfile
 import zlib
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import RawIOBase
 from pathlib import PurePosixPath
 
@@ -48,8 +49,9 @@ import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers.xenium._layout import AnalysisDirectory
-from spatialdata_io.readers.xenium._schemas import BARCODE, CLUSTER, analysis_schema, arrow_series
+from spatialdata_io.readers.xenium._schemas import BARCODE, CLUSTER, analysis_schema, arrow_series, validate_report
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -63,16 +65,24 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.xenium._layout import AnalysisSource
     from spatialdata_io.readers.xenium._schemas import AnalysisKind
 
-_MEMBER = re.compile(r"(?:analysis/)?(?P<kind>[a-z]+)/(?P<method>[A-Za-z0-9_.-]+)/(?P<file>clusters|projection)\.csv")
-_FILES: dict[AnalysisKind, str] = {"clustering": "clusters", "pca": "projection", "umap": "projection"}
+_MEMBER = re.compile(
+    r"(?:analysis/)?(?P<kind>[a-z]+)/(?P<method>[^/]+)/(?P<file>clusters|projection|differential_expression)\.csv"
+)
+_FILES: dict[AnalysisKind, str] = {
+    "clustering": "clusters",
+    "pca": "projection",
+    "umap": "projection",
+    "diffexp": "differential_expression",
+}
 
 
 @dataclass(frozen=True, slots=True)
 class Analysis:
-    """Per-cell clusterings and projections in the order of the given barcodes."""
+    """Barcode-aligned clusterings and projections, plus reports in supplied feature order."""
 
     clusters: dict[str, pd.Categorical]
     projections: dict[str, NDArray[np.float64]]
+    diffexp: dict[str, pd.DataFrame]
 
 
 class _AnalysisCSV(RawIOBase):
@@ -121,8 +131,17 @@ def _identity(
     if match is None:
         return None
     kind = match["kind"]
-    if kind not in ("clustering", "pca", "umap") or match["file"] != _FILES[kind]:
+    if kind not in ("clustering", "pca", "umap", "diffexp") or match["file"] != _FILES[kind]:
         return None
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", match["method"]) or match["method"] in {".", ".."}:
+        if kind != "diffexp":
+            return None
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found=name,
+            expected="an analysis method containing letters, digits, underscores, hyphens or periods",
+        )
     identity = kind, match["method"]
     folded = kind, match["method"].lower()
     if folded in seen:
@@ -186,11 +205,13 @@ def _members(
         ) from error
 
 
-def _table(handle: IO[bytes], schema: pa.Schema, path: Path, context: ReaderErrorContext) -> pa.Table:
+def _table(
+    handle: IO[bytes], header: tuple[str, ...], schema: pa.Schema, path: Path, context: ReaderErrorContext
+) -> pa.Table:
     """Parse a borrowed CSV stream with text barcodes and typed values."""
     # Keep Arrow's header-only, record numbering and first-record BOM semantics
     # without seeking backwards in a compressed archive.
-    with _AnalysisCSV(tuple(schema.names), handle) as stream, csv_errors(context=context, path=path):
+    with _AnalysisCSV(header, handle) as stream, csv_errors(context=context, path=path):
         return pacsv.read_csv(
             stream,
             read_options=pacsv.ReadOptions(use_threads=False),
@@ -243,8 +264,10 @@ def _projection(
     return matrix
 
 
-def read_analysis(source: AnalysisSource, barcodes: pd.Index, *, context: ReaderErrorContext) -> Analysis:
-    """Align each clustering and projection to ``barcodes``, filling absent cells with missing values.
+def read_analysis(
+    source: AnalysisSource, barcodes: pd.Index, feature_ids: pd.Index, *, context: ReaderErrorContext
+) -> Analysis:
+    """Align cell annotations to barcodes and retain supplied differential-expression reports.
 
     Raises
     ------
@@ -255,15 +278,24 @@ def read_analysis(source: AnalysisSource, barcodes: pd.Index, *, context: Reader
     """
     clusters: dict[int, tuple[str, pd.Categorical]] = {}
     projections: dict[int, tuple[str, NDArray[np.float64]]] = {}
+    reports: dict[int, tuple[str, pd.DataFrame]] = {}
     with closing(_members(source, context)) as members:
         for order, kind, method, handle, path in members:
-            header = csv_header(path, context=context, source=handle)
-            columns = analysis_schema(header, kind, path=path, context=context)
-            table = _table(handle, columns, path, context)
-            if kind == "clustering":
+            member_context = replace(context, artifact=f"analysis {kind}/{method}/{_FILES[kind]}.csv")
+            header = csv_header(path, context=member_context, source=handle)
+            columns = analysis_schema(header, kind, path=path, context=member_context)
+            table = _table(handle, header, columns, path, member_context)
+            if kind == "diffexp":
+                validate_report(table, feature_ids, path=path, context=member_context)
+                report = table.to_pandas(types_mapper=pd.ArrowDtype).set_index("Feature ID")
+                prepare_anndata_dataframe(report, context=member_context)
+                reports[order] = (method, report)
+            elif kind == "clustering":
                 clusters[order] = (method, _clusters(table, barcodes, path, context))
             else:
                 projections[order] = (f"{kind}_{method}", _projection(table, header, barcodes, path, context))
     return Analysis(
-        dict(clusters[order] for order in sorted(clusters)), dict(projections[order] for order in sorted(projections))
+        dict(clusters[order] for order in sorted(clusters)),
+        dict(projections[order] for order in sorted(projections)),
+        dict(reports[order] for order in sorted(reports)),
     )

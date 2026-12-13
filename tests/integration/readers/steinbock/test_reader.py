@@ -206,7 +206,8 @@ def test_selected_dependencies_and_calibration(tmp_path: Path) -> None:
     assert not table.images
     assert table.attrs["steinbock"]["acquisitions"]["cell_labels"]["calibration_source"] == "H5AD"
     (root / "cells.h5ad").write_bytes(b"broken")
-    masks = steinbock(root, elements=["cell_labels"])
+    with pytest.warns(UserWarning, match="steinbock.*XY calibration.*pixels_a"):
+        masks = steinbock(root, elements=["cell_labels"])
     assert not masks.images
     assert not masks.tables
     frames = get_transformation(masks.labels["cell_labels"], get_all=True)

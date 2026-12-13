@@ -56,3 +56,22 @@ class IOBenchmarkXenium:
     def peakmem_io(self) -> None:
         """Measure the high-water mark of the same conversion."""
         self.time_io()
+
+    def time_analysis(self) -> SpatialData:
+        """Load the selected table with all supplied secondary analysis."""
+        if not any((self.root / name).exists() for name in ("analysis", "analysis.tar.gz")):
+            raise NotImplementedError
+        return xenium(self.root, elements=("table",), table_target=None, analysis=True)
+
+    def time_explorer_io(self) -> None:
+        """Decode every Explorer event into a fresh store when available."""
+        if not (self.root / "transcripts.zarr.zip").is_file():
+            raise NotImplementedError
+        with TemporaryDirectory() as output:
+            xenium(self.root, elements=("transcripts",), transcripts_source="explorer").write(
+                Path(output) / "events.zarr"
+            )
+
+    def peakmem_explorer_io(self) -> None:
+        """Measure the high-water mark of Explorer conversion."""
+        self.time_explorer_io()

@@ -199,6 +199,9 @@ def test_overrides_do_not_probe_the_working_directory(
     for name, command in cli.commands.items():
         overrides: list[str] = []
         for option in command.params:
+            if isinstance(option.type, click.Choice):
+                # A source selector such as transcripts_source takes a literal, never a path.
+                continue
             if option.name and option.name.endswith(("_file", "_files", "_directory", "_source")):
                 overrides.append(option.opts[0])
                 if option.name == "label_files":

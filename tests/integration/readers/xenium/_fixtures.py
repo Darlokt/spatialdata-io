@@ -811,7 +811,10 @@ def _write_analysis(root: Path, kind: Literal["archive", "directory"], barcodes:
         + "".join(f"{barcode},{index}.5,-{index}.25,0.125\n" for index, barcode in enumerate(kept)),
         "analysis/umap/gene_expression_2_components/projection.csv": "Barcode,UMAP-1,UMAP-2\n"
         + "".join(f"{barcode},{index}.75,{index}.0\n" for index, barcode in enumerate(kept)),
-        "analysis/diffexp/gene_expression_graphclust/differential_expression.csv": "Feature ID,Feature Name\n",
+        "analysis/diffexp/gene_expression_graphclust/differential_expression.csv": (
+            "Cluster 2 Adjusted p value,Feature Name,Cluster 2 Log2 fold change,Feature ID,Cluster 2 Mean Counts\n"
+            "0.5,GeneC,-2,ENSG00000000003,4.5\n0.25,GeneA,1,ENSG00000000001,0\n"
+        ),
     }
     if kind == "directory":
         for name, text in members.items():
@@ -991,3 +994,58 @@ def write_xenium_bundle(root: Path, profile: Profile, options: Options | None = 
         _write_analysis(root, options.analysis, fixture.barcodes)
     _write_aligned(root, options.aligned)
     return fixture
+
+
+def write_explorer(root: Path, version: str = "5.2", *, defect: str = "") -> Path:
+    """Write two tiles in declared order with nonconsecutive IDs and permuted codewords."""
+    tree = root / "events"
+    store = zarr.open_group(store=LocalStore(tree), mode="w", zarr_format=2)
+    major, minor = map(int, version.split("."))
+    store.attrs.update(
+        {
+            "major_version": major,
+            "minor_version": minor,
+            "spatial_units": "pixel" if defect == "units" else "micron",
+            "coordinate_space": "refined-final_global_micron",
+            "dataset_uuid": "00000000-0000-0000-0000-000000000001",
+            "number_rnas": 5 if defect == "total" else 4,
+            "number_genes": 2,
+            "gene_names": ["GeneC", "Missing" if defect == "missing_gene" else "GeneA"],
+            "codeword_count": 3,
+            "codeword_gene_mapping": [1, 0, 1],
+            "fov_names": ["F02", "F01"],
+            "command": "/private/path",
+        }
+    )
+    grids = store.create_group("grids")
+    keys = ["10,2", "2,1"]
+    grids.attrs.update({"grid_keys": [keys], "grid_number_objects": [[2, 2]]})
+    level = grids.create_group("0")
+    for index, key in enumerate(keys):
+        tile = level.create_group(key)
+        arrays = {
+            "location": np.array([[1 + index, 2, 3], [4, 5, 6]], np.float32),
+            "quality_score": np.array([[0.5], [np.inf if defect == "qv" else 40]], np.float32),
+            "gene_identity": np.array([[1], [0]], np.uint16),
+            "codeword_identity": np.array(
+                [[2, 1], [0 if defect == "mapping" else 1, 3]], np.uint32 if version == "5.2" else np.uint16
+            ),
+            "id": np.array([[1, 0], [2, 2 if defect == "fov" else 1]], np.uint32),
+            "uuid": np.array([[9 + index, 2**31], [2 + index, 1]], np.uint32),
+        }
+        for name, value in arrays.items():
+            tile.create_array(
+                name,
+                data=value,
+                chunks=(1, 1 if version == "4.2" else value.shape[1]),
+                compressors=None,
+                config={"write_empty_chunks": True},
+            )
+    if defect == "chunk":
+        (tree / "grids/0/2,1/id/1.0").unlink()
+    if defect == "shape":
+        path = tree / "grids/0/2,1/id/.zarray"
+        path.write_text(json.dumps(json.loads(path.read_bytes()) | {"shape": [2, 1]}))
+    path = root / "transcripts.zarr.zip"
+    zip_tree(tree, path)
+    return path

@@ -31,9 +31,10 @@ def store(tmp_path: Path) -> Path:
 
 class TestInspectMosaic:
     def test_selects_the_stored_grid_including_independent_origins(self, store: Path) -> None:
-        grids = inspect_mosaic(
-            MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=1, label_level=None)
-        )
+        with pytest.warns(UserWarning, match="pyxa.*z, y, x.*Assuming micrometres"):
+            grids = inspect_mosaic(
+                MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=1, label_level=None)
+            )
         grid = grids.image
         assert grid is not None
         assert grids.labels is None

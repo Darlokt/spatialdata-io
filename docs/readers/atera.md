@@ -154,6 +154,19 @@ metadata supply the XY pitch. The reader inverts the mask's physical-to-pixel
 gain and checks its calibration. Selected masks must agree with one another
 and with the **full-resolution** focus YX dimensions when focus is selected.
 
+
+When the manifest omits `pixel_size`, the reader can recover the native
+XY pitch from a selected morphology image with complete isotropic OME
+spacing or from the inverse XY gains of a validated mask transform.
+When both are available, they must agree within float32 rounding.
+Morphology and post-run alignment use the native OME pitch in preference
+to rounded mask gains. Masks retain their exact inverse gains. The reader
+warns and records `source` (`morphology_ome` or `mask_transform`) and
+`pixel_size_um` in `attrs["atera"]["pixel_calibration"]`. An invalid declared
+pitch or conflicting evidence still fails validation. A post-run matrix
+or keypoint fit needs the native pitch from the manifest or another
+selected product. Transcript coordinates already in µm need no pitch.
+
 `morphology_focus_level` and `morphology_3d_level` select stored XY grids
 independently, starting at zero. Each step must have a unique common integer
 XY reduction consistent with floor-rounded edges. The volume retains every
@@ -175,6 +188,21 @@ After removing `.ome.tif`, append `alignment.csv` for a matrix or
 `_keypoints.csv` for landmarks. H&E also recognizes `<sample>_keypoints.csv`.
 Competing H&E landmark files are ambiguous.
 
+The reader warns for each selected post-run image that remains in its own
+pixel frame. It also warns when automatic registration fits a similarity
+transform from landmarks because the matrix is absent. An explicit
+`he_alignment="similarity"` or `"affine"` requests a fit directly.
+
+
+For each selected post-run image, `sdata.attrs["atera"]["image_registration"][image_key]`
+records the effective `source` (`matrix`, `keypoints` or `unregistered`),
+`coordinate_system`, `units` and, for fitted transforms, `fit_model`.
+The `landmark_check` field distinguishes `passed` and `high_residual` from
+`unavailable` (the check failed), `not_supplied` (matrix alone) and
+`not_applicable` (fitted or unregistered). A completed matrix check also stores
+`landmark_count`, `median_residual_px` and `max_residual_px` in full-resolution
+morphology pixels. The image retains its actual transform.
+
 Automatic registration uses the supplied matrix, including any shear.
 With landmarks alone, it fits an Explorer-style similarity with uniform
 scale, rotation or reflection, and translation. For H&E, choose
@@ -185,7 +213,7 @@ landmarks, an unreadable diagnostic or a median residual above ten full-resoluti
 DAPI pixels triggers a warning. The supplied matrix remains authoritative.
 
 The mapping takes moving stain pixels to full-resolution DAPI pixels and then
-applies the manifest pitch once, independently of the selected level. Images
+applies the native pitch once, independently of the selected level. Images
 without registration use `he_image_pixels` or `if_image_pixels`. For a separate
 file, {func}`spatialdata_io.xenium_aligned_image` accepts the ROI's `pixel_size`
 and a matrix or keypoints. Landmarks default to similarity there too. Use

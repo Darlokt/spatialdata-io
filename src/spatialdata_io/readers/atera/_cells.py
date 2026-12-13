@@ -42,6 +42,7 @@ import pandas as pd
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
+from spatialdata_io.readers._explorer.transforms import mask_spacing
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, read_zarr
 from spatialdata_io.readers.atera._archive import array, open_group
@@ -67,8 +68,6 @@ _MASK_RANK = 2
 _MAX_ORDINAL = np.iinfo(np.uint32).max
 _BOX_FIELDS = 4
 _BOX_BATCH = 65_536
-# The source gain is float32 and can round to a neighbouring representation.
-_TRANSFORM_RTOL = 4 * float(np.finfo(np.float32).eps)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +84,7 @@ class Cells:
     selected_ids: pd.Index | None = None
     positions: NDArray[np.intp] | None = None
     mask_grid: tuple[ArtifactFile, tuple[int, ...]] | None = None
+    recovered_spacing: tuple[float, float] | None = None
 
 
 def _number_cells(group: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> int:
@@ -158,7 +158,7 @@ def _read_boxes(  # noqa: PLR0913 - Shared box scan for two independent windows.
 
 
 def _mask_spacing(
-    group: Group, artifact: ArtifactFile, context: ReaderErrorContext, pixel_size: float
+    group: Group, artifact: ArtifactFile, context: ReaderErrorContext, pixel_size: float | None
 ) -> tuple[float, float]:
     """Verify the physical-to-pixel transform against the manifest and recover XY spacing in micrometres."""
     units = group.attrs.get("spatial_units")
@@ -177,19 +177,7 @@ def _mask_spacing(
         )
 
     matrix = np.asarray(transform[:], dtype=np.float64)
-    expected = np.diag([1 / pixel_size, 1 / pixel_size, 1, 1])
-    if not np.isfinite(matrix).all() or not np.allclose(matrix, expected, rtol=_TRANSFORM_RTOL, atol=0):
-        raise ReaderFormatError(
-            context=context,
-            path=artifact,
-            expected=(
-                f"physical-to-mask diagonal transform with zero translation and inverse XY gains "
-                f"matching the manifest pixel size {pixel_size} µm"
-            ),
-            found=f"masks/homogeneous_transform {matrix.tolist()}",
-        )
-    # Invert the verified diagonal transform; xarray labels remain in YX order.
-    return 1 / float(matrix[0, 0]), 1 / float(matrix[1, 1])
+    return mask_spacing(matrix, pixel_size=pixel_size, context=context, path=artifact)
 
 
 def _mask_source(group: Group, artifact: ArtifactFile, context: ReaderErrorContext, key: str) -> ZarrArraySource:
@@ -288,4 +276,12 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
                 )
 
     labels = _labels(masks, pixel_sizes=spacing, version=version, raster=raster)
-    return Cells(labels, shapes, ids, selected, positions, (artifact, grids.pop()) if grids else None)
+    return Cells(
+        labels,
+        shapes,
+        ids,
+        selected,
+        positions,
+        (artifact, grids.pop()) if grids else None,
+        spacing if source.pixel_size is None else None,
+    )

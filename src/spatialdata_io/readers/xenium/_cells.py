@@ -41,6 +41,7 @@ import zarr
 from zarr.errors import GroupNotFoundError
 from zarr.storage import ZipStore
 
+from spatialdata_io.readers._explorer.transforms import mask_spacing
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers.xenium._cell_ids import decode_cell_ids
@@ -63,9 +64,6 @@ _SET_NAMES: tuple[MaskRole, ...] = ("nucleus", "cell")
 _MATRIX_RANK = 2
 _ID_WIDTH = 2
 _TRANSFORM_SHAPE = (4, 4)
-# masks/homogeneous_transform stores 1 / pixel_size in float32; observed builds
-# round it to either neighbouring float32 value.
-_TRANSFORM_RTOL = 4 * float(np.finfo(np.float32).eps)
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,7 +261,7 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
     return centroids, counts_column.to_numpy()
 
 
-def _masks(store: _Store, pixel_size: float) -> MaskGrid | None:
+def _masks(store: _Store, pixel_size: float | None) -> MaskGrid | None:
     """Check mask grids and the micrometre-to-pixel transform without decoding labels.
 
     The stored transform maps physical XY to pixel indices. All
@@ -298,17 +296,7 @@ def _masks(store: _Store, pixel_size: float) -> MaskGrid | None:
     if matrix.shape != _TRANSFORM_SHAPE or np.dtype(matrix.dtype).kind != "f":
         raise store.error(found=f"transform {matrix!r}", expected="a floating 4x4 masks/homogeneous_transform")
     transform = np.asarray(matrix[:], dtype=np.float64)
-    expected = np.diag([1 / pixel_size, 1 / pixel_size, 1.0, 1.0])
-    if not np.isfinite(transform).all() or not np.allclose(transform, expected, rtol=_TRANSFORM_RTOL, atol=0):
-        raise store.error(
-            found=f"masks/homogeneous_transform {transform.tolist()}",
-            expected=f"diag(1/pixel_size, 1/pixel_size, 1, 1) for pixel_size {pixel_size}",
-        )
-    # A nominal reciprocal can move an event across a label edge. Invert the
-    # stored coefficients in float64 to preserve the producer's lookup grid.
-    spacing_xy = (1 / float(transform[0, 0]), 1 / float(transform[1, 1]))
-    if not np.isfinite(spacing_xy).all():
-        raise store.error(found=f"mask spacing {spacing_xy}", expected="finite inverse mask scales in micrometres")
+    spacing_xy = mask_spacing(transform, pixel_size=pixel_size, context=store.context, path=store.path)
     return MaskGrid(masks, spacing_xy)
 
 
@@ -348,7 +336,7 @@ def read_cells_store(
     path: ArtifactFile,
     family: Family,
     *,
-    pixel_size: float,
+    pixel_size: float | None,
     context: ReaderErrorContext,
     mode: Literal["masks", "identities", "table"] = "table",
 ) -> Segmentation:

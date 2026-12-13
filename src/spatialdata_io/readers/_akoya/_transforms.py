@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 from spatialdata.transformations import Affine, Identity, Scale, Sequence, Translation
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -92,7 +92,7 @@ def validate_xy_affine(affine: Affine, *, option: str) -> None:
         raise ValueError(msg)
 
 
-def scan_placements(scans: Mapping[str, QpiScan]) -> dict[str, Placement]:
+def scan_placements(scans: Mapping[str, QpiScan], *, reader: str) -> dict[str, Placement]:
     """Resolve local or common-slide physical coordinates for selected primary scans."""
     slides = {scan.slide_id for scan in scans.values()}
     together = (
@@ -115,6 +115,18 @@ def scan_placements(scans: Mapping[str, QpiScan]) -> dict[str, Placement]:
             )
             frame = "global" if len(scans) == 1 or together else f"{region}_um"
             result[region] = Placement(scan.shape, frame, "micrometer", transform)
+
+    unscaled = [item.frame for item in result.values() if item.unit == "pixel"]
+    if unscaled:
+        warn_user(
+            f"{reader}: missing measured QPTIFF spacing in pixels per centimetre. "
+            f"Keeping {len(unscaled)} scan(s) in pixels, starting with {unscaled[0]}."
+        )
+    elif len(scans) > 1 and len(slides) == 1 and not together:
+        warn_user(
+            f"{reader}: incomplete slide identity or stage positions. Keeping scans in independent micrometre frames."
+        )
+
     return result
 
 

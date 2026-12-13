@@ -166,6 +166,12 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     FileNotFoundError, NotADirectoryError, IsADirectoryError
         If a required or selected artifact is missing or has the wrong kind.
 
+    Warns
+    -----
+    UserWarning
+        If mosaic axes omit units and the reader uses the Stellaromics
+        micrometre convention. See ``attrs["pyxa"]["assumed_micrometre_axes"]`` for the affected axes.
+
     Notes
     -----
     Projected metadata, selected expression and requested shapes are eager.
@@ -239,6 +245,9 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     else:
         result = SpatialData(images=images)
         version = None
+
+    if grids.assumed_um_axes:
+        result.attrs["pyxa"] = {"assumed_micrometre_axes": list(grids.assumed_um_axes)}
 
     set_reader_provenance(result.attrs, reader="pyxa", format_version=version)
     return result

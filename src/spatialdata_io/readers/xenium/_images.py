@@ -30,11 +30,12 @@ from typing import TYPE_CHECKING
 
 from ome_types.model import UnitsLength
 from spatialdata.models import Image2DModel
-from spatialdata.transformations import Identity, Scale
+from spatialdata.transformations import Scale
 from xarray import DataTree
 
-from spatialdata_io.readers._explorer.alignment import read_global_transformation
+from spatialdata_io.readers._explorer.alignment import image_registration
 from spatialdata_io.readers._explorer.images import read_post_run_image
+from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -44,9 +45,10 @@ from spatialdata_io.readers._utils.image.tiff.selection import select_level
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata.transformations import BaseTransformation
     from xarray import DataArray
 
+    from spatialdata_io.readers._explorer.alignment import ImageRegistration
+    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.xenium._layout import MorphologyImage, XeniumLayout
@@ -56,9 +58,9 @@ _PIXEL_SIZE_RTOL = 1e-9
 
 
 def read_morphology(
-    image: MorphologyImage, *, pixel_size: float, raster: RasterOptions, context: ReaderErrorContext
-) -> DataArray | DataTree:
-    """Return one CYX morphology image in the micrometre frame without reading pixels.
+    image: MorphologyImage, *, pixel_size: float | None, raster: RasterOptions, context: ReaderErrorContext
+) -> tuple[DataArray | DataTree, float]:
+    """Return one lazy CYX morphology image and its full-resolution pitch in micrometres.
 
     Raises
     ------
@@ -85,6 +87,9 @@ def read_morphology(
     names = [channel.name for channel in pixels.channels]
     if any(not name for name in names) or len(set(names)) != len(names):
         raise error(found=f"channel names {names!r}", expected="unique nonempty OME channel names")
+
+    if pixel_size is None:
+        pixel_size = ome_pitch(pixels.physical_size_x, pixels.physical_size_y, context=context, path=image.entry)
 
     for size, unit in (
         (pixels.physical_size_x, pixels.physical_size_x_unit),
@@ -118,7 +123,7 @@ def read_morphology(
         raise error(found=f"{data.shape[0]} channels for {len(names)} names", expected="one OME name per channel")
 
     scale_factors = raster.image_scale_factors(data, element="the morphology image")
-    return Image2DModel.parse(
+    model = Image2DModel.parse(
         data,
         dims=("c", "y", "x"),
         c_coords=[str(name) for name in names],
@@ -127,35 +132,60 @@ def read_morphology(
         chunks=raster.image_chunks(),
         transformations={"global": Scale([pixel_size, pixel_size], axes=("y", "x"))},
     )
+    return model, pixel_size
 
 
 def build_images(
-    layout: XeniumLayout, raster: RasterOptions, labels: dict[str, DataArray | DataTree]
-) -> dict[str, DataArray | DataTree]:
+    layout: XeniumLayout,
+    raster: RasterOptions,
+    labels: dict[str, DataArray | DataTree],
+    mask_spacing: tuple[float, float] | None,
+) -> tuple[dict[str, DataArray | DataTree], dict[str, ImageRegistration], RecoveredPitch | None]:
     """Build morphology and post-run images with their available registrations."""
     pixel_size = layout.experiment.pixel_size
+    records: dict[str, ImageRegistration] = {}
     images: dict[str, DataArray | DataTree] = {}
+
+    pitches = []
+
     for name, image, artifact in (
         ("morphology_focus", layout.focus, "morphology focus image"),
         ("morphology_mip", layout.mip, "maximum-intensity projection"),
     ):
         if image is not None:
             context = layout.experiment.context(artifact)
-            images[name] = read_morphology(image, pixel_size=pixel_size, raster=raster, context=context)
+            images[name], pitch = read_morphology(image, pixel_size=pixel_size, raster=raster, context=context)
+            pitches.append(pitch)
 
     check_grid(labels | images, layout.root.path, layout.experiment.context("pixel grid"))
+
+    # A cell index may have been opened only to check transcript assignments.
+    # Those coordinates are already physical and need no mask calibration.
+    recovered = None
+    needs_pitch = (
+        labels
+        or pitches
+        or layout.cell_boundaries
+        or layout.nucleus_boundaries
+        or any(item.alignment is not None for item in layout.aligned)
+    )
+    if pixel_size is None and needs_pitch:
+        recovered = recover_pitch(
+            pitches, mask_spacing, context=layout.experiment.context("pixel grid"), path=layout.root.path
+        )
+        if recovered:
+            pixel_size = recovered["pixel_size_um"]
+
     # Post-run images may have an independent pixel frame when no registration was supplied.
     for image in layout.aligned:
         context = layout.experiment.context(f"post-Xenium {image.kind.upper()} image")
-        transformations: dict[str, BaseTransformation] = (
-            {f"{image.name}_pixels": Identity()}
-            if image.alignment is None
-            else {"global": read_global_transformation(image.alignment, pixel_size=pixel_size, context=context)}
+        transformations, records[image.name] = image_registration(
+            image.alignment, pixel_frame=f"{image.name}_pixels", pixel_size=pixel_size, context=context
         )
         images[image.name] = read_post_run_image(
             image.file, transformations=transformations, data_axes=None, raster=raster, context=context
         )
-    return images
+    return images, records, recovered
 
 
 def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:

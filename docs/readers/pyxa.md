@@ -215,9 +215,14 @@ pixels or channel names.
 
 Each selected level has its own origin and voxel spacing. At array index
 `i`, the voxel centre is `origin + i * spacing` in global micrometres.
-If the mosaic omits an axis unit, the reader assumes micrometres for that axis.
-The image can exclude parts of retained cells.
-[Stellaromics crop coordinates](https://huggingface.co/datasets/Stellaromics/demo/blob/4f1fae7db120a0f8f98fa4173832740e3213e148/scripts/make_xsmall.py)
+Some Pyxa mosaics omit the spatial unit names but supply scale and
+translation. The [Stellaromics crop script](https://huggingface.co/datasets/Stellaromics/demo/blob/4f1fae7db120a0f8f98fa4173832740e3213e148/scripts/make_xsmall.py#L88-L104)
+uses these values directly with bounds in micrometres. For missing units
+the reader applies that Pyxa convention, warns once and lists the affected
+axes in `attrs["pyxa"]["assumed_micrometre_axes"]`. This is a reader
+assumption specific to this export. Check the units for other producers
+before using overlays or sampling labels. Segmentation pixels have their
+own spacing. The image can exclude parts of retained cells.
 
 At intrinsic SpatialData coordinate `u` the transform to global µm is
 `origin + (u - 0.5) * spacing` on each axis.

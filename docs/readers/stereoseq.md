@@ -206,7 +206,7 @@ Points and shapes store native DNB grid coordinates. Their `global` transform sc
 
 `obsm["spatial_grid"]` retains exact native grid values, including the original dtype of imported analysis embeddings. `obsm["spatial"]` holds those same reference positions in micrometres. `uns["spatialdata_io_positions"]` describes the units, position meaning, frame and calibration. These table arrays are snapshots. Later element registration requires explicit coordinate refresh. Square coordinates are used as stored, with the same pitch for all bin sizes.
 
-Analysis-only inputs require `uns["resolution"]`. For image-only reads the reader checks the pitch of matching GEF companions in producer directories using metadata alone. Ambiguous companions and conflicting pitches fail. Without a companion, including for flat image exports, images and masks keep the `image_pixels` frame.
+Analysis-only inputs require `uns["resolution"]`. For image-only reads the reader checks the pitch of matching GEF companions in producer directories using metadata alone. Ambiguous companions and conflicting pitches fail. Without a companion, including for flat image exports, the reader warns and keeps images and masks in the `image_pixels` frame.
 
 An unnamed `bin1_img.tif` or `bin1_img_tissue_cut.tif` can share a chip calibration only when local names independently identify one chip. With multiple local chips, even `dataset_id` cannot establish which one produced the raster. Keep each run in a separate directory.
 

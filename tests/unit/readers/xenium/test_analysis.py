@@ -43,12 +43,62 @@ def _directory_source(root: Path) -> AnalysisDirectory:
     return source
 
 
+FEATURE_IDS = pd.Index([identifier for identifier, _ in fx.GENES])
+
+
+REPORT = "diffexp/protein_expression_graphclust/differential_expression.csv"
+HEADER = "Feature ID,Feature Name,Cluster 1 Mean Counts,Cluster 1 Log2 fold change,Cluster 1 Adjusted p value\n"
+
+
+class TestReports:
+    """Feature IDs refer to the unfiltered matrix independently of the method name."""
+
+    @pytest.mark.parametrize(
+        ("body", "error"),
+        [
+            ("001,,0,0,1", "empty Feature Name"),
+            (",Gene,0,0,1", "empty Feature ID"),
+            ("001,NA,-1,0,1", "negative"),
+            ("001,NA,0,nan,1", "nonfinite"),
+            ("001,NA,0,-1,1.1", "out-of-range"),
+            ("001,NA,0,-1,", "malformed CSV"),
+            ("002,NA,0,-1,1", "unknown Feature ID"),
+            ("001,NA,0,-1,1\n001,NA,0,0,1", "duplicate feature"),
+        ],
+    )
+    def test_bad_values(self, tmp_path: Path, body: str, error: str) -> None:
+        source = _directory(tmp_path, {REPORT: HEADER + body})
+        with pytest.raises(ReaderFormatError, match=error) as exc:
+            read_analysis(source, BARCODES, pd.Index(["001"]), context=CONTEXT)
+        assert "protein_expression_graphclust" in str(exc.value)
+
+    def test_report_identities(self, tmp_path: Path) -> None:
+        source = _directory(tmp_path, {REPORT: HEADER, REPORT.replace("graphclust", "GraphClust"): HEADER})
+        with pytest.raises(ReaderFormatError, match="repeated analysis identity"):
+            read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
+        source = _directory(tmp_path / "other", {REPORT.replace("graphclust", "bad method"): HEADER})
+        with pytest.raises(ReaderFormatError, match="analysis method"):
+            read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
+
+    def test_subset_and_empty(self, tmp_path: Path) -> None:
+        source = _directory(
+            tmp_path,
+            {REPORT: HEADER + "001,NA,0,-1,1", REPORT.replace("protein_expression_graphclust", "empty"): HEADER},
+        )
+        reports = read_analysis(source, BARCODES, pd.Index(["001", "002"]), context=CONTEXT).diffexp
+        assert reports["empty"].empty
+        assert reports["empty"].index.name == "Feature ID"
+        assert reports["protein_expression_graphclust"].loc["001", "Feature Name"] == "NA"
+        with pytest.raises(ReaderFormatError, match="duplicate feature"):
+            read_analysis(source, BARCODES, pd.Index(["001", "001"]), context=CONTEXT)
+
+
 class TestReadAnalysis:
     """Clusterings and projections follow the given barcodes; absent cells are missing."""
 
     def test_cluster_ids_preserve_unsigned_width_and_numeric_order(self, tmp_path: Path) -> None:
         source = _directory(tmp_path, {CLUSTERS: f"Barcode,Cluster\na-1,{2**64 - 1}\nb-1,{2**63 + 1}\nc-1,1\n"})
-        analysis = read_analysis(source, pd.Index(["a-1", "b-1", "c-1"]), context=CONTEXT)
+        analysis = read_analysis(source, pd.Index(["a-1", "b-1", "c-1"]), FEATURE_IDS, context=CONTEXT)
         values = next(iter(analysis.clusters.values()))
         assert values.tolist() == [str(2**64 - 1), str(2**63 + 1), "1"]
         assert values.categories.tolist() == ["1", str(2**63 + 1), str(2**64 - 1)]
@@ -57,7 +107,7 @@ class TestReadAnalysis:
     def test_cluster_domain_violations(self, tmp_path: Path, value: str) -> None:
         source = _directory(tmp_path, {CLUSTERS: f"Barcode,Cluster\na-1,{value}\n"})
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
-            read_analysis(source, pd.Index(["a-1"]), context=CONTEXT)
+            read_analysis(source, pd.Index(["a-1"]), FEATURE_IDS, context=CONTEXT)
 
     @pytest.mark.parametrize("kind", ["directory", "archive"])
     def test_vendor_layouts(self, tmp_path: Path, kind: Literal["directory", "archive"]) -> None:
@@ -68,7 +118,7 @@ class TestReadAnalysis:
             else AnalysisArchive(ArtifactFile(tmp_path / "analysis.tar.gz"))
         )
 
-        analysis = read_analysis(source, pd.Index(bundle.barcodes, dtype="str"), context=CONTEXT)
+        analysis = read_analysis(source, pd.Index(bundle.barcodes, dtype="str"), FEATURE_IDS, context=CONTEXT)
 
         clusters = analysis.clusters["gene_expression_graphclust"]
         assert clusters.categories.tolist() == ["1", "2"]
@@ -86,7 +136,7 @@ class TestReadAnalysis:
     def test_clusters_follow_numeric_order_and_rows_any_order(self, tmp_path: Path) -> None:
         source = _directory(tmp_path, {CLUSTERS: "Barcode,Cluster\nc-1,10\na-1,2\nb-1,1\n"})
 
-        clusters = read_analysis(source, BARCODES, context=CONTEXT).clusters["graphclust"]
+        clusters = read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT).clusters["graphclust"]
 
         assert clusters.categories.tolist() == ["1", "2", "10"]
         assert list(clusters) == ["2", "1", "10"]
@@ -95,13 +145,13 @@ class TestReadAnalysis:
         source = _directory(
             tmp_path,
             {
-                "diffexp/graphclust/differential_expression.csv": "Feature ID\n",
+                "diffexp/graphclust/other.csv": "Feature ID\n",
                 "pca/gene_expression_2_components/components.csv": "PC,a\n",
                 "clustering/graphclust/other.csv": "x\n",
             },
         )
 
-        analysis = read_analysis(source, BARCODES, context=CONTEXT)
+        analysis = read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
 
         assert analysis.clusters == {}
         assert analysis.projections == {}
@@ -131,7 +181,7 @@ class TestReadAnalysis:
     )
     def test_rejects_malformed_members(self, tmp_path: Path, members: dict[str, str], match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
-            read_analysis(_directory(tmp_path, members), BARCODES, context=CONTEXT)
+            read_analysis(_directory(tmp_path, members), BARCODES, FEATURE_IDS, context=CONTEXT)
 
     @pytest.mark.parametrize("names", [(CLUSTERS, CLUSTERS), (CLUSTERS, f"analysis/{CLUSTERS}")])
     def test_duplicate_archive_identities_are_rejected_before_csv_parsing(
@@ -146,7 +196,7 @@ class TestReadAnalysis:
                 archive.addfile(info, io.BytesIO(payload))
         parse = mocker.spy(_analysis, "_table")
         with pytest.raises(ReaderFormatError, match="repeated analysis identity"):
-            read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, context=CONTEXT)
+            read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, FEATURE_IDS, context=CONTEXT)
         parse.assert_not_called()
 
     def test_duplicate_extracted_identities_are_rejected(self, tmp_path: Path) -> None:
@@ -154,7 +204,7 @@ class TestReadAnalysis:
             tmp_path, {CLUSTERS: "Barcode,Cluster\na-1,1\n", f"analysis/{CLUSTERS}": "Barcode,Cluster\na-1,2\n"}
         )
         with pytest.raises(ReaderFormatError, match="repeated analysis identity"):
-            read_analysis(source, BARCODES, context=CONTEXT)
+            read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
 
     def test_archive_physical_read_and_output_order(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "analysis.tar.gz"
@@ -167,7 +217,7 @@ class TestReadAnalysis:
 
         extract = mocker.spy(tarfile.TarFile, "extractfile")
         seek = mocker.spy(tarfile.ExFileObject, "seek")
-        result = read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, context=CONTEXT)
+        result = read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, FEATURE_IDS, context=CONTEXT)
 
         offsets = [call.args[1].offset for call in extract.call_args_list]
         assert len(offsets) == 2
@@ -192,7 +242,7 @@ class TestReadAnalysis:
             path.write_bytes(compressed[: len(compressed) // 2])
 
         with pytest.raises(ReaderFormatError, match="malformed analysis archive") as caught:
-            read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, context=CONTEXT)
+            read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, FEATURE_IDS, context=CONTEXT)
 
         assert caught.value.context == CONTEXT
         assert caught.value.path == path
@@ -219,14 +269,14 @@ class TestReadAnalysis:
 
         parse = mocker.spy(_analysis, "_table")
         with pytest.raises(ReaderFormatError, match="malformed analysis archive"):
-            read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, context=CONTEXT)
+            read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, FEATURE_IDS, context=CONTEXT)
         parse.assert_not_called()
 
     def test_data_bom_is_part_of_the_literal_barcode(self, tmp_path: Path) -> None:
         source = _directory(tmp_path, {CLUSTERS: "Barcode,Cluster\n\ufeffa-1,1\n"})
 
         with pytest.raises(ReaderFormatError, match="unknown or repeated barcodes"):
-            read_analysis(source, BARCODES, context=CONTEXT)
+            read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
 
     def test_identities_ignore_letter_case(self, tmp_path: Path) -> None:
         # SpatialData compares obs and obsm names ignoring case, so these would collide.
@@ -239,7 +289,7 @@ class TestReadAnalysis:
         )
 
         with pytest.raises(ReaderFormatError, match=r"repeated analysis identity \('pca', 'method'\)") as caught:
-            read_analysis(source, BARCODES, context=CONTEXT)
+            read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
 
         assert caught.value.context == CONTEXT
 
@@ -249,7 +299,7 @@ class TestReadAnalysis:
         read = mocker.spy(handle, "read")
         parsed = mocker.spy(_analysis, "_table")
         mocker.patch.object(type(source.files[0][1]), "open", return_value=handle)
-        result = read_analysis(source, BARCODES, context=CONTEXT)
+        result = read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
         assert parsed.call_args.args[0] is handle
         assert result.clusters["graphclust"].codes.tolist() == [0, -1, -1]
         assert all(call.args and call.args[0] > 0 for call in read.call_args_list)
@@ -258,7 +308,7 @@ class TestReadAnalysis:
     @pytest.mark.parametrize("kind", ["clusters", "projection"])
     def test_header_only_analysis_remains_empty(self, tmp_path: Path, kind: str) -> None:
         name, header = (CLUSTERS, "Barcode,Cluster\n") if kind == "clusters" else (PCA, "Barcode,PC-1,PC-2\n")
-        result = read_analysis(_directory(tmp_path, {name: header}), BARCODES, context=CONTEXT)
+        result = read_analysis(_directory(tmp_path, {name: header}), BARCODES, FEATURE_IDS, context=CONTEXT)
         if kind == "clusters":
             assert result.clusters["graphclust"].codes.tolist() == [-1, -1, -1]
         else:
@@ -280,9 +330,9 @@ class TestReadAnalysis:
         source = AnalysisArchive(ArtifactFile(path))
         if malformed:
             with pytest.raises(ReaderFormatError, match="malformed CSV"):
-                read_analysis(source, BARCODES, context=CONTEXT)
+                read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
         else:
-            read_analysis(source, BARCODES, context=CONTEXT)
+            read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
         assert extract.spy_return is not None
         assert parsed.call_args.args[0] is extract.spy_return
         assert extract.spy_return.closed

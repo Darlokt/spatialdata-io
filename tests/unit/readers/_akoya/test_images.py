@@ -113,7 +113,7 @@ class TestInspectScan:
             scan,
             options=make_raster_options((), chunks=(1, 16, 16)),
             channel_names=scan.channel_ids,
-            placement=scan_placements({"": scan})[""],
+            placement=scan_placements({"": scan}, reader="phenocycler")[""],
             context=_CONTEXT,
         )
         assert isinstance(data, DataArray)
@@ -129,7 +129,7 @@ class TestReadScan:
             scan,
             options=make_raster_options(),
             channel_names=scan.channel_ids,
-            placement=scan_placements({"": scan})[""],
+            placement=scan_placements({"": scan}, reader="phenocycler")[""],
             context=_CONTEXT,
         )
         assert isinstance(data, DataArray)
@@ -146,7 +146,7 @@ class TestReadScan:
             scan,
             options=make_raster_options(),
             channel_names=scan.channel_ids,
-            placement=scan_placements({"": scan})[""],
+            placement=scan_placements({"": scan}, reader="phenocycler")[""],
             context=_CONTEXT,
         )
         assert isinstance(data, DataArray)

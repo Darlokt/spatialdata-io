@@ -20,10 +20,11 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 import numpy as np
 import pyarrow.csv as pacsv
+from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._explorer._schemas import ALIGNMENT_TYPES, KEYPOINT_TYPES, validate_keypoint_header
 from spatialdata_io.readers._explorer.transforms import fit_keypoints, invertible_xy, physical_transform
@@ -33,7 +34,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
-    from spatialdata.transformations import Affine
+    from spatialdata.transformations import Affine, BaseTransformation
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -50,6 +51,7 @@ class AlignmentKeypoints:
 
     file: ArtifactFile
     model: Literal["similarity", "affine"] = "similarity"
+    automatic: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,33 +173,56 @@ def read_keypoint_alignment(
         ) from error
 
 
-def _warn_alignment_residual(
+class ImageRegistration(TypedDict):
+    """Effective registration and optional independent landmark check in morphology pixels."""
+
+    coordinate_system: str
+    units: Literal["micrometres", "pixels"]
+    source: Literal["matrix", "keypoints", "unregistered"]
+    landmark_check: Literal["not_applicable", "not_supplied", "unavailable", "passed", "high_residual"]
+    fit_model: NotRequired[Literal["similarity", "affine"]]
+    landmark_count: NotRequired[int]
+    median_residual_px: NotRequired[float]
+    max_residual_px: NotRequired[float]
+
+
+def _check_alignment(
     pair: AlignmentPair, matrix: NDArray[np.float64], *, pixel_size: float, context: ReaderErrorContext
-) -> None:
+) -> ImageRegistration:
     """Check the supplied matrix in morphology pixels without refitting it."""
+    facts = ImageRegistration(
+        source="matrix", coordinate_system="global", units="micrometres", landmark_check="unavailable"
+    )
     try:
         fixed, moving = _read_keypoints(pair.keypoints, context=context)
     except (ReaderFormatError, OSError) as error:
         warn_user(f"{context.reader}: could not check H&E alignment using {pair.keypoints.name!r}. {error}")
-        return
+        return facts
 
     with np.errstate(over="ignore", invalid="ignore"):
         delta = moving @ matrix[:2, :2].T + matrix[:2, 2] - fixed
         residuals = np.hypot(delta[:, 0], delta[:, 1])
         median = float(np.median(residuals))
         maximum = float(residuals.max())
+    facts["landmark_count"] = len(residuals)
     if not np.isfinite(median) or not np.isfinite(maximum):
         warn_user(
             f"{context.reader}: could not check H&E alignment using {pair.keypoints.name!r}. "
             "The supplied matrix gives unrepresentable landmark residuals."
         )
-    elif median > _MAX_MEDIAN_RESIDUAL_PX:
+        return facts
+    high = median > _MAX_MEDIAN_RESIDUAL_PX
+    if high:
         warn_user(
             f"{context.reader}: H&E alignment {pair.matrix.name!r} has a median residual of "
             f"{median:.2f} px ({median * pixel_size:.2f} µm) across {len(residuals)} landmarks "
             f"in {pair.keypoints.name!r}, exceeding {_MAX_MEDIAN_RESIDUAL_PX:g} morphology pixels. "
             f"The maximum residual is {maximum:.2f} px ({maximum * pixel_size:.2f} µm)."
         )
+    facts["landmark_check"] = "high_residual" if high else "passed"
+    facts["median_residual_px"] = median
+    facts["max_residual_px"] = maximum
+    return facts
 
 
 def read_global_transformation(
@@ -205,23 +230,64 @@ def read_global_transformation(
     *,
     pixel_size: float,
     context: ReaderErrorContext,
-) -> Affine:
+) -> tuple[Affine, ImageRegistration]:
     """Map image pixels to morphology micrometres and check paired landmarks when supplied."""
     if isinstance(alignment, AlignmentKeypoints):
         path = alignment.file
         context = replace(context, artifact="image alignment keypoints")
         matrix = read_keypoint_alignment(path, context=context, model=alignment.model)
+        facts = ImageRegistration(
+            coordinate_system="global",
+            units="micrometres",
+            source="keypoints",
+            landmark_check="not_applicable",
+            fit_model=alignment.model,
+        )
     else:
         path = alignment.matrix if isinstance(alignment, AlignmentPair) else alignment
         context = replace(context, artifact="image alignment")
         matrix = read_alignment(path, context=context)
         if isinstance(alignment, AlignmentPair):
-            _warn_alignment_residual(
+            facts = _check_alignment(
                 alignment, matrix, pixel_size=pixel_size, context=replace(context, artifact="image alignment keypoints")
             )
+        else:
+            facts = ImageRegistration(
+                coordinate_system="global", units="micrometres", source="matrix", landmark_check="not_supplied"
+            )
     try:
-        return physical_transform(matrix, pixel_size=pixel_size)
+        return physical_transform(matrix, pixel_size=pixel_size), facts
     except np.linalg.LinAlgError as error:
         raise ReaderFormatError(
             context=context, path=path, found=str(error), expected="a finite, invertible image-to-micrometre transform"
         ) from error
+
+
+def image_registration(
+    alignment: ImageAlignment | None, *, pixel_size: float | None, pixel_frame: str, context: ReaderErrorContext
+) -> tuple[dict[str, BaseTransformation], ImageRegistration]:
+    """Pair a stain's transform and public registration facts from the same read."""
+    if alignment is None:
+        warn_user(
+            f"{context.reader}: {context.artifact} has no matching alignment. "
+            f"Keeping it unregistered in {pixel_frame}, outside the global micrometre frame."
+        )
+        return {pixel_frame: Identity()}, ImageRegistration(
+            source="unregistered", landmark_check="not_applicable", coordinate_system=pixel_frame, units="pixels"
+        )
+
+    if pixel_size is None:
+        raise ReaderFormatError(
+            context=context,
+            found="alignment without pixel_size",
+            expected="manifest pixel_size or a calibrated morphology or mask selected for the same acquisition",
+        )
+
+    transform, facts = read_global_transformation(alignment, pixel_size=pixel_size, context=context)
+    if isinstance(alignment, AlignmentKeypoints) and alignment.automatic:
+        warn_user(
+            f"{context.reader}: {context.artifact} has no alignment matrix. Fitted a {alignment.model} "
+            f"transform from {alignment.file.name!r} to register the image in global micrometres."
+        )
+
+    return {"global": transform}, facts

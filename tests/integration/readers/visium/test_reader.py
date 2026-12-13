@@ -509,7 +509,8 @@ class TestRegistration:
         original = tmp_path / "original.ome.tif"
         tifffile.imwrite(original, source_pixels, ome=True, metadata=metadata)
 
-        result = visium(tmp_path, fullres_image_file=original, data_axes=data_axes)
+        with pytest.warns(UserWarning, match="visium.*isotropic XY spacing.*pixels"):
+            result = visium(tmp_path, fullres_image_file=original, data_axes=data_axes)
 
         assert "global" not in result.coordinate_systems
         assert set(result.tables["table"].obsm) == {"spatial_pixels"}

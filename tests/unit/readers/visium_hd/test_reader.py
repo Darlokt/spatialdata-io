@@ -29,6 +29,23 @@ class TestVisiumHD:
             ({"bin_sizes": [2, 2]}, ValueError, "bin_sizes"),
             ({"bin_counts": "raw_probe"}, ValueError, "bin_sizes"),
             ({"cell_counts": "all"}, ValueError, "cell_counts"),
+            ({"bin_geometry": "source_points", "cell_counts": "raw"}, ValueError, "source_points"),
+            ({"bin_geometry": "labels", "elements": ["cell_table"]}, ValueError, "require bins"),
+            (
+                {"bin_geometry": "source_points", "elements": ["bins", "cell_table"], "bin_sizes": [8]},
+                ValueError,
+                "source_points",
+            ),
+            (
+                {
+                    "bin_geometry": "source_points",
+                    "elements": ["bins"],
+                    "bin_sizes": [8],
+                    "fullres_image_file": "a.tif",
+                },
+                ValueError,
+                "source_points",
+            ),
             ({"bin_geometry": None}, TypeError, "bin_geometry"),
             ({"make_var_names_unique": 1}, TypeError, "make_var_names_unique"),
             ({"fullres_image_file": True}, TypeError, "fullres_image_file"),

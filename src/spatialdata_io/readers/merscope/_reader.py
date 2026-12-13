@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -174,6 +175,19 @@ def _read_products(layout: MerscopeLayout, policy: InvalidGeometryPolicy, option
     result = SpatialData(images=images, points=points, shapes=shapes, tables=tables)
     result.attrs["merscope"] = layout.metadata()
     set_reader_provenance(result.attrs, reader="merscope")
+
+    if layout.images is not None and layout.images.transform is None:
+        warn_user(
+            "merscope: missing images/micron_to_mosaic_pixel_transform.csv. Mosaics remain in "
+            "mosaic_pixels, separate from the global micrometre frame of vector data."
+        )
+
+    if source is not None and source.assignment == "original":
+        warn_user(
+            "merscope: VPT detected_transcripts.csv is absent. Using instrument transcripts and their "
+            "feature vocabulary. Any original_cell_id values refer to the instrument segmentation."
+        )
+
     return result
 
 
@@ -312,6 +326,7 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     Warns
     -----
     UserWarning
+        If mosaics lack registration or VPT events fall back to instrument transcripts.
         If cell metadata column names are sanitized.
 
     Notes

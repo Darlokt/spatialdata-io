@@ -27,7 +27,7 @@ class TestVisiumHdCommand:
         assert result.exit_code == 0, result.output
         options = reader.call_args.kwargs
         assert options["bin_sizes"] == "all"
-        assert options["bin_geometry"] == "labels"
+        assert options["bin_geometry"] == "auto"
         assert options["bin_counts"] == options["cell_counts"] == "filtered"
 
     def test_explicit_selection(self, tmp_path: Path, runner: CliRunner, mocker: MockerFixture) -> None:

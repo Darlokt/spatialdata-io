@@ -212,7 +212,8 @@ class TestPhenocycler:
         assert get_transformation(data.images["region_002_fullres_image"], get_all=True) == {
             "region_002_pixels": Identity()
         }
-        single = phenocycler(tmp_path, regions=["B"])
+        with pytest.warns(UserWarning, match="phenocycler.*QPTIFF spacing.*image_pixels"):
+            single = phenocycler(tmp_path, regions=["B"])
         assert get_transformation(single.images["region_002_fullres_image"], get_all=True) == {
             "image_pixels": Identity()
         }

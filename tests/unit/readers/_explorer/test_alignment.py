@@ -12,6 +12,7 @@ from spatialdata_io.readers._explorer import alignment
 from spatialdata_io.readers._explorer.alignment import (
     AlignmentKeypoints,
     AlignmentPair,
+    image_registration,
     read_alignment,
     read_global_transformation,
     read_keypoint_alignment,
@@ -98,9 +99,29 @@ class TestReadKeypointAlignment:
         # Isotropic least squares projects the residual out of the similarity.
         np.testing.assert_allclose(matrix, [[0, -2, 2], [2, 0, -1], [0, 0, 1]], atol=1e-14)
 
+    def test_explicit_and_automatic_fits(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
+        points = _csv(tmp_path / "points.csv", KEYPOINT_HEADER + "10,20,0,0\n14,20,2,0\n10,28,0,2\n")
+        explicit, facts = image_registration(
+            AlignmentKeypoints(points), pixel_size=1, pixel_frame="he_image_pixels", context=CONTEXT
+        )
+        assert not recwarn
+        with pytest.warns(UserWarning, match="no alignment matrix.*similarity.*points.csv"):
+            auto, automatic = image_registration(
+                AlignmentKeypoints(points, automatic=True), pixel_size=1, pixel_frame="he_image_pixels", context=CONTEXT
+            )
+        assert automatic == facts
+        assert auto == explicit
+
     def test_default_fit_has_one_scale(self, tmp_path: Path) -> None:
         points = _csv(tmp_path / "points.csv", KEYPOINT_HEADER + "10,20,0,0\n14,20,2,0\n10,28,0,2\n14,28,2,2\n")
-        transform = read_global_transformation(AlignmentKeypoints(points), pixel_size=1, context=CONTEXT)
+        transform, facts = read_global_transformation(AlignmentKeypoints(points), pixel_size=1, context=CONTEXT)
+        assert facts == {
+            "coordinate_system": "global",
+            "units": "micrometres",
+            "source": "keypoints",
+            "fit_model": "similarity",
+            "landmark_check": "not_applicable",
+        }
         np.testing.assert_allclose(transform.matrix, [[3, 0, 9], [0, 3, 21], [0, 0, 1]], atol=1e-14)
 
     def test_affine_least_squares_fit(self, tmp_path: Path) -> None:
@@ -172,8 +193,19 @@ class TestReadGlobalTransformation:
         )
 
         with warnings.catch_warnings(record=True) as caught:
-            transform = read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
+            transform, facts = read_global_transformation(
+                AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT
+            )
 
+        assert facts == {
+            "coordinate_system": "global",
+            "units": "micrometres",
+            "source": "matrix",
+            "landmark_check": "passed",
+            "landmark_count": 3,
+            "median_residual_px": float(offset),
+            "max_residual_px": float(offset),
+        }
         assert not caught
         np.testing.assert_array_equal(transform.matrix, [[0, -0.5, 10], [0.5, 0, 5], [0, 0, 1]])
 
@@ -186,9 +218,21 @@ class TestReadGlobalTransformation:
             match=r"alignment\.csv.*median residual of 12\.00 px \(3\.00 µm\) across 4 landmarks.*"
             r"keypoints\.csv.*10 morphology pixels.*maximum residual is 16\.00 px \(4\.00 µm\)",
         ):
-            transform = read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
+            transform, facts = read_global_transformation(
+                AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT
+            )
 
         np.testing.assert_array_equal(transform.matrix, [[0, -0.5, 10], [0.5, 0, 5], [0, 0, 1]])
+
+        assert facts == {
+            "coordinate_system": "global",
+            "units": "micrometres",
+            "source": "matrix",
+            "landmark_check": "high_residual",
+            "landmark_count": 4,
+            "median_residual_px": 12.0,
+            "max_residual_px": 16.0,
+        }
 
     @pytest.mark.parametrize(
         ("contents", "message"),
@@ -205,8 +249,12 @@ class TestReadGlobalTransformation:
         points = ArtifactFile(points_path) if contents is None else _csv(points_path, contents)
 
         with pytest.warns(UserWarning, match=rf"could not check H&E alignment using 'keypoints\.csv'.*{message}"):
-            transform = read_global_transformation(AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT)
+            transform, facts = read_global_transformation(
+                AlignmentPair(matrix, points), pixel_size=0.25, context=CONTEXT
+            )
 
+        assert facts["landmark_check"] == "unavailable"
+        assert "median_residual_px" not in facts
         np.testing.assert_array_equal(transform.matrix, np.diag([0.5, 0.5, 1.0]))
 
     def test_invalid_matrix_still_raises(self, tmp_path: Path) -> None:

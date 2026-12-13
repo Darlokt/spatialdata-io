@@ -18,6 +18,9 @@ class TestXenium:
     @pytest.mark.parametrize(
         ("options", "error"),
         [
+            ({"transcripts_source": 1}, TypeError),
+            ({"transcripts_source": "zip"}, ValueError),
+            ({"transcripts_source": "explorer", "elements": ("cell_labels",)}, ValueError),
             ({"feature_types": "Gene Expression"}, TypeError),
             ({"feature_types": [1]}, TypeError),
             ({"feature_types": []}, ValueError),

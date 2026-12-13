@@ -92,6 +92,7 @@ DATASETS = (
     Dataset("xenium_multicell_ovary", "6.0.0", "polygon_sets", FOUR),
     Dataset("xenium_protein_kidney", "6.0.0", "polygon_sets", PROTEIN_KIT),
 )
+EXPLORER = tuple(dataset for dataset in DATASETS if dataset.family == "polygon_sets")
 WITH_TWINS = tuple(dataset for dataset in DATASETS if dataset.twins)
 
 
@@ -189,6 +190,31 @@ def _window(path: Path, *, channel: int | None, rows: slice, columns: slice) -> 
 
 class TestXeniumData:
     """Every registered bundle reproduces its raw vendor artifacts exactly."""
+
+    @pytest.mark.parametrize("dataset", EXPLORER, ids=_ids(EXPLORER))
+    def test_explorer_matches_parquet(self, dataset: Dataset, require_test_dataset: Callable[[str], Path]) -> None:
+        root = require_test_dataset(dataset.key)
+        events = xenium(root, elements=("transcripts",), transcripts_source="explorer")
+        frame = events.points["transcripts"].compute().set_index("transcript_id")
+        columns = [
+            "transcript_id",
+            "x_location",
+            "y_location",
+            "z_location",
+            "feature_name",
+            "qv",
+            "codeword_index",
+            "fov_name",
+        ]
+        expected = pq.read_table(root / "transcripts.parquet", columns=columns).to_pandas().set_index("transcript_id")
+        assert frame.index.is_unique
+        assert expected.index.is_unique
+        assert len(frame) == len(expected) == events.attrs["xenium"]["transcripts"]["number_rnas"]
+        aligned = expected.loc[frame.index]
+        for column in aligned:
+            np.testing.assert_array_equal(
+                frame[column.removesuffix("_location")].to_numpy(), aligned[column].to_numpy()
+            )
 
     @pytest.mark.parametrize("dataset", DATASETS, ids=_ids(DATASETS))
     def test_table_reproduces_the_raw_matrix(

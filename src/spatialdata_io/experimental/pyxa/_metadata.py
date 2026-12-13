@@ -34,7 +34,7 @@ import numpy as np
 from zarr.core.metadata import ArrayV3Metadata
 
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context, warn_user
 from spatialdata_io.readers._utils.image.units import NGFF_LENGTHS_UM, length_um
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
@@ -60,6 +60,7 @@ class MosaicGrids:
 
     image: MosaicGrid | None
     labels: MosaicGrid | None
+    assumed_um_axes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,24 +77,28 @@ def _invalid(path: Path, expected: str, found: str) -> ReaderFormatError:
     return ReaderFormatError(context=MOSAIC_CONTEXT, path=path, expected=expected, found=found)
 
 
-def _spatial_factors(axes: object, path: Path) -> tuple[Fraction, Fraction, Fraction]:
+def _spatial_factors(axes: object, path: Path) -> tuple[tuple[Fraction, Fraction, Fraction], tuple[str, ...]]:
     """Validate TCZYX order and resolve the three NGFF spatial units once per mosaic."""
     expected = "t,c,z,y,x axes with time, channel and three space dimensions"
     if not isinstance(axes, list) or len(axes) != len(_ARRAY_AXES):
         raise _invalid(path, expected, repr(axes))
 
+    missing = []
     factors = []
     kinds = ("time", "channel", "space", "space", "space")
     for axis, name, kind in zip(axes, _ARRAY_AXES, kinds, strict=True):
         if not isinstance(axis, dict) or axis.get("name") != name or axis.get("type") != kind:
             raise _invalid(path, expected, repr(axes))
         if kind == "space":
+            if "unit" not in axis:
+                missing.append(name)
             unit = axis.get("unit", "micrometer")
             if not isinstance(unit, str) or unit not in NGFF_LENGTHS_UM:
                 raise _invalid(path, f"an NGFF 0.5 spatial unit on axis {name}", repr(unit))
             factors.append(NGFF_LENGTHS_UM[unit])
+
     z, y, x = factors
-    return z, y, x
+    return (z, y, x), tuple(missing)
 
 
 def _vector(
@@ -127,7 +132,9 @@ def _channel_names(omero: object, path: Path) -> tuple[str, ...]:
     raise _invalid(path, "unique nonempty OMERO channel labels", "invalid or missing channel metadata")
 
 
-def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[int, _Level], tuple[str, ...]]:
+def _select(
+    metadata: dict[str, object], selected: MosaicSource
+) -> tuple[dict[int, _Level], tuple[str, ...], tuple[str, ...]]:
     """Validate the NGFF profile and bind just the requested native levels.
 
     Require TCZYX order and level-specific registration. Image and label
@@ -150,7 +157,7 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
         case _:
             raise _invalid(selected.path, "one multiscale record", "incompatible image profile")
 
-    factors = _spatial_factors(multiscale.get("axes"), selected.path)
+    factors, assumed = _spatial_factors(multiscale.get("axes"), selected.path)
     if "coordinateTransformations" in multiscale:
         raise _invalid(
             selected.path, "registration at each stored level", "additional multiscale coordinate transformations"
@@ -169,7 +176,7 @@ def _select(metadata: dict[str, object], selected: MosaicSource) -> tuple[dict[i
         levels[index] = _level(datasets[index], selected.path, factors)
 
     channels = _channel_names(ome.get("omero"), selected.path) if selected.image_level is not None else ()
-    return levels, channels
+    return levels, channels, assumed
 
 
 def _level(entry: object, path: Path, factors: tuple[Fraction, Fraction, Fraction]) -> _Level:
@@ -207,7 +214,7 @@ def _json(raw: bytes, path: Path) -> dict[str, object]:
     return parse_json_object(text, context=MOSAIC_CONTEXT, path=path)
 
 
-def _zip_grids(archive: ZipFile, selected: MosaicSource) -> dict[int, MosaicGrid]:
+def _zip_grids(archive: ZipFile, selected: MosaicSource) -> MosaicGrids:
     """Require unique, unencrypted, stored ZIP members for selected headers and image data.
 
     Image chunks and shards need direct range access. For a label-only
@@ -229,7 +236,7 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource) -> dict[int, MosaicGrid
     if info.file_size > _MAX_JSON:
         raise _invalid(selected.path, "at most 1 MiB of group metadata", "oversized ZIP member")
 
-    levels, channels = _select(_json(archive.read(root), selected.path), selected)
+    levels, channels, assumed = _select(_json(archive.read(root), selected.path), selected)
     wrapper = root.removesuffix("zarr.json")
     keys = dict.fromkeys(level.key for level in levels.values())
 
@@ -252,10 +259,10 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource) -> dict[int, MosaicGrid
             raise _invalid(selected.path, "a selected array with at most 1 MiB metadata", leaf)
         arrays[key] = _array_source(selected, internal, _json(archive.read(leaf), selected.path))
 
-    return _grids(selected, arrays, levels, channels)
+    return _grids(selected, arrays, levels, channels, assumed)
 
 
-def _directory_grids(selected: MosaicSource, root: DatasetRoot) -> dict[int, MosaicGrid]:
+def _directory_grids(selected: MosaicSource, root: DatasetRoot) -> MosaicGrids:
     """Inspect selected grids in an unpacked store, validating each metadata path."""
 
     def header_at(key: str) -> dict[str, object]:
@@ -264,23 +271,33 @@ def _directory_grids(selected: MosaicSource, root: DatasetRoot) -> dict[int, Mos
         with file.open("rb") as stream:
             return _json(stream.read(_MAX_JSON + 1), file)
 
-    levels, channels = _select(header_at("zarr.json"), selected)
+    levels, channels, assumed = _select(header_at("zarr.json"), selected)
     arrays = {
         key: _array_source(selected, key, header_at(f"{key}/zarr.json"))
         for key in dict.fromkeys(level.key for level in levels.values())
     }
 
-    return _grids(selected, arrays, levels, channels)
+    return _grids(selected, arrays, levels, channels, assumed)
 
 
 def _grids(
-    selected: MosaicSource, arrays: dict[str, ZarrArraySource], levels: dict[int, _Level], channels: tuple[str, ...]
-) -> dict[int, MosaicGrid]:
+    selected: MosaicSource,
+    arrays: dict[str, ZarrArraySource],
+    levels: dict[int, _Level],
+    channels: tuple[str, ...],
+    assumed: tuple[str, ...],
+) -> MosaicGrids:
     """Register each level, reusing shared array declarations."""
-    return {
+    grids = {
         index: _grid(arrays[level.key], level, selected.path, channels if index == selected.image_level else ())
         for index, level in levels.items()
     }
+
+    return MosaicGrids(
+        grids[selected.image_level] if selected.image_level is not None else None,
+        grids[selected.label_level] if selected.label_level is not None else None,
+        assumed,
+    )
 
 
 def _array_source(selected: MosaicSource, key: str, header: dict[str, object]) -> ZarrArraySource:
@@ -348,7 +365,11 @@ def inspect_mosaic(selected: MosaicSource) -> MosaicGrids:
     except OSError as error:
         add_reader_context(error, context=MOSAIC_CONTEXT, path=selected.path)
         raise
-    return MosaicGrids(
-        grids[selected.image_level] if selected.image_level is not None else None,
-        grids[selected.label_level] if selected.label_level is not None else None,
-    )
+
+    if grids.assumed_um_axes:
+        warn_user(
+            f"pyxa: missing mosaic units for axes {', '.join(grids.assumed_um_axes)}. "
+            "Assuming micrometres following the Stellaromics crop convention. "
+            "Verify these units before using global coordinates or derived labels."
+        )
+    return grids

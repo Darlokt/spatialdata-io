@@ -405,7 +405,7 @@ class TestBuildTable:
         counts = read_counts(_h5(bundle), None, None, context=COUNTS)
         clusters = pd.Categorical.from_codes([0, 1, 0, -1], categories=pd.Index(["1", "2"], dtype="str"))
         projection = np.arange(8, dtype=np.float64).reshape(4, 2)
-        analysis = Analysis({"graphclust": clusters, "Region": clusters, "_index": clusters}, {"pca_m": projection})
+        analysis = Analysis({"graphclust": clusters, "Region": clusters, "_index": clusters}, {"pca_m": projection}, {})
 
         with pytest.warns(UserWarning, match=r"'Region' -> 'Region_1', '_index' -> 'index'"):
             table = build_table(cells, counts, None, analysis, context=CELLS)
@@ -415,7 +415,7 @@ class TestBuildTable:
         assert obs["graphclust"].cat.codes.tolist() == [0, 1, 0, -1]
         np.testing.assert_array_equal(table.obsm["pca_m"], projection)
 
-        shadowing = Analysis({"cell_area": clusters}, {})
+        shadowing = Analysis({"cell_area": clusters}, {}, {})
         with pytest.raises(
             ReaderFormatError, match=r"clusterings \['cell_area'\] named like cell annotations"
         ) as error:

@@ -116,7 +116,7 @@ class Experiment:
 
     version: str | None
     family: Family
-    pixel_size: float
+    pixel_size: float | None
     images: Mapping[str, str]
     attrs: Mapping[str, object]
 
@@ -192,7 +192,7 @@ def read_experiment(path: ArtifactFile) -> Experiment:
     Raises
     ------
     ReaderFormatError
-        If the file is malformed, ``pixel_size`` is not finite and positive,
+        If the file is malformed, a supplied ``pixel_size`` is not finite and positive,
         ``analysis_sw_version`` is not text, ``z_step_size`` is not finite and
         positive when present, ``images`` is not an object of text paths, or the
         format version is unsupported.
@@ -211,7 +211,9 @@ def read_experiment(path: ArtifactFile) -> Experiment:
     version, family = detect_version(experiment, software, path=path)
     context = replace(context, detected_version=version)
 
-    pixel_size = _positive(experiment.get("pixel_size"), "pixel_size", path, context)
+    pixel_size = (
+        _positive(experiment["pixel_size"], "pixel_size", path, context) if "pixel_size" in experiment else None
+    )
     if "z_step_size" in experiment:
         _positive(experiment["z_step_size"], "z_step_size", path, context)
 
