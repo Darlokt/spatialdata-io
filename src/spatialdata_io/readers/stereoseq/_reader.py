@@ -280,6 +280,10 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     Notes
     -----
     Counts are eager canonical CSR sparse arrays with source feature order.
+    Raw GEF tables use ``geneID`` for ``var_names`` when available and keep
+    display names in ``var["geneName"]``. Otherwise the index uses ``gene``
+    for square bins or ``geneName`` for cells. When reading both sources,
+    each analysis feature must match an identity in the corresponding GEF.
     Native X and exons use float32 through 2²⁴ and float64 through 2⁵³.
     Repeated square counts for a feature at one site sum exactly. Repeated
     feature records for one native cell fail. H5AD rows,
@@ -309,6 +313,12 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
     >>> slide = stereoseq("task", elements=("bins",), bin_sizes=(50,))
     >>> list(slide.tables)
     ['bin_50_table']
+
+    In a GEF that stores both IDs and names, look up the first two
+    display names by their stable IDs.
+
+    >>> slide.tables["bin_50_table"].var["geneName"].head(2).to_dict()
+    {'g_z': 'z', 'g_a': 'a'}
 
     Select both stored resolutions to compare expression across bin sizes.
 

@@ -156,10 +156,10 @@ class TestReadTable:
         with pytest.raises(ReaderFormatError, match="numeric clustering resolution"):
             _read(require_file(csr, context=_CONTEXT), None, feature_types=None, feature_ids=None)
 
-    def test_rejects_unknown_feature_id(self, archives: tuple[ArtifactFile, ArtifactFile]) -> None:
+    def test_rejects_display_name_as_feature_id(self, archives: tuple[ArtifactFile, ArtifactFile]) -> None:
         csr, csc = archives
-        with pytest.raises(ValueError, match="unknown"):
-            _read(csr, csc, feature_types=None, feature_ids=("unknown",))
+        with pytest.raises(ValueError, match=r"Unknown Atera feature_ids.*Control"):
+            _read(csr, csc, feature_types=None, feature_ids=("Control",))
 
     @pytest.mark.parametrize("chunk_size", [2, 4])
     def test_reads_native_ragged_utf8_tail_in_both_archives(self, tmp_path: Path, chunk_size: int) -> None:

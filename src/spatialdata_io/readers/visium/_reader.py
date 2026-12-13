@@ -83,8 +83,9 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
         Original TIFF, BigTIFF, BTF, PNG or JPEG. Required for ``fullres_image``.
         Explicit absolute source paths may lie outside the dataset.
     make_var_names_unique
-        Disambiguate repeated feature names with AnnData's numeric suffixes.
-        All feature types retain source order.
+        Append numeric suffixes to repeated feature names in ``var_names``.
+        All columns retain source order and ``var["gene_ids"]`` keeps the
+        original IDs. Select individual genes after reading.
     data_axes
         Explicit TIFF source axes such as ``"CYX"``. Reassigning spatial
         axes disables physical calibration.
@@ -150,6 +151,13 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     ['hires_image']
     >>> slide.tables["table"].obsm["spatial_pixels"][:2].tolist()
     [[20.0, 10.0], [40.0, 30.0]]
+
+    Select a gene by its source ID and inspect its feature name.
+
+    >>> table = slide.tables["table"]
+    >>> gene = table[:, table.var["gene_ids"].isin(["gene-id-a"]).to_numpy()]
+    >>> gene.var_names.tolist()
+    ['gene-a']
 
     Discover all available products. This run contains both previews.
 

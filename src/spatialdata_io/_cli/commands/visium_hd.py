@@ -106,7 +106,7 @@ if TYPE_CHECKING:
     "--make-var-names-unique/--no-make-var-names-unique",
     default=True,
     show_default=True,
-    help="Make duplicate names unique in feature count tables.",
+    help="Add numeric suffixes to duplicate feature names. Gene IDs and raw probe IDs stay unchanged.",
 )
 @click.option(
     "--invalid-geometries",

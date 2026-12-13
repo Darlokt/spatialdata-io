@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     "--make-var-names-unique/--no-make-var-names-unique",
     default=True,
     show_default=True,
-    help="Whether to make feature names unique.",
+    help="Add numeric suffixes to duplicate feature names. Preserve all columns and their original IDs.",
 )
 @click.option(
     "--data-axes",

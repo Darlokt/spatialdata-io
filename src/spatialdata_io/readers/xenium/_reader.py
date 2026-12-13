@@ -221,7 +221,10 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         assignments or nucleus overlap. Archive provenance is stored under
         ``attrs["xenium"]["transcripts"]``.
     feature_types
-        Feature types in ``X``. ``None`` selects Gene Expression and, when
+        Matrix column types in ``X``, for example ``("Gene Expression",)``.
+        To select individual genes, subset the returned table by
+        ``var_names`` (feature names) or ``var["gene_ids"]`` (source IDs).
+        ``None`` selects Gene Expression and, when
         present, Protein Expression. ``"all"`` keeps every type. A sequence
         selects exactly those types, each of which must exist. Order follows
         the source matrix. A nondefault selection requires ``table``.
@@ -377,11 +380,14 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     >>> cells.head(2).to_dict("list")
     {'cell_id': ['aaaaaaab-1', 'ffkpbaba-1'], 'label_id': [1, 2]}
 
-    For a counts-only analysis, omit the mask and explicitly disable linkage.
+    For gene expression alone, select the matrix type and disable linkage.
+    Then look up a gene by name in the returned table.
 
-    >>> counts = xenium("outs", elements=("table",), table_target=None)
+    >>> counts = xenium("outs", elements=("table",), feature_types=("Gene Expression",), table_target=None)
     >>> counts.tables["table"].n_obs, list(counts.labels)
     (4, [])
+    >>> counts.tables["table"].var.loc["GeneA", "gene_ids"]
+    'ENSG00000000001'
     """
     selected = select_elements(elements, get_args(Element))
     _validate_sources(selected, transcripts_source, he_alignment)

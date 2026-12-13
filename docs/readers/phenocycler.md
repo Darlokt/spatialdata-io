@@ -208,9 +208,11 @@ In the example above, mask centre (5.5, 9.5) lands at reference coordinates
   intensities retain their stored scale. Exposure, signal units, extrema
   and normalization factors are annotations.
 - Channel names use `Biomarker`, then band `Name`, then `channel_<index>`.
-  Repeats receive unique suffixes. `channel_names` overrides display
-  coordinates across emitted images. Neither generated names nor display
-  overrides identify reagents. Unmatched measurements keep their positions.
+  Repeats receive unique suffixes. `channel_names` replaces display labels
+  by position on every emitted image. Check that the measurement order
+  agrees across scans before overriding labels. Generated names and
+  display overrides cannot establish reagent identity. To select a subset, use
+  the returned image's channel axis. Unmatched measurements keep their positions.
 - Akoya defines zero-based `ImagingCycle` for CODEX. The published CIM
   tonsil scan uses one-based profile indices for the 42 channels with
   both declarations. The reader reconciles these cycles for CIM only.

@@ -233,9 +233,11 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
     core_ids
         Positive TMA core numbers. Defaults to all numbered cores.
     segmentation_methods
-        Exact method IDs, for example ``("mccellpose",)``. Defaults to all
-        methods. An explicit table selection requires measured rows for each
-        requested core, method or pair.
+        Exact method IDs. For nf-core's ``deepcell_mesmer`` directory, pass
+        ``("mesmer",)``. For labsyspharm, use the part before the first
+        hyphen in each segmentation directory name. Defaults to all methods.
+        An explicit table selection requires measured rows for each requested
+        core, method or pair.
     pipeline
         Producer family. Defaults to automatic detection. Select one family
         explicitly when both declarations are present.
@@ -314,7 +316,9 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
 
     Include the measured masks and count the objects associated with each mask.
 
-    >>> slide = mcmicro("run", elements=("registered_image", "table"), dataset_id="patient-2")
+    >>> slide = mcmicro(
+    ...     "run", elements=("registered_image", "table"), dataset_id="patient-2", segmentation_methods=("mesmer",)
+    ... )
     >>> slide.tables["table"].obs["region"].value_counts().to_dict()
     {'mesmer_nucleus_labels': 1}
     """

@@ -308,6 +308,7 @@ def write_matrices(  # noqa: PLR0913 - independent controls and malformed source
     directory: Path,
     *,
     feature_ids: tuple[str, ...] = FEATURE_IDS,
+    feature_names: tuple[str, ...] = FEATURE_NAMES,
     csc_cell_ids: tuple[int, ...] = MATRIX_CELL_IDS,
     include_csc: bool = True,
     csc_row_order: tuple[int, ...] = (0, 1, 2),
@@ -329,7 +330,7 @@ def write_matrices(  # noqa: PLR0913 - independent controls and malformed source
             "centroid_row": np.asarray(CENTROIDS, dtype=np.float32)[:, 1],
         }
     )
-    var = pd.DataFrame({"feature_id": feature_ids, "feature_name": FEATURE_NAMES})
+    var = pd.DataFrame({"feature_id": feature_ids, "feature_name": feature_names})
     var["feature_type"] = pd.Categorical(FEATURE_TYPES, categories=TYPE_CATEGORIES, ordered=True)
     if include_optional_annotations:
         obs["azimuth_broad"] = pd.Categorical(["type A", None, "type B"], categories=["type B", "type A"], ordered=True)

@@ -293,12 +293,18 @@ def atera(  # noqa: PLR0913
         ``"affine"`` for a general fit from matching keypoints, even if a matrix exists.
         An explicit fit requires ``he_image`` and usable keypoints.
     feature_types
-        Select Gene Expression by default. Pass ``"all"`` to retain every type, including controls.
+        Select table columns by exact matrix type, for example ``("Gene Expression",)``
+        (the default). Pass ``"all"`` to retain every type, including controls.
         An explicit selection of only control feature types can use the optional CSC archive when reading all rows.
     feature_ids
-        Select stable feature IDs. Columns keep matrix order. Mutually exclusive with ``feature_types``.
+        Pass distinct strings from ``var["feature_id"]`` (also ``var_names``), for
+        example ``("ENSG00000103460",)`` for TOX3. Matching is exact. Gene symbols
+        in ``var["feature_name"]`` can repeat and are not resolved to IDs.
+        Columns keep matrix order. Mutually exclusive with ``feature_types``.
     transcript_feature_names
-        Exact source feature names to read from transcript tiles independently of the count table.
+        Select molecules by exact names in the transcript archive, for example
+        ``("TOX3",)``. Each name must match exactly one entry. Requires
+        ``transcripts`` and leaves the table unchanged.
     table_target
         Included cell labels or boundaries annotated by the table. Use ``None`` for an unlinked table.
     cell_boundary_level
@@ -390,11 +396,14 @@ def atera(  # noqa: PLR0913
 
     Examples
     --------
-    For an ROI containing TOX3, read one expression column linked to the mask.
+    Select TOX3 by its matrix ID and check the corresponding display name.
 
     >>> from spatialdata_io import atera
     >>> sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))
-    >>> ids = sdata.tables["table"].obs[["cell_id", "label_id"]]
+    >>> table = sdata.tables["table"]
+    >>> table.var["feature_name"].to_dict()
+    {'ENSG00000103460': 'TOX3'}
+    >>> ids = table.obs[["cell_id", "label_id"]]
     >>> ids.head(2).to_dict("list")
     {'cell_id': [8589934600, 4294967301], 'label_id': [3, 1]}
 
@@ -405,6 +414,20 @@ def atera(  # noqa: PLR0913
     >>> subset = atera("ROI", elements=("table",), table_target=None, table_cell_ids=(cell_id,))
     >>> subset.tables["table"].obs["cell_id"].tolist()
     [8589934600]
+
+    If you know only the symbol, look up all matching IDs in a table
+    containing the panel's gene expression features, such as the one above.
+
+    >>> features = subset.tables["table"].var
+    >>> features.index[features["feature_name"] == "TOX3"].tolist()
+    ['ENSG00000103460']
+
+    To select individual molecules in the transcript archive, pass the
+    name directly. Inspect the first matching molecule in this ROI.
+
+    >>> molecules = atera("ROI", elements=("transcripts",), transcript_feature_names=("TOX3",))
+    >>> molecules.points["transcripts"].head(1)["feature_name"].tolist()
+    ['TOX3']
     """
     selected = _products(elements)
     table = _table_query(

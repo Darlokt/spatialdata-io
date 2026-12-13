@@ -244,8 +244,10 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
         Unique nonnegative indices in output order. Defaults to all planes
         in numerical order, independently of boundary selection.
     stains
-        Unique literal channel names. Defaults to all stains across selected
-        planes. Every plane must have each stain. Both mosaic selectors and
+        Use the exact stain in each mosaic filename, for example ``"DAPI"``
+        from ``mosaic_DAPI_z0.tif``. Pass distinct names. Channels follow
+        lexical order regardless of request order. Defaults to all stains
+        across selected planes. Every plane must have each stain. Both mosaic selectors and
         nondefault raster options require ``mosaics``.
     scale_factors
         Integer factors of at least two, one per generated image pyramid
@@ -353,6 +355,14 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
     >>> ids = data.tables["table"].obs["EntityID"].head(2)
     >>> data.shapes["cell_boundaries"].loc[ids].index.tolist()
     ['1001', '2002']
+
+    Select two stains on one mosaic plane and inspect their channel order.
+
+    >>> mosaics = merscope(
+    ...     "slide/region", elements=("mosaics",), mosaic_z_layers=(0,), stains=("DAPI", "Cyto"), scale_factors=()
+    ... )
+    >>> mosaics.images["mosaic_z0"].c.values.tolist()
+    ['Cyto', 'DAPI']
     """
     selection = select_elements(elements, get_args(Element))
     if selection is None:

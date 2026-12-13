@@ -276,8 +276,10 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
         Optional XY affine per supplied mask mapping label pixel coordinates
         to reference pixels. Required for cropped or resampled masks.
     channel_names
-        Unique display coordinates in measurement order for every emitted
-        image. By default use biomarker, band or positional names.
+        Supply one unique display label per channel in measurement order.
+        The same labels apply to every emitted image, so check that all
+        scans use the same order. Renaming leaves the pixels and channel
+        order unchanged. By default use biomarker, band or positional names.
     scale_factors
         Relative downsampling factors. The default ``"auto"`` uses the
         shared pyramid policy. Use an empty sequence for one resolution.
@@ -343,6 +345,14 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
     >>> window = image.isel(y=slice(8, 24), x=slice(16, 32)).compute()
     >>> window.shape
     (2, 16, 16)
+
+    For a scan measuring DAPI followed by CD3, label the first channel
+    Nuclei. Compare the source IDs with the new display labels.
+
+    >>> renamed = phenocycler("scans/Tonsil_Scan1.qptiff", channel_names=("Nuclei", "CD3"))
+    >>> products = renamed.attrs["akoya"]["regions"]["Tonsil_Scan1"]["products"]
+    >>> [(ch["id"], ch["name"]) for ch in products["fullres_image"]["channels"]]
+    [('DAPI', 'Nuclei'), ('CD3', 'CD3')]
     """
     selected, chosen = _selection(elements, regions, label_files, labels_to_image, channel_names)
     names = _names(channel_names, "channel_names")

@@ -93,16 +93,20 @@ if TYPE_CHECKING:
     callback=feature_types_callback,
     multiple=True,
     default=(),
-    help="Feature type to include. Repeat for more types, or pass all. Defaults to Gene Expression.",
+    help="Table feature type, e.g. 'Gene Expression' (default). Repeat for more types, or pass all alone.",
 )
 @click.option(
-    "--feature-ids", multiple=True, default=(), help="Stable matrix feature ID to include. Repeat for more IDs."
+    "--feature-ids",
+    multiple=True,
+    default=(),
+    help="Exact matrix feature_id, e.g. ENSG00000103460 for TOX3. Gene symbols are not translated. "
+    "Repeat for more IDs. Incompatible with --feature-types.",
 )
 @click.option(
     "--transcript-feature-names",
     multiple=True,
     default=(),
-    help="Transcript feature name to include. Repeat for more names.",
+    help="Exact transcript name, e.g. TOX3. Filters --elements transcripts only. Repeat for more names.",
 )
 @click.option(
     "--table-target",

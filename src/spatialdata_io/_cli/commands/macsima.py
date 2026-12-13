@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     "--nuclei-marker",
     type=str,
     default=None,
-    help="Exact stain marker for nuclear products. Defaults to DAPI when requested.",
+    help="Exact stain marker after cycle selection. Use DAPI (default) even for a channel labelled 'R1 DAPI'.",
 )
 @click.option(
     "--channel-names",

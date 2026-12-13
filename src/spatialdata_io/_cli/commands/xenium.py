@@ -72,7 +72,8 @@ if TYPE_CHECKING:
     multiple=True,
     default=(),
     callback=feature_types_callback,
-    help="Repeat exact feature types for X, or pass 'all' alone. Defaults to gene and protein expression.",
+    help="Exact matrix type, e.g. 'Gene Expression'. Repeat for more types, or pass all alone. "
+    "Defaults to Gene Expression and any Protein Expression. Select individual genes after reading.",
 )
 @click.option(
     "--table-target",

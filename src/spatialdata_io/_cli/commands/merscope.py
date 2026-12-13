@@ -83,7 +83,8 @@ if TYPE_CHECKING:
     type=str,
     multiple=True,
     default=(),
-    help="Repeat for each required mosaic channel. Defaults to all stains in lexical order.",
+    help="Repeat exact stain names, e.g. DAPI for mosaic_DAPI_z0.tif. Defaults to all stains. "
+    "Channels always appear in lexical order.",
 )
 @scale_factors_option
 @chunks_option

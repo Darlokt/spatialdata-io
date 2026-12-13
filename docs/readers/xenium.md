@@ -274,6 +274,12 @@ Choose `feature_types` according to the measurement you need.
   and genomic controls.
 - A sequence selects exactly the named types. Each must exist.
 
+For example, `feature_types=("Gene Expression",)` in Python and
+`--feature-types "Gene Expression"` on the CLI select the same matrix type.
+Select individual genes after reading, using `table.var_names` for names or
+`table.var["gene_ids"]` for source IDs. The type filter leaves the transcript
+vocabulary intact.
+
 The sparse CSR array `X` retains matrix order. Feature names must be unique.
 `var` keeps all selected source annotations. Matrix Market inputs have fewer
 annotations than HDF5. Invalid column names are renamed with a warning.

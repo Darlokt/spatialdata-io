@@ -29,6 +29,7 @@ from tests.integration.readers.atera._fixtures import (
     COUNTS,
     DESCRIPTORS,
     FEATURE_IDS,
+    FEATURE_NAMES,
     MATRIX_CELL_IDS,
     write_cells,
     write_images,
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
+    from zarr import Group
 
     from tests.integration._docstrings import RunDocstring
 
@@ -607,7 +609,7 @@ def _write_example_roi(root: Path) -> None:
     root.mkdir()
     write_manifest(root)
     write_cells(root / "cells.zarr.zip")
-    write_matrices(root, feature_ids=("ENSG00000103460", *FEATURE_IDS[1:]))
+    write_matrices(root, feature_ids=("ENSG00000103460", *FEATURE_IDS[1:]), feature_names=("TOX3", *FEATURE_NAMES[1:]))
 
 
 @pytest.mark.cli
@@ -647,6 +649,7 @@ def test_cli_staged_linked_selection(tmp_path: Path, runner: CliRunner) -> None:
     assert not restored.points
     table = restored.tables["table"]
     assert table.var_names.tolist() == ["ENSG00000103460"]
+    assert table.var["feature_name"].tolist() == ["TOX3"]
     assert table.obs_names.equals(expected.tables["table"].obs_names)
     assert table.obs["label_id"].tolist() == [3, 1, 2]
     assert get_table_keys(table) == ("cell_labels", "region", "label_id")
@@ -801,5 +804,11 @@ def test_all_authoritative_manifest_references(tmp_path: Path, *, with_csc: bool
 
 
 def test_docstring_atera(tmp_path: Path, run_docstring: RunDocstring) -> None:
-    _write_example_roi(tmp_path / "ROI")
+    def name_transcripts(archive: Group) -> None:
+        archive.attrs["gene_names"] = ["TOX3", "G2", "NegativeControl", "EMPTY"]
+        archive.attrs["codeword_gene_names"] = ["G2", "TOX3", "NegativeControl", "TOX3"]
+
+    root = tmp_path / "ROI"
+    _write_example_roi(root)
+    write_transcripts(root / "transcripts.zarr.zip", configure=name_transcripts)
     run_docstring(atera)

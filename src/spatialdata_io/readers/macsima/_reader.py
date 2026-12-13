@@ -216,8 +216,9 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         Nonnegative integer cycle IDs, required in every selected region.
         Omit to include all cycles. Nuclear selection follows this filter.
     nuclei_marker
-        Exact marker of nuclear stains, defaulting to ``"DAPI"`` for
-        nuclear products. Requires a nuclear product. Bleach and
+        Exact stain marker from ``var["marker"]`` after cycle selection.
+        Pass ``"DAPI"`` (the default) even when the channel label is
+        ``"R1 DAPI"``. Requires a nuclear product. Bleach and
         autofluorescence measurements remain in the full products only.
     channel_names
         ``"marker"`` uses marker names. ``"cycle_marker"`` prefixes
@@ -303,6 +304,21 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     >>> channels = sdata.tables["region_002_channel_table"].var
     >>> channels.index.tolist()
     ['R1 CD3', 'R1 DAPI']
+
+    Select the nuclear stain by its original marker and compare the
+    cycle-prefixed label with the marker.
+
+    >>> nuclear = macsima(
+    ...     "experiment",
+    ...     elements=("nuclei_channel_table",),
+    ...     layout="multiple_regions",
+    ...     regions=("B",),
+    ...     cycles=(1,),
+    ...     nuclei_marker="DAPI",
+    ...     channel_names="cycle_marker",
+    ... )
+    >>> nuclear.tables["region_002_nuclei_channel_table"].var["marker"].to_dict()
+    {'R1 DAPI': 'DAPI'}
     """
     products = _products(elements, nuclei_marker)
     folders = _region_names(layout, regions)

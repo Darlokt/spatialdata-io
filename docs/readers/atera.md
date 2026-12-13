@@ -29,6 +29,7 @@ from spatialdata_io import atera
 
 sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))
 cells = sdata.tables["table"]
+print(cells.var["feature_name"].to_dict())  # {'ENSG00000103460': 'TOX3'}
 mask_ids = cells.obs[["cell_id", "label_id"]]
 ```
 
@@ -150,6 +151,38 @@ an empty selection or options for absent products raises an error.
   Only a boundary-linked table intersects both selections. Neither crops
   masks, images, nuclei or points. An unlinked query can return zero rows.
   Empty linked tables and empty requested shape sets fail.
+
+### Choosing a feature selector
+
+| What to select | Python | CLI |
+| --- | --- | --- |
+| One expression column by exact matrix ID | `feature_ids=("ENSG00000103460",)` | `--feature-ids ENSG00000103460` |
+| All columns of one matrix type | `feature_types=("Gene Expression",)` | `--feature-types "Gene Expression"` |
+| Every matrix column, including controls | `feature_types="all"` | `--feature-types all` |
+| Individual molecules by exact transcript name | `transcript_feature_names=("TOX3",)` | `--transcript-feature-names TOX3` |
+
+Use either `feature_ids` or `feature_types` with `table`. Repeat the CLI
+option once per value. Pass `all` alone. Transcript selection requires
+`transcripts` and works independently of either table filter.
+
+If you know only the symbol, look up its ID in the panel or in a table
+containing all gene expression features. For example, the following read
+loads the expression matrix without a mask. Reuse an existing table if you
+already have one.
+
+```python
+from spatialdata_io import atera
+
+counts = atera("ROI", elements=("table",), table_target=None)
+features = counts.tables["table"].var
+matching_ids = features.index[features["feature_name"] == "TOX3"].tolist()
+print(matching_ids)  # ['ENSG00000103460']
+```
+
+Display names can repeat. Inspect all matches before choosing IDs. A
+filtered table only contains the columns you previously requested. Other
+features, such as controls, can have IDs in a different format. The reader
+matches the stored ID exactly.
 
 ## Coordinates and transformations
 
@@ -295,6 +328,13 @@ selection above and writes the linked table and mask.
 ```bash
 python -m spatialdata_io atera -i ROI -o cells.zarr \
     --elements table --elements cell_labels --feature-ids ENSG00000103460
+```
+
+For individual TOX3 molecules, use the name from the transcript archive.
+
+```bash
+python -m spatialdata_io atera -i ROI -o molecules.zarr \
+    --elements transcripts --transcript-feature-names TOX3
 ```
 
 To force a general affine fit for a post-run H&E image, use the matching

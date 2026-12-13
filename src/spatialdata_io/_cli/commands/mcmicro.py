@@ -63,7 +63,8 @@ if TYPE_CHECKING:
     multiple=True,
     default=(),
     type=str,
-    help="Repeat to select literal method IDs. Defaults to all methods.",
+    help="Repeat method IDs. Use mesmer for nf-core's deepcell_mesmer or the text before the first hyphen "
+    "in a labsyspharm segmentation folder. Defaults to all methods.",
 )
 @click.option(
     "--pipeline",

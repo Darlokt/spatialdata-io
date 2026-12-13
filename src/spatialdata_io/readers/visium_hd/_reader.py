@@ -249,8 +249,10 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     cell_counts
         Filtered or raw cell matrix defining both linked segmentation populations.
     make_var_names_unique
-        Disambiguate repeated feature names with AnnData suffixes. Probe IDs
-        remain literal.
+        Append numeric suffixes to repeated feature names in ``var_names``.
+        Select individual genes after reading using ``var["gene_ids"]``.
+        With ``bin_counts="raw_probe"``, ``var_names`` holds literal probe IDs
+        and several probes can target one gene.
     invalid_geometries
         Keep source polygons, raise on invalid ones, or drop invalid polygons
         and their linked rows. Dropped cells also remove their nuclei.
@@ -324,6 +326,13 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     ['square_008um_table', 'square_016um_table']
     >>> slide.tables["square_008um_table"].obs["instance_id"].head(4).tolist()
     [1, 2, 3, 4]
+
+    Compare the first two features. They share a name in the source matrix
+    and retain distinct IDs when the reader adds a suffix.
+
+    >>> table = slide.tables["square_008um_table"]
+    >>> table.var["gene_ids"].head(2).to_dict()
+    {'Gene': 'gene-a', 'Gene-1': 'gene-b'}
 
     To overlay the 8 µm bins on the original slide, retain the bin centres
     as points in full-resolution pixels.

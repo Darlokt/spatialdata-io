@@ -59,6 +59,7 @@ class TestTinyAtera:
             require_test_dataset("atera_tiny"), elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",)
         ).tables["table"]
         assert projected.shape == (13, 1)
+        assert projected.var["feature_name"].to_dict() == {"ENSG00000103460": "TOX3"}
         assert isinstance(projected.X, csr_array)
         assert projected.X.nnz == 6
         assert projected.X.sum() == 16

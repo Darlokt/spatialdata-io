@@ -70,7 +70,13 @@ if TYPE_CHECKING:
     metavar="REGION A B C D E F",
     help="Repeat for each XY registration, rows (A B C) and (D E F). Default: equal grids.",
 )
-@click.option("--channel-names", multiple=True, default=(), help="Repeat per output channel. Default: measured names.")
+@click.option(
+    "--channel-names",
+    multiple=True,
+    default=(),
+    help="Rename all channels in measurement order. Repeat once per channel. The same labels apply to every image "
+    "without filtering or reordering channels. Defaults to measured names.",
+)
 @scale_factors_option
 @chunks_option
 @raster_compressor_option

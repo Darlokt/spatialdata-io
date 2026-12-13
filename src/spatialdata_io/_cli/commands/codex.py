@@ -62,7 +62,8 @@ if TYPE_CHECKING:
     "--regions",
     multiple=True,
     default=(),
-    help="Repeat selectors in output order. Default: all, or mapped regions for labels alone.",
+    help="Use flat for anonymous files, reg001 for region 1, or the full unnumbered scan stem. Repeat in output "
+    "order. Defaults to all regions, or mapped regions for labels alone.",
 )
 @click.option(
     "--cell-table-file", type=str, metavar="PATH", default=None, help="CSV or FCS relative to input. Default: discover."

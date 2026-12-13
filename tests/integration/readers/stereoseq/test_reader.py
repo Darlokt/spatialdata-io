@@ -721,5 +721,5 @@ def test_all_rejects_bin_sizes_for_cell_only_export(tmp_path: Path) -> None:
 
 
 def test_docstring_stereoseq(tmp_path: Path, run_docstring: RunDocstring) -> None:
-    write_dataset(tmp_path / "task", products=("square",))
+    write_dataset(tmp_path / "task", products=("square",), profile="id_and_name")
     run_docstring(stereoseq)

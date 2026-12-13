@@ -45,7 +45,8 @@ if TYPE_CHECKING:
     "--file-prefix",
     type=str,
     default=None,
-    help="Literal flat-file prefix. Defaults to the only cell metadata prefix.",
+    help="CSV prefix, e.g. 'Lung 5' for 'Lung 5_metadata_file.csv'. Defaults to the sole metadata prefix. "
+    "Images and masks still require a single acquisition.",
 )
 @click.option(
     "--pixel-size-um",

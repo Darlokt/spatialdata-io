@@ -131,8 +131,10 @@ With the illustrated directory order and cycle 1 stains CD3 and DAPI, the keys a
 `region_002_fullres_image` and `region_002_channel_table`. The labels in
 `names` are `R1 CD3` and `R1 DAPI` in that order.
 
-For nuclear products, `nuclei_marker` defaults to the exact marker `DAPI`. At
-least one matching stain must remain in each region. A nuclear series stays on C
+For nuclear products, `nuclei_marker` matches the exact `var["marker"]`
+value. Use `DAPI` (the default) even if `var_names` shows `R1 DAPI` or
+`DAPI (1)`. At least one matching stain must remain in each region after
+cycle selection. A nuclear series stays on C
 even for a single stain. Requesting this subset leaves the full products
 unchanged. To keep only the first and last repeated stains for analysis, select
 those positions downstream on the nuclear C axis.
