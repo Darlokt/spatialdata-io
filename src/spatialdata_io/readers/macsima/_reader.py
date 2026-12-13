@@ -291,7 +291,7 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     Read cycle 1 of region B in an experiment with directories A and B.
 
     >>> from spatialdata_io import macsima
-    >>> sdata = macsima(  # doctest: +SKIP
+    >>> sdata = macsima(
     ...     "experiment",
     ...     elements=("fullres_image", "channel_table"),
     ...     layout="multiple_regions",
@@ -300,7 +300,9 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     ...     channel_names="cycle_marker",
     ...     scale_factors=(),
     ... )
-    >>> channels = sdata.tables["region_002_channel_table"].var  # doctest: +SKIP
+    >>> channels = sdata.tables["region_002_channel_table"].var
+    >>> channels.index.tolist()
+    ['R1 CD3', 'R1 DAPI']
     """
     products = _products(elements, nuclei_marker)
     folders = _region_names(layout, regions)

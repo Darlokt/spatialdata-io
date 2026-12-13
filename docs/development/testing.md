@@ -11,9 +11,10 @@ uv run --no-sync pytest -m "not data" --check-reader-collection
 uv run --no-sync python -m tests.check_reader_coverage
 ```
 
-Use `--check-reader-collection` for the whole offline suite. It checks that
-each reader has command translation, shared CLI alignment and CLI integration
-coverage in the selected tests. Omit the flag for focused runs.
+Use `--check-reader-collection` for the whole offline suite. It checks for
+an offline docstring test per public function and for command translation,
+shared CLI alignment and CLI integration coverage per reader. Omit the flag
+for focused runs.
 
 ## Organize reader tests
 
@@ -56,6 +57,41 @@ through other fixtures. Mark individual expensive cases with `slow` so
 `-m "data and not slow"` selects quicker downloaded-data checks.
 Run tests with shared resources or process-global state serially unless the
 runner isolates them.
+
+## Test public API examples
+
+Run the public reader, standalone helper and converter examples with pytest.
+Sphinx renders the same docstrings for the API reference. The examples share
+a namespace within one function and run in order. Each function starts with
+a fresh temporary directory. The test supplies the files named in the
+examples so that no download or local dataset is needed.
+
+```bash
+uv run --no-sync pytest --no-cov -m "integration and not data" -k test_docstring_
+uv run --no-sync pytest --no-cov -m "curio and integration" -k test_docstring_
+```
+
+Add a `test_docstring_<public_name>` test to the function's integration
+suite. Use the existing fixture writer and pass the function itself to
+`run_docstring`. For example, the Curio examples use a Seeker sample with
+analysis reports.
+
+```python
+def test_docstring_curio(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    sample = tmp_path / "sample"
+    sample.mkdir()
+    write_curio(sample, analysis=True)
+    run_docstring(curio)
+```
+
+Import `RunDocstring` from `tests.integration._docstrings` under
+`TYPE_CHECKING`. For a converter that takes an in-memory object, describe
+the input in the docstring and pass it by name, for example
+`run_docstring(from_legacy_anndata, adata=adata)`. Keep imports in the
+public example itself. Check each operation's result and avoid skips.
+Failures report the source line and the difference between expected and
+actual output. The runner compares text exactly, including the distinction
+between `True` and `1`.
 
 ## Choose cases that distinguish behavior
 

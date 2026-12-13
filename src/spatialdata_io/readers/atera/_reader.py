@@ -393,8 +393,18 @@ def atera(  # noqa: PLR0913
     For an ROI containing TOX3, read one expression column linked to the mask.
 
     >>> from spatialdata_io import atera
-    >>> sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))  # doctest: +SKIP
-    >>> ids = sdata.tables["table"].obs[["cell_id", "label_id"]]  # doctest: +SKIP
+    >>> sdata = atera("ROI", elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))
+    >>> ids = sdata.tables["table"].obs[["cell_id", "label_id"]]
+    >>> ids.head(2).to_dict("list")
+    {'cell_id': [8589934600, 4294967301], 'label_id': [3, 1]}
+
+    Use a packed cell ID from the table to read just that cell's expression
+    without loading a mask.
+
+    >>> cell_id = int(ids["cell_id"].iloc[0])
+    >>> subset = atera("ROI", elements=("table",), table_target=None, table_cell_ids=(cell_id,))
+    >>> subset.tables["table"].obs["cell_id"].tolist()
+    [8589934600]
     """
     selected = _products(elements)
     table = _table_query(

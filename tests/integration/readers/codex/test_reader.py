@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from tests.integration._docstrings import RunDocstring
+
 
 class TestCodex:
     """Check the complete export and select among competing sources."""
@@ -533,3 +535,8 @@ def test_all_mapped_masks(tmp_path: Path) -> None:
     assert list(result.shapes) == ["reg001_cell_circles"]
     assert list(result.tables) == ["reg001_table"]
     assert get_table_keys(result.tables["reg001_table"])[0] == "reg001_cell_circles"
+
+
+def test_docstring_codex(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_processor_table(tmp_path / "run", 1)
+    run_docstring(codex)

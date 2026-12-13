@@ -319,8 +319,18 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     Read two stored bin sizes and inspect the 8 µm table's label IDs.
 
     >>> from spatialdata_io import visium_hd
-    >>> slide = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))  # doctest: +SKIP
-    >>> ids = slide.tables["square_008um_table"].obs["instance_id"]  # doctest: +SKIP
+    >>> slide = visium_hd("outs", elements=("bins",), bin_sizes=(8, 16))
+    >>> sorted(slide.tables)
+    ['square_008um_table', 'square_016um_table']
+    >>> slide.tables["square_008um_table"].obs["instance_id"].head(4).tolist()
+    [1, 2, 3, 4]
+
+    To overlay the 8 µm bins on the original slide, retain the bin centres
+    as points in full-resolution pixels.
+
+    >>> pixels = visium_hd("outs", elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
+    >>> list(pixels.points), pixels.coordinate_systems
+    (['square_008um'], ['fullres_pixels'])
     """
     selection = _selection(
         elements,

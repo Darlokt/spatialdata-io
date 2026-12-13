@@ -175,9 +175,20 @@ def iss(  # noqa: PLR0913, RUF100
 
     Examples
     --------
+    Inspect the mask labels linked to the two annotated cells in this field.
+
     >>> from spatialdata_io.experimental import iss
-    >>> sdata = iss("field", elements=("cell_labels", "table"))  # doctest: +SKIP
-    >>> links = sdata.tables["table"].obs[["region", "label_id"]].head()  # doctest: +SKIP
+    >>> sdata = iss("field", elements=("cell_labels", "table"))
+    >>> sdata.tables["table"].obs[["region", "label_id"]].head(2).to_dict("list")
+    {'region': ['cell_labels', 'cell_labels'], 'label_id': [7, 2]}
+
+    To inspect the raw channels without loading the annotations, select the
+    image alone at native resolution. This image has no XY calibration, so
+    the reader warns that its coordinates remain in pixels.
+
+    >>> raw = iss("field", elements=("fullres_image",), scale_factors=())
+    >>> raw.images["fullres_image"].c.values.tolist()
+    ['DAPI', 'CD3', 'CD4']
     """
     selected = _selection(
         elements, label_id_column=label_id_column, make_var_names_unique=make_var_names_unique, data_axes=data_axes

@@ -111,15 +111,19 @@ def generic(  # noqa: PLR0913, RUF100
 
     Examples
     --------
-    Read one channel window from a calibrated CYX image. Keep the original
-    feature IDs of polygons drawn in a separate pixel frame.
+    Read a four-pixel window from the first channel of a calibrated CYX image.
 
     >>> from spatialdata_io import generic
-    >>> slide = generic(  # doctest: +SKIP
-    ...     "slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=()
-    ... )
-    >>> window = slide.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()  # doctest: +SKIP
-    >>> regions = generic("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)  # doctest: +SKIP
+    >>> slide = generic("slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=())
+    >>> window = slide.isel(c=0, y=1, x=slice(0, 4)).compute()
+    >>> window.values.tolist()
+    [24, 25, 26, 27]
+
+    Keep the original IDs of polygons drawn in a separate pixel frame.
+
+    >>> regions = generic("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)
+    >>> regions.index[:2].tolist()
+    ['roi-2', 'roi-1']
     """
     source = prepare_input(
         path,
@@ -229,8 +233,10 @@ def image(  # noqa: PLR0913, RUF100
     Read a window from the first channel at native resolution.
 
     >>> from spatialdata_io import image
-    >>> slide = image("slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=())  # doctest: +SKIP
-    >>> window = slide.isel(c=0, y=slice(0, 100), x=slice(0, 100)).compute()  # doctest: +SKIP
+    >>> slide = image("slide.ome.tif", coordinate_system="global", data_axes="cyx", scale_factors=())
+    >>> window = slide.isel(c=0, y=1, x=slice(0, 4)).compute()
+    >>> window.values.tolist()
+    [24, 25, 26, 27]
     """
     _validate_frame(coordinate_system)
     source = prepare_image(
@@ -313,11 +319,18 @@ def geojson(
 
     Examples
     --------
-    Keep the feature IDs of polygons drawn in source pixels.
+    Read polygons drawn in source pixels with the default positional index.
 
     >>> from spatialdata_io import geojson
-    >>> regions = geojson("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)  # doctest: +SKIP
-    >>> region_ids = regions.index.tolist()  # doctest: +SKIP
+    >>> regions = geojson("regions.geojson", coordinate_system="source_pixels")
+    >>> regions.index[:2].tolist()
+    [0, 1]
+
+    To join with an external annotation table, keep the original feature IDs.
+
+    >>> regions = geojson("regions.geojson", coordinate_system="source_pixels", use_feature_ids=True)
+    >>> regions.index[:2].tolist()
+    ['roi-2', 'roi-1']
     """
     _validate_frame(coordinate_system)
     source = _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)

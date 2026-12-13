@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
     from spatialdata import SpatialData
 
+    from tests.integration._docstrings import RunDocstring
     from tests.integration.readers.macsima._fixtures import Profile
 
 
@@ -350,3 +351,9 @@ def test_all_only_selects_available_nuclear_stains(tmp_path: Path) -> None:
     assert list(result.tables) == ["channel_table"]
     with pytest.raises(ValueError, match="nuclei_marker"):
         macsima(tmp_path, elements="all", cycles=(2,), nuclei_marker="DAPI")
+
+
+def test_docstring_macsima(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    for folder in ("A", "B"):
+        write_stack(tmp_path / "experiment" / folder, SCAN_CHANNELS)
+    run_docstring(macsima)

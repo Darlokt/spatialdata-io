@@ -186,11 +186,13 @@ def codex(  # noqa: PLR0913 - Expose each scientific and selection option explic
 
     Examples
     --------
+    Inspect cell centres from the compensated table for the first region.
+
     >>> from spatialdata_io import codex
-    >>> sdata = codex(  # doctest: +SKIP
-    ...     "run", elements=("table", "cell_circles"), regions=("reg001",), compensation="compensated"
-    ... )
-    >>> centres = sdata.tables["reg001_table"].obs[["cell_id", "x", "y"]]  # doctest: +SKIP
+    >>> sdata = codex("run", elements=("table", "cell_circles"), regions=("reg001",), compensation="compensated")
+    >>> centres = sdata.tables["reg001_table"].obs[["cell_id", "x", "y"]]
+    >>> centres.head(2).to_dict("list")
+    {'cell_id': [7, 2], 'x': [20.0, 2.5], 'y': [1.5, 30.0]}
     """
     names = _names(regions, "regions")
     selection = select_elements(elements, get_args(Element))

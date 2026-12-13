@@ -49,6 +49,8 @@ if TYPE_CHECKING:
     from spatialdata import SpatialData
     from xarray import DataTree
 
+    from tests.integration._docstrings import RunDocstring
+
 _AXES = ("x", "y")
 _FRAMES = ["fov_2_pixels", "fov_2_pixels", "fov_10_pixels", "fov_10_pixels"]
 
@@ -908,3 +910,8 @@ def test_all_partial_export(tmp_path: Path) -> None:
     (tmp_path / "Run_1_exprMat_file.csv").unlink()
     with pytest.raises(ReaderFormatError, match="no available"):
         cosmx(tmp_path, elements="all")
+
+
+def test_docstring_cosmx(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_cosmx_dataset(tmp_path / "export", file_prefix="Lung 5")
+    run_docstring(cosmx)

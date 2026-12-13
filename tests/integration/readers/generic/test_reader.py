@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 class TestImage:
     """Exercise exact lazy image-model composition."""
@@ -607,3 +609,25 @@ def test_linked_native_grid_and_member_identity(tmp_path: Path) -> None:
     restored = read_zarr(output).images["image"]
     assert restored.c.values.tolist() == ["Zn", "A", "F"]
     np.testing.assert_array_equal(restored.data.compute(), expected)
+
+
+def test_docstring_generic(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_markers(tmp_path / "slide.ome.tif")
+    write_geojson(tmp_path / "regions.geojson", [box(0, 0, 1, 1), box(3, 3, 5, 5)], feature_ids=["roi-2", "roi-1"])
+    run_docstring(generic)
+
+
+def test_docstring_image(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_markers(tmp_path / "slide.ome.tif")
+    run_docstring(image)
+
+
+def test_docstring_geojson(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_geojson(tmp_path / "regions.geojson", [box(0, 0, 1, 1), box(3, 3, 5, 5)], feature_ids=["roi-2", "roi-1"])
+    run_docstring(geojson)
+
+
+def test_docstring_generic_to_zarr(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_tiff(tmp_path / "slide.tif", np.arange(24, dtype=np.uint16).reshape(2, 3, 4), "CYX")
+    write_geojson(tmp_path / "regions.geojson", [box(0, 0, 2, 2)])
+    run_docstring(generic_to_zarr)

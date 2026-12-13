@@ -50,3 +50,19 @@ def test_mixed_workflows_keep_explicit_marks_and_fixture_dependencies(request: p
     item.fixturenames = ("sample", "require_test_dataset", "test_data_dir")
     conftest.pytest_collection_modifyitems([item])
     assert sorted(mark.name for mark in item.iter_markers()) == ["cli", "data", "integration", "xenium"]
+
+
+def test_collection_requires_offline_docstring_runner(request: pytest.FixtureRequest, mocker: MockerFixture) -> None:
+    mocker.patch("spatialdata_io.__all__", ["curio"])
+    mocker.patch("spatialdata_io.experimental.__all__", list[str]())
+    mocker.patch("spatialdata_io.converters.legacy_anndata.__all__", list[str]())
+    path = conftest._TEST_ROOT / "integration/readers/curio/test_reader.py"
+    item = _CollectedItem.from_parent(request.session, name="test_docstring_curio", path=path)
+    conftest.pytest_collection_modifyitems([item])
+    with pytest.raises(pytest.UsageError, match="curio"):
+        conftest._check_docstring_collection([item])
+    item.fixturenames = ("run_docstring",)
+    conftest._check_docstring_collection([item])
+    item.add_marker(pytest.mark.skip)
+    with pytest.raises(pytest.UsageError, match="curio"):
+        conftest._check_docstring_collection([item])

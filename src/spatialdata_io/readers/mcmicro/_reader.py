@@ -305,13 +305,18 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
 
     Examples
     --------
-    Read a registration alone or include measured masks from the
-    nf-core TEST1 run.
+    Read the registered image alone for the nf-core sample ``patient-2``.
 
     >>> from spatialdata_io import mcmicro
-    >>> image = mcmicro("run", elements=("registered_image",))  # doctest: +SKIP
-    >>> slide = mcmicro("run", elements=("registered_image", "table"), dataset_id="TEST1")  # doctest: +SKIP
-    >>> instances_per_mask = slide.tables["table"].obs["region"].value_counts()  # doctest: +SKIP
+    >>> image = mcmicro("run", elements=("registered_image",))
+    >>> list(image.images)
+    ['registered_image']
+
+    Include the measured masks and count the objects associated with each mask.
+
+    >>> slide = mcmicro("run", elements=("registered_image", "table"), dataset_id="patient-2")
+    >>> slide.tables["table"].obs["region"].value_counts().to_dict()
+    {'mesmer_nucleus_labels': 1}
     """
     selection = _selection(elements, dataset_id, core_ids, segmentation_methods)
     _validate_sources(selection, pipeline, markers_file)

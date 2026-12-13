@@ -26,6 +26,7 @@ from tests.integration.experimental.iss._fixtures import write_iss_dataset
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from tests.integration._docstrings import RunDocstring
     from tests.integration.experimental.iss._fixtures import IssDataset
 
 
@@ -212,3 +213,9 @@ def test_all_requires_the_table_target(tmp_path: Path) -> None:
     (root / "raw.ome.tif").unlink()
     with pytest.raises(ReaderFormatError, match="no available"):
         iss(root, elements="all")
+
+
+def test_docstring_iss(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_iss_dataset(tmp_path / "field")
+    with pytest.warns(UserWarning, match="no complete OME XY calibration"):
+        run_docstring(iss)

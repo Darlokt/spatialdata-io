@@ -44,6 +44,8 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
     from spatialdata import SpatialData
 
+    from tests.integration._docstrings import RunDocstring
+
 
 def _expression(table: AnnData) -> sparse.csr_array:
     """Narrow AnnData's broad expression union to the reader's sparse contract."""
@@ -562,3 +564,8 @@ def test_all_available_products(tmp_path: Path) -> None:
     write_mcmicro_dataset(root)
     expected = mcmicro(root, elements=("registered_image", "segmentations", "table"))
     check_all_products("mcmicro", root, tmp_path / "available.zarr", expected)
+
+
+def test_docstring_mcmicro(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_pipeline(tmp_path / "run")
+    run_docstring(mcmicro)

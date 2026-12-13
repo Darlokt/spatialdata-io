@@ -97,9 +97,19 @@ def curio(
 
     Examples
     --------
+    Inspect bead identifiers in a three-bead sample, including the literal identifier ``NA``.
+
     >>> from spatialdata_io import curio
     >>> sdata = curio("sample")
-    >>> sdata.tables["table"].obs["bead_id"].head()
+    >>> sdata.tables["table"].obs["bead_id"].head(3).tolist()
+    ['002', 'NA', '001']
+
+    If the sample also includes the analysis reports, inspect the cluster
+    assignments in the same bead order.
+
+    >>> analyzed = curio("sample", analysis=True)
+    >>> analyzed.tables["table"].obs["cluster"].head(3).tolist()
+    ['10', '2', '0007']
     """
     if not isinstance(analysis, bool):
         message = "curio: analysis must be a bool."

@@ -43,6 +43,8 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
     from spatialdata.transformations import BaseTransformation
 
+    from tests.integration._docstrings import RunDocstring
+
     class _PointMetadata(TypedDict):
         feature_key: str
         instance_key: NotRequired[str]
@@ -741,3 +743,8 @@ def test_all_events_without_cell_metadata(tmp_path: Path) -> None:
     (root / "cell_by_gene.csv").unlink()
     with pytest.raises(FileNotFoundError, match="cell_by_gene"):
         merscope(root, elements="all")
+
+
+def test_docstring_merscope(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_merscope_dataset(tmp_path)
+    run_docstring(merscope)

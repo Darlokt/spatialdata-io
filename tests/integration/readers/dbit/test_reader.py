@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 def test_source_order_and_annotations(tmp_path: Path) -> None:
     write_layout(tmp_path)
@@ -596,3 +598,10 @@ def test_all_image_only_and_missing_positions(tmp_path: Path) -> None:
     assert list(result.images) == ["tissue_image"]
     assert not result.tables
     assert not result.shapes
+
+
+def test_docstring_dbit(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    root = tmp_path / "dataset"
+    root.mkdir()
+    write_layout(root)
+    run_docstring(dbit)

@@ -303,8 +303,18 @@ def stereoseq(  # noqa: PLR0913 - Explicit format and product choices.
 
     Examples
     --------
+    Select only bin 50 from a task containing multiple stored resolutions.
+
     >>> from spatialdata_io import stereoseq
-    >>> slide = stereoseq("task", elements=("bins",), bin_sizes=(50,))  # doctest: +SKIP
+    >>> slide = stereoseq("task", elements=("bins",), bin_sizes=(50,))
+    >>> list(slide.tables)
+    ['bin_50_table']
+
+    Select both stored resolutions to compare expression across bin sizes.
+
+    >>> both = stereoseq("task", elements=("bins",), bin_sizes=(1, 50))
+    >>> list(both.tables)
+    ['bin_1_table', 'bin_50_table']
     """
     selected = _products(elements, analyses=analysis_files is not None)
     serial = _dataset_id(dataset_id)

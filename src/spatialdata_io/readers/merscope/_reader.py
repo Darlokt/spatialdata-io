@@ -346,8 +346,13 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
 
     Examples
     --------
+    Use the first two cell IDs in the table to look up their boundaries.
+
     >>> from spatialdata_io import merscope
-    >>> data = merscope("slide/region", elements=("table", "cell_boundaries"))  # doctest: +SKIP
+    >>> data = merscope("slide/region", elements=("table", "cell_boundaries"))
+    >>> ids = data.tables["table"].obs["EntityID"].head(2)
+    >>> data.shapes["cell_boundaries"].loc[ids].index.tolist()
+    ['1001', '2002']
     """
     selection = select_elements(elements, get_args(Element))
     if selection is None:

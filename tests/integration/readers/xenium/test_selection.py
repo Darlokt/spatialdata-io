@@ -15,6 +15,8 @@ from spatialdata_io import xenium_aligned_image, xenium_explorer_selection
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from tests.integration._docstrings import RunDocstring
+
 # Exported from a rectangle drawn in 10x's public Human FFPE Kidney demo.
 # The demo URL also supplies the H&E image-to-morphology matrix, and its
 # experiment.xenium gives 0.2125 µm per morphology pixel.
@@ -119,3 +121,15 @@ def test_matching_explorer_exports_survive_round_trip(tmp_path: Path) -> None:
         assert isinstance(affine, Affine)
         matrix = affine.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
         np.testing.assert_allclose(coords @ matrix[:2, :2].T + matrix[:2, 2], target, rtol=0, atol=1e-9)
+
+
+def test_docstring_xenium_aligned_image(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    pixels = np.zeros((16, 16), dtype=np.uint16)
+    tifffile.imwrite(tmp_path / "he_image.ome.tif", pixels, ome=True, metadata={"axes": "YX"})
+    (tmp_path / "he_imagealignment.csv").write_text(ALIGNMENT)
+    run_docstring(xenium_aligned_image)
+
+
+def test_docstring_xenium_explorer_selection(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    (tmp_path / "selections.csv").write_text(CSV, encoding="utf-8")
+    run_docstring(xenium_explorer_selection)

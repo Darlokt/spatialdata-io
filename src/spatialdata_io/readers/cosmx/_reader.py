@@ -171,9 +171,18 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
 
     Examples
     --------
+    Read counts alone for a single export.
+
     >>> from spatialdata_io import cosmx
     >>> counts = cosmx("export", elements=("table",))
+    >>> list(counts.tables)
+    ['table']
+
+    Request the masks for this two-field export using its filename prefix.
+
     >>> cells = cosmx("export", elements=("table", "cell_labels"), file_prefix="Lung 5")
+    >>> sorted(cells.labels)
+    ['fov_10_cell_labels', 'fov_2_cell_labels']
     """
     selected = select_elements(elements, get_args(Element))
     validate_file_prefix(file_prefix)

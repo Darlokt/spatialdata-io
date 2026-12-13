@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 class TestPhenocycler:
     @pytest.mark.parametrize(
@@ -620,3 +622,10 @@ def test_all_mixed_companions(tmp_path: Path) -> None:
         "region_002_fullres_image",
     ]
     assert list(phenocycler(tmp_path / "A.qptiff", elements="all").images) == ["fullres_image"]
+
+
+def test_docstring_phenocycler(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    scans = tmp_path / "scans"
+    scans.mkdir()
+    write_qptiff(scans / "Tonsil_Scan1.qptiff")
+    run_docstring(phenocycler)

@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 _ALL: tuple[Element, ...] = (*DEFAULT_ELEMENTS, "cell_circles")
 
 
@@ -415,3 +417,8 @@ def test_all_per_roi(tmp_path: Path) -> None:
     (tmp_path / "A_Segmentation.tiff").unlink()
     with pytest.raises(ValueError, match="table_target"):
         seqfish(tmp_path, elements="all")
+
+
+def test_docstring_seqfish(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_dataset(tmp_path / "dataset")
+    run_docstring(seqfish)

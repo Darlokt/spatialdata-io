@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 class TestSourcePoints:
     """Check supplied image positions without extrapolating a physical grid."""
@@ -874,3 +876,8 @@ def test_all_native_grid_can_supply_only_calibration(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError, match=r"filtered_feature_bc_matrix\.h5"):
         visium_hd(tmp_path, elements="all", bin_sizes=(2,))
+
+
+def test_docstring_visium_hd(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_bundle(tmp_path / "outs", segmented=False)
+    run_docstring(visium_hd)

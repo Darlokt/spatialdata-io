@@ -227,9 +227,18 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
 
     Examples
     --------
+    Read counts for one ROI without linking the table to a spatial element.
+
     >>> from spatialdata_io import seqfish
     >>> counts = seqfish("dataset", elements=("table",), rois=("Roi1",), table_target=None)
+    >>> list(counts.tables)
+    ['table_Roi1']
+
+    Include the cell circles and link the table to them.
+
     >>> cells = seqfish("dataset", elements=("table", "cell_circles"), rois=("Roi1",), table_target="cell_circles")
+    >>> list(cells.shapes)
+    ['cell_circles_Roi1']
     """
     selection = select_elements(elements, get_args(Element))
     selected = frozenset(DEFAULT_ELEMENTS) if selection is None else selection

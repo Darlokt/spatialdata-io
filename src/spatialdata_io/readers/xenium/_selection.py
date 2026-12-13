@@ -359,7 +359,9 @@ def xenium_explorer_selection(
     Read selections exported in Xenium morphology coordinates.
 
     >>> from spatialdata_io import xenium_explorer_selection
-    >>> regions = xenium_explorer_selection("selections.csv")  # doctest: +SKIP
+    >>> regions = xenium_explorer_selection("selections.csv")
+    >>> regions.index[:3].tolist()
+    ['Selection 1']
     """
     policy = validate_invalid_geometry_policy(invalid_geometries)
     source = Path(path).expanduser()

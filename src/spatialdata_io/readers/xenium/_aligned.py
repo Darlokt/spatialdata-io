@@ -147,8 +147,11 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
     --------
     Use the morphology pixel size from the matching experiment manifest.
 
+    >>> from spatialdata.transformations import get_transformation
     >>> from spatialdata_io import xenium_aligned_image
-    >>> image = xenium_aligned_image("he_image.ome.tif", "he_imagealignment.csv", pixel_size=0.2125)  # doctest: +SKIP
+    >>> image = xenium_aligned_image("he_image.ome.tif", "he_imagealignment.csv", pixel_size=0.2125)
+    >>> list(get_transformation(image, get_all=True))
+    ['global']
     """
     if isinstance(pixel_size, bool) or not isinstance(pixel_size, int | float):
         message = "pixel_size must be a number of micrometres."

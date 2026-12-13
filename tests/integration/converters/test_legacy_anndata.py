@@ -35,6 +35,8 @@ from tests.integration.readers.curio._fixtures import write_curio
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 def _table() -> AnnData:
     counts = csr_array([[1, 0], [0, 2], [3, 4]], dtype=np.int16)
@@ -627,7 +629,27 @@ class TestDirectReaderTableUse:
             assert declaration["calibration"]
 
 
+def _legacy_example(*, with_image: bool) -> AnnData:
+    adata = _table()
+    del adata.obsm["spatial_pixels"]
+    del adata.uns[POSITIONS_KEY]
+    if with_image:
+        adata.uns["spatial"] = {
+            "sample": {
+                "images": {"hires": np.zeros((4, 5, 3), dtype=np.uint8)},
+                "scalefactors": {"tissue_hires_scalef": 0.5, "spot_diameter_fullres": 6.0},
+            }
+        }
+    return adata
+
+
 class TestDocumentationExamples:
+    def test_docstring_from_legacy_anndata(self, run_docstring: RunDocstring) -> None:
+        run_docstring(from_legacy_anndata, adata=_legacy_example(with_image=True))
+
+    def test_docstring_to_legacy_anndata(self, run_docstring: RunDocstring) -> None:
+        run_docstring(to_legacy_anndata, sdata=_linked())
+
     def test_guide_examples_execute_on_their_documented_input_kinds(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -637,16 +659,7 @@ class TestDocumentationExamples:
         monkeypatch.chdir(tmp_path)
         for snippet in snippets:
             source = _integrated() if 'coordinate_system="integrated"' in snippet else _linked()
-            legacy = _table()
-            del legacy.obsm["spatial_pixels"]
-            del legacy.uns[POSITIONS_KEY]
-            if "from_legacy_anndata(adata)" in snippet:
-                legacy.uns["spatial"] = {
-                    "sample": {
-                        "images": {"hires": np.zeros((4, 5, 3), dtype=np.uint8)},
-                        "scalefactors": {"tissue_hires_scalef": 0.5, "spot_diameter_fullres": 6.0},
-                    }
-                }
+            legacy = _legacy_example(with_image="from_legacy_anndata(adata)" in snippet)
             if 'library_id="sample_a"' in snippet:
                 legacy.obs["library_id"] = pd.Categorical(["sample_a", "sample_b", "sample_a"])
                 legacy.uns["spatial"] = {

@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 def _counts(table: ad.AnnData, *, layer: str | None = None) -> csr_array:
     value = table.X if layer is None else table.layers[layer]
@@ -716,3 +718,8 @@ def test_all_rejects_bin_sizes_for_cell_only_export(tmp_path: Path) -> None:
     assert list(result.tables) == ["cell_table"]
     with pytest.raises(ValueError, match="bin_sizes"):
         stereoseq(tmp_path, elements="all", bin_sizes=(50,))
+
+
+def test_docstring_stereoseq(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_dataset(tmp_path / "task", products=("square",))
+    run_docstring(stereoseq)

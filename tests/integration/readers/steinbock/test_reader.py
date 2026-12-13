@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 def test_guide_checks_measurements_against_one_mask(tmp_path: Path) -> None:
     root = write_project(tmp_path, staged=True)
@@ -564,3 +566,8 @@ def test_all_complete_families(tmp_path: Path) -> None:
     (tmp_path / "masks").rename(tmp_path / "hidden_masks")
     with pytest.raises(FileNotFoundError, match="masks"):
         steinbock(tmp_path, elements="all")
+
+
+def test_docstring_steinbock(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_project(tmp_path / "project", staged=True)
+    run_docstring(steinbock)

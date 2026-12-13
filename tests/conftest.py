@@ -124,14 +124,32 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--check-reader-collection",
         action="store_true",
-        help="Require offline command, alignment and CLI integration tests for every reader in this selection.",
+        help="Require offline API examples and command, alignment and CLI integration tests in this selection.",
     )
+
+
+def _check_docstring_collection(items: list[pytest.Item]) -> None:
+    # Load the public namespaces only for the full check, keeping focused collection lazy.
+    packages = ("spatialdata_io", "spatialdata_io.experimental", "spatialdata_io.converters.legacy_anndata")
+    missing = {name for package in packages for name in importlib.import_module(package).__all__}
+    for item in items:
+        if item.get_closest_marker("integration") is None or not item.name.startswith("test_docstring_"):
+            continue
+        if "run_docstring" not in getattr(item, "fixturenames", ()):
+            continue
+        if any(item.get_closest_marker(mark) for mark in ("data", "skip", "skipif", "xfail")):
+            continue
+        missing.discard(item.name.removeprefix("test_docstring_"))
+    if missing:
+        msg = f"Missing offline docstring tests for {sorted(missing)}"
+        raise pytest.UsageError(msg)
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Check the complete offline CI selection once without parsing pytest output."""
     if not session.config.getoption("--check-reader-collection"):
         return
+    _check_docstring_collection(session.items)
     missing = {kind: set(READERS) for kind in ("command", "alignment", "workflow")}
     for item in session.items:
         if item.get_closest_marker("cli") is None or item.get_closest_marker("data") is not None:

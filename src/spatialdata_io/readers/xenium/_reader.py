@@ -372,8 +372,16 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     Read counts linked to the cell mask without loading the other products.
 
     >>> from spatialdata_io import xenium
-    >>> sdata = xenium("outs", elements=("table", "cell_labels"))  # doctest: +SKIP
-    >>> cells = sdata.tables["table"].obs[["cell_id", "label_id"]]  # doctest: +SKIP
+    >>> sdata = xenium("outs", elements=("table", "cell_labels"))
+    >>> cells = sdata.tables["table"].obs[["cell_id", "label_id"]]
+    >>> cells.head(2).to_dict("list")
+    {'cell_id': ['aaaaaaab-1', 'ffkpbaba-1'], 'label_id': [1, 2]}
+
+    For a counts-only analysis, omit the mask and explicitly disable linkage.
+
+    >>> counts = xenium("outs", elements=("table",), table_target=None)
+    >>> counts.tables["table"].n_obs, list(counts.labels)
+    (4, [])
     """
     selected = select_elements(elements, get_args(Element))
     _validate_sources(selected, transcripts_source, he_alignment)

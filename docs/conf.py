@@ -107,6 +107,8 @@ extensions = [
     *[p.stem for p in (HERE / "extensions").glob("*.py")],
 ]
 
+# Keep console prompts and output visible while copying only the input code.
+copybutton_exclude = ".linenos, .gp, .go"
 autosummary_generate = True
 autodoc_member_order = "groupwise"
 default_role = "literal"

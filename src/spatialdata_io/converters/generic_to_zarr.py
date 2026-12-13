@@ -130,10 +130,23 @@ def generic_to_zarr(  # noqa: PLR0913
     Save a two-channel TIFF from the :doc:`image tutorial </user/first-image>`
     under the key ``slide``.
 
+    >>> from spatialdata import read_zarr
     >>> from spatialdata_io import generic_to_zarr
-    >>> generic_to_zarr(  # doctest: +SKIP
+    >>> generic_to_zarr(
     ...     "slide.tif", output="slide.zarr", name="slide", coordinate_system="slide_pixels", data_axes="cyx"
     ... )
+    >>> list(read_zarr("slide.zarr").images)
+    ['slide']
+
+    Append polygons drawn in the same slide pixel frame under a new key.
+    Reopen the store to inspect both entries.
+
+    >>> generic_to_zarr(
+    ...     "regions.geojson", output="slide.zarr", name="regions", coordinate_system="slide_pixels", append=True
+    ... )
+    >>> reopened = read_zarr("slide.zarr")
+    >>> list(reopened.images), list(reopened.shapes)
+    (['slide'], ['regions'])
     """
     source = prepare_input(
         path,

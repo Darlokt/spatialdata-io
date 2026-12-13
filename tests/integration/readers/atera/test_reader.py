@@ -43,6 +43,8 @@ if TYPE_CHECKING:
     from click.testing import CliRunner
     from pytest_mock import MockerFixture
 
+    from tests.integration._docstrings import RunDocstring
+
 
 class TestAtera:
     def test_selected_native_pitch(self, tmp_path: Path) -> None:
@@ -601,13 +603,17 @@ def test_cli_writes_selected_table_and_fitted_he_image(tmp_path: Path, runner: C
     )
 
 
-@pytest.mark.cli
-def test_cli_staged_linked_selection(tmp_path: Path, runner: CliRunner) -> None:
-    root = tmp_path / "ROI"
+def _write_example_roi(root: Path) -> None:
     root.mkdir()
     write_manifest(root)
     write_cells(root / "cells.zarr.zip")
     write_matrices(root, feature_ids=("ENSG00000103460", *FEATURE_IDS[1:]))
+
+
+@pytest.mark.cli
+def test_cli_staged_linked_selection(tmp_path: Path, runner: CliRunner) -> None:
+    root = tmp_path / "ROI"
+    _write_example_roi(root)
     expected = atera(root, elements=("table", "cell_labels"), feature_ids=("ENSG00000103460",))
     source = root / "cells.zarr.zip"
     staged = source.rename(tmp_path / "staged.zip")
@@ -792,3 +798,8 @@ def test_all_authoritative_manifest_references(tmp_path: Path, *, with_csc: bool
     primary.unlink()
     with pytest.raises(FileNotFoundError, match="cell_feature_matrix"):
         atera(tmp_path, elements="all")
+
+
+def test_docstring_atera(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    _write_example_roi(tmp_path / "ROI")
+    run_docstring(atera)

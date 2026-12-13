@@ -238,6 +238,14 @@ def pyxa(  # noqa: PLR0913 - explicit choices select independent source products
     >>> region = pyxa("region", elements=("cells", "cell_boundaries", "mosaic_image"), image_level=1)
     >>> planes = region.shapes["cell_boundaries"]
     >>> first_slice = planes.loc[planes["ZIndex"] == planes["ZIndex"].min()]
+    >>> first_slice["ZIndex"].unique().tolist()
+    [-1]
+
+    For expression and XYZ centroids alone, use the default selection.
+
+    >>> cells = pyxa("region")
+    >>> list(cells.tables), list(cells.points)
+    (['table'], ['cell_centroids'])
     """
     selection = select_elements(elements, get_args(Element))
     if selection is None:

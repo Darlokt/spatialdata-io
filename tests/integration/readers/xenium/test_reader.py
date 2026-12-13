@@ -39,6 +39,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from spatialdata import SpatialData
 
+    from tests.integration._docstrings import RunDocstring
+
 
 PROFILES = [
     fx.XOA_1_0,
@@ -409,3 +411,8 @@ def test_all_circles_without_counts(tmp_path: Path) -> None:
     assert not result.tables
     with pytest.raises(ValueError, match="require the table"):
         xenium(tmp_path, elements="all", analysis=True)
+
+
+def test_docstring_xenium(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    fx.write_xenium_bundle(tmp_path / "outs", fx.XOA_4_0, fx.Options(images=False, transcripts=None))
+    run_docstring(xenium)

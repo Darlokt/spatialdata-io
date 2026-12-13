@@ -43,6 +43,8 @@ if TYPE_CHECKING:
 
     from geopandas import GeoDataFrame
 
+    from tests.integration._docstrings import RunDocstring
+
 
 def _affine_matrix(element: DataArray | DataTree | GeoDataFrame, coordinate_system: str) -> np.ndarray:
     transformation = cast(
@@ -753,3 +755,10 @@ def test_all_preview_only(tmp_path: Path) -> None:
     assert not result.tables
     with pytest.raises(FileNotFoundError, match="missing"):
         visium(tmp_path, elements="all", fullres_image_file="missing.tif")
+
+
+def test_docstring_visium(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    root = tmp_path / "outs"
+    root.mkdir()
+    write_spots(root)
+    run_docstring(visium)

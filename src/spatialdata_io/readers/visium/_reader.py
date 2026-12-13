@@ -145,8 +145,17 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
     Request the hires preview with the spot table and circles.
 
     >>> from spatialdata_io import visium
-    >>> slide = visium("outs", elements=("spots", "hires_image"), dataset_id="slide")  # doctest: +SKIP
-    >>> centres = slide.tables["table"].obsm["spatial_pixels"]  # doctest: +SKIP
+    >>> slide = visium("outs", elements=("spots", "hires_image"), dataset_id="slide")
+    >>> list(slide.images)
+    ['hires_image']
+    >>> slide.tables["table"].obsm["spatial_pixels"][:2].tolist()
+    [[20.0, 10.0], [40.0, 30.0]]
+
+    Discover all available products. This run contains both previews.
+
+    >>> complete = visium("outs", elements="all", dataset_id="slide")
+    >>> sorted(complete.images)
+    ['hires_image', 'lowres_image']
     """
     selected = select_elements(elements, get_args(Element))
     if dataset_id is not None:

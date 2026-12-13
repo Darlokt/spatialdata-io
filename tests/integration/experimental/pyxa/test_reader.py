@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from spatialdata_io.experimental.pyxa._layout import Element
+    from tests.integration._docstrings import RunDocstring
 
 
 class TestPyxa:
@@ -210,3 +211,9 @@ def test_all_segmentation_only(tmp_path: Path) -> None:
 
     result = pyxa(tmp_path, elements="all")
     assert {key for _, key, _ in result.gen_elements()} == {"cell_boundaries", "cell_footprints"}
+
+
+def test_docstring_pyxa(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    write_export(tmp_path / "region")
+    with pytest.warns(UserWarning, match="missing mosaic units"):
+        run_docstring(pyxa)

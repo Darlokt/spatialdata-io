@@ -120,11 +120,13 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
 
     Examples
     --------
+    Count the measured cells in each of two DeepCell masks.
+
     >>> from spatialdata_io import steinbock
-    >>> sdata = steinbock(  # doctest: +SKIP
-    ...     "project", elements=("table",), mask_directory="masks_deepcell", table_file="cells.h5ad"
-    ... )
-    >>> cells_per_mask = sdata.tables["table"].obs["region"].value_counts()  # doctest: +SKIP
+    >>> sdata = steinbock("project", elements=("table",), mask_directory="masks_deepcell", table_file="cells.h5ad")
+    >>> cells_per_mask = sdata.tables["table"].obs["region"].value_counts()
+    >>> cells_per_mask.sort_index().to_dict()
+    {'cell_labels_a': 2, 'cell_labels_b': 2}
     """
     selected = validate_selection(elements, mask_directory, table_file)
     options = make_raster_options(scale_factors, chunks)

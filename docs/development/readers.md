@@ -299,6 +299,14 @@ write `Parameters` in signature order, `Returns` with element keys and links,
 the supported layouts, axes, units, dtypes, order, transformations, ownership,
 deferred work and scientific assumptions where callers need them.
 
+Write executable `>>>` examples for public readers, standalone helpers and
+converters. Describe the sample, import the public function and show a
+small result such as a channel name, a table key or the first two cell IDs.
+Add a second example when it explains a useful choice, such as selecting
+counts alone or linking them to a mask. Introduce each choice in prose and
+show its outcome. Bound pixel reads and keep fixture setup in the
+[integration test](testing.md#test-public-api-examples).
+
 Use these headings in the reader guide, omitting inapplicable sections.
 
 1. **Input** gives a minimal Python call and the required artifacts.

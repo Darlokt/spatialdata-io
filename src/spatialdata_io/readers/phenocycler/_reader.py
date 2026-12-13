@@ -335,10 +335,14 @@ def phenocycler(  # noqa: PLR0913 - Explicit scientific selections and raster op
 
     Examples
     --------
+    Read a small window across both channels of a two-channel scan.
+
     >>> from spatialdata_io import phenocycler
-    >>> sdata = phenocycler("scans/Tonsil_Scan1.qptiff", scale_factors=())  # doctest: +SKIP
-    >>> image = sdata.images["fullres_image"]  # doctest: +SKIP
-    >>> window = image.isel(y=slice(8, 24), x=slice(16, 32)).compute()  # doctest: +SKIP
+    >>> sdata = phenocycler("scans/Tonsil_Scan1.qptiff", scale_factors=())
+    >>> image = sdata.images["fullres_image"]
+    >>> window = image.isel(y=slice(8, 24), x=slice(16, 32)).compute()
+    >>> window.shape
+    (2, 16, 16)
     """
     selected, chosen = _selection(elements, regions, label_files, labels_to_image, channel_names)
     names = _names(channel_names, "channel_names")

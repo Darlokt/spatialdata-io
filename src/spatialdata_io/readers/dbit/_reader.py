@@ -176,8 +176,9 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     Read the spots alone and inspect the first few grid centres in H5AD order.
 
     >>> from spatialdata_io import dbit
-    >>> sdata = dbit("dataset", elements=("spots",))  # doctest: +SKIP
-    >>> centres = sdata.tables["table"].obsm["spatial_grid"][:3]  # doctest: +SKIP
+    >>> sdata = dbit("dataset", elements=("spots",))
+    >>> sdata.tables["table"].obsm["spatial_grid"][:2].tolist()
+    [[0.5, 1.5], [1.5, 0.5]]
     """
     selected = select_elements(elements, get_args(Element))
     inset = _validate_options(dataset_id, image_alignment, spot_inset)

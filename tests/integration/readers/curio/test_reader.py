@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
     from click.testing import CliRunner
 
+    from tests.integration._docstrings import RunDocstring
+
 
 def _check_table(table: ad.AnnData, *, analysis: bool) -> None:
     assert table.obs_names.name == "bead_id"
@@ -230,3 +232,10 @@ def test_missing_analysis_fails_before_write(tmp_path: Path, runner: CliRunner) 
     assert isinstance(result.exception, FileNotFoundError)
     assert result.exception.filename == str(missing)
     assert not target.exists()
+
+
+def test_docstring_curio(tmp_path: Path, run_docstring: RunDocstring) -> None:
+    sample = tmp_path / "sample"
+    sample.mkdir()
+    write_curio(sample, analysis=True)
+    run_docstring(curio)

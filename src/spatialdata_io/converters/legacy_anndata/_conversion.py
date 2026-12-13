@@ -122,11 +122,13 @@ def from_legacy_anndata(
 
     Examples
     --------
-    Import a single Visium library with stored images.
-    See :doc:`working with AnnData </user/legacy_anndata>` for multiple libraries.
+    Import an AnnData object ``adata`` with a single Visium library and a stored
+    hires image. See :doc:`working with AnnData </user/legacy_anndata>` for multiple libraries.
 
     >>> from spatialdata_io.converters.legacy_anndata import from_legacy_anndata
-    >>> imported = from_legacy_anndata(adata)  # doctest: +SKIP
+    >>> imported = from_legacy_anndata(adata)
+    >>> list(imported.images)
+    ['hires_image']
     """
     if rgb is not None and not isinstance(rgb, bool):
         message = "rgb must be a boolean or None."
@@ -237,11 +239,23 @@ def to_legacy_anndata(
 
     Examples
     --------
-    Export stored positions from the :doc:`tutorial dataset </user/first-conversion>`.
-    See :doc:`working with AnnData </user/legacy_anndata>` for centroid export.
+    Export stored cell centres from a SpatialData object ``sdata`` with a linked
+    cell table. See :doc:`working with AnnData </user/legacy_anndata>` for centroid export.
 
     >>> from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
-    >>> exported = to_legacy_anndata(sdata, table_name="table")  # doctest: +SKIP
+    >>> exported = to_legacy_anndata(sdata, table_name="table")
+    >>> exported.obsm["spatial"][:2].tolist()
+    [[100.0, 101.0], [200.0, 201.0]]
+
+    After registering the linked cell shapes, export their transformed
+    centroids in the global frame. The first two rows still refer to the
+    same cells.
+
+    >>> registered = to_legacy_anndata(
+    ...     sdata, table_name="table", position_source="centroids", coordinate_system="global"
+    ... )
+    >>> registered.obsm["spatial"][:2].tolist()
+    [[26.0, 8.0], [14.0, 17.0]]
     """
     if not isinstance(position_source, str) or position_source not in ("table", "centroids"):
         message = "position_source must be 'table' or 'centroids'."
