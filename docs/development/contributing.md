@@ -5,8 +5,8 @@
 
 <span id="contributing-readers-and-converters"></span>
 
-- [Add a reader for a new format](add-reader.md) or [translate between data models](add-reader.md#add-a-converter).
-- [Change an existing reader](implementation/index.md#change-a-reader) or [report a bug](add-reader.md#report-a-reader-bug).
+- [Add a reader for a new format](add-reader.md) or [translate between data models](readers.md#add-a-converter).
+- [Change an existing reader](implementation/index.md#change-a-reader) or [report a bug](#report-a-reader-bug).
 - [Write and preview documentation](#writing-documentation).
 
 Check [existing issues](https://github.com/scverse/spatialdata-io/issues) and
@@ -81,18 +81,16 @@ After switching branches or tags, refresh an editable install with
 
 ## Writing tests
 
-Start with [one offline reader test](add-reader.md#run-an-existing-reader-test).
-Add a regression test for a bug or a small fixture for a new layout. Follow
-[the testing guide](testing.md) for directory names, pytest
-markers, public examples and coverage. [Download a test dataset](datasets.md)
-only when you need to check a real export.
+For readers, start with [the package and test tree](add-reader.md#create-the-package-and-matching-tests).
+[Run the offline suite](testing.md#run-tests-offline) for the same
+collection checks as CI. [Download a test dataset](datasets.md) only
+when you need a real export.
 
-To run the offline suite with the same collection checks as CI, use
-
-```bash
-uv run --no-sync pytest -m "not data" --check-reader-collection
-uv run --no-sync python -m tests.check_reader_coverage
-```
+For writers, put validation in `tests/unit/writers/<format>/test_<module>.py`
+and round trips in `tests/integration/writers/<format>/test_<module>.py`.
+Test converters in `tests/integration/converters/test_<converter>.py`.
+Reuse the corresponding reader's `_fixtures.py` and mark format-specific
+tests outside the reader directories, for example `pytestmark = pytest.mark.atera`.
 
 ### Continuous integration
 
@@ -266,6 +264,19 @@ python -m webbrowser -t docs/_build/html/index.html
 Check the sidebar, search for your format and follow links from the reader
 guide to the API and command options. Try the examples from the rendered
 page. If you renamed a page, check the old URL too.
+
+## Report a reader bug
+
+[Report the issue](https://github.com/scverse/spatialdata-io/issues/new?template=bug_report.yml)
+with a minimal call, public sample or fixture, producer version, expected
+result and traceback. Collect package versions in the affected session.
+
+```python
+import spatialdata_io
+import session_info2
+
+print(session_info2.session_info(dependencies=True))
+```
 
 ## Submit a pull request
 

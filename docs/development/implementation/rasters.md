@@ -1,213 +1,248 @@
 # Implement raster and geometry outputs
 
-## Read a TIFF lazily
+(read-a-tiff-lazily)=
+## Write a small mask reader
 
-This example creates a small TIFF with a known pixel at row 2, column 3.
-Run it in a development environment. The temporary directory must remain
-available until the crop has been read.
+Try this in a [development checkout](../contributing.md#installing-dev-dependencies).
+Run the blocks in order in one Python session. The example format has one
+required file, `cells.tif`. The base level of its only series is an
+uncompressed, top-left, uint16 YX segmentation. Zero means background.
+There is no physical calibration. The only output is `cell_labels` in
+`image_pixels`, so the reader needs no `elements` argument.
+
+### Resolve the input
+
+In a reader package these definitions belong in `_layout.py`. Use the
+logical role in diagnostics even when a caller chooses a different file.
+An explicit override must exist.
 
 ```python
+from __future__ import annotations
+
+from dataclasses import dataclass
 from pathlib import Path
+
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot, PathPolicy
+
+MASK = ReaderErrorContext("example", "cell_labels")
+
+
+@dataclass(frozen=True, slots=True)
+class MaskLayout:
+    labels: ArtifactFile
+
+
+def discover_layout(path: str | Path, *, cell_labels_file: str | Path | None, path_policy: PathPolicy) -> MaskLayout:
+    root = DatasetRoot.open(path, context=MASK, path_policy=path_policy)
+    if cell_labels_file is not None:
+        return MaskLayout(root.caller_file(cell_labels_file, context=MASK))
+    return MaskLayout(root.file("cells.tif", context=MASK))
+```
+
+### Build the labels
+
+In `_labels.py`, check the format using closed metadata. Passing `None`
+as the series rejects ambiguity. Inspect base planes to check TIFF
+orientation and compression before building the lazy array.
+
+```python
+from spatialdata.models import Labels2DModel
+from spatialdata.transformations import Identity
+from xarray import DataArray, DataTree
+
+from spatialdata_io.readers._utils.image.options import RasterOptions
+from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
+from spatialdata_io.readers._utils.image.tiff.read import read_tiff
+from spatialdata_io.readers._utils.image.tiff.selection import select_level
+
+
+def read_labels(path: ArtifactFile, raster: RasterOptions) -> DataArray | DataTree:
+    metadata = inspect_tiff(path, context=MASK, include_base_planes=True)
+    level = select_level(metadata, None, 0, context=MASK)
+    grid = level.storage
+    if grid.axes != ("Y", "X") or grid.dtype.name != "uint16":
+        raise ReaderFormatError(context=MASK, path=path, found=f"{grid.axes} {grid.dtype}", expected="uint16 YX labels")
+    for plane in grid.planes:
+        if plane.orientation not in (None, 1) or plane.compression != 1:
+            raise ReaderFormatError(
+                context=MASK,
+                path=path,
+                found=f"Orientation={plane.orientation}, Compression={plane.compression}",
+                expected="top-left (1 or absent), uncompressed (1)",
+            )
+    chunks = raster.label_chunks()
+    data = read_tiff(level, context=MASK, row_target=grid.row_target(chunks)).data
+    return Labels2DModel.parse(
+        data,
+        dims=("y", "x"),
+        chunks=chunks,
+        scale_factors=raster.label_scale_factors(data, element="cell_labels"),
+        transformations={"image_pixels": Identity()},
+    )
+```
+
+### Assemble the result
+
+In `_reader.py`, validate raster options before discovery and record
+provenance on the new object. Leave the format version unset for this
+unversioned export.
+
+```python
+from collections.abc import Sequence
+from typing import Literal
+
+from spatialdata import SpatialData
+
+from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.provenance import set_reader_provenance
+
+
+def example(
+    path: str | Path,
+    *,
+    cell_labels_file: str | Path | None = None,
+    scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
+    chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
+    path_policy: Literal["strict", "relaxed"] = "strict",
+) -> SpatialData:
+    """Read an uncalibrated cell mask in native pixels."""
+    if cell_labels_file is not None and not isinstance(cell_labels_file, (str, Path)):
+        message = "cell_labels_file must be a string or Path."
+        raise TypeError(message)
+    raster = make_raster_options(scale_factors, chunks)
+    layout = discover_layout(path, cell_labels_file=cell_labels_file, path_policy=path_policy)
+    result = SpatialData(labels={"cell_labels": read_labels(layout.labels, raster)})
+    set_reader_provenance(result.attrs, reader="example")
+    return result
+```
+
+### Check a crop
+
+Only the test writes or computes pixels. Reading rows 2–3 and columns 3–4
+should give `[67, 68]` and `[99, 100]`. Keep the source available through
+computation or writing.
+
+```python
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import tifffile
-
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
-from spatialdata_io.readers._utils.image.tiff.read import read_tiff
-from spatialdata_io.readers._utils.image.tiff.selection import select_level
-from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
+from dask.callbacks import Callback
 
 with TemporaryDirectory() as directory:
     pixels = np.arange(32 * 32, dtype=np.uint16).reshape(32, 32)
-    tifffile.imwrite(Path(directory) / "image.tif", pixels, tile=(16, 16))
-    context = ReaderErrorContext("example", "image")
-    root = DatasetRoot.open(directory, context=context, path_policy="strict")
-    path = root.file("image.tif", context=context)
-    metadata = inspect_tiff(path, context=context)
-    selection = select_level(metadata, 0, 0, context=context)
-    raster = read_tiff(selection, context=context)
-    print(raster.data[2:4, 3:5].compute())
+    tifffile.imwrite(Path(directory) / "cells.tif", pixels, tile=(16, 16))
+    tasks = []
+    with Callback(pretask=lambda key, *_: tasks.append(key)):
+        result = example(directory, chunks=(1, 16, 16), scale_factors=())
+    assert not tasks
+    mask = result.labels["cell_labels"]
+    assert mask.dims == ("y", "x")
+    assert result.coordinate_systems == ["image_pixels"]
+    print(mask.data[2:4, 3:5].compute())
 ```
 
-The two rows are `[67, 68]` and `[99, 100]`. In a reader, pass the
-validated file from [layout discovery](../readers.md#implement-one-path-from-layout-to-result)
-and keep the pixels lazy. Only the example computes a crop.
+For a real export, add the [public docstring, exports and command](../readers.md#expose-document-and-verify-the-reader).
+See `experimental/iss/_rasters.py` for a registered image and mask with
+several lossless codecs, optional OME calibration and a linked table.
 
-The raster retains the selection for interpreting its axes and channels.
-Only storage facts and paths enter the pixel graph. Each task opens and closes its own TIFF. A selection confined
-to one tile of a local YX or interleaved YXS plane can use tifffile's segment
-decoder directly. Sparse tiles and more complex layouts use the TIFF Zarr
-store. Native tile or strip
-alignment lets Dask cull unneeded reads. Apply requested rechunking after
-forming the native graph. `image.png.read_png()` and `image.jpeg.read_jpeg()` defer
-whole-frame decoding. Raster construction runs zero pixel tasks.
+## Choose a raster source
 
-## Read a local Zarr array
+Use modules under `spatialdata_io.readers._utils.image`. Keep decoding,
+chunk graphs and file lifetimes there. The reader chooses the following
+inputs and supplies the model with axes, channels, transforms and options.
 
-Build a `ZarrArraySource` from the selected array's
-metadata while its store is open. Supply a directory `DatasetRoot` or a ZIP
-`ArtifactFile`. Missing chunks use fill values. Broken directory links and
-wrong file kinds fail when requested. Pass it to `image.zarr.read_zarr()` to build a
-lazy array in storage order. Each task reopens its directory or ZIP store to
-read one logical chunk. For a sharded array this is an inner chunk. Bounded
-byte-range reads from ZIP shards require uncompressed, unencrypted archive
-members.
+| Source | How to read it |
+| --- | --- |
+| TIFF, OME-TIFF, BigTIFF or BTF | Inspect once with `tiff.metadata.inspect_tiff()`. Use `tiff.selection.select_level()` for a series and level. For vendor-defined physical pages, request `include_pages=True` and use `select_page()`. Pass the selection to `tiff.read.read_tiff()`. |
+| PNG or JPEG | `png.read_png()` and `jpeg.read_jpeg()` defer decoding until computation. Document that even a crop decodes the whole frame. |
+| Local Zarr directory or ZIP | Inspect the chosen array while its store is open. Build a `zarr.ZarrArraySource` and call `zarr.read_zarr()` for a lazy array in storage order. |
 
+TIFF tasks reopen the source and read tiles or row bands. Pass the intended
+row size via `row_target` where applicable, then set the output chunks on
+the model. A compressed strip may require decoding the entire strip.
+Zarr tasks reopen the store for one logical chunk. Bounded byte ranges
+within ZIP shards require uncompressed, unencrypted archive members.
+
+(read-channel-identity-from-the-acquisition)=
 ## Interpret axes and scale
 
-The reader selects axes, channel identity, series, level, model options and
-transformations from format evidence or explicit user options. Use
-`image.axes.normalize_raster_axes()` or `image.cyx.normalize_cyx_image()` where the
-layout fits their validated selection and axis contracts. Use named axes
-for singleton removal. Keep open handles out of results and lazy graphs.
-Preserve the native coordinate meaning and provide `global` in micrometres
-when verified calibration establishes it. Document the pixel frame otherwise,
-along with origin, orientation and any registration assumptions.
-[Coordinate systems](../../user-guide/spatialdata/coordinates.md)
+- Validate a caller override with `axes.validate_data_axes()`. Use
+  `axes.normalize_raster_axes()` or `cyx.normalize_cyx_image()` to place
+  named axes in model order. Preserve singleton spatial dimensions.
+  Never guess the channel axis from dimension sizes.
+- Map each acquisition record to a plane. For OME, use the logical C axis,
+  channel records and member mappings together. See `ome.ome_channel_names()`
+  and `channels` for display names. Preserve measurement identity and
+  intensity calibration separately when markers repeat.
+- Keep a verified physical frame in micrometres as `global`. Otherwise name
+  the pixel frame. Check declared spacing with `ome.ome_pixel_sizes_um()`
+  and `ome.require_matching_pixel_sizes()` where applicable.
+  [Coordinate systems](../../user-guide/spatialdata/coordinates.md)
 
-For a scaled preview, use `image.preview.validate_preview_grid()` with the
-reference and preview sizes in width, height order. The reader chooses the
-scale and rounding allowance. Both [Visium](../../readers/visium.md#coordinates-and-transformations)
-and [Visium HD](../../readers/visium_hd.md) compare against the original when
-available. With two previews alone, they allow for rounding in both images.
-Use the declared factors for the transforms.
+(choose-tiff-pages-and-physical-coordinates)=
+### Register grids
 
-### Read channel identity from the acquisition
+Pixel size converts distances. To place two grids in the same frame, verify
+acquisition identity, orientation, origin, crop and transform direction.
+Check an off-origin landmark. For a resized preview, use
+`preview.validate_preview_grid()` with width, height pairs and a rounding
+allowance justified by the producer. Use the declared scale for the transform.
+[Visium previews](../../readers/visium.md#coordinates-and-transformations)
 
-For a linked OME series, inspect the entry TIFF once. Use its logical C axis,
-ordered OME channel records and plane-to-file mappings together. Shared
-inspection checks source Channel IDs before model normalization, verifies
-declared member UUIDs and compares physical sample and segment layouts
-at each level. Equal tile areas do not establish equal pixel order. Preserve
-each recorded channel and verify that the count agrees with the data. Use the
-shared OME convention for missing or duplicate display names when stable OME
-IDs are available. A vendor guide may illustrate a two- or four-stain panel.
-Those examples belong in documentation and fixtures. Deriving an accepted
-channel list from them would reject a different panel with valid metadata.
-For a format with a separate acquisition manifest, establish how its channel
-records map to physical planes and check that mapping at the reader boundary.
-
-Treat focused 2D imagery and an acquired 3D stack as distinct products.
-Each product supplies its own channels, stored levels and calibration.
-Document which axes change between levels and what omitting a product means.
-Test an unfamiliar set of channel names, a changed order and distinct pixel
-values in each channel. A label-only check cannot detect a swapped pixel
-plane. [Atera morphology](../../readers/atera.md#coordinates-and-transformations)
-
-### Choose TIFF pages and physical coordinates
-
-A TIFF series groups arrays by storage properties. Some instruments also assign
-individual TIFF image file directories (IFDs) roles such as acquisition band,
-thumbnail, slide label or overview. Request page metadata from `inspect_tiff()`
-only for formats that need it. The vendor reader interprets the page descriptions,
-selects each IFD with `select_page(metadata, index, context=context)` from
-`image.tiff.selection` and passes it to `read_tiff(selection, context=context)`. Equal shape and dtype
-alone cannot establish page identity.
-[PhenoCycler example](../../readers/phenocycler.md)
-
-Carry acquisition channel identity, a display name, stored dtype and signal
-calibration separately when the source distinguishes them. A repeated target
-can represent several measurements. An intensity scale describes stored pixel
-values. Applying it is a numerical conversion that needs an explicit output
-contract. Retain the format fields used to interpret measurements in
-writeable metadata and exercise a Zarr round trip. Exporting complete XML or
-sidecar objects can also export operator names, paths and hostnames.
-
-Before pairing alternate encodings of one acquisition, compare the ordered
-measurements as well as the spatial grid. For example, two channels can have
-the same marker and optical band but different reagent barcodes. Compare
-optional identifiers wherever both sources declare them. Test both a conflict
-and an older export that omits the identifier.
-
-Pixel size converts distances within one grid. Registration places two grids
-in the same frame. For a multi-region scan, verify slide identity, units,
-origins and the direction of the coordinate axes before composing scale and
-translation. For a regional cell table, verify the mapping from the image
-grid to the grid used to report cell positions. Test an off-origin landmark
-or pixel centre. A filename match, equal dimensions or an integer size ratio
-alone leaves the origin and crop undetermined.
-[CODEX calibration](../../readers/codex.md#calibration-and-registration)
-
-For previews resized from the same image, check height and width against the
-declared scale and the producer's rounding or padding convention. This works
-in pixels even when physical spacing is unknown. If an export includes both a
-registration matrix and positions generated from it, compare their coordinates
-at source landmarks. An internally invertible matrix can belong to a different
-acquisition. [Visium HD](../../readers/visium_hd.md)
-
-When a pyramid declares a transform per level, use each selected level's own
-registration. Establish whether the declared origin refers to a voxel centre
-or an outer edge.
-For example, Pyxa places the centre at index zero at its declared origin.
-SpatialData places that centre at intrinsic coordinate 0.5. Along each axis
-the transform is therefore `origin + (u - 0.5) * spacing` for intrinsic
-coordinate `u`. Check the first centre and an off-origin centre on a cropped
-level with its own translation.
+Check whether each stored level's origin denotes a voxel centre or an edge.
+For example, [Pyxa](../../readers/pyxa.md) places the first centre at its
+declared origin. SpatialData places that centre at intrinsic coordinate
+0.5. The map is `origin + (u - 0.5) * spacing` on each axis. Test the first
+and an off-origin centre on a cropped level with its own translation.
 
 ### Generate a pyramid from a stored level
 
-Select the native grid and its transformation first. Pass the factors returned
-by `RasterOptions.image_scale_factors()` or `RasterOptions.label_scale_factors()`
-to the SpatialData model. Use the same `RasterOptions` to get image and label
-chunks, including Z for a volume. Generic accepts volume chunk sizes only for
-axes containing Z. It checks rank before the shared planar projection.
-SpatialData owns resampling and the generated level coordinates. Test
-that `scale0` retains the source channels, values and calibration, and that
-the requested levels survive a Zarr round trip.
+Validate `scale_factors` and `chunks` with `options.make_raster_options()`.
+Use `image_chunks()` and `image_scale_factors()` for images, or the label
+methods shown above for masks. For volumes enable `allow_volume=True`
+and request chunks with `volume=True`. Labels use only the spatial sizes.
+
+Delegate resampling and generated coordinates to SpatialData. Check the
+native grid (`scale0` for a pyramid), its coordinates and values, and the
+requested levels after reopening. Keep fixes for odd-grid registration
+and chunk-dependent coarse labels upstream.
 
 ## Polygonal outputs
 
-Polygonal readers share the `invalid_geometries` policy through `geometry`.
-Validate structural requirements, such as present, nonempty geometry,
-before checking validity. `"keep"` preserves the source topology by default,
-`"raise"` reports invalid status and identifiers, and `"drop"` removes
-entities as documented by each reader. Apply drops consistently to all
-affected products before table linkage.
+Use `spatialdata_io.readers._utils.geometry.geojson.geojson_polygons()` for
+supported GeoJSON polygons. Import the following operations from
+`spatialdata_io.readers._utils.geometry.policy`.
 
-When deriving voxel labels from outlines, specify the sampling position,
-which source plane contains it, how holes and disconnected components are
-handled, and what happens on an edge or where cells overlap. Check those
-choices against the original polygons at known voxel centres. Include a cell
-small enough to disappear at a coarser level. [Pyxa derived labels](../../readers/pyxa.md#derived-3d-labels)
+1. Validate `invalid_geometries` with `validate_invalid_geometry_policy()`
+   before I/O. The default is `"keep"`.
+2. Check missing or empty geometries and [source ownership](tables.md#check-identities-before-filtering)
+   before calling `invalid_geometry_mask()` on present, nonempty shapes.
+3. Preserve topology for `"keep"`. For `"raise"`, call `raise_invalid_geometries()`
+   with source IDs in mask order. For `"drop"`, define whether one part or
+   the whole owner disappears. Apply the same decision to affected rows
+   and targets before linkage. Never silently repair a polygon.
 
-### Lazy rasters derived from polygons
+(lazy-rasters-derived-from-polygons)=
+### Derive labels from polygons
 
-Pyxa prepares label tiles during one batch scan of the segmentation. Shapes
-requested in the same call share that scan. Check cell and plane identities
-throughout the source. When dropping invalid cells, defer label eligibility
-until the entire scan has identified affected cells.
-
-Keep the selected grid's candidate geometry in memory at source precision.
-Store immutable candidate groups that tile tasks can share, and ensure each
-task receives only the groups it needs. Test graph serialization, sampling at
-tile boundaries, and store reopening after the original source goes offline.
-Measure graph size and memory during construction and writing so lazy voxel
-computation does not obscure the cost of retaining geometry.
-[Pyxa derived labels](../../readers/pyxa.md#derived-3d-labels)
+Specify sampling position, plane, holes, disconnected
+parts, edges and overlap rules. Finalize eligible owners before creating
+lazy tile tasks. Test tile boundaries and a small cell that disappears
+on a coarser grid. [Pyxa derived labels](../../readers/pyxa.md#derived-3d-labels)
 
 ## Verify a bounded image read
 
-Use a deterministic tiled TIFF with distinct values in at least two channels
-and several spatial tiles. Assert axes, dtype, channel order and the transform
-before computing a selection. Count executed pixel tasks during construction,
-then compare one off-origin crop with independently known pixels. Test the
-full array on a small fixture to catch swapped axes that a single crop can
-miss. Include a large uncompressed contiguous plane written as a single strip.
-A Dask graph may execute just one task while reading the entire plane for one
-pixel. Measure the source selection or bytes read, before and after output
-rechunking. Also check opposite file byte order and the last row or plane when
-a reader relies on direct byte reads.
-
-For labels built from sparse positions, also measure memory at construction.
-Wrapping an eagerly allocated NumPy grid in Dask executes zero pixel tasks.
-A fixture with two occupied bins far apart can distinguish an index of those
-bins from a materialized slide-sized raster. Also measure a dense filtered
-selection and a complete raw grid. Sorting or indexing every selected row
-can dominate construction memory on those inputs.
-
-For polygons, include a valid object and an invalid object with distinct
-source IDs. Exercise the three policy settings and check the surviving IDs in
-both shapes and table. If a geometry uses native pixel coordinates, check a
-known vertex in its registered frame. [Testing readers](../testing.md)
+- Give channels and tiles distinct values. Compare a crop and a complete
+  small fixture, including dtype, channels and transform. Test compressed
+  and uncompressed sources, graph serialization and cleanup on failure.
+- Measure source reads before and after rechunking. A single task can
+  decode a full plane. Include a large single-strip TIFF and check the
+  last row where direct reads matter.
+- For derived rasters, measure construction memory too. Two distant bins
+  expose accidental allocation of the intervening grid. Check a dense
+  selection as well. [Measuring performance](../testing.md#measure-performance-changes)
+- Exercise all three geometry policies with distinct valid and invalid
+  IDs. Compare surviving shapes and table rows and check a registered vertex.

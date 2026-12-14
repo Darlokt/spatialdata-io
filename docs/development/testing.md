@@ -9,128 +9,103 @@ For your own reader, [check registration](#check-reader-registration) and
 
 ## Organize reader tests
 
-```text
-tests/
-├── unit/
-│   ├── readers/<reader>/test_<module>.py
-│   └── cli/commands/test_<reader>.py
-└── integration/readers/<reader>/
-    ├── _fixtures.py
-    ├── test_reader.py
-    └── test_data.py
+Start with the [source and test tree](add-reader.md#create-the-package-and-matching-tests).
+Mirror a testable `_module.py` in `tests/unit/readers/my_format/test_module.py`.
+Use `tests/integration/readers/my_format/` for workflows. For experimental
+readers replace `readers/` with `experimental/` in both paths.
+
+| Test location | What belongs there |
+| --- | --- |
+| Unit `test_reader.py` | Call the reader with incompatible options and a missing root. Assert an option error occurs first. |
+| Unit `test_layout.py`, `test_version.py` | Create only the filenames and declarations needed to distinguish valid, missing, ambiguous and incompatible layouts. Check the selected paths, roles and version. |
+| Unit `test_schemas.py` | Vary field names, order, types, nulls, range and uniqueness. Use tiny tables independent of element construction. |
+| Unit builder tests such as `test_tables.py` | Check vendor-specific values, alignment, transforms and errors. Leave generic decoding cases to the shared suite. |
+| `tests/unit/cli/commands/test_my_format.py` | Use `runner` and `mocker` to check CLI syntax, help, typed arguments and separation of writer options. Patch the reader where the command imports it. |
+| Integration `_fixtures.py` | Generate a deterministic export under `tmp_path`. Return paths and independent expected values. Use local `conftest.py` for fixtures shared by several modules. |
+| Integration `test_reader.py` | Exercise public reads, interacting selections, warnings, examples, real CLI writes and reopened stores. Split substantial CLI workflows into `test_cli.py`. |
+| Integration `test_data.py` | Compare independently read values from a [registered dataset](datasets.md#use-the-fixture-in-a-test). Keep downloads optional. |
+
+For a concrete fixture, see `tests/integration/experimental/iss/_fixtures.py`.
+Here is the integration test for the dependency between a table and its mask.
+It removes one file at a time from the same fixture.
+
+```{literalinclude} ../../tests/integration/experimental/iss/test_reader.py
+:language: python
+:pyobject: test_all_requires_the_table_target
 ```
 
-For experimental readers, use `experimental/` in place of `readers/` in
-both test trees. The CLI test stays in `unit/cli/commands/`.
-Mirror each testable module, for example `_schemas.py` in `test_schemas.py`.
-Group related cases by operation. Use temporary files for isolated parser
-tests. Keep deterministic writers in `_fixtures.py`, public workflows and
-CLI round trips in `test_reader.py` and independent checks against downloaded
-sources in `test_data.py`. Create files only where there is behavior to test.
-A substantial command workflow can have its own `test_cli.py`. Group larger
-sets of related workflows by operation, such as Xenium segmentation or
-Visium count sources. Keep the primary public read in `test_reader.py`.
+### Make tests discoverable
 
-Keep writer validation in `tests/unit/writers/<format>/test_<module>.py` and writer
-round trips in `tests/integration/writers/<format>/test_<module>.py`. Test conversions
-in `tests/integration/converters/test_<converter>.py`. Import native dataset
-fixtures from the reader's `_fixtures.py` so both directions exercise the
-same layout. For format-specific modules outside the reader directories,
-set the reader marker explicitly, for example `pytestmark = pytest.mark.atera`.
-
-The collection hook assigns `unit` and `integration` from the directory
-below `tests/`. It assigns reader markers in `readers/<reader>/`,
-`experimental/<reader>/` and `unit/cli/commands/test_<reader>.py`. It assigns
-`cli` under `unit/cli/` and in integration `test_cli.py` files. Mark CLI
-cases in mixed integration modules explicitly. In shared parametrized tests,
-attach reader marks to individual cases. Mark shared format suites for each
-reader they cover, as in the Explorer tests for Xenium and Atera.
-
-The `require_test_dataset` fixture supplies the `data` marker, including
-through other fixtures. Mark individual expensive cases with `slow` so
-`-m "data and not slow"` selects quicker downloaded-data checks.
-Run tests with shared resources or process-global state serially unless the
-runner isolates them.
+`tests/conftest.py` assigns `unit`, `integration` and reader markers
+by path. Tests under `unit/cli/` and integration `test_cli.py` also get
+`cli`. Add `@pytest.mark.cli` to CLI cases in mixed integration files.
+Mark shared tests for each relevant reader, by case when parametrized.
+`require_test_dataset` adds `data` even through other fixtures. Mark
+expensive cases with `slow`.
 
 ## Choose cases that distinguish behavior
 
-For each case, identify the plausible mistake it would catch. Keep a
-synthetic workflow per supported layout. Exercise a shared behavior on
-representative inputs and add combinations where the options interact.
-For example, mask selection needs coverage of each mask and of a combined
-read. Repeating all three choices for every release adds little when the
-mask layout is unchanged.
-
-Prefer a fixture where two plausible interpretations give different answers.
-For Xenium, swap two mask labels independently of the cell order and check
-the table, nucleus owners and a known mask pixel. Sequential labels would
-also pass an implementation that used the row number as the label.
-
-Test a malformed field at its parser. Let the shared utility tests cover
-generic decoder rules. Add an integration case when selection,
-filtering, deferred execution or persistence changes what the caller observes.
-When fixing a bug, extend the closest relevant test if it can distinguish
-the failure. Remove redundant cases when consolidating code. Keep assertions
-about values, errors and I/O guarantees independent of private call order. Avoid snapshots of type annotations,
-forwarding calls or the error order of unrelated invalid options.
+Use one small synthetic export per supported layout. Fix random seeds
+and choose values that reveal plausible mistakes. For example, permute
+mask IDs independently of table order. Check a known pixel and its linked
+row. Combine options where they interact. For a regression, extend the
+closest test that can catch the bug.
 
 ### Validate inputs and results
 
-Test invalid inputs at the boundary that owns them. A discovery test can
-exercise absent, ambiguous, wrong-kind and escaping paths. Schema tests can
-cover reordered, duplicate, missing, null, nonfinite and overflowing fields.
-Integration tests should verify exact element names, axes, values, dtypes,
-feature and channel order, coordinate systems, transforms and linkage.
+| Boundary | Cases to cover |
+| --- | --- |
+| Discovery | Missing, wrong-kind, ambiguous and escaping paths. Relative and absolute overrides. Broken unselected files. |
+| Schema | Reordered, duplicate, missing, empty, null, nonfinite and overflowing fields. |
+| Raster | [Zero eager pixel tasks and bounded crops](implementation/rasters.md#verify-a-bounded-image-read), distinct channel values, graph serialization and cleanup. |
+| Points | Construction leaves large sources unread beyond metadata. Exercise projected fields and deferred validation. |
+| Expression | Assert canonical `scipy.sparse.csr_array` storage in `X`. Compare `indptr`, `indices` and `data` with `numpy.testing`. Include a case that fails on densification. |
+| Integration | Exact keys, axes, dtypes, order, values, missingness, coordinates, transforms and independent target IDs before and after persistence. |
 
-For raster changes, verify zero decoded pixel tasks during construction and a
-bounded partial read from a compressed tiled or stripped fixture. Include
-graph serialization and resource closure where the change affects them.
-For large point sources, test projection and deferred row validation. For
-expression, assert the expected canonical sparse-array storage without
-densifying the input, then verify exact expression and independent target
-IDs. For changes to annotation storage, exercise H5AD or Zarr round trips
-and check values, missingness, ordering and linkage.
+### Test errors and warnings
+
+Use `pytest.raises` for rejected inputs. Check the exception type and
+relevant details, such as `ReaderFormatError.context.artifact`, `path`,
+`found` and `expected`, or a filesystem error's `errno` and `filename`.
+For a translated parser error, check the cause. For a preserved exception,
+check the context note. Verify cleanup on injected failure.
+
+Use `pytest.warns(UserWarning, match=...)` for a [documented fallback](implementation/contracts.md#errors-and-warnings).
+Assert the resulting data or transform too. This ISS test also proves that
+a broken unselected H5AD leaves a raster-only read usable.
+
+```{literalinclude} ../../tests/integration/experimental/iss/test_reader.py
+:language: python
+:pyobject: test_selected_products_and_calibration
+```
+
+Use `recwarn` to check one summary for multiple events and no success
+message on a failed read. See `test_duplicate_report_only_after_both_slots_succeed`
+in the same module.
 
 ### Distinguish format versions
 
-For metadata-driven readers, make two independent changes to the fixture.
-First, change the reported producer or format version while retaining its
-layout and scientific contract. Check output values and the actual recorded
-provenance. Second, keep a known version but change a required encoding,
-unit or ID representation. Check that the selected product rejects the
-incompatible field with artifact context. For a documented version-specific
-interpretation, exercise both families with distinct expected values.
-Xenium's integer and encoded cell IDs make this distinction observable
-through table-to-mask linkage. For a filename revision, exercise a consistent
-new suffix, a competing file for one role, and a mismatched selection.
-Round-trip the detected version along with the numerical output.
-For multichannel data, vary names, cardinality and storage order and assert
-that each output label travels with its own pixels. [Reader discovery](readers.md#bind-format-differences-at-discovery)
+Change the version label alone, then change a required encoding, unit or
+ID representation under a known label. Verify the [discovery decision](readers.md#bind-format-differences-at-discovery),
+round-trip the detected version and check incompatible fields fail with
+artifact context. For version-dependent behavior, give each family a
+distinct expected result.
 
 ## Test public API examples
 
-Run the public reader, standalone helper and converter examples with pytest.
-Sphinx renders the same docstrings for the API reference. The examples share
-a namespace within one function and run in order. Each function starts with
-a fresh temporary directory. The test supplies the files named in the
-examples so that no download or local dataset is needed.
+Add one offline `test_docstring_<public_name>` per reader, standalone
+helper or converter. The `run_docstring` fixture executes a function's
+examples in order in a fresh temporary directory. Generate the files
+named by the examples and pass the function itself.
 
 ```bash
 uv run --no-sync pytest --no-cov -m "integration and not data" -k test_docstring_
 uv run --no-sync pytest --no-cov -m "curio and integration" -k test_docstring_
 ```
 
-Add a `test_docstring_<public_name>` test to the function's integration
-suite. Use the existing fixture writer and pass the function itself to
-`run_docstring`. For example, the Curio examples use a Seeker sample with
-analysis reports.
-
-```python
-def test_docstring_curio(tmp_path: Path, run_docstring: RunDocstring) -> None:
-    sample = tmp_path / "sample"
-    sample.mkdir()
-    write_curio(sample, analysis=True)
-    run_docstring(curio)
+```{literalinclude} ../../tests/integration/readers/curio/test_reader.py
+:language: python
+:pyobject: test_docstring_curio
 ```
 
 Import `RunDocstring` from `tests.integration._docstrings` under
@@ -158,9 +133,9 @@ uv run --no-sync pytest --collect-only -q --no-cov -m "not data" --check-reader-
 | No tests selected for a reader | Put the Python name in `STABLE` or `EXPERIMENTAL` in `tests/_readers.py`. Declare it under `[tool.pytest].markers` in `pyproject.toml`. Check the test directory names above. |
 | Import or export mismatch | Follow the [export steps](readers.md#expose-document-and-verify-the-reader). Keep experimental exports in the same order as `EXPERIMENTAL` and mark the shared experimental package test for the new reader. |
 | Command absent from help | Import and register it in `src/spatialdata_io/_cli/__init__.py`. Use the hyphenated name. Include “experimental” in the short help for experimental readers. |
-| CLI options differ from Python | Check option order, defaults and writer-only flags in `tests/unit/cli/test_cli_alignment.py`. The cases come from `tests/_readers.py`. Update `_SHAPES_COMMANDS` for shape writers. Check the expectations for fixed outputs, raster options and file inputs against the actual format. |
+| CLI options differ from Python | Check option order, defaults and writer-only flags in `tests/unit/cli/test_cli_alignment.py`. The cases come from `tests/_readers.py`. Add shape-producing commands to `_SHAPES_COMMANDS`. For fixed outputs, no rasters or volume chunks, review the expectations for Curio, Atera and Pyxa. For file inputs, update the scan cases in `tests/unit/cli/test_package.py`. |
 | Missing offline CLI command, alignment or workflow tests | Check the reader marker on each case. Add translation tests in `tests/unit/cli/commands/` and a real conversion in integration tests. Mark it `@pytest.mark.cli` in a mixed module. A test using `require_test_dataset` only runs in the data suite. |
-| Missing offline docstring test | Use the exact public function name after `test_docstring_` and request the `run_docstring` fixture as shown below. |
+| Missing offline docstring test | Use the exact public function name after `test_docstring_` and request the `run_docstring` fixture as shown above. |
 
 ## Verify a reader change
 
@@ -180,47 +155,34 @@ uv run --no-sync pytest -m "$reader and not data"
 uv run --no-sync python -m tests.check_reader_coverage "$reader"
 ```
 
-Include modified CLI and test modules in the static checks. For an API
-change, also [check reader registration](#check-reader-registration).
-Compare omitted options against the Python signature. Use a real CLI
-conversion to verify a meaningful selection and reopen the store to check
-the resulting elements and links. Stage the dataset under a different
-working directory. If relative overrides are supported, put a conflicting
-name in the working directory to catch accidental path resolution there.
-Check failure status for a missing required product. Reuse the same small
-fixture for Python and CLI so their selections can be compared directly.
+Run the coverage check immediately after pytest. It uses the last run's
+branch data and requires **at least 90%** across the reader package and
+command. It also includes the Generic converter and Atera writers for
+those formats. Use missed branches to identify untested behavior.
+For API changes also [check registration](#check-reader-registration).
 
-Pytest includes branch-aware coverage and missing-line output by default.
-Each reader requires at least 90% targeted branch-aware coverage. The check
-uses the previous pytest run and includes the reader package and command.
-It also covers the Generic converter and both Atera writers and their
-export commands. Run the check immediately after the targeted
-tests. CI also checks each reader separately against the full offline run.
-Use missed branches to find untested decisions. A case that only repeats an
-existing guarantee or forces an impossible private state adds little value.
+### Verify a CLI conversion
 
-Review the [module docstrings](readers.md#write-module-docstrings) alongside
-their tests. Trace a representative source artifact to the documented output
-and check that the fixtures cover the stated interpretation and failure cases.
+Use the same fixture for Python and a real command. Compare defaults and
+an explicit selection. Stage the input in a different working directory,
+including a conflicting filename to expose incorrect relative resolution.
+Check that a missing required file fails with a nonzero exit status.
+Move the input after writing, reopen the store and check values and links.
+[ISS example](add-reader.md#run-an-existing-reader-test)
+
+For `--elements all`, pass an independent explicit Python selection to
+`tests.integration._elements.check_all_products(command, root, output, expected)`.
+Add format-specific checks for native pixels, coordinates and identifiers.
 
 ## Measure performance changes
 
-Measure performance changes on identical, representative inputs before and
-after the change, in the same environment and after verifying numerical
-equivalence. Record input dimensions, projection, chunk or batch sizes, wall
-time, peak memory, and task count or bytes read where available.
-Time reader construction, an off-origin crop, or a full write according to
-the workflow the change affects. State which operation was timed and whether
-the cache was warm. For a table parser, compare aligned identifiers and CSR
-values and indices row by row. Equal totals can hide a row or feature swap.
-
-For an indexed, derived raster, measure the first index build and a read that
-reuses it. For a viewport, count candidate polygons or bytes fetched as well
-as output chunks. Compare voxel owners and any ambiguity flags against
-point-in-polygon tests on the source geometry. For a persistence check,
-write a small result, take the sources and cache out of reach, and reopen it.
-Time an actual `SpatialData.write()` when reporting full-store performance.
-The writer can evaluate shared tasks separately for each element.
+Compare identical inputs in the same environment before and after a
+performance-sensitive change. Verify values and aligned IDs first.
+Measure construction, a small off-origin crop and a complete write as
+applicable. Record dimensions, nonzeros, projected columns, chunk and
+batch sizes, cache state, wall time, peak RSS, graph size, executed tasks
+and bytes read where measurable. For a derived index compare first build
+and reuse. [Benchmark commands](contributing.md#run-benchmarks)
 
 ## Test against a public dataset
 

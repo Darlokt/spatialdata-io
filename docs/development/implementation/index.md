@@ -1,38 +1,36 @@
 (development)=
 # Reader implementation guides
 
-Start by [setting up a checkout](../contributing.md#installing-dev-dependencies).
-If you are [adding a reader](../add-reader.md), try an existing offline
-test and use its fixture as a starting point.
+For a new format, start with [Add a reader](../add-reader.md).
+To see the code for one complete Python read, [build a mask reader](rasters.md#write-a-small-mask-reader).
 
 ```{toctree}
 :hidden:
 
-Shared utilities <contracts>
+Shared utilities, errors and warnings <contracts>
 Rasters and geometry <rasters>
 Tables and points <tables>
 ```
 
-## Change a reader
-
-| I need to… | Start here |
-| --- | --- |
-| Support a new export version | [Identify what changed](../readers.md#bind-format-differences-at-discovery) and [test each layout](../testing.md#choose-cases-that-distinguish-behavior). |
-| Add an output or option | [Define its selection](../readers.md#choose-how-callers-select-outputs), [name the result](../readers.md#name-the-returned-elements) and [match the CLI](../readers.md#match-the-cli-to-the-python-reader). |
-| Trace a conversion | [Follow a Xenium selection](../reader-workflow.md) from synthetic input to a reopened Zarr store. |
-| Fix a reader bug | [Reproduce the failure](../testing.md#choose-cases-that-distinguish-behavior) and [find the responsible module](../readers.md#implement-one-path-from-layout-to-result). |
-| Update a guide | [Document the public contract](../readers.md#document-the-public-contract) and [preview the site](../contributing.md#building-the-docs-locally). |
-
 ## Implement reader outputs
 
-Use [the shared utilities](contracts.md) for file discovery, errors, metadata and
-provenance. Consult [rasters and geometry](rasters.md) for lazy pixel access,
-transformations and invalid polygons. Use [tables and transcript points](tables.md)
-for sparse counts, Arrow schemas, AnnData positions and region linkage.
+| Task | Guide |
+| --- | --- |
+| Resolve files and report failures | [Choose a utility](contracts.md#choose-a-shared-utility), [handle paths](contracts.md#resolve-artifacts), [raise or warn](contracts.md#errors-and-warnings), [record provenance](contracts.md#read-metadata-and-attach-provenance) |
+| Load images or masks | [Choose a source](rasters.md#choose-a-raster-source), [interpret axes](rasters.md#interpret-axes-and-scale), [register grids](rasters.md#register-grids), [check lazy reads](rasters.md#verify-a-bounded-image-read) |
+| Build shapes or points | [Validate polygons](rasters.md#polygonal-outputs), [project transcripts](tables.md#keep-point-records-lazy), [check ownership](tables.md#check-identities-before-filtering) |
+| Assemble an AnnData table | [Parse counts](tables.md#expression-annotation-storage-and-linkage), [link rows](tables.md#choose-the-table-target), [declare coordinates](tables.md#write-an-anndata-position-declaration) |
+
+## Change a reader
+
+- For a new version, [identify what changed](../readers.md#bind-format-differences-at-discovery)
+  and [test each layout](../testing.md#distinguish-format-versions).
+- For a new output, [define its selection](../readers.md#choose-how-callers-select-outputs),
+  [name the result](../readers.md#name-the-returned-elements) and [match the CLI](../readers.md#match-the-cli-to-the-python-reader).
+- For a bug, [reproduce the failure](../testing.md#choose-cases-that-distinguish-behavior)
+  and [find the responsible module](../readers.md#implement-one-path-from-layout-to-result).
 
 ## Check your change
 
-Run [offline tests and coverage](../testing.md#verify-a-reader-change). If you
-need a real export, [download or register a dataset](../datasets.md).
-Use the [submission checklist](../add-reader.md#before-opening-a-pull-request)
-before opening a pull request.
+[Run focused checks](../testing.md#verify-a-reader-change) and
+[review the submission checklist](../add-reader.md#before-opening-a-pull-request).

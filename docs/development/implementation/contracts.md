@@ -1,115 +1,139 @@
-# Reader implementation contracts
+# Shared utilities, errors and warnings
 
-Dataset readers in `src/spatialdata_io/readers/` use the private
-`spatialdata_io.readers._utils` package for storage and validation common
-to multiple formats. Reader code owns artifact names, layout and version
-interpretation, axes and units, feature and observation order, geometry
-and registration, semantic identifiers, and the returned element names.
+The reader decides what the export means. Shared utilities validate and
+decode the storage they receive. Import each operation from its module
+under `spatialdata_io.readers._utils`, including for experimental readers.
 
 ## Choose a shared utility
 
-- For a reader with selectable products, use `elements.select_elements()`
-  to validate the caller's syntax. Pass the choices from the reader's
-  `Element` literal. The reader decides which products are present and
-  which sources each one needs. [Selection rules](../readers.md#choose-how-callers-select-outputs)
-- For HDF5 or Matrix Market counts using a supported 10x encoding, start in
-  [`counts`](tables.md#expression-annotation-storage-and-linkage). For an imported
-  H5AD, load an owned table and use `table.owned.normalize_owned_anndata()`.
-  For a format with its own numerical layout, decode its sparse records in
-  the reader and use `table` for canonical storage and linkage.
-- For tabular text, use [`csv`](tables.md#tabular-sources-and-execution) for common
-  stream, header and error handling. The reader declares the fields and
-  chooses a bounded eager read or a lazy points read based on the product.
-- For TIFF, PNG or JPEG, use [`image`](rasters.md) for codecs,
-  metadata inspection and lazy I/O. The reader decides where the image
-  belongs and what its axes, channels and calibration mean.
-- For local Zarr v2 or v3 raster arrays, use [`image.zarr.read_zarr()`](rasters.md)
-  after inspecting the selected array's metadata in the reader.
+| Task | Module and entry point | Decision left to the reader |
+| --- | --- | --- |
+| [Select outputs](../readers.md#choose-how-callers-select-outputs) | `elements.select_elements()` | Defaults, evidence of presence, dependencies and incompatible options |
+| [Find files](#resolve-artifacts) | `paths.artifacts.DatasetRoot`, `paths.discovery` | Filenames, aliases, precedence and sample identity |
+| [Read declarations](#read-metadata-and-attach-provenance) | `metadata.json`, `metadata.hdf5`, `provenance` | Version, units and fields safe to publish |
+| [Read images and labels](rasters.md#choose-a-raster-source) | `image.options.make_raster_options()`, `image.tiff`, `image.png`, `image.jpeg`, `image.zarr` | Selection, channels, coordinates and model |
+| [Build polygons](rasters.md#polygonal-outputs) | `geometry.geojson`, `geometry.policy` | Ownership and consequences of dropping invalid shapes |
+| [Read text or points](tables.md#tabular-sources-and-execution) | `csv.header`, `csv.streams`, `csv.blocks`, `csv.records`, `points` | Arrow types, projection, nulls and feature vocabulary |
+| [Decode counts](tables.md#expression-annotation-storage-and-linkage) | `counts.h5`, `counts.mtx`, `table.counts`, `table.sparse` | Identities, feature selection, aggregation and scaling |
+| [Finish a table](tables.md#choose-the-table-target) | `table.owned`, `table.annotations`, `table.membership`, `table.linkage` | Row order, target, region and instance IDs |
+| [Handle names](#element-and-annotation-names) | `names` | Reserved keys and which imported names may change |
+| [Report a problem](#errors-and-warnings) | `errors` | Whether the promised result is still valid |
 
-The shared boundary gives formats the same validation and resource behavior.
-For example, `table` can check that table IDs exactly match a supplied shape
-index. The reader knows what the IDs denote, which shapes they refer to and
-whether a geometry drop removes table rows.
-[Xenium example](../reader-workflow.md)
+(artifact-paths-errors-and-provenance)=
+## Resolve artifacts
 
-Import each operation from its implementation module, for example
-`from spatialdata_io.readers._utils.table.sparse import as_csr_array`.
-This keeps sparse arithmetic independent of model imports. For exact input,
-exception and ownership details, consult the function docstrings and the
-README files in `src/spatialdata_io/readers/_utils/`. The corresponding tests
-live under `tests/unit/readers/_utils/` and
-`tests/integration/readers/_utils/`.
+Open the root once in `discover_layout()` with
+`DatasetRoot.open(path, context=context, path_policy=path_policy)`.
+Pass its validated `ArtifactFile` and `ArtifactDirectory` results directly
+to builders. [See a working layout](rasters.md#resolve-the-input).
 
-## Decide when to share code
-
-Keep a new rule in the reader when it represents a vendor key, filename
-precedence, scientific convention or product selection. Extend a utility
-when at least two concrete readers need the same behavior, with the same
-inputs, error and ownership contract. Exercise the common behavior in the
-utility's tests and verify those tests before changing the readers to use it.
-This keeps a format-specific workaround from becoming a dependency for other
-formats.
-
-When two vendor entry points read the same on-disk format, give its metadata
-parser and image builder one owner. For example, CODEX Instrument Manager and
-PhenoCycler both use the Akoya QPI format. They call the private
-`readers._akoya` implementation with validated paths and normalized raster
-options. TIFF IFD access and resource lifetimes belong in `image`.
-The meanings of
-`FullResolution`, `Biomarker` and vendor intensity units belong with QPI.
-
-Atera and Xenium share the 10x Explorer registration format. The private
-`readers._explorer` package checks the landmark schema, reads the registration
-files, fits image pixels to morphology pixels, scales the result into
-micrometres and builds the registered image. The numerical fit takes paired
-XY arrays and has no file or reader parameters.
-
-## Artifact paths, errors and provenance
-
-| Boundary | Contract |
+| Where the path came from | Method on the root |
 | --- | --- |
-| `paths` | Use `paths.artifacts.DatasetRoot.open()` once and carry validated `DatasetRoot`, `ArtifactFile` and `ArtifactDirectory` values. Use `root.caller_file()` or `root.caller_directory()` for explicit overrides. Use `root.file()`, `root.directory()` and their optional variants for dataset artifacts. List and select candidates with `paths.discovery`. Carry a logical filename separately when format, sample or channel identity depends on it. |
-| `metadata` | Use `read_json_object()` for small JSON metadata files and `parse_json_object()` for small embedded text. Both parse eagerly without a size limit. They require a top-level object, unique keys and finite numbers. Use `decode_hdf5_text()` for strict UTF-8 HDF5 metadata. Validate vendor keys and values in the reader. Use a safe loader for YAML and own the open source with a context manager. |
-| `errors` | At external boundaries, bind the reader, artifact and known version with `ReaderErrorContext`. `ReaderFormatError` reports violated layout, format or schema requirements with the observed and expected state. Use an exception note via `add_reader_context()` when preserving the original exception type, or explicit chaining when translating a parser error. |
-| `provenance` | `set_reader_provenance()` writes the reader, package version and reliably detected optional on-disk format version to the result's `attrs`. Record producer releases and individual artifact encodings under reader-owned keys that name their source. Keep local paths, credentials and eager artifact hashes out of provenance. |
+| A required filename, discovered entry or manifest reference | `file()` or `directory()` |
+| A genuinely optional companion | `optional_file()` or `optional_directory()` |
+| An explicit caller override | `caller_file()` or `caller_directory()`, even with `elements="all"` |
 
-Call `set_reader_provenance(sdata.attrs, reader="xenium", format_version="3.0.1")`
-on a newly assembled result. It updates `spatialdata_io_software_version`,
-`spatialdata_io_reader` and `spatialdata_io_format_version` in place. Omitting
-the format version clears a stale value. Unrelated attributes survive, and
-mapping errors propagate without rollback. This operation reads no source data.
+Only a missing final component is optional. Check an optional parent
+directory first. A dangling link, wrong kind or broken required reference
+must fail. Relative overrides start at the dataset root. Only absolute
+caller overrides can name external paths directly. Both policies reject
+lexical escapes. `"relaxed"` permits external symlink targets.
+[Path rules](../../user-guide/spatialdata/paths.md)
 
-Decide separately what belongs in the result's reader-specific metadata.
-Project the fields users need from manifests and panel files. A manifest can
-also contain local paths, command lines or credentials. Keep those out of
-published attributes. For extensible CSV summaries, declare the types of known
-metrics and a policy for unknown columns. Xenium keeps unfamiliar values as
-literal text so a code such as `007` survives a store round trip. Enforce any
-documented size limit before reading a whole file. [Xenium metadata](../../readers/xenium.md#metadata)
+For patterns, call `paths.discovery.list_directory()`, filter the sorted
+names for the requested sample and role, then call `require_unique_path()`
+or `optional_unique_path()`. Both reject ambiguity. Validate the selected
+kind with the root. Preserve any sample, channel or encoding inferred from
+the logical name before resolution. A staged link may point to a hash
+without a suffix. See `readers/curio/_layout.py`.
 
-During discovery, interpret the selected filename and carry its meaning alongside
-the validated path. For example, a CODEX link named `reg001_compensated.csv`
-declares both the CSV encoding and the compensated signal product. Table parsing
-and output metadata consume those layout fields. Test with a symlink whose
-target has a different suffix or product name.
+## Errors and warnings
 
-Keep the path-kind exceptions and their `errno` and `filename` where
-available. Report invalid public option types or values with the appropriate
-`TypeError` or `ValueError`. Use regular exceptions for external validation,
-and carry validated facts forward as typed private values. Keep files and
-stores under explicit resource owners, including on error. [Dataset paths
-and symlinks](../../user-guide/spatialdata/paths.md)
+Import `ReaderErrorContext`, `ReaderFormatError`, `add_reader_context`
+and `warn_user` from `spatialdata_io.readers._utils.errors`. Create a
+`ReaderErrorContext(reader, artifact, detected_version=version)` for each
+artifact role. Omit the version when unknown. Report the path, the observed value
+and the specific requirement. Keep examples of offending rows bounded.
+
+| Situation | Action |
+| --- | --- |
+| Wrong public argument type | Raise `TypeError` naming the parameter. |
+| Invalid option value or combination | Raise `ValueError` before I/O when knowable from the arguments. Give a valid choice. |
+| Missing, inaccessible or wrong-kind path | Preserve the filesystem exception, including `errno` and `filename`. The path helpers already add context. |
+| Ambiguous layout, containment violation, malformed field, conflicting IDs or missing dependency of a detected product | Raise `ReaderFormatError` with `context`, `path`, `found` and `expected`. Chain a translated parser error with `from error`. |
+| A decoder already reports a precise failure | Preserve it, including `RasterFormatError` for encoded raster failures. Where needed call `add_reader_context(error, context=context, path=path)` in the handler and use a bare `raise`. |
+| A documented fallback still produces a valid result | Use `warn_user()` if the caller needs to know what changed. State the affected input, consequence and remedy when available. |
+| An unrequested product or an absent optional companion | Skip it quietly. Leave unrelated payloads unopened. |
+
+[ISS](../../readers/iss.md) rejects an explicit table request without its
+mask before discovery. With `elements="all"`, only discovery can tell
+whether a table exists. Here is the check in `_layout.py` when the mask
+is absent, using `ReaderErrorContext("iss", "dataset layout")`.
+
+```{literalinclude} ../../../src/spatialdata_io/experimental/iss/_layout.py
+:language: python
+:start-at: if table is not None:
+:end-before: if image is None:
+:dedent: 8
+```
+
+Missing physical spacing still permits a valid pixel result. In
+`_rasters.py`, ISS reports exactly which frame the caller receives.
+
+```{literalinclude} ../../../src/spatialdata_io/experimental/iss/_rasters.py
+:language: python
+:start-at: if frame == "image_pixels"
+:end-before: segmentation = None
+:dedent: 4
+```
+
+`warn_user()` emits a `UserWarning` at the first caller outside the package.
+Summarize repeated issues once. If a message reports completed work, such
+as combining duplicate counts, emit it after successful assembly. Avoid
+blanket exception handlers, global warning filters and runtime assertions
+for external inputs. Document `Raises` and `Warns` and
+[test both the diagnostic and the result](../testing.md#test-errors-and-warnings).
+
+## Read metadata and attach provenance
+
+Use `metadata.json.read_json_object()` for a small file and
+`metadata.json.parse_json_object()` for embedded text. Both read eagerly,
+require a top-level object with unique keys and finite numbers, and impose
+no size cap. Enforce any size bound first. Use
+`metadata.hdf5.decode_hdf5_text()` for scalar UTF-8 attributes and a safe
+loader for YAML. Validate vendor keys and units in the reader.
+
+Own each open resource with a context manager. Materialize small declarations
+while the store is open. Lazy tasks retain paths and immutable selections,
+open their own handles and close them on failure as well as success.
+
+Call `provenance.set_reader_provenance(result.attrs, reader="my_format", format_version=version)`
+after assembly. This records `spatialdata_io_reader`,
+`spatialdata_io_software_version` and, when known, `spatialdata_io_format_version`.
+Pass `None` for an unknown format version. Keep producer releases and sample
+IDs in reader-specific metadata. Select publishable fields explicitly.
+Exclude commands, paths, credentials and checksums requiring full reads.
+Document how unknown summary fields are handled. [Xenium metadata](../../readers/xenium.md#metadata)
 
 ## Element and annotation names
 
-Choose [stable output keys](../readers.md#name-the-returned-elements) before
-validating their spelling. A dataset identifier can distinguish coordinate
-frames without changing the product keys consumed by scripts.
+Choose [stable keys](../readers.md#name-the-returned-elements) first.
+Use `names.validate_element_name()` for caller names. For file-derived
+display names that may change, `names.sanitize_element_name()` reports
+the original and replacement. Reserve reader-owned names and check
+`names.colliding_element_names()` before constructing elements.
 
-`names.validate_element_name()` checks explicit caller names. For names
-derived from source files, `names.sanitize_element_name()` repairs invalid
-names and warns with the original and resulting values. The same module
-checks case-insensitive collisions and can sanitize imported annotation
-columns or top-level `uns` keys. Supply the reserved names, choose which
-imported metadata can be renamed and check final product names before
-constructing elements.
+For imported annotations use `names.sanitize_column_names()` and
+`names.sanitize_uns_keys()` where allowed. Preserve palette associations
+and exact scientific identifiers. Never use a repaired display name to
+match source populations.
+
+## Decide when to share code
+
+Keep vendor conventions local. If two entry points share a file format,
+give that format one owner, as in `readers._akoya` for QPI and
+`readers._explorer` for registration. Extend `_utils` only when two
+concrete consumers need the same inputs, errors and ownership rules.
+Test the shared contract independently before adopting it. See the
+module docstrings, package READMEs and corresponding suites under
+`tests/unit/readers/_utils/` and `tests/integration/readers/_utils/`.
