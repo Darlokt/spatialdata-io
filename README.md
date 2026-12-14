@@ -7,7 +7,7 @@
 [![Documentation][badge-docs]][link-docs]
 [![DOI][badge-doi]][link-doi]
 [![PyPI][badge-pypi]][link-pypi]
-[![Anaconda-Server Badge](https://anaconda.org/conda-forge/spatialdata-io/badges/version.svg)](https://anaconda.org/conda-forge/spatialdata-io)
+[![conda-forge](https://img.shields.io/conda/vn/conda-forge/spatialdata-io.svg)](https://anaconda.org/conda-forge/spatialdata-io)
 
 [badge-tests]: https://github.com/scverse/spatialdata-io/actions/workflows/test.yaml/badge.svg
 [link-tests]: https://github.com/scverse/spatialdata-io/actions/workflows/test.yaml
@@ -83,20 +83,20 @@ See the [Python API][link-api], [command-line reference][link-cli] and
 ## Supported formats
 
 - [10x Genomics Atera](docs/readers/atera.md)
-- [10x Genomics Visium®](docs/readers/visium.md)
-- [10x Genomics Visium HD®](docs/readers/visium_hd.md)
-- [10x Genomics Xenium®](docs/readers/xenium.md)
-- [Akoya CODEX® Processor](docs/readers/codex.md)
-- [Akoya PhenoCycler®-Fusion and quantitative pathology TIFF images](docs/readers/phenocycler.md)
-- [Curio Seeker®](docs/readers/curio.md)
+- [10x Genomics Visium](docs/readers/visium.md)
+- [10x Genomics Visium HD](docs/readers/visium_hd.md)
+- [10x Genomics Xenium](docs/readers/xenium.md)
+- [Akoya CODEX Processor](docs/readers/codex.md)
+- [Akoya PhenoCycler-Fusion and quantitative pathology TIFF images](docs/readers/phenocycler.md)
+- [Curio Seeker](docs/readers/curio.md)
 - [DBiT-seq](docs/readers/dbit.md) (prepared spot tables and tissue images)
 - [MCMICRO and nf-core/mcmicro outputs](docs/readers/mcmicro.md)
-- [NanoString CosMx®](docs/readers/cosmx.md)
-- [Spatial Genomics GenePS® (seqFISH)](docs/readers/seqfish.md)
+- [NanoString CosMx](docs/readers/cosmx.md)
+- [Spatial Genomics GenePS (seqFISH)](docs/readers/seqfish.md)
 - [Steinbock output](docs/readers/steinbock.md)
-- [STOmics Stereo-seq®](docs/readers/stereoseq.md)
-- [Vizgen MERSCOPE® (MERFISH)](docs/readers/merscope.md)
-- [MACSima® (MACS® iQ View output)](docs/readers/macsima.md)
+- [STOmics Stereo-seq](docs/readers/stereoseq.md)
+- [Vizgen MERSCOPE (MERFISH)](docs/readers/merscope.md)
+- [MACSima (MACS iQ View output)](docs/readers/macsima.md)
 
 The guides list the supported layouts and versions, expected inputs, output
 elements and coordinate units. See the [reader guide index](docs/readers/index.md).
@@ -130,7 +130,7 @@ producer version, directory layout and the output you expected.
 
 - MALDI and other mass spectrometry imaging data via [METASPACE converter](https://github.com/metaspace2020/metaspace-converter)
 - Mass spectrometry imaging with ion mobility and MS/MS (Bruker, Waters, PHI and imzML) via [Thyra](https://github.com/M4i-Imaging-Mass-Spectrometry/thyra)
-- PhenoCycler®, MACSima® and Hyperion® (Imaging Mass Cytometry) via [Sopa](https://github.com/gustaveroussy/sopa)
+- PhenoCycler, MACSima and Hyperion (Imaging Mass Cytometry) via [Sopa](https://github.com/gustaveroussy/sopa)
 
 ## Disclaimer
 
