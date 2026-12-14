@@ -57,7 +57,7 @@ from spatialdata_io.readers.atera._schemas import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator, Iterator
 
     import zarr
     from numpy.typing import NDArray
@@ -626,3 +626,26 @@ def read_transcripts(
             transformations={"global": Identity()},
             sort=False,
         )
+
+
+def transcript_batches(artifact: ArtifactFile) -> Generator[tuple[str, pd.DataFrame]]:
+    """Stream complete tile ranges for export, using one ID convention throughout the ROI.
+
+    Native bundles can omit molecule IDs. Use archive-wide ordinals unless
+    every populated tile declares the optional uint64 ID array.
+    """
+    with open_group(artifact) as (root, version):
+        archive = _Archive(artifact, version)
+        vocabulary = _read_vocabulary(root, archive, None)
+        grid = group_at(root, "grid")
+        directory = _tile_directory(root, grid, archive)
+        stored_ids = all("id" in group_at(grid, key) for key, size in directory if size)
+        for part, _ in _tile_slices(grid, directory, vocabulary, archive):
+            tile = group_at(grid, part.tile)
+            frame = _read_tile(archive, tile, part, vocabulary, None)
+            if stored_ids:
+                ids = array(tile, "id")
+                _check_array(ids, archive, (part.tile_rows, 1), np.dtype(np.uint64))
+                start, stop = part.ranges[0]
+                frame.index = pd.Index(_read_rows(ids, slice(start, stop), part.length, archive, np.uint64)[:, 0])
+            yield part.tile, frame

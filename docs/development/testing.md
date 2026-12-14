@@ -31,6 +31,13 @@ A substantial command workflow can have its own `test_cli.py`. Group larger
 sets of related workflows by operation, such as Xenium segmentation or
 Visium count sources. Keep the primary public read in `test_reader.py`.
 
+Keep writer validation in `tests/unit/writers/<format>/test_<module>.py` and writer
+round trips in `tests/integration/writers/<format>/test_<module>.py`. Test conversions
+in `tests/integration/converters/test_<converter>.py`. Import native dataset
+fixtures from the reader's `_fixtures.py` so both directions exercise the
+same layout. For format-specific modules outside the reader directories,
+set the reader marker explicitly, for example `pytestmark = pytest.mark.atera`.
+
 The collection hook assigns `unit` and `integration` from the directory
 below `tests/`. It assigns reader markers in `readers/<reader>/`,
 `experimental/<reader>/` and `unit/cli/commands/test_<reader>.py`. It assigns
@@ -185,8 +192,9 @@ fixture for Python and CLI so their selections can be compared directly.
 
 Pytest includes branch-aware coverage and missing-line output by default.
 Each reader requires at least 90% targeted branch-aware coverage. The check
-uses the previous pytest run and includes the reader package and command,
-plus the converter for Generic. Run the check immediately after the targeted
+uses the previous pytest run and includes the reader package and command.
+It also covers the Generic converter and both Atera writers and their
+export commands. Run the check immediately after the targeted
 tests. CI also checks each reader separately against the full offline run.
 Use missed branches to find untested decisions. A case that only repeats an
 existing guarantee or forces an impossible private state adds little value.

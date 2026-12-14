@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from spatialdata_io._cli._group import cli
 from spatialdata_io._cli.commands.atera import atera_command
+from spatialdata_io._cli.commands.atera_exports import (
+    write_atera_cell_feature_matrix_command,
+    write_atera_proseg_command,
+)
 from spatialdata_io._cli.commands.codex import codex_command
 from spatialdata_io._cli.commands.cosmx import cosmx_command
 from spatialdata_io._cli.commands.curio import curio_command
@@ -23,6 +27,8 @@ from spatialdata_io._cli.commands.visium_hd import visium_hd_command
 from spatialdata_io._cli.commands.xenium import xenium_command
 
 cli.add_command(atera_command)
+cli.add_command(write_atera_proseg_command)
+cli.add_command(write_atera_cell_feature_matrix_command)
 cli.add_command(codex_command)
 cli.add_command(cosmx_command)
 cli.add_command(curio_command)

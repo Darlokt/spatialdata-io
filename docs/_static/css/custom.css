@@ -59,7 +59,7 @@ nav.bd-links a:has(.sd-badge):is([aria-current="page"], :hover, :focus-visible),
     color: var(--reader-accent-color);
 }
 
-nav.bd-links a[aria-current="page"]:has(.sd-badge) {
+nav.bd-links li.current > a:has(.sd-badge) {
     --pst-color-primary: var(--reader-accent-color);
 }
 
@@ -79,6 +79,13 @@ html[data-theme="dark"] {
 
 .start-actions p {
     margin: 0;
+}
+
+/* The mobile toolbar and breadcrumbs otherwise overlap on nested pages. */
+@media (max-width: 767px) {
+    .bd-header-article .bd-breadcrumbs {
+        display: none;
+    }
 }
 
 @media (max-width: 575px) {

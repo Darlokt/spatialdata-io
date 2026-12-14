@@ -7,4 +7,4 @@ import click
 
 @click.group()
 def cli() -> None:
-    """Convert supported spatial-omics formats to SpatialData."""
+    """Convert spatial-omics data to SpatialData or export Atera artifacts."""

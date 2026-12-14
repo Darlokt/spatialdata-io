@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,19 +14,19 @@ from click.testing import CliRunner
 from spatialdata_io._cli import cli
 from tests._readers import EXPERIMENTAL, READERS
 
+_EXPORTS = {"write-atera-proseg", "write-atera-cell-feature-matrix"}
+
 
 class TestCliPackage:
     """Test the cheap top-level command surface."""
 
     def test_registers_every_command(self) -> None:
-        expected = sorted(name.replace("_", "-") for name in READERS)
+        expected = sorted({name.replace("_", "-") for name in READERS} | _EXPORTS)
         assert cli.list_commands(click.Context(cli)) == expected
         result = CliRunner().invoke(cli, ["--help"])
-        for name in EXPERIMENTAL:
-            assert any(
-                line.strip().startswith(name + " ") and "experimental" in line.lower()
-                for line in result.output.splitlines()
-            )
+        for name in (*EXPERIMENTAL, *_EXPORTS):
+            # Click wraps descriptions onto a new line for long command names.
+            assert re.search(rf"^ +{re.escape(name)}\s+.*experimental", result.output, re.MULTILINE | re.IGNORECASE)
 
     def test_commands_share_typed_input_and_output_paths(self) -> None:
         for name, command in cli.commands.items():
@@ -40,7 +41,8 @@ class TestCliPackage:
             assert isinstance(output_type, click.Path)
             assert input_type.type is Path
             assert output_type.type is Path
-            assert output_type.file_okay is False
+            assert output_type.file_okay == (name in _EXPORTS)
+            assert output_type.dir_okay == (name not in _EXPORTS)
             if name == "generic":
                 assert input_type.file_okay is True
                 assert input_type.dir_okay is False
@@ -79,7 +81,7 @@ for args in (["--help"], *([name, "--help"] for name in cli.commands)):
     result = CliRunner().invoke(cli, args)
     if result.exit_code != 0:
         raise SystemExit(result.output)
-prefixes = ("spatialdata_io.readers", "spatialdata_io.experimental")
+prefixes = ("spatialdata_io.readers", "spatialdata_io.experimental", "spatialdata_io.writers")
 reader_modules = sorted(name for name in sys.modules if name.startswith(prefixes))
 heavy_packages = sorted(
     {

@@ -7,6 +7,9 @@ Use {func}`spatialdata_io.atera` for a native region of interest (ROI)
 with `experiment.spatial`. For a preview converted to `experiment.xenium`,
 use [Xenium](xenium.md).
 
+The experimental Atera writers can [save a cell-feature matrix](../writers/atera/cell-feature-matrix.md)
+or [export transcripts for Proseg](../writers/atera/proseg.md).
+
 ## Input
 
 Pass the extracted directory of one ROI. Keep the manifest, 2D focus

@@ -153,6 +153,14 @@ readers/xenium
 ```
 
 ```{toctree}
+:caption: Writers
+:hidden:
+:maxdepth: 2
+
+writers/atera/index
+```
+
+```{toctree}
 :caption: Development
 :hidden:
 :maxdepth: 3

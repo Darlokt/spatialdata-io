@@ -32,6 +32,10 @@ def main() -> None:
         sources = [*package.rglob("*.py"), _SOURCE / "_cli" / "commands" / f"{name}.py"]
         if name == "generic":
             sources.append(_SOURCE / "converters" / "generic_to_zarr.py")
+        elif name == "atera":
+            sources.extend((_SOURCE / "writers" / "atera").glob("*.py"))
+            sources.append(_SOURCE / "writers" / "_output.py")
+            sources.append(_SOURCE / "_cli" / "commands" / "atera_exports.py")
         details = StringIO()
         percent = coverage.report([str(path) for path in sources], file=details)
         sys.stdout.write(f"{name:15} {percent:6.2f}%\n")

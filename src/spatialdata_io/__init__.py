@@ -1,4 +1,4 @@
-"""Load public spatial-omics readers and converters on first access."""
+"""Load public spatial-omics readers, writers and converters on first access."""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ _LAZY_IMPORTS: dict[str, str] = {
     "stereoseq": "spatialdata_io.readers.stereoseq",
     "visium": "spatialdata_io.readers.visium",
     "visium_hd": "spatialdata_io.readers.visium_hd",
+    "write_atera_cell_feature_matrix": "spatialdata_io.writers.atera",
+    "write_atera_proseg": "spatialdata_io.writers.atera",
     "xenium": "spatialdata_io.readers.xenium",
     "xenium_aligned_image": "spatialdata_io.readers.xenium",
     "xenium_explorer_selection": "spatialdata_io.readers.xenium",
@@ -50,6 +52,8 @@ __all__ = [
     "stereoseq",
     "visium",
     "visium_hd",
+    "write_atera_cell_feature_matrix",
+    "write_atera_proseg",
     "xenium",
     "xenium_aligned_image",
     "xenium_explorer_selection",
@@ -83,6 +87,7 @@ if TYPE_CHECKING:
         xenium_aligned_image,
         xenium_explorer_selection,
     )
+    from spatialdata_io.writers.atera import write_atera_cell_feature_matrix, write_atera_proseg
 else:
     # Exposing the dynamic fallback to type checkers would also admit misspelled names.
     def __getattr__(name: str) -> object:

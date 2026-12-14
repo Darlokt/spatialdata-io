@@ -7,8 +7,10 @@
 Run these commands in the Python environment where you
 [installed spatialdata-io](../getting-started/installation.md#check-the-installation).
 
-Each conversion command reads local input and writes a SpatialData Zarr store.
-Choose a new output directory. Only Generic can append to a compatible store.
+Reader commands convert local input to a SpatialData Zarr store. Choose a new
+output directory. Only Generic can append to a compatible store.
+The [experimental Atera writers](../writers/atera/index.md) write
+individual Parquet or ZIP files instead.
 
 [Jump to commands and options](#commands-and-options) or
 [automate conversions](../user-guide/automation.md) for a batch of samples.

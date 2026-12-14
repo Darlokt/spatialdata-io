@@ -96,6 +96,20 @@ or polygon file to Zarr.
     generic_to_zarr
 ```
 
+## Experimental writers
+
+Export [Atera transcripts for Proseg](../writers/atera/proseg.md)
+directly from an ROI or [write a native count matrix](../writers/atera/cell-feature-matrix.md)
+from an Atera table.
+
+```{eval-rst}
+.. autosummary::
+    :toctree: api
+
+    write_atera_cell_feature_matrix
+    write_atera_proseg
+```
+
 ## Xenium images and selections
 
 Use these functions to add a registered image or interpret a region exported

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Added
 
+- [Experimental Atera writers](docs/writers/atera/index.md) support converting
+  transcripts to Parquet for Proseg and writing a cell-feature matrix archive
+  from an Atera table in Python or on the command line.
+
 - Readers with selectable outputs accept `elements="all"` and
   `--elements all` to [discover available products](docs/readers/index.md#select-and-inspect-outputs).
   Existing defaults and explicit lists keep their behavior.

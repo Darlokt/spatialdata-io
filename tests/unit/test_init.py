@@ -22,11 +22,27 @@ _EXTRA_EXPORTS = {
 
 
 def test_root_exports() -> None:
-    expected = {*STABLE, "generic_to_zarr", *_EXTRA_EXPORTS["generic"], *_EXTRA_EXPORTS["xenium"]}
+    expected = {
+        *STABLE,
+        "generic_to_zarr",
+        "write_atera_cell_feature_matrix",
+        "write_atera_proseg",
+        *_EXTRA_EXPORTS["generic"],
+        *_EXTRA_EXPORTS["xenium"],
+    }
     assert spatialdata_io.__version__
     assert set(spatialdata_io.__all__) == set(spatialdata_io._LAZY_IMPORTS) == expected
     assert dir(spatialdata_io) == sorted([*expected, "__version__"])
     assert spatialdata_io.generic_to_zarr is import_module("spatialdata_io.converters.generic_to_zarr").generic_to_zarr
+
+
+@pytest.mark.atera
+def test_atera_writer_exports() -> None:
+    writers = import_module("spatialdata_io.writers")
+    atera = import_module("spatialdata_io.writers.atera")
+    assert atera.__all__ == ["write_atera_cell_feature_matrix", "write_atera_proseg"]
+    for name in atera.__all__:
+        assert getattr(spatialdata_io, name) is getattr(writers, name) is getattr(atera, name)
 
 
 def test_api_reference_lists_public_functions() -> None:
