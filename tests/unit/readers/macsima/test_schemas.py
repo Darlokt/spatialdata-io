@@ -3,43 +3,36 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.macsima._schemas import exposure_ms, identifier, normalize_image_type
 
-if TYPE_CHECKING:
-    from spatialdata_io.readers.macsima._schemas import AcquisitionProfile
-
 _CONTEXT = ReaderErrorContext("macsima", "channel image", detected_version="v1.1")
 _PATH = Path("channel.tif")
 
 
 class TestNormalizeImageType:
-    """Each acquisition profile has its own vocabulary."""
+    """Canonical roles come only from recognized vendor codes."""
 
     @pytest.mark.parametrize(
-        ("value", "profile", "expected"),
+        ("value", "expected"),
         [
-            ("AntigenCycle", "MICS cycle type", "stain"),
-            ("BleachCycle", "MICS cycle type", "bleach"),
-            ("S", "ScanType", "stain"),
-            ("B", "ScanType", "bleach"),
-            ("AF", "ScanType", "autofluorescence"),
+            ("AntigenCycle", "stain"),
+            ("BleachCycle", "bleach"),
+            ("S", "stain"),
+            ("B", "bleach"),
+            ("AF", "autofluorescence"),
         ],
     )
-    def test_normalizes_known_values(self, value: str, profile: AcquisitionProfile, expected: str) -> None:
-        assert normalize_image_type(value, profile=profile, context=_CONTEXT, path=_PATH) == expected
+    def test_normalizes_known_values(self, value: str, expected: str) -> None:
+        assert normalize_image_type(value, context=_CONTEXT, path=_PATH) == expected
 
-    @pytest.mark.parametrize(
-        ("value", "profile"),
-        [("AF", "MICS cycle type"), ("S", "MICS cycle type"), ("AntigenCycle", "ScanType"), ("stain", "ScanType")],
-    )
-    def test_rejects_values_of_another_profile_or_unknown(self, value: str, profile: AcquisitionProfile) -> None:
-        with pytest.raises(ReaderFormatError, match=rf"detected version 'v1\.1'.*found image type '{value}'"):
-            normalize_image_type(value, profile=profile, context=_CONTEXT, path=_PATH)
+    @pytest.mark.parametrize("value", ["stain", "bleach", "Other"])
+    def test_unrecognized_codes_have_no_role(self, value: str) -> None:
+        with pytest.warns(UserWarning, match=rf"v1\.1.*channel\.tif.*unknown image type '{value}'"):
+            assert normalize_image_type(value, context=_CONTEXT, path=_PATH) is None
 
 
 @pytest.mark.parametrize("value", ["-1", "+1", "1.0", "0x01", "1_000", "9" * 4301, str(2**64)])

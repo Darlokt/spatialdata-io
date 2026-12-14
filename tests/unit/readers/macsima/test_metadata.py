@@ -111,6 +111,7 @@ def test_unreferenced_maps_and_duplicate_targets(tmp_path: Path) -> None:
         (("</Plate>", '<Well ID="Well:1" Row="4" Column="2"/></Plate>'), "Well"),
         (("</Pixels>", '<Plane TheC="0" TheZ="0" TheT="0"/></Pixels>'), "Plane"),
         ((">001<", ">18446744073709551616<"), "uint64"),
+        ((">S</M>", ">   </M>"), "discriminator"),
         ((">S</M>", '>S</M><M K="MICS cycle type">BleachCycle</M>'), "discriminator"),
         (('>1</M><M K="ScanType"', '>3</M><M K="ScanType"'), "acquisition cycle"),
         ((">1.1.1</M>", '>1.1.1</M><M K="Software version">v1.0</M>'), "producer version"),

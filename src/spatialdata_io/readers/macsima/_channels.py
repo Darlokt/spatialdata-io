@@ -38,7 +38,7 @@ class Channel:
 
     source: Header
     marker: str
-    image_type: ImageType
+    image_type: ImageType | None
     name: str
 
 

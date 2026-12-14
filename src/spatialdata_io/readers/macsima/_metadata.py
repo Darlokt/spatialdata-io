@@ -98,10 +98,10 @@ class Header:
     preprocessor: str | None
     preprocessor_version: str | None
 
-    def measurement(self) -> tuple[str, ImageType]:
+    def measurement(self) -> tuple[str, ImageType | None]:
         """Resolve the biological marker and type for a selected cycle."""
         profile = self.acquisition.profile
-        image_type = normalize_image_type(self.scan, profile=profile, context=self.context, path=self.path)
+        image_type = normalize_image_type(self.scan, context=self.context, path=self.path)
         if profile == "MICS cycle type":
             marker = self.reagent_name.partition("__")[0]
         else:
@@ -114,7 +114,7 @@ class Header:
             )
         return marker, image_type
 
-    def table_row(self, marker: str, image_type: ImageType) -> ChannelMetadata:
+    def table_row(self, marker: str, image_type: ImageType | None) -> ChannelMetadata:
         """Interpret optional optical and exposure fields only for emitted rows."""
         if self.acquisition.profile == "MICS cycle type":
             suffix = self.reagent_name.partition("__")[2]
@@ -128,7 +128,7 @@ class Header:
         return ChannelMetadata(
             marker,
             self.cycle,
-            image_type,
+            image_type or self.scan,
             self.acquisition.well,
             self.acquisition.roi_id,
             _value(self.reagent, "Fluorochrome", self.path, self.context),

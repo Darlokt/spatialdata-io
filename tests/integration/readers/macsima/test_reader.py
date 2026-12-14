@@ -18,7 +18,7 @@ from spatialdata.transformations import Scale, get_transformation
 from spatialdata_io import macsima
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from tests._assertions import json_object
+from tests._assertions import json_object, json_records
 from tests.integration._elements import check_all_products
 from tests.integration.readers.macsima._fixtures import (
     MICS_CHANNELS,
@@ -131,6 +131,60 @@ def test_nuclear_subset_keeps_all_stains_and_registered_grid(tmp_path: Path) -> 
     reopened = read_zarr(tmp_path / "filtered.zarr")
     _landmark(reopened, "nuclei_image")
     np.testing.assert_array_equal(full_resolution(reopened.images["nuclei_image"]).data.compute(), pixels[2][None])
+
+
+@pytest.mark.parametrize(("profile", "code"), [("MICS", "NewType"), ("ScanType", "stain")])
+def test_unknown_acquisitions_keep_vendor_text(tmp_path: Path, profile: Profile, code: str) -> None:
+    key = "MICS cycle type" if profile == "MICS" else "ScanType"
+    pixels = write_stack(
+        tmp_path,
+        [
+            ChannelSpec("DAPI", 0, "DAPI", extra_annotations={key: code}),
+            ChannelSpec("DAPI", 1, "DAPI", extra_annotations={key: "AF"}),
+        ],
+        profile=profile,
+    )
+    with pytest.warns(UserWarning, match=f"unknown image type '{code}'"):
+        result = macsima(tmp_path, elements="all")
+    assert list(result.images) == ["fullres_image"]
+    assert list(result.tables) == ["channel_table"]
+    assert result.tables["channel_table"].var["image_type"].tolist() == [code, "autofluorescence"]
+    np.testing.assert_array_equal(full_resolution(result.images["fullres_image"]).data.compute(), np.stack(pixels))
+    assert macsima(tmp_path, cycles=[1]).tables["channel_table"].var_names.tolist() == ["DAPI"]
+
+
+@pytest.mark.cli
+def test_padded_products_round_trip(tmp_path: Path, runner: CliRunner) -> None:
+    root = tmp_path / "run"
+    output = tmp_path / "run.zarr"
+    planes = write_stack(
+        root,
+        [
+            ChannelSpec("DAPI", 2, "DAPI", shape=(9, 12), offset=(3, -4)),
+            ChannelSpec("DAPI", 1, "PE", shape=(10, 14), offset=(-2, -1), extra_annotations={"ScanType": "NewType"}),
+        ],
+    )
+    with pytest.warns(UserWarning, match="zero-padding|NewType") as warnings:
+        invoked = runner.invoke(cli, ["macsima", "-i", str(root), "-o", str(output), "--elements", "all"])
+    assert invoked.exit_code == 0, invoked.output
+    assert any("zero-padding" in str(w.message) for w in warnings)
+    assert any("NewType" in str(w.message) for w in warnings)
+    shutil.rmtree(root)
+    restored = read_zarr(output)
+    expected = np.zeros((2, 14, 17), dtype=np.uint16)
+    expected[0, :10, 3:] = planes[1]
+    expected[1, 5:, :12] = planes[0]
+    products = json_object(restored.attrs, "macsima", "regions", "region_001", "products")
+    for key, data in (("fullres_image", expected), ("nuclei_image", expected[1:])):
+        _landmark(restored, key)
+        np.testing.assert_array_equal(full_resolution(restored.images[key]).data.compute(), data, strict=True)
+    full = json_records(json_object(products, "fullres_image")["channels"])
+    assert [c["padding_yx"] for c in full] == [[[0, 4], [3, 0]], [[5, 0], [0, 5]]]
+    assert full[0]["unrecognized_image_type"] == "NewType"
+    assert json_object(products, "nuclei_image")["channels"] == [full[1]]
+    assert "padding_yx" not in json_records(json_object(products, "channel_table")["channels"])[0]
+    assert restored.tables["channel_table"].var["image_type"].tolist() == ["NewType", "stain"]
+    assert restored.tables["nuclei_channel_table"].var_names.tolist() == ["DAPI (2)"]
 
 
 def test_table_only_has_no_image_graph(tmp_path: Path, mocker: MockerFixture) -> None:

@@ -175,6 +175,11 @@ def test_invalid_calibration(tmp_path: Path, size: str, unit: str, reason: str) 
         ('TheC="0"', 'TheC="0" PositionX="0" PositionXUnit="pixel"', "PositionX"),
         ('TheC="0"', 'TheC="0" PositionX="0" PositionY="0"', "pixel units"),
         ('TheC="0"', 'TheC="0" PositionX="1.5" PositionY="0" PositionXUnit="pixel" PositionYUnit="pixel"', "integral"),
+        (
+            'TheC="0"',
+            'TheC="0" PositionX="9007199254740993" PositionY="0" PositionXUnit="pixel" PositionYUnit="pixel"',
+            "magnitude",
+        ),
     ],
 )
 def test_invalid_plane_geometry(tmp_path: Path, old: str, new: str, field: str) -> None:
@@ -183,25 +188,65 @@ def test_invalid_plane_geometry(tmp_path: Path, old: str, new: str, field: str) 
         macsima(tmp_path)
 
 
-@pytest.mark.parametrize(
-    "other",
-    [
-        ChannelSpec("CD3", 1, "PE", offset=(0, 0)),
-        ChannelSpec("CD3", 1, "PE"),
-        ChannelSpec("CD3", 1, "PE", offset=(0, 2), shape=(12, 16)),
-    ],
-)
-def test_grid_mismatch_precedes_graph(tmp_path: Path, other: ChannelSpec, mocker: MockerFixture) -> None:
-    write_stack(tmp_path, [other, ChannelSpec("DAPI", 1, "DAPI", offset=(0, 2))])
-    read = mocker.spy(tiff_dask, "_read_tiff_selection")
+def test_different_sizes_without_positions_keep_top_left(tmp_path: Path) -> None:
+    planes = write_stack(
+        tmp_path, [ChannelSpec("A", 1, "PE", shape=(8, 15)), ChannelSpec("B", 1, "APC", shape=(12, 10))]
+    )
+    with pytest.warns(UserWarning, match="zero-padding"):
+        result = macsima(tmp_path, scale_factors=(2,))
+    expected = np.zeros((2, 12, 15), dtype=np.uint16)
+    expected[0, :8, :] = planes[0]
+    expected[1, :, :10] = planes[1]
+    image = result.images["fullres_image"]
+    assert isinstance(image, DataTree)
+    np.testing.assert_array_equal(full_resolution(image).data.compute(), expected, strict=True)
+
+
+def test_offset_tiles_stay_lazy_and_bounded(tmp_path: Path, mocker: MockerFixture) -> None:
+    path, pixels = _write_planes(
+        tmp_path,
+        (
+            ChannelSpec("A", 1, "PE", shape=(48, 32), offset=(-2, -3)),
+            ChannelSpec("B", 2, "APC", shape=(48, 32), offset=(14, 13)),
+        ),
+        storage="tiles",
+    )
+    reads = _record_selections(mocker)
+    executed: list[object] = []
+    with Callback(posttask=lambda *args: executed.append(args)):
+        with pytest.warns(UserWarning, match="zero-padding"):
+            result = macsima(tmp_path, chunks=(1, 16, 16), scale_factors=())
+        data = cloudpickle.loads(cloudpickle.dumps(full_resolution(result.images["fullres_image"]).data))
+    assert not executed
+    assert data.shape == (2, 64, 48)
+    assert data.chunks == ((1, 1), (16, 16, 16, 16), (16, 16, 16))
+    np.testing.assert_array_equal(data[1, :16, :16].compute(scheduler="synchronous"), 0)
+    assert not reads
+    np.testing.assert_array_equal(data[1, 34:36, 34:37].compute(scheduler="synchronous"), pixels[1][18:20, 18:21])
+    assert reads == [(path, (slice(16, 32), slice(16, 32)), 16 * 16 * 2)]
+
+
+def test_mixed_positions_and_nuclear_only_selection(tmp_path: Path) -> None:
+    pixels = write_stack(tmp_path, [ChannelSpec("CD3", 1, "PE"), ChannelSpec("DAPI", 1, "DAPI", offset=(0, 2))])
+    with pytest.warns(UserWarning, match="missing.*position|zero-padding") as warnings:
+        result = macsima(tmp_path)
+    assert any("missing plane positions" in str(w.message) for w in warnings)
+    expected = np.zeros((2, 12, 17), dtype=np.uint16)
+    expected[0, :, :15] = pixels[0]
+    expected[1, :, 2:] = pixels[1]
+    np.testing.assert_array_equal(full_resolution(result.images["fullres_image"]).data.compute(), expected)
+    alone = macsima(tmp_path, elements=["nuclei_image"])
+    np.testing.assert_array_equal(full_resolution(alone.images["nuclei_image"]).data.compute(), pixels[1][None])
+
+
+def test_dtype_mismatch_precedes_graph(tmp_path: Path, mocker: MockerFixture) -> None:
+    write_channel(tmp_path, SCAN_CHANNELS[0], index=0)
+    xml = scan_xml(1).replace('Type="uint16"', 'Type="uint8"')
+    tifffile.imwrite(tmp_path / "1.tif", np.zeros((12, 15), dtype=np.uint8), description=xml.encode(), metadata=None)
     build = mocker.patch("spatialdata_io.readers.macsima._images.read_tiff", wraps=tiff_dask.read_tiff)
-    with pytest.raises(ReaderFormatError, match="registered grid"):
+    with pytest.raises(ReaderFormatError, match="dtype"):
         macsima(tmp_path)
     build.assert_not_called()
-    result = macsima(tmp_path, elements=["nuclei_image"])
-    build.assert_called_once()
-    read.assert_not_called()
-    assert full_resolution(result.images["nuclei_image"]).shape == (1, 12, 15)
 
 
 def test_common_position_and_equivalent_units(tmp_path: Path) -> None:

@@ -47,8 +47,8 @@ measurements = channels[["marker", "cycle", "image_type"]]
 ```
 
 Each row describes one channel of `sdata.images["fullres_image"]` in
-image order. The default reads one region recursively and keeps all stain,
-bleach and autofluorescence measurements. If separate folders hold different
+image order. The default reads one region recursively and keeps all measurements,
+including those with unfamiliar acquisition types. If separate folders hold different
 regions, use [multiple-region mode](#multiple-regions). Raw fields and
 experiment backups require processing and registration in MACS iQ View.
 
@@ -78,7 +78,7 @@ and no spatial link. You can read it independently.
 | --- | --- |
 | `marker` | Biological marker text without display suffixes or cycle prefix |
 | `cycle` | Acquisition cycle, uint64 |
-| `image_type` | `stain`, `bleach` or `autofluorescence` |
+| `image_type` | `stain`, `bleach`, `autofluorescence` or the original unknown acquisition code |
 | `well` | External well identifier as text |
 | `roi_id` | Region of interest identifier, nullable UInt64 |
 | `fluorophore` | Optical label from the reagent's `Fluorochrome` |
@@ -186,12 +186,24 @@ micrometres. At 0.17 µm per pixel, the centre of row 2, column 4 maps to (0.765
 participating planes. The reader accepts µm (the OME default) and nm and rejects
 unrepresentable extents or centres.
 
-Participating planes must agree in shape and dtype and use default orientation. XY
-positions must be absent throughout or declare the same integral pair in pixel
-units throughout. A common position has no effect on the local origin. OME stage
-coordinates alone cannot establish the corner of a registered image. The reader
-rejects incompatible grids without translating, padding or resampling. Agreement
-alone cannot prove registration.
+Participating planes must share a dtype and use default orientation. The reader
+interprets OME `PositionX` and `PositionY` as the upper left corner of each
+processed plane in pixels. Both must be integral, in `pixel` units and smaller
+than 2⁵³ in absolute value. Partial pairs and physical stage coordinates fail.
+If both values are absent, the reader uses (0, 0) and warns if other planes
+declare positions. With no positions, all upper left corners coincide.
+
+The image spans the smallest rectangle covering the selected planes. Subtract
+the minimum X and Y from each position to find its column and row in the
+image. For example, planes starting at (−3, 4) and (2, 1) begin at column 0,
+row 3 and column 5, row 0 respectively. This applies even to equally sized
+planes. The reader warns when it pads uncovered pixels with zeros. These zeros
+are outside the measurement. No resampling or stitching takes place.
+
+When both images are requested, the nuclear image uses the full image grid.
+When only the nuclear image is requested, its grid covers just the matching
+stains. Changing the selected cycles or images can therefore change the local
+origin and extent. Table selection has no effect on the grid.
 
 ## Format-specific behavior
 
@@ -212,8 +224,12 @@ alone cannot prove registration.
   must agree numerically.
 - `AntigenCycle` and `S` denote stains, `BleachCycle` and `B` denote bleach, and
   `AF` denotes autofluorescence. Both public exports contain stains. OMAP-23 also
-  includes bleach. Support for `BleachCycle` and `AF` has been checked with
-  synthetic data.
+  includes bleach. The reader uses the same mapping for both profiles.
+  Unfamiliar nonblank codes trigger a warning and retain their original text
+  in `image_type`. They never receive a bleach suffix or enter nuclear products,
+  even if the vendor text is literally `bleach` or `stain`. Missing or blank
+  acquisition types still fail. Tests for `BleachCycle`, `AF`, unknown codes
+  and position-aware padding use synthetic data.
 - Channels are ordered by numeric cycle, marker with the `_background` bleach
   suffix and lexical relative path. Ties imply no chronology. The optional cycle
   prefix is applied before numbering repeated labels, including the first, as
@@ -222,7 +238,11 @@ alone cannot prove registration.
 - `sdata.attrs["macsima"]["regions"]["region_001"]` holds the logical folder
   basename, profile, sorted producer and format versions, preprocessor names and
   versions, and the frame and unit for images. Under `products`, every emitted key
-  has an ordered `channels` list with `name` and `file_uuid` (null if absent). The
+  has an ordered `channels` list with `name` and `file_uuid` (null if absent).
+  An unfamiliar code also appears under `unrecognized_image_type`. Each
+  padded image channel records `padding_yx` as
+  `[[top, bottom], [left, right]]` in native pixels. Omitted padding means
+  the plane already covers the image. Table records omit padding. The
   shared format version is set only when all emitted measurements declare the same
   `MetadataVersion`. Unknown annotation fields and private paths are omitted.
 
@@ -252,5 +272,6 @@ python -m spatialdata_io macsima -i experiment -o selected.zarr \
 Miltenyi Biotec describes the [raw acquisition files in section 3.1.3 of the software manual](https://static.miltenyibiotec.com/asset/150655405641/document_1himiastl16uff4a1hnierro6n?content-disposition=inline#page=26) and [registration in MACS iQ View](https://static.miltenyibiotec.com/asset/150655405641/document_pqr9fnu8q962n9lcl510jc9j7u/MACS_iQ_View_Analysis_Software_MACSima_Imaging_Platform_appnote#page=1).
 
 The [OME-TIFF specification](https://ome-model.readthedocs.io/en/stable/ome-tiff/specification.html#the-tiffdata-element) defines plane mappings. The [OME schema](https://www.openmicroscopy.org/Schemas/Documentation/Generated/OME-2016-06/ome_xsd.html) defines Plane positions.
+The [MACSima discussion of position units](https://github.com/scverse/spatialdata-io/issues/419#issuecomment-5728709320) describes integer pixel positions in processed exports. The reader follows the [padding convention for different image dimensions](https://github.com/scverse/spatialdata-io/pull/371) and also aligns equally sized planes.
 
 The supported annotation profiles reflect observations on [OMAP-10](https://doi.org/10.5281/zenodo.7875938) and [OMAP-23](https://doi.org/10.5281/zenodo.14008816). For smaller examples, use the [OMAP-10](https://doi.org/10.5281/zenodo.18196366) and [OMAP-23](https://doi.org/10.5281/zenodo.18196452) derivatives.

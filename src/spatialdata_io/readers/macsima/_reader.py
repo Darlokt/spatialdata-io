@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
+    from spatialdata_io.readers.macsima._images import Padding
     from spatialdata_io.readers.macsima._layout import MacsimaLayout, Region
 
 
@@ -122,18 +123,25 @@ def _metadata_values(values: Iterable[str | None]) -> list[JsonValue]:
     return [*sorted({value for value in values if value})]
 
 
-def _provenance(region: Region, products: tuple[Element, ...], versions: set[str | None]) -> dict[str, JsonValue]:
+def _provenance(
+    region: Region, products: tuple[Element, ...], versions: set[str | None], padding: dict[int, Padding]
+) -> dict[str, JsonValue]:
     """Associate each output label with its source UUID and summarize only emitted measurements."""
     emitted: set[int] = set()
     by_product: dict[str, JsonValue] = {}
     for product in products:
         indices = region.indices(product)
         emitted.update(indices)
-        by_product[region.key(product)] = {
-            "channels": [
-                {"name": region.channels[i].name, "file_uuid": region.channels[i].source.file_uuid} for i in indices
-            ]
-        }
+        channels: list[JsonValue] = []
+        for i in indices:
+            channel = region.channels[i]
+            entry: dict[str, JsonValue] = {"name": channel.name, "file_uuid": channel.source.file_uuid}
+            if channel.image_type is None:
+                entry["unrecognized_image_type"] = channel.source.scan
+            if product.endswith("_image") and i in padding:
+                entry["padding_yx"] = [list(pair) for pair in padding[i]]
+            channels.append(entry)
+        by_product[region.key(product)] = {"channels": channels}
 
     sources = [region.channels[i].source for i in emitted]
     formats = {s.context.detected_version for s in sources}
@@ -170,8 +178,9 @@ def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: Rast
     for region in layout.regions:
         available = tuple(p for p in products if region.indices(p))
         tables.update(_tables(region, available))
-        images.update(make_images(region, available, raster))
-        regions[region.region_id] = _provenance(region, available, versions)
+        region_images, padding = make_images(region, available, raster)
+        images.update(region_images)
+        regions[region.region_id] = _provenance(region, available, versions, padding)
 
     result = SpatialData(images=images, tables=tables)
     set_reader_provenance(result.attrs, reader="macsima", format_version=versions.pop() if len(versions) == 1 else None)
@@ -225,8 +234,8 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     nuclei_marker
         Exact stain marker from ``var["marker"]`` after cycle selection.
         Pass ``"DAPI"`` (the default) even when the channel label is
-        ``"R1 DAPI"``. Requires a nuclear product. Bleach and
-        autofluorescence measurements remain in the full products only.
+        ``"R1 DAPI"``. Requires a nuclear product. Bleach, autofluorescence
+        and unknown acquisition types remain in the full products only.
     channel_names
         ``"marker"`` uses marker names. ``"cycle_marker"`` prefixes
         ``R<cycle>`` and a space. Bleach adds ``_background``. Repeats receive
@@ -252,7 +261,10 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
         before filtering. Automatically skipped empty folders retain their
         ordinals. The corresponding records under
         ``attrs["macsima"]["regions"]`` give per-product labels and source
-        UUIDs in output order. A single region uses record ``region_001``.
+        UUIDs in output order. Padded planes record ``padding_yx`` as
+        ``[[top, bottom], [left, right]]`` in native pixels. Unrecognized
+        codes appear under ``unrecognized_image_type``. A single region
+        uses record ``region_001``.
 
     Raises
     ------
@@ -269,18 +281,24 @@ def macsima(  # noqa: PLR0913 - Independent scientific and raster options.
     Warns
     -----
     UserWarning
-        An ordinary non-OME preview or automatically discovered empty
-        region was skipped.
+        A preview or empty region was skipped, an unknown acquisition
+        code was preserved, some planes lacked positions while others
+        declared them, or the image required zero-padding.
 
     Notes
     -----
     The reader inspects headers eagerly and orders measurements by cycle,
-    marker with bleach suffix and logical path. Images require matching
-    registered grids and square physical sizes in µm or nm. The local
-    pixel edge is the origin. Scale maps pixel centres to micrometres in
-    ``global`` or the independent region frame, such as ``region_002``.
-    No stage translation or padding is applied. Table-only reads need
-    no physical calibration. Table columns are ``marker``, ``cycle`` (uint64),
+    marker with bleach suffix and logical path. Images require a common
+    dtype and matching square pixel sizes in µm or nm. Integral XY pixel
+    positions locate the upper left plane corners. An absent pair means
+    (0, 0). Planes are lazily zero-padded to their union, with the minimum
+    X and Y as the local origin. Nuclear stains share the full image grid
+    when both images are requested. Otherwise only the requested image
+    planes determine the grid. Scale maps pixel centres to micrometres
+    in ``global`` or the independent region frame, such as ``region_002``.
+    Table-only reads need no physical calibration. Unknown acquisition
+    codes retain their original text in ``image_type``. Table columns are
+    ``marker``, ``cycle`` (uint64),
     ``image_type``, ``well``, ``roi_id`` (nullable UInt64), ``fluorophore``,
     ``clone`` and ``exposure_ms`` (float64). Keep TIFFs available until
     lazy reads or writes finish. A compressed strip may span a whole plane.

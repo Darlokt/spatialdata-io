@@ -1,6 +1,7 @@
 """MACSiQView annotation vocabularies, units, and the channel-table contract.
 
-The Image discriminator selects the MICS or ScanType vocabulary.
+Both Image discriminators use the same acquisition code mapping.
+Keep unfamiliar codes as text without assigning them a scientific role.
 Parse padded decimal cycle and ROI identifiers as exact uint64 values.
 ExposureTime and Exposure time denote milliseconds in the examples.
 The reader assumes milliseconds when no unit is present and represents
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 
 import pyarrow as pa
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -33,10 +34,13 @@ if TYPE_CHECKING:
 type ImageType = Literal["stain", "bleach", "autofluorescence"]
 type AcquisitionProfile = Literal["MICS cycle type", "ScanType"]
 
-_IMAGE_TYPES: Mapping[AcquisitionProfile, Mapping[str, ImageType]] = MappingProxyType(
+_IMAGE_TYPES: Mapping[str, ImageType] = MappingProxyType(
     {
-        "MICS cycle type": MappingProxyType({"AntigenCycle": "stain", "BleachCycle": "bleach"}),
-        "ScanType": MappingProxyType({"S": "stain", "B": "bleach", "AF": "autofluorescence"}),
+        "AntigenCycle": "stain",
+        "BleachCycle": "bleach",
+        "S": "stain",
+        "B": "bleach",
+        "AF": "autofluorescence",
     }
 )
 
@@ -55,7 +59,7 @@ class ChannelMetadata:
 
     marker: str
     cycle: int
-    image_type: ImageType
+    image_type: str
     well: str | None
     roi_id: int | None
     fluorophore: str | None
@@ -106,13 +110,9 @@ def exposure_ms(text: str | None, unit: str | None, *, context: ReaderErrorConte
     )
 
 
-def normalize_image_type(
-    value: str, *, profile: AcquisitionProfile, context: ReaderErrorContext, path: Path
-) -> ImageType:
-    """Map one acquisition annotation to the canonical image type."""
-    vocabulary = _IMAGE_TYPES[profile]
-    if value not in vocabulary:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"image type {value!r}", expected=f"one of {sorted(vocabulary)}"
-        )
-    return vocabulary[value]
+def normalize_image_type(value: str, *, context: ReaderErrorContext, path: Path) -> ImageType | None:
+    """Keep unknown codes separate from roles even when the literal code is 'stain'."""
+    role = _IMAGE_TYPES.get(value)
+    if role is None:
+        warn_user(f"{context.describe(path=path)} has unknown image type {value!r}. Keeping the original label.")
+    return role
