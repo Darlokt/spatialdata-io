@@ -63,11 +63,12 @@ templates_path = ["_templates"]
 html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
 html_js_files = [("reader-filter.js", {"defer": "defer"})]
-html_logo = "_static/img/spatialdata_icon.svg"
+html_logo = "_static/img/spatialdata_io.svg"
+html_favicon = "_static/img/spatialdata_icon.svg"
 html_theme_options = {
     # Use the parent project's registry entry for the SpatialData subsite.
     "package": "spatialdata",
-    "logo": {"text": project},
+    "logo": {"alt_text": f"{project} home"},
     "show_toc_level": 3,  # Include the individual Click commands in the page navigation.
     "navigation_with_keys": False,
 }

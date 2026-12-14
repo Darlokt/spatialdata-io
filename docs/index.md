@@ -1,4 +1,4 @@
-# spatialdata-io
+# <span class="visually-hidden">spatialdata-io</span><img class="home-wordmark dark-light" src="_static/img/spatialdata_io.svg" alt="">
 
 Convert spatial omics datasets to [SpatialData](user-guide/spatialdata/index.md) in Python or
 from the command line. Save images, masks, transcripts and expression tables

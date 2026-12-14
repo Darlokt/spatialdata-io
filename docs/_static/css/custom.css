@@ -3,6 +3,31 @@ div.cell_output table.dataframe {
     font-size: 0.8em;
 }
 
+.bd-sidebar-primary .navbar-brand {
+    justify-content: center;
+}
+
+.bd-sidebar-primary .logo__image {
+    width: min(100%, 14rem);
+    height: auto;
+}
+
+.home-wordmark {
+    width: 26rem;
+    max-width: 100%;
+    height: auto;
+    vertical-align: middle;
+}
+
+/* Pass the selected docs theme to the wordmark inside the SVG image. */
+html[data-theme="light"] :is(.logo__image, .home-wordmark) {
+    color-scheme: light;
+}
+
+html[data-theme="dark"] :is(.logo__image, .home-wordmark) {
+    color-scheme: dark;
+}
+
 .reader-filter input {
     display: block;
     width: 100%;

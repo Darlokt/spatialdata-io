@@ -1,4 +1,4 @@
-![SpatialData banner](https://raw.githubusercontent.com/scverse/spatialdata/main/docs/_static/img/spatialdata_horizontal.svg)
+![spatialdata-io](https://raw.githubusercontent.com/scverse/spatialdata-io/main/docs/_static/img/spatialdata_io.svg)
 
 # spatialdata-io
 
