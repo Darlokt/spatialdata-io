@@ -266,6 +266,20 @@ class TestDatasetManifest:
     def test_manifest_is_valid(self) -> None:
         manifest.validate_datasets()
 
+    def test_stomics_demos_are_disabled_pending_permission(self) -> None:
+        keys = {dataset.key for dataset in manifest.DATASETS}
+        assert keys.isdisjoint({"stereoseq_mouse_eyeball", "stereoseq_mouse_kidney_saw7"})
+        assert {"stereoseq_saw6_square", "stereoseq_saw7_1_square"} <= keys
+
+    def test_rejects_non_boolean_artifact_permission(self, tmp_path: Path) -> None:
+        path = tmp_path / "manifest.toml"
+        path.write_text(
+            '[[datasets]]\nkey = "a"\ngroup = "a"\nextracted_dir = "a"\n'
+            'source = "example"\ndoi = "10.0000/example"\ninclude_in_artifact = "false"\n'
+        )
+        with pytest.raises(ValueError, match=r"include_in_artifact.*boolean"):
+            manifest.load_datasets(path)
+
     def test_returns_dataset_by_key(self) -> None:
         dataset = manifest.get_dataset("seqfish")
 
@@ -721,6 +735,24 @@ class TestMain:
 
         assert attempted == ["default", "large", "large"]
         assert "large\tlarge-scans\tlarge\texample (opt-in)" in capsys.readouterr().out
+
+    def test_artifacts_require_explicit_permission(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        shared = replace(_make_dataset("shared"), include_in_artifact=True)
+        direct = _make_dataset("direct")
+        monkeypatch.setattr(download_test_data, "DATASETS", (shared, direct))
+        download = mocker.patch.object(download_test_data, "download_dataset")
+        args = ["--output", str(tmp_path), "--for-artifact"]
+        download_test_data.main(args)
+        download.assert_called_once_with(shared, tmp_path, force=False)
+        download.reset_mock()
+        with pytest.raises(SystemExit, match=r"Cannot include.*direct"):
+            download_test_data.main([*args, "--dataset", "shared", "--dataset", "direct"])
+        (tmp_path / "direct").mkdir()
+        with pytest.raises(SystemExit, match="empty output directory"):
+            download_test_data.main(args)
+        download.assert_not_called()
 
     def test_downloads_multiple_selected_datasets(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         first = _make_dataset("first")

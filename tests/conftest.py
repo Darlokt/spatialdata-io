@@ -69,6 +69,13 @@ def require_test_dataset(test_data_dir: Path) -> Callable[[str], Path]:
     """Return a dataset path or skip the test if the dataset is unavailable."""
 
     def _require_test_dataset(dataset_key: str) -> Path:
+        # These local demos are absent from the manifest pending STOmics permission for automated downloads.
+        if dataset_key in {"stereoseq_mouse_eyeball", "stereoseq_mouse_kidney_saw7"}:
+            local_path = test_data_dir / dataset_key
+            if not local_path.is_dir():
+                pytest.skip(f"Local STOmics demo not found at {local_path}. Automatic downloads are disabled.")
+            return local_path
+
         dataset = cast("TestDatasetType", _DATASET_MANIFEST.get_dataset(dataset_key))
         path: Path = test_data_dir / dataset.extracted_dir
         if dataset.test_path:

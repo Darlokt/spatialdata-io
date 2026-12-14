@@ -158,6 +158,15 @@ def _assert_native_square(table: AnnData, source: Path) -> None:
         np.testing.assert_array_equal(table.obs["instance_id"].iloc[start:stop], np.arange(start, stop))
 
 
+def _stage_original(source: Path, destination: Path) -> None:
+    """Share read-only vendor files when the temporary layout is on the same filesystem."""
+    try:
+        destination.hardlink_to(source)
+    except OSError:
+        # Temporary directories can be on a different volume or disallow hard links.
+        copyfile(source, destination)
+
+
 def _write_square_prefix(source: Path, destination: Path) -> None:
     """Copy complete leading feature spans, capped at 24 features and 50,000 events.
 
@@ -446,8 +455,8 @@ class TestStereoseqData:
         # Reconstruct the documented tree from original individual downloads;
         # this is not an untouched vendor directory archive. Only squares are reduced.
         cells, square = "C02533C1.cellbin.gef", "C02533C1.tissue.gef"
-        copyfile(root / cells, flat / cells)
-        copyfile(root / cells, numbered / "051.cellcut" / cells)
+        _stage_original(root / cells, flat / cells)
+        _stage_original(root / cells, numbered / "051.cellcut" / cells)
         _write_square_prefix(root / square, flat / square)
         copyfile(flat / square, numbered / "05.tissuecut" / square)
 
@@ -485,10 +494,10 @@ class TestStereoseqData:
         square = "C04687E314.raw.gef"
         registered = "C04687E314_HE_regist.tif"
         for filename in (cells, adjusted):
-            copyfile(root / filename, flat / filename)
-            copyfile(root / filename, expressions / filename)
-        copyfile(root / registered, flat / registered)
-        copyfile(root / registered, images / registered)
+            _stage_original(root / filename, flat / filename)
+            _stage_original(root / filename, expressions / filename)
+        _stage_original(root / registered, flat / registered)
+        _stage_original(root / registered, images / registered)
         _write_square_prefix(root / square, flat / square)
         copyfile(flat / square, expressions / square)
 

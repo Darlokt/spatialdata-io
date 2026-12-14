@@ -24,6 +24,7 @@ uv.lock
 /data/
 /node_modules/
 /.coverage*
+/coverage.xml
 /tests/data/
 
 # docs

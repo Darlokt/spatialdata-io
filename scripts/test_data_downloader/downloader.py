@@ -122,8 +122,20 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(f"{dataset.key}\t{dataset.group}\t{dataset.extracted_dir}\t{dataset.source}{selection}")
         return
 
+    selected = _selected_datasets(args.dataset, args.group)
+    if args.for_artifact:
+        # CI uploads the whole output tree, including anything left by an earlier download.
+        if args.output.exists() and any(args.output.iterdir()):
+            msg = "--for-artifact requires an empty output directory."
+            raise SystemExit(msg)
+        excluded = [dataset.key for dataset in selected if not dataset.include_in_artifact]
+        if excluded and (args.dataset or args.group):
+            msg = f"Cannot include in shared artifacts: {', '.join(excluded)}"
+            raise SystemExit(msg)
+        selected = [dataset for dataset in selected if dataset.include_in_artifact]
+
     failures: list[DatasetDownloadError] = []
-    for dataset in _selected_datasets(args.dataset, args.group):
+    for dataset in selected:
         try:
             download_dataset(dataset, args.output, force=args.force)
         except DatasetDownloadError as exc:
@@ -154,6 +166,9 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="append",
         choices=groups,
         help="Dataset group to download. May be passed multiple times.",
+    )
+    parser.add_argument(
+        "--for-artifact", action="store_true", help="Prepare only datasets approved for shared CI artifacts."
     )
     parser.add_argument("--force", action="store_true", help="Redownload and replace existing selected datasets.")
     parser.add_argument("--list", action="store_true", help="List available datasets and exit.")

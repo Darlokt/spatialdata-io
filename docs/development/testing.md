@@ -253,9 +253,13 @@ uv run --no-sync pytest -n 6
 
 Run serially if the selected tests share resources that cannot be isolated.
 Use `-m "not data"` where optional datasets are unavailable. To run the
-configured Python and dependency matrix locally, use `uvx hatch test --all`.
-CI uses stable dependencies on Python 3.12 and 3.14, plus an advisory
-pre-release dependency run on Python 3.14. Each environment runs offline
-and downloaded-data tests in separate jobs. A failed download leaves
-the offline results available.
-[Test workflow](https://github.com/scverse/spatialdata-io/blob/main/.github/workflows/test.yaml)
+local Hatch matrix, use `uvx hatch test --all`. Pytest retains temporary
+directories for failed tests. To inspect a passing test's files, pass
+`-o tmp_path_retention_policy=all`.
+
+The [test workflow](https://github.com/scverse/spatialdata-io/blob/main/.github/workflows/test.yaml)
+runs the offline suite and per-reader coverage check on Python 3.12 and
+3.14. A separate Python 3.14 job runs the default downloaded-data tests.
+Scheduled runs also test the data on Python 3.12 and run an advisory
+offline job with pre-release dependencies on Python 3.14. Codecov receives
+the two stable Python 3.14 reports under the `offline` and `data` flags.

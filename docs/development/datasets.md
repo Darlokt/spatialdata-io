@@ -56,12 +56,32 @@ dataset under the output parent. A failed fetch or extraction leaves an
 existing dataset in place. If several datasets are selected, the remaining
 downloads are attempted and the command reports failed keys with exit status 1.
 
-CI looks for the latest successful `data-default-<manifest hash>` artifact
-prepared on `main` for the current registry. A manual download of selected
-keys produces a separate `data-selected-<manifest hash>` artifact.
-The data job installs missing default datasets and checks each default input
-directory. The offline job runs independently without downloading data. Local tests still skip unavailable
-datasets, and opt-in datasets still require an explicit selection.
+### Shared CI artifacts
+
+The preparation workflow runs monthly and when the registry or preparation
+code changes on `main`. It runs the downloader with `--for-artifact` in a
+fresh directory. Only entries marked `include_in_artifact = true` qualify.
+A manual selection produces a separate `data-selected-<manifest hash>`
+artifact and rejects keys without sharing permission.
+
+The integration job looks for a successful preparation run on `main` with
+a matching `data-default-<manifest hash>` artifact. It then runs the normal
+downloader for missing defaults. If there is no matching artifact, the job
+downloads all defaults from their sources. Offline tests run independently.
+
+Downloads of the STOmics mouse eyeball and kidney demos are paused pending
+permission for automated access. Their tests still run when the test data
+directory contains `stereoseq_mouse_eyeball/` or `stereoseq_mouse_kidney_saw7/`,
+respectively. The two human thymus Stereo-seq datasets from Zenodo remain
+available through the downloader.
+
+The shared artifact omits unused morphology stacks, transcript CSVs, HTML
+reports and auxiliary archives from the Xenium breast and lung bundles.
+With the current registry, allow about 4.2 GiB for extracted default data
+with the artifact or 4.6 GiB for a fresh direct download, plus space for
+staging, the environment and temporary test files. Local downloads retain
+the full ZIP contents. Existing directories are reused unless you pass
+`--force`.
 
 ## Register a dataset
 
@@ -84,6 +104,8 @@ datasets, and opt-in datasets still require an explicit selection.
    and may contain lowercase letters, digits, underscores and hyphens.
    Choose a unique key and a unique, single-component `extracted_dir`. For
    large fixtures that should require an explicit selector, set `opt_in = true`.
+   Set `include_in_artifact = true` only after confirming permission to
+   redistribute the files. Leave it unset for direct downloads only.
    Set `test_path` if the reader's input directory is nested inside it.
    Paths are relative and cannot contain `..`.
 3. **Choose one source form** from the table below. For each direct URL,

@@ -15,120 +15,114 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  MPLBACKEND: agg
+
 jobs:
-  # Get the test environment from hatch as defined in pyproject.toml.
-  # This ensures that the pyproject.toml is the single point of truth for test definitions and the same tests are
-  # run locally and on continuous integration.
-  # Check [[tool.hatch.envs.hatch-test.matrix]] in pyproject.toml and https://hatch.pypa.io/latest/environment/ for
-  # more details.
-  get-environments:
-    runs-on: ubuntu-slim
-    outputs:
-      envs: ${{ steps.get-envs.outputs.envs }}
+  test:
+    name: Python ${{ matrix.python }} (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write  # Codecov OIDC
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+        suite: [offline, data]
+        scheduled:
+          - ${{ github.event_name == 'schedule' }}
+        exclude:
+          - python: "3.12"
+            suite: data
+            scheduled: false
+
     steps:
       - &clone
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           filter: blob:none
           fetch-depth: 0
           persist-credentials: false
-      - &setup-uv
-        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
-      - name: Get test environments
-        id: get-envs
-        run: |
-          ENVS_JSON=$(uvx hatch env show --json | jq -c 'to_entries
-            | map(
-                select(.key | startswith("hatch-test"))
-                | {
-                    name: .key,
-                    label: (if (.key | contains("pre")) then .key + " (PRE-RELEASE DEPENDENCIES)" else .key end),
-                    python: .value.python
-                  }
-              )')
-          echo "envs=${ENVS_JSON}" | tee $GITHUB_OUTPUT
-
-  # Offline checks report independently of dataset availability.
-  test:
-    needs: get-environments
-    permissions:
-       id-token: write  # for codecov OIDC
-       contents: read
-       actions: read  # to download the test data artifact
-
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [offline, data]
-        env: ${{ fromJSON(needs.get-environments.outputs.envs) }}
-
-    name: ${{ matrix.env.label }} (${{ matrix.suite }})
-    runs-on: ubuntu-latest
-    continue-on-error: ${{ contains(matrix.env.name, 'pre') }}  # make "all-green" pass even if pre-release job fails
-    env:
-      UV_PYTHON: ${{ matrix.env.python }}
-      MPLBACKEND: agg
-      PLATFORM: ubuntu-latest
-      DISPLAY: :42
-
-    steps:
-      - *clone
-      - *setup-uv
-      - name: Download artifact of test data
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - run: uv sync --no-dev --group test
+      - run: uv pip list
+      - name: Download prepared datasets
         if: matrix.suite == 'data'
-        uses: dawidd6/action-download-artifact@07ab29fd4a977ae4d2b275087cf67563dfdf0295 # v9
+        uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
         with:
           workflow: prepare_test_data.yaml
           branch: main
+          workflow_conclusion: success
+          allow_forks: false
           name: data-default-${{ hashFiles('scripts/test_data_downloader/datasets.toml') }}
           search_artifacts: true
           if_no_artifact_found: warn
           path: ./data
-      - name: Create Hatch environment
-        run: uvx hatch env create ${{ matrix.env.name }}
-      - name: Ensure all default test datasets are installed
+      - name: Fetch any missing default datasets
         if: matrix.suite == 'data'
-        run: uvx hatch run ${{ matrix.env.name }}:python scripts/test_data_downloader --output ./data
-      - name: List installed package versions
-        run: uvx hatch run ${{ matrix.env.name }}:uv pip list
-      - name: Run offline tests
-        if: matrix.suite == 'offline'
-        run: >-
-          uvx hatch run ${{ matrix.env.name }}:run -v --color=yes -n auto --cov-report=xml
-          -m "not data" --check-reader-collection
-      - name: Check coverage for each reader
-        if: matrix.suite == 'offline'
-        run: uvx hatch run ${{ matrix.env.name }}:python -m tests.check_reader_coverage
+        run: uv run --no-sync python scripts/test_data_downloader --output ./data
       - name: Run downloaded-data tests
         if: matrix.suite == 'data'
-        run: uvx hatch run ${{ matrix.env.name }}:run -v --color=yes -n auto --cov-report=xml -m data
+        run: uv run --no-sync pytest -n auto --cov-report=xml -m data
+      - name: Run offline tests
+        if: matrix.suite == 'offline'
+        run: &offline uv run --no-sync pytest -n auto --cov-report=xml -m "not data" --check-reader-collection
+      - name: Check coverage for each reader
+        if: matrix.suite == 'offline'
+        run: uv run --no-sync python -m tests.check_reader_coverage
       - name: Upload coverage
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        if: matrix.python == '3.14'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          name: ${{ matrix.env.name }}-${{ matrix.suite }}
+          name: python-${{ matrix.python }}-${{ matrix.suite }}
+          flags: ${{ matrix.suite }}
+          files: coverage.xml
+          disable_search: true
           fail_ci_if_error: true
           use_oidc: true
+
+  prerelease:
+    name: Python 3.14 (pre-release dependencies)
+    if: github.event_name == 'schedule'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    env:
+      UV_PRERELEASE: allow
+    steps:
+      - *clone
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --no-dev --group test
+      - run: uv pip list
+      - run: *offline
 
   lint:
     name: Pre-commit checks
     runs-on: ubuntu-latest
     steps:
       - *clone
-      - *setup-uv
-      - run: uv sync --group dev --group test
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --group dev --group test --group benchmark
       - run: uv run --no-sync prek run --all-files --show-diff-on-failure --color=always
+      - run: uv run --no-sync asv check --python=same
 
-  # Check that all tests defined above pass. This makes it easy to set a single "required" test in branch
-  # protection instead of having to update it frequently. See https://github.com/re-actors/alls-green#why.
+  # Preserve the existing required check name for branch protection.
   check:
     name: Tests pass in all hatch environments
     if: always()
-    needs:
-      - get-environments
-      - test
-      - lint
+    needs: [test, lint]
     runs-on: ubuntu-latest
     steps:
-        - uses: re-actors/alls-green@05ac9388f0aebcb5727afa17fcccfecd6f8ec5fe # v1.2.2
-          with:
-            jobs: ${{ toJSON(needs) }}
+      - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}

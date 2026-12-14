@@ -12,7 +12,9 @@ from typing import Any
 DATASETS_TOML = Path(__file__).with_name("datasets.toml")
 COMMON_REQUIRED_FIELDS = ("key", "group", "extracted_dir", "source")
 STRING_SOURCE_FIELDS = ("test_path", "url", "known_hash", "doi")
-ALLOWED_FIELDS = frozenset(COMMON_REQUIRED_FIELDS) | frozenset(STRING_SOURCE_FIELDS) | {"assets", "opt_in"}
+ALLOWED_FIELDS = (
+    frozenset(COMMON_REQUIRED_FIELDS) | frozenset(STRING_SOURCE_FIELDS) | {"assets", "opt_in", "include_in_artifact"}
+)
 ASSET_REQUIRED_FIELDS = frozenset({"url", "known_hash", "target"})
 ASSET_OPTIONAL_FIELDS = frozenset({"extract", "prefix_bytes"})
 ASSET_ALLOWED_FIELDS = ASSET_REQUIRED_FIELDS | ASSET_OPTIONAL_FIELDS
@@ -83,6 +85,8 @@ class TestDataset:
         Independently downloaded and verified files assembled into one dataset.
     opt_in
         Whether a download requires explicit selection by key or group.
+    include_in_artifact
+        Whether CI can share the dataset in a prepared download artifact.
     """
 
     key: str
@@ -95,6 +99,7 @@ class TestDataset:
     doi: str = ""
     assets: tuple[DatasetAsset, ...] = ()
     opt_in: bool = False
+    include_in_artifact: bool = False
 
 
 def load_datasets(path: str | Path = DATASETS_TOML) -> tuple[TestDataset, ...]:
@@ -158,9 +163,10 @@ def validate_datasets(datasets: tuple[TestDataset, ...] | None = None) -> None:
     seen_extracted_dirs: set[str] = set()
     for dataset in datasets:
         _validate_dataset_strings(dataset)
-        if not isinstance(dataset.opt_in, bool):
-            msg = f"Dataset {dataset.key!r} field 'opt_in' must be a boolean."
-            raise ValueError(msg)
+        for field in ("opt_in", "include_in_artifact"):
+            if not isinstance(getattr(dataset, field), bool):
+                msg = f"Dataset {dataset.key!r} field {field!r} must be a boolean."
+                raise ValueError(msg)
         _validate_identifier(dataset.key, dataset_key=dataset.key, field="key")
         _validate_identifier(dataset.group, dataset_key=dataset.key, field="group")
         _validate_relative_path(

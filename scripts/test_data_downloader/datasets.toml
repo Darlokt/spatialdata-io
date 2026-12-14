@@ -10,6 +10,7 @@ url = "https://cf.10xgenomics.com/samples/xenium/2.0.0/Xenium_V1_human_Breast_2f
 known_hash = "sha256:cc1e987b06aa748a6b24d3d6f51fc0d6765daa4836c483f14ec4f1bd18b1779b"
 extracted_dir = "Xenium_V1_human_Breast_2fov_outs"
 source = "10x Genomics Xenium 2.0.0, CC BY 4.0"
+include_in_artifact = true
 
 # 10x Genomics Xenium 2.0.0
 [[datasets]]
@@ -19,6 +20,7 @@ url = "https://cf.10xgenomics.com/samples/xenium/2.0.0/Xenium_V1_human_Lung_2fov
 known_hash = "sha256:acc353069871eeda9977fc80f0d11e81eef8b7a683212819cd892d983c4e4d91"
 extracted_dir = "Xenium_V1_human_Lung_2fov_outs"
 source = "10x Genomics Xenium 2.0.0, CC BY 4.0"
+include_in_artifact = true
 
 # 10x Genomics Xenium 3.0.0 (5K) Mouse ileum, multimodal cell segmentation. The archive matches the
 # published MD5 be9d917eaac2ade708c111132f0f379d; earlier read failures came from the pyarrow 22.0.0
@@ -30,6 +32,7 @@ url = "https://cf.10xgenomics.com/samples/xenium/3.0.0/Xenium_Prime_MultiCellSeg
 known_hash = "sha256:c4d028676e8b74d0241f77306685d12c237acb9d7ded7d41333ca9398ddc56bf"
 extracted_dir = "Xenium_Prime_MultiCellSeg_Mouse_Ileum_tiny_outs"
 source = "10x Genomics Xenium 3.0.0, CC BY 4.0"
+include_in_artifact = true
 
 # 10x Genomics Xenium 3.0.0 (5K) Mouse ileum, nuclear expansion
 [[datasets]]
@@ -39,6 +42,7 @@ url = "https://cf.10xgenomics.com/samples/xenium/3.0.0/Xenium_Prime_Mouse_Ileum_
 known_hash = "sha256:72dc2353825f6049959fa85e3c0617abd2a7cfb1c19531a2bba2d246fa276cd3"
 extracted_dir = "Xenium_Prime_Mouse_Ileum_tiny_outs"
 source = "10x Genomics Xenium 3.0.0, CC BY 4.0"
+include_in_artifact = true
 
 # 10x Genomics Xenium 4.0.0 (v1) Human ovary, nuclear expansion
 [[datasets]]
@@ -48,6 +52,7 @@ url = "https://cf.10xgenomics.com/samples/xenium/4.0.0/Xenium_V1_Human_Ovary_tin
 known_hash = "sha256:72b9a6d73ec428dd823e9a0d1e3b70d6f0538ec79f67fa7591f034af0894c764"
 extracted_dir = "Xenium_V1_Human_Ovary_tiny_outs"
 source = "10x Genomics Xenium 4.0.0, CC BY 4.0"
+include_in_artifact = true
 
 # 10x Genomics Xenium 4.0.0 (v1) Human ovary, multimodal cell segmentation
 [[datasets]]
@@ -57,6 +62,7 @@ url = "https://cf.10xgenomics.com/samples/xenium/4.0.0/Xenium_V1_MultiCellSeg_Hu
 known_hash = "sha256:9b154a3c08360fe690c83e0e6a6710d0c5656ec93a6e3ff969b3950d291479b0"
 extracted_dir = "Xenium_V1_MultiCellSeg_Human_Ovary_tiny_outs"
 source = "10x Genomics Xenium 4.0.0, CC BY 4.0"
+include_in_artifact = true
 
 # 10x Genomics Xenium 4.0.0 (v1+Protein) Human kidney, multimodal cell segmentation
 [[datasets]]
@@ -66,6 +72,7 @@ url = "https://cf.10xgenomics.com/samples/xenium/4.0.0/Xenium_V1_Protein_Human_K
 known_hash = "sha256:abd7e8f7fd047dcc6afdb1e9eece90d4533d3ead053c6f05c482be050bdf79d2"
 extracted_dir = "Xenium_V1_Protein_Human_Kidney_tiny_outs"
 source = "10x Genomics Xenium 4.0.0, CC BY 4.0"
+include_in_artifact = true
 
 # 10x Genomics XOA 1.0.2 fresh-frozen mouse brain subset: integer cell IDs, binary feature names.
 # Individually published outs members; the 3.5 GB outs.zip, the 3D stack and Explorer files are omitted.
@@ -75,6 +82,7 @@ key = "xenium_mouse_brain_subset"
 group = "xenium"
 extracted_dir = "Xenium_V1_FF_Mouse_Brain_Coronal_Subset_CTX_HP_members"
 source = "10x Genomics XOA 1.0.2 (integer cell IDs), selected outs members and CSV/MTX twins, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://cf.10xgenomics.com/samples/xenium/1.0.2/Xenium_V1_FF_Mouse_Brain_Coronal_Subset_CTX_HP/Xenium_V1_FF_Mouse_Brain_Coronal_Subset_CTX_HP_experiment.xenium"
@@ -131,11 +139,6 @@ url = "https://cf.10xgenomics.com/samples/xenium/1.0.2/Xenium_V1_FF_Mouse_Brain_
 known_hash = "sha256:f469ff9e9b152d30788d74fd861f0414b07dcc46191ab13b3d196628b632cab6"
 target = "morphology_focus.ome.tif"
 
-[[datasets.assets]]
-url = "https://cf.10xgenomics.com/samples/xenium/1.0.2/Xenium_V1_FF_Mouse_Brain_Coronal_Subset_CTX_HP/Xenium_V1_FF_Mouse_Brain_Coronal_Subset_CTX_HP_morphology_mip.ome.tif"
-known_hash = "sha256:6594330846559f82587f25b64519254e8338b7193439117cac7b65957073e389"
-target = "morphology_mip.ome.tif"
-
 # CSV and MatrixMarket twins of the same bundle: the stripped-deposit contract.
 
 [[datasets.assets]]
@@ -166,6 +169,7 @@ key = "xenium_brain_addon"
 group = "xenium"
 extracted_dir = "Xenium_V1_FFPE_Human_Brain_Healthy_With_Addon_members"
 source = "10x Genomics XOA 1.3.0.5 (first hexadecimal cell IDs), selected outs members, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://cf.10xgenomics.com/samples/xenium/1.3.0/Xenium_V1_FFPE_Human_Brain_Healthy_With_Addon/Xenium_V1_FFPE_Human_Brain_Healthy_With_Addon_experiment.xenium"
@@ -222,11 +226,6 @@ url = "https://cf.10xgenomics.com/samples/xenium/1.3.0/Xenium_V1_FFPE_Human_Brai
 known_hash = "sha256:f1c63f9346c8eeab5a4456c576e9748d9a8e962b02ab898708c5f5a327eb4780"
 target = "morphology_focus.ome.tif"
 
-[[datasets.assets]]
-url = "https://cf.10xgenomics.com/samples/xenium/1.3.0/Xenium_V1_FFPE_Human_Brain_Healthy_With_Addon/Xenium_V1_FFPE_Human_Brain_Healthy_With_Addon_morphology_mip.ome.tif"
-known_hash = "sha256:82e7c624a24a0929b21747ae7d9b8f778a34aecacfaebaee4a3b7b37bafe80a7"
-target = "morphology_mip.ome.tif"
-
 # 10x Genomics XOA 1.9.0.1 human heart: hexadecimal cell IDs with seg_mask_value, plus the
 # Explorer-aligned H&E image and its alignment matrix. Individually published files.
 # https://www.10xgenomics.com/datasets/human-heart-data-xenium-human-multi-tissue-and-cancer-panel-1-standard
@@ -235,6 +234,7 @@ key = "xenium_heart"
 group = "xenium"
 extracted_dir = "Xenium_V1_hHeart_nondiseased_section_FFPE_members"
 source = "10x Genomics XOA 1.9.0.1 (hexadecimal cell IDs), selected outs members, CSV/MTX twins and an aligned H&E, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://cf.10xgenomics.com/samples/xenium/1.9.0/Xenium_V1_hHeart_nondiseased_section_FFPE/Xenium_V1_hHeart_nondiseased_section_FFPE_experiment.xenium"
@@ -292,11 +292,6 @@ known_hash = "sha256:241cd8532ff2800ca73cc2b41eb1323bdcc8caae39794e281d08bf912cd
 target = "morphology_focus.ome.tif"
 
 [[datasets.assets]]
-url = "https://cf.10xgenomics.com/samples/xenium/1.9.0/Xenium_V1_hHeart_nondiseased_section_FFPE/Xenium_V1_hHeart_nondiseased_section_FFPE_morphology_mip.ome.tif"
-known_hash = "sha256:b901a9e3bb7c969faf49a5cd159925cf23abe1f9f1ca4366c9c2b3b58a653052"
-target = "morphology_mip.ome.tif"
-
-[[datasets.assets]]
 url = "https://cf.10xgenomics.com/samples/xenium/1.9.0/Xenium_V1_hHeart_nondiseased_section_FFPE/Xenium_V1_hHeart_nondiseased_section_FFPE_he_image.ome.tif"
 known_hash = "sha256:e52d6bfc3af8bd3e89038c7e476a4b881a982505e6078cef6cac3f13b4770b2b"
 target = "he_image.ome.tif"
@@ -339,6 +334,7 @@ key = "visium_v1_human_lymph_node"
 group = "visium"
 extracted_dir = "V1_Human_Lymph_Node"
 source = "10x Genomics Visium, Space Ranger 1.1.0, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://cf.10xgenomics.com/samples/spatial-exp/1.1.0/V1_Human_Lymph_Node/V1_Human_Lymph_Node_filtered_feature_bc_matrix.h5"
@@ -356,6 +352,7 @@ key = "visium_v2_1_mouse_brain"
 group = "visium"
 extracted_dir = "V1_Adult_Mouse_Brain"
 source = "10x Genomics Visium, Space Ranger 2.1.0, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://cf.10xgenomics.com/samples/spatial-exp/2.1.0/V1_Adult_Mouse_Brain/V1_Adult_Mouse_Brain_filtered_feature_bc_matrix.h5"
@@ -380,6 +377,7 @@ url = "https://cf.10xgenomics.com/samples/spatial-exp/4.0.1/Visium_HD_Tiny_3prim
 known_hash = "sha256:38be766fc4fa077f083b74d9a6746ab6db985838dbbba3006b5a36c51a3c5a50"
 extracted_dir = "Visium_HD_Tiny_3prime_Dataset_outs"
 source = "10x Genomics Visium HD 4.0.1, CC BY 4.0"
+include_in_artifact = true
 
 # -------
 # we received written permission to make the following dataset public and integrate it in the CI system of spatialdata-io
@@ -391,6 +389,7 @@ url = "https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-test-datas
 known_hash = "sha256:553208b2bab71e45fe0fd3799478aa03894270c8e447cecc6366c0bd412256c0"
 extracted_dir = "seqfish-2-test-dataset"
 source = "Spatial Genomics seqFISH v2, public test data"
+include_in_artifact = true
 test_path = "instrument 2 official"
 
 # -------
@@ -403,6 +402,7 @@ group = "macsima"
 doi = "10.5281/zenodo.18196452"
 extracted_dir = "OMAP23_small"
 source = "MACSima OMAP23, CC BY 4.0"
+include_in_artifact = true
 
 # OMAP-10, MICS cycle type annotations without a declared MetadataVersion.
 [[datasets]]
@@ -411,6 +411,7 @@ group = "macsima"
 doi = "10.5281/zenodo.18196366"
 extracted_dir = "OMAP10_small"
 source = "MACSima OMAP10, CC BY 4.0"
+include_in_artifact = true
 
 # -------
 # Real DBiT-seq E10 mouse embryo data from Liu et al. (2020).
@@ -423,6 +424,7 @@ key = "dbit_mouse_e10"
 group = "dbit"
 extracted_dir = "dbit_mouse_e10"
 source = "Liu et al. (2020) DBiT-seq mouse E10. Zenodo 12785822, CC BY 4.0. Authors' barcode map"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://zenodo.org/records/12785822/files/DBiT-seq_liu2020high_E10_whole_gene_best_data.h5ad"
@@ -437,36 +439,35 @@ target = "barcode_coordinates.tsv"
 # -------
 # STOmics mouse-eyeball demo: the vendor identifies SAW 8.1, patch unknown.
 # https://en.stomics.tech/col1251/index.html
-# Public direct downloads are available; no open redistribution/repacking grant
-# has been established. Download original assets locally; do not commit copies.
-[[datasets]]
-key = "stereoseq_mouse_eyeball"
-group = "stereoseq"
-extracted_dir = "stereoseq_mouse_eyeball"
-source = "STOmics C04687E314 mouse eyeball, vendor SAW 8.1 (patch unknown); no established open redistribution grant"
+# TODO: Restore this download once STOmics confirms permission for automated access. Tests use local copies.
+# [[datasets]]
+# key = "stereoseq_mouse_eyeball"
+# group = "stereoseq"
+# extracted_dir = "stereoseq_mouse_eyeball"
+# source = "STOmics C04687E314 mouse eyeball, vendor SAW 8.1 (patch unknown); no established open redistribution grant"
 
-[[datasets.assets]]
-url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314.cellbin.gef"
-known_hash = "sha256:1e0392d91ef6c9c901ba1419e7ac2fe82538bd0a9bd432baa1fb659d3b973a99"
-target = "C04687E314.cellbin.gef"
+# [[datasets.assets]]
+# url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314.cellbin.gef"
+# known_hash = "sha256:1e0392d91ef6c9c901ba1419e7ac2fe82538bd0a9bd432baa1fb659d3b973a99"
+# target = "C04687E314.cellbin.gef"
 
-[[datasets.assets]]
-url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314_HE_regist.tif"
-known_hash = "sha256:45bfcf3b8852660c932df2a04cec0f9299e1c35e950d9a39b2db9274e6ab33f9"
-target = "C04687E314_HE_regist.tif"
+# [[datasets.assets]]
+# url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314_HE_regist.tif"
+# known_hash = "sha256:45bfcf3b8852660c932df2a04cec0f9299e1c35e950d9a39b2db9274e6ab33f9"
+# target = "C04687E314_HE_regist.tif"
 
-# Additional count products from the same C04687E314 sample.
-# Published MD5: 14816dd2346fe45a82c0b738825a6216.
-[[datasets.assets]]
-url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314.adjusted.cellbin.gef"
-known_hash = "sha256:e49518f543d56453f1788c85eb650959f39b3788c6afa66d5e21067356a42aa2"
-target = "C04687E314.adjusted.cellbin.gef"
+# # Additional count products from the same C04687E314 sample.
+# # Published MD5: 14816dd2346fe45a82c0b738825a6216.
+# [[datasets.assets]]
+# url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314.adjusted.cellbin.gef"
+# known_hash = "sha256:e49518f543d56453f1788c85eb650959f39b3788c6afa66d5e21067356a42aa2"
+# target = "C04687E314.adjusted.cellbin.gef"
 
-# Published MD5: 40ecbb3d6703333ebb56ebf804459ada.
-[[datasets.assets]]
-url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314.raw.gef"
-known_hash = "sha256:52b4a037ee8c73e2aaccc0b033ea79c9772383afff43e20959631bec21991fab"
-target = "C04687E314.raw.gef"
+# # Published MD5: 40ecbb3d6703333ebb56ebf804459ada.
+# [[datasets.assets]]
+# url = "https://demo.stomicsdb.tech/C04687E314_Mouse_Eyeball_Stereo-seq_FF_V1.3_HE/outs/C04687E314.raw.gef"
+# known_hash = "sha256:52b4a037ee8c73e2aaccc0b033ea79c9772383afff43e20959631bec21991fab"
+# target = "C04687E314.raw.gef"
 
 # Human thymus transcriptomics source; Zenodo record is CC BY 4.0.
 # https://zenodo.org/records/12595241
@@ -478,6 +479,7 @@ key = "stereoseq_saw6_square"
 group = "stereoseq"
 extracted_dir = "stereoseq_saw6_square"
 source = "Human thymus A01785D6 transcriptomics, study SAW 6 (minor/patch unknown), Zenodo 12595241, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://zenodo.org/records/12595241/files/A01785D6.tissue.gef?download=1"
@@ -486,24 +488,24 @@ target = "A01785D6.tissue.gef"
 
 # Official STOmics mouse-kidney demo, explicitly labeled SAW 7.0 (patch unknown).
 # https://en.stomics.tech/col1341/index
-# Public vendor assets; no open redistribution/repacking grant established.
+# TODO: Restore this download once STOmics confirms permission for automated access. Tests use local copies.
 # Published MD5: cell e7a223662d0be1a3e6bcd0bde9cc129f;
 # tissue d86ce302cdc72e7f0b540f3a21a3df8c.
-[[datasets]]
-key = "stereoseq_mouse_kidney_saw7"
-group = "stereoseq"
-extracted_dir = "stereoseq_mouse_kidney_saw7"
-source = "STOmics C02533C1 mouse kidney, vendor SAW 7.0 (patch unknown); no established open redistribution grant"
+# [[datasets]]
+# key = "stereoseq_mouse_kidney_saw7"
+# group = "stereoseq"
+# extracted_dir = "stereoseq_mouse_kidney_saw7"
+# source = "STOmics C02533C1 mouse kidney, vendor SAW 7.0 (patch unknown); no established open redistribution grant"
 
-[[datasets.assets]]
-url = "https://demo.stomicsdb.tech/C02533C1_Mouse_Kidney_Stereo-seq_FF_V1.2_HE/outs/C02533C1.cellbin.gef"
-known_hash = "sha256:68b2329aca648274e29fbbd67951ab0543c526e0c111af8515874c867d885486"
-target = "C02533C1.cellbin.gef"
+# [[datasets.assets]]
+# url = "https://demo.stomicsdb.tech/C02533C1_Mouse_Kidney_Stereo-seq_FF_V1.2_HE/outs/C02533C1.cellbin.gef"
+# known_hash = "sha256:68b2329aca648274e29fbbd67951ab0543c526e0c111af8515874c867d885486"
+# target = "C02533C1.cellbin.gef"
 
-[[datasets.assets]]
-url = "https://demo.stomicsdb.tech/C02533C1_Mouse_Kidney_Stereo-seq_FF_V1.2_HE/outs/C02533C1.tissue.gef"
-known_hash = "sha256:75999474322f40270965c8da84f7066538c35e73cb60838cd13e0c4f741635b5"
-target = "C02533C1.tissue.gef"
+# [[datasets.assets]]
+# url = "https://demo.stomicsdb.tech/C02533C1_Mouse_Kidney_Stereo-seq_FF_V1.2_HE/outs/C02533C1.tissue.gef"
+# known_hash = "sha256:75999474322f40270965c8da84f7066538c35e73cb60838cd13e0c4f741635b5"
+# target = "C02533C1.tissue.gef"
 
 # Human-thymus Stereo-CITE RNA partner, CC BY 4.0, study SAW 7.1.2.
 # https://zenodo.org/records/12595241
@@ -515,6 +517,7 @@ key = "stereoseq_saw7_1_square"
 group = "stereoseq"
 extracted_dir = "stereoseq_saw7_1_square"
 source = "Human thymus A03994E6 Stereo-CITE RNA only, study SAW 7.1.2, Zenodo 12595241, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://zenodo.org/records/12595241/files/A03994E6.tissue.gef?download=1"
@@ -528,6 +531,7 @@ key = "phenocycler_inform"
 group = "phenocycler"
 extracted_dir = "phenoptr_inform_field"
 source = "Akoya Biosciences phenoptr test data, commit 7d5dcea (package licence: Zlib)"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://raw.githubusercontent.com/akoyabio/phenoptr/7d5dceaacdc1af3e2ff595bf0aeb09172fd546c2/tests/testthat/test_data/FIHC4__0929309_HP_IM3_2_component_data.tif"
@@ -541,6 +545,7 @@ key = "phenocycler_fusion1_aml"
 group = "phenocycler_scans"
 extracted_dir = "figshare_25123538"
 source = "Acute Myeloid Leukemia and Negative Staging Marrow CODEX Images, Figshare 25123538, CC0"
+include_in_artifact = true
 opt_in = true
 
 [[datasets.assets]]
@@ -555,6 +560,7 @@ key = "phenocycler_fusion2_opal"
 group = "phenocycler_scans"
 extracted_dir = "bia_S-BIAD3467"
 source = "A tonsil organoid model reveals Epstein-Barr virus infected germinal center B cell states during primary infection, BioImage Archive S-BIAD3467, CC BY 4.0"
+include_in_artifact = true
 opt_in = true
 
 [[datasets.assets]]
@@ -569,6 +575,7 @@ key = "phenocycler_cim_tonsil"
 group = "phenocycler_scans"
 extracted_dir = "zenodo_22107401"
 source = "Multiplex and Hyperplex Immunofluorescence Imaging Dataset of Human Tonsil Tissue, Zenodo 22107401, CC BY 4.0"
+include_in_artifact = true
 opt_in = true
 
 [[datasets.assets]]
@@ -583,6 +590,7 @@ key = "phenocycler_vectra_brightfield"
 group = "phenocycler_scans"
 extracted_dir = "ome_vectra_qptiff"
 source = "PerkinElmer Vectra Polaris sample scans, Open Microscopy, CC BY 4.0"
+include_in_artifact = true
 opt_in = true
 
 [[datasets.assets]]
@@ -596,6 +604,7 @@ key = "codex_tonsil"
 group = "codex"
 extracted_dir = "phenomenalist_tonsil"
 source = "Akoya tonsil table distributed with phenomenalist, commit c35f531 (package licence: MIT)"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://raw.githubusercontent.com/igordot/phenomenalist/c35f531d0035ac6ea879bfe1b0340c6b5cc6b09e/inst/extdata/tonsil-akoya-2018-500.csv"
@@ -609,6 +618,7 @@ key = "pyxa_xsmall"
 group = "pyxa"
 extracted_dir = "pyxa_xsmall"
 source = "Stellaromics/demo xsmall Pyxa RNA crop, BSD-3-Clause"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/xsmall/cell_assigned_gene_v1.csv"
@@ -643,6 +653,7 @@ opt_in = true
 group = "pyxa"
 extracted_dir = "pyxa_small"
 source = "Stellaromics/demo small Pyxa RNA crop, BSD-3-Clause"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://huggingface.co/datasets/Stellaromics/demo/resolve/4f1fae7db120a0f8f98fa4173832740e3213e148/small/cell_assigned_gene_v1.csv"
@@ -677,6 +688,7 @@ url = "https://cf.10xgenomics.com/samples/atera/1.0.0/tiny_atera_dataset/tiny_at
 known_hash = "sha256:ff31b7eeb0596180015b26781b4a2e88013f765f9aed17967bfa23d2495c0ba0"
 extracted_dir = "atera_tiny"
 source = "10x Genomics Atera native 1.2 example dataset, CC BY 4.0"
+include_in_artifact = true
 
 # https://github.com/mc2-center/spatialdata-io/releases/tag/test-data
 # https://www.synapse.org/Synapse:syn51471704
@@ -685,6 +697,7 @@ key = "mcmicro_nfcore_wsi"
 group = "mcmicro"
 extracted_dir = "mcmicro_nfcore_wsi"
 source = "nf-core/mcmicro 2.0.0 TEST1 by Adam Taylor, nf-core/test-datasets lunaphore_example (MIT), derived from Wuennemann et al. 2024, syn51471704 (CC BY 4.0)"
+include_in_artifact = true
 url = "https://github.com/mc2-center/spatialdata-io/releases/download/test-data/mcmicro-nfcore-wsi-test.zip"
 known_hash = "sha256:71b9277ca0973f045956d5a452fc73694f2facdb50a8ecfb5ca492ef31afca26"
 
@@ -694,6 +707,7 @@ group = "steinbock"
 opt_in = true
 extracted_dir = "steinbock_imc"
 source = "Eling et al., steinbock results of IMC example data, doi:10.5281/zenodo.7624451, CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://zenodo.org/records/7624451/files/images.csv"
@@ -727,6 +741,7 @@ group = "iss"
 extracted_dir = "iss_cartana"
 doi = "10.5281/zenodo.10887810"
 source = "Tong Li, Cartana ISS example v1, CC BY 4.0"
+include_in_artifact = true
 
 # OME Consortium, linked channels from the OME-TIFF 2016-06 sample collection.
 # https://downloads.openmicroscopy.org/images/OME-TIFF/2016-06/tubhiswt-2D/
@@ -736,6 +751,7 @@ key = "generic_tubhiswt"
 group = "generic"
 extracted_dir = "ome_tubhiswt_2d"
 source = "OME Consortium, Tubhiswt 2D (2016-06), CC BY 4.0"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://downloads.openmicroscopy.org/images/OME-TIFF/2016-06/tubhiswt-2D/tubhiswt_C0.ome.tif"
@@ -755,6 +771,7 @@ key = "curio_choroid_plexus"
 group = "curio"
 extracted_dir = "curio_GSM9431067"
 source = "GEO GSM9431067, Seeker v1.1, NCBI unrestricted use and distribution policy subject to submitter rights"
+include_in_artifact = true
 
 [[datasets.assets]]
 url = "https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM9431nnn/GSM9431067/suppl/GSM9431067_YA.6_ChP_Curio_anndata.h5ad"
@@ -769,6 +786,7 @@ key = "merscope_vpt_u2os"
 group = "merscope"
 extracted_dir = "merscope_vpt_u2os"
 source = "Vizgen, Inc., VPT smallset U2OS (43858195), Apache-2.0 repository licence"
+include_in_artifact = true
 opt_in = true
 
 [[datasets.assets]]
@@ -815,6 +833,7 @@ key = "cosmx_lung5_rep2_fov1"
 group = "cosmx"
 extracted_dir = "cosmx_lung5_rep2_fov1"
 source = "NanoString CosMx prototype NSCLC, Lung5 Rep2 field 1, He et al., public domain"
+include_in_artifact = true
 opt_in = true
 
 [[datasets.assets]]
