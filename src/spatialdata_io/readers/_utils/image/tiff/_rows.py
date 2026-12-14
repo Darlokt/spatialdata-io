@@ -1,4 +1,4 @@
-"""Resolve direct byte reads for bands of uncompressed TIFF rows.
+"""Read contiguous TIFF rows and check uncompressed strips before decoding.
 
 A YX plane, or a YXS plane with interleaved samples, can expose whole rows
 as consecutive bytes. The storage checks establish a local, in-file extent
@@ -8,7 +8,8 @@ other planes. The latter requires a verified extent for the whole stack.
 
 The Dask task owns the open TIFF. For an eligible selection, one seek and
 read returns the selected rows in native byte order. Ineligible selections
-fall back to the TIFF decoder.
+fall back to the TIFF decoder. For ordinary byte-aligned strips, check
+the selected payload lengths before the decoder can fill missing pixels.
 """
 
 from __future__ import annotations
@@ -27,7 +28,78 @@ type TiffImage = tifffile.TiffPage | tifffile.TiffPageSeries
 
 def physical_page(page: tifffile.TiffPage | tifffile.TiffFrame) -> tifffile.TiffPage:
     """Read a full IFD when tifffile cached only a frame with inherited tags."""
-    return page.aspage() if isinstance(page, tifffile.TiffFrame) else page
+    if isinstance(page, tifffile.TiffPage):
+        return page
+    # A linked OME member may have been closed after series discovery.
+    handle = page.parent.filehandle
+    if handle.closed:
+        with handle:
+            handle.open()
+            return page.aspage()
+    return page.aspage()
+
+
+def _strip_page(image: TiffImage, shape: tuple[int, ...], selection: tuple[slice, ...]) -> tifffile.TiffPage | None:
+    """Resolve the physical directory for a native strip task addressing one page."""
+    if isinstance(image, tifffile.TiffPage):
+        return image
+
+    prefix = shape[: -image.keyframe.ndim]
+    if len(image) != prod(prefix):
+        return None
+    index = int(np.ravel_multi_index(tuple(part.start for part in selection[: len(prefix)]), prefix))
+    stored = image[index]
+    if stored is None or (isinstance(stored, tifffile.TiffFrame) and stored.is_virtual):
+        return None
+
+    # A TiffFrame can inherit byte counts from the first page even when
+    # its own directory declares a shorter strip.
+    return physical_page(stored)
+
+
+def check_strip_sizes(image: TiffImage, shape: tuple[int, ...], selection: tuple[slice, ...]) -> None:
+    """Reject short uncompressed strips before tifffile can pad the decoded rows.
+
+    Only check the strips in the requested band. Packed, subsampled and
+    compressed storage cannot be sized from the decoded NumPy dtype.
+    """
+    keyframe = image.keyframe
+    if keyframe.is_tiled or keyframe.compression != tifffile.COMPRESSION.NONE:
+        return
+    page = _strip_page(image, shape, selection)
+    if (
+        page is None
+        or page.is_tiled
+        or page.compression != tifffile.COMPRESSION.NONE
+        or page.axes not in {"YX", "YXS", "SYX"}
+        or shape[-page.ndim :] != page.shape
+        or page.dtype is None
+        or page.bitspersample != page.dtype.itemsize * 8
+        or page.is_subsampled
+    ):
+        return
+
+    pixels = selection[-page.ndim :]
+    rows = pixels[page.axes.index("Y")]
+    height = page.rowsperstrip
+    samples = page.samplesperpixel if page.axes == "YXS" else 1
+    row_bytes = page.imagewidth * samples * page.dtype.itemsize
+    # Separate samples each have a full sequence of strips in the same IFD.
+    base = pixels[0].start * ((page.imagelength + height - 1) // height) if page.axes == "SYX" else 0
+    file_size = page.parent.filehandle.size
+    for band in range(rows.start // height, (rows.stop - 1) // height + 1):
+        strip = base + band
+        offset, count = page.dataoffsets[strip], page.databytecounts[strip]
+        if offset == 0 and count == 0:
+            # An explicitly absent sparse strip has a defined fill value.
+            continue
+        required = min(height, page.imagelength - band * height) * row_bytes
+        if count < required or offset + required > file_size:
+            message = (
+                f"corrupted strip {strip} of IFD {page.index} declares {count} bytes at offset {offset}, "
+                f"expected at least {required} bytes within a file of size {file_size}."
+            )
+            raise tifffile.TiffFileError(message)
 
 
 def _page_row_offset(

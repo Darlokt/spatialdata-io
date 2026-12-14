@@ -27,7 +27,7 @@ import zarr
 from dask.base import tokenize
 
 from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
-from spatialdata_io.readers._utils.image.tiff._rows import physical_page, read_contiguous_rows
+from spatialdata_io.readers._utils.image.tiff._rows import check_strip_sizes, physical_page, read_contiguous_rows
 from spatialdata_io.readers._utils.image.tiff._tiles import read_single_tile
 from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
 
@@ -128,7 +128,10 @@ def _decode_selection(
         page = physical_page(tiff.pages[index])
         decoder = read_contiguous_rows if source.direct_rows else read_single_tile
         result = decoder(tiff, page, source.shape, selection)
-        return result if result is not None else _read_store(page.aszarr(), selection)
+        if result is not None:
+            return result
+        check_strip_sizes(page, source.shape, selection)
+        return _read_store(page.aszarr(), selection)
 
     series_index, level_index = index
     series = tiff.series[series_index]
@@ -147,6 +150,7 @@ def _decode_selection(
         if result is not None:
             return result
 
+    check_strip_sizes(level, source.shape, selection)
     # Match the singleton-axis policy used when inspecting this series.
     return _read_store(tiff.aszarr(series=series_index, level=level_index, squeeze=True), selection)
 
@@ -254,6 +258,9 @@ def read_tiff(
 
     Raises
     ------
+    tifffile.TiffFileError
+        If a selected uncompressed strip declares too few bytes for its rows
+        or the required bytes extend beyond the end of the file.
     RasterFormatError
         If a task result disagrees with the inspected shape or dtype.
 

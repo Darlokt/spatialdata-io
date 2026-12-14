@@ -532,6 +532,58 @@ class TestReadTiff:
         with pytest.raises(tifffile.TiffFileError, match="corrupted strip"):
             result.data.compute()
 
+    def test_short_final_strip_only_fails_in_its_selected_plane(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "stack.tif")
+        source = np.arange(2 * 10 * 8, dtype=np.uint16).reshape(2, 10, 8)
+        tifffile.imwrite(path, source, photometric="minisblack", rowsperstrip=4)
+        with tifffile.TiffFile(path, mode="r+") as tiff:
+            # The last strip needs two rows. Only the second plane declares one.
+            second = tiff.pages[1]
+            assert isinstance(second, tifffile.TiffPage)
+            second.tags["StripByteCounts"].overwrite((64, 64, 16))
+
+        level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
+        pixels = read_tiff(level, context=_RASTER_CONTEXT).data
+        np.testing.assert_array_equal(pixels[0].compute(), source[0])
+        np.testing.assert_array_equal(pixels[1, :8].compute(), source[1, :8])
+        with pytest.raises(tifffile.TiffFileError, match=r"corrupted strip 2.*16 bytes.*32") as caught:
+            pixels[1, 8:].compute()
+        assert any(str(path) in note and "series=0, level=0" in note for note in caught.value.__notes__)
+
+    def test_short_rgb_strip_on_physical_page_counts_all_samples(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "rgb.tif")
+        source = np.arange(10 * 8 * 3, dtype=np.uint8).reshape(10, 8, 3)
+        tifffile.imwrite(path, source, photometric="rgb", rowsperstrip=4)
+        with tifffile.TiffFile(path, mode="r+") as tiff:
+            tiff.pages.first.tags["StripByteCounts"].overwrite((96, 72, 48))
+
+        metadata = inspect_tiff(path, context=_RASTER_CONTEXT, include_pages=True)
+        pixels = read_tiff(select_page(metadata, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data
+        np.testing.assert_array_equal(pixels[8:].compute(), source[8:])
+        with pytest.raises(tifffile.TiffFileError, match=r"corrupted strip 1.*72 bytes.*96"):
+            pixels[4:8].compute()
+
+    def test_strip_extending_past_eof_only_affects_its_planar_sample(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "separate.tif")
+        source = np.arange(3 * 10 * 8, dtype=np.uint8).reshape(3, 10, 8)
+        tifffile.imwrite(path, source, photometric="rgb", planarconfig="separate", rowsperstrip=4)
+        level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
+        pixels = read_tiff(level, context=_RASTER_CONTEXT).data
+        with path.open("r+b") as output:
+            output.truncate(path.stat().st_size - 1)
+
+        np.testing.assert_array_equal(pixels[:2].compute(), source[:2])
+        with pytest.raises(tifffile.TiffFileError, match=r"corrupted strip 8.*file of size"):
+            pixels[2, -1].compute()
+
+    def test_packed_bits_can_use_fewer_bytes_than_the_decoded_rows(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "packed.tif")
+        source = (np.arange(10 * 9) % 2 == 0).reshape(10, 9)
+        tifffile.imwrite(path, source, rowsperstrip=4)
+        level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
+        pixels = read_tiff(level, context=_RASTER_CONTEXT).data
+        np.testing.assert_array_equal(pixels.compute(), source, strict=True)
+
     def test_contiguous_rgb_strips_form_bands(self, tmp_path: Path) -> None:
         path = tmp_path / "rgb.tif"
         source = np.arange(9 * 5 * 3, dtype=np.uint8).reshape(9, 5, 3)

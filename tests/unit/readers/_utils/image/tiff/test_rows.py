@@ -7,12 +7,25 @@ from typing import TYPE_CHECKING
 import numpy as np
 import tifffile
 
-from spatialdata_io.readers._utils.image.tiff._rows import direct_row_axis, read_contiguous_rows
+from spatialdata_io.readers._utils.image.tiff._rows import direct_row_axis, physical_page, read_contiguous_rows
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
+
+
+def test_physical_page_restores_closed_frame_handle(tmp_path: Path) -> None:
+    path = tmp_path / "planes.tif"
+    tifffile.imwrite(path, np.zeros((2, 10, 8), dtype=np.uint8), photometric="minisblack", rowsperstrip=4)
+    with tifffile.TiffFile(path) as tiff:
+        tiff.pages.useframes = True
+        frame = tiff.pages[1]
+        assert isinstance(frame, tifffile.TiffFrame)
+
+    assert tiff.filehandle.closed
+    assert physical_page(frame).databytecounts == (32, 32, 16)
+    assert tiff.filehandle.closed
 
 
 class TestReadContiguousRows:

@@ -302,6 +302,14 @@ subsampling) when the page stores its exact decoded byte count. This includes
 single-strip planes and contiguous ImageJ stacks where a single IFD describes
 several planes. The graph stores paths and immutable selection metadata.
 
+Before falling back to tifffile, each task checks the selected uncompressed
+strips in byte-aligned YX, YXS and SYX pages. The required byte count uses
+the actual rows in the strip, including a shorter final strip. A short
+declaration or a payload extending past the file raises `TiffFileError`
+when the band is computed. A sparse strip with zero offset and zero length
+retains the decoder's fill value. Compressed, packed and subsampled data
+and tiles still depend on the decoder to detect incomplete payloads.
+
 PNG and JPEG do not provide equivalent random tile access here. Their headers
 are scanned eagerly using bounded individual reads while seeking over
 ancillary payloads. Pixels are decoded in one delayed whole-frame task. Computing even a small selection therefore decodes the

@@ -282,6 +282,11 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- TIFF reads now raise `TiffFileError` when a selected byte-aligned,
+  uncompressed strip is too short to hold its rows. This prevents newer
+  tifffile versions from filling missing pixels in those strips. Explicitly
+  empty sparse strips retain their fill value.
+
 - Xenium uses the calibration stored with cell and nucleus masks. This
   corrects pixel lookups near label edges while preserving transcript
   positions and cell assignments. Re-read the original export to update
