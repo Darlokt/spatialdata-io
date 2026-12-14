@@ -48,7 +48,7 @@ from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.points import suppress_points_index_warning
+from spatialdata_io.readers._utils.points import require_known_categories, suppress_points_index_warning
 from spatialdata_io.readers.atera._archive import array, group_at, open_group
 from spatialdata_io.readers.atera._schemas import (
     TRANSCRIPT_ARRAYS,
@@ -617,6 +617,9 @@ def read_transcripts(
     else:
         frame = dd.from_pandas(meta, npartitions=1)
 
+    require_known_categories(
+        frame[_FEATURE_NAME], context=ReaderErrorContext("atera", "transcripts", version), path=artifact
+    )
     with suppress_points_index_warning():
         return PointsModel.parse(
             frame,

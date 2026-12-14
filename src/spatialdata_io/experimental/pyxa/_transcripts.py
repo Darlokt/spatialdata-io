@@ -37,7 +37,11 @@ from spatialdata_io.experimental.pyxa._schemas import (
 )
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
+from spatialdata_io.readers._utils.points import (
+    categorize_features,
+    require_known_categories,
+    suppress_points_index_warning,
+)
 
 if TYPE_CHECKING:
     import dask.dataframe as dd
@@ -88,10 +92,10 @@ def _normalize_partition(
     return frame
 
 
-def read_transcripts(source: TabularSource, *, features: tuple[str, ...], cell_ids: pd.Index) -> dd.DataFrame:
+def read_transcripts(source: TabularSource, *, counts: TabularSource, cell_ids: pd.Index) -> dd.DataFrame:
     """Return one lazy point per source record, with known feature categories."""
     frame = read_csv_blocks(source.path, header=source.header, schema=source.schema, context=source.context)
-    vocabulary = pd.Index(features)
+    vocabulary = pd.Index(counts.schema.names[1:])
 
     meta = source.schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = meta.rename(columns=_COORDINATE_NAMES).astype(_COORDINATE_DTYPES)
@@ -101,6 +105,7 @@ def read_transcripts(source: TabularSource, *, features: tuple[str, ...], cell_i
     normalized = frame.map_partitions(
         _normalize_partition, features=vocabulary, cell_ids=cell_ids, source=source, meta=meta
     )
+    require_known_categories(normalized["Gene"], context=counts.context, path=counts.path)
     with suppress_points_index_warning():
         return PointsModel.parse(
             normalized,

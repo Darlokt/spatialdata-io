@@ -103,6 +103,26 @@ class TestSegmentation:
         with pytest.raises(ReaderFormatError, match=r"differing from cells\.zarr\.zip"):
             xenium(tmp_path, elements=("cell_circles", "cell_labels"))
 
+    def test_z_level_sources_and_geometry_filter(self, tmp_path: Path) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(bowtie_cells=(0,)))
+        path = tmp_path / "cells.parquet"
+        cells = pq.read_table(path)
+        for value in (np.nextafter(0.0, 1.0), np.nan, np.inf):
+            pq.write_table(cells.append_column("z_level", pa.array([value, None, 2.5, 3.75])), path)
+            with pytest.raises(ReaderFormatError, match="z_level"):
+                xenium(tmp_path, invalid_geometries="drop")
+        pq.write_table(cells.append_column("z_level", pa.array([0.0, None, 2.5, 3.75])), path)
+        result = xenium(
+            tmp_path, invalid_geometries="drop", elements=("table", "cell_boundaries"), table_target="cell_boundaries"
+        )
+        np.testing.assert_array_equal(result.tables["table"].obs["z_level"], [1.25, 2.5, 3.75])
+        (tmp_path / "cells.zarr.zip").unlink()
+        with pytest.raises(ReaderFormatError, match="z_level"):
+            xenium(tmp_path, elements=("table",), table_target=None)
+        pq.write_table(cells.append_column("z_level", pa.array([4.0, 3.0, 2.0, 1.0])), path)
+        result = xenium(tmp_path, elements=("table",), table_target=None)
+        np.testing.assert_array_equal(result.tables["table"].obs["z_level"], [4.0, 3.0, 2.0, 1.0])
+
     def test_nucleus_counts_checked_before_drop_and_nulls_preserved(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(bowtie_cells=(0,)))
         path = tmp_path / "cells.parquet"

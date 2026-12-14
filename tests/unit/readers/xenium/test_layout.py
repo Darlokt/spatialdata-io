@@ -137,8 +137,9 @@ class TestDiscoverLayout:
         assert isinstance(layout.expression.matrix, H5Counts)
 
         (tmp_path / "transcripts.csv").rename(tmp_path / "transcripts.csv.gz")
-        with pytest.raises(ReaderFormatError, match="only a gzip-compressed transcript CSV"):
-            discover_layout(tmp_path, selection)
+        compressed = discover_layout(tmp_path, selection)
+        assert isinstance(compressed.expression, PointsSource)
+        assert compressed.expression.transcripts.kind == "csv_gz"
 
         (tmp_path / "transcripts.csv.gz").unlink()
         with pytest.raises(FileNotFoundError, match=r"transcripts\.parquet"):

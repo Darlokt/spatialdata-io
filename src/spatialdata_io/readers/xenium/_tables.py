@@ -215,6 +215,28 @@ class TableData:
         return link_table(table, target, expected, context=context("table"))
 
 
+def _merge_z_level(
+    obs: pd.DataFrame, levels: NDArray[np.float64] | None, *, path: Path, context: ReaderErrorContext
+) -> None:
+    """Compare every supplied value and fill missing entries before geometry filtering."""
+    if levels is not None:
+        if "z_level" in obs and (obs["z_level"] != levels).any():
+            raise ReaderFormatError(
+                context=context,
+                path=path,
+                found="z_level differing from cells.zarr.zip",
+                expected="equal nonmissing cell Z levels",
+            )
+        obs["z_level"] = pd.arrays.ArrowExtensionArray(pa.array(levels))
+    elif "z_level" in obs and obs["z_level"].isna().any():
+        raise ReaderFormatError(
+            context=context,
+            path=path,
+            found="missing z_level",
+            expected="complete cell Z levels or a native summary supplying them",
+        )
+
+
 def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
     cells: Cells,
     counts: Counts,
@@ -259,6 +281,8 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
             ):
                 raise error(found="segmentation_method differing from cells.zarr.zip", expected="equal methods")
             obs["segmentation_method"] = pd.Series(store.cell_methods, index=obs.index, dtype=STRING_DTYPE)
+
+    _merge_z_level(obs, store.z_level if store is not None else None, path=path, context=context)
 
     matrix = counts.matrix
     if keep is not None:

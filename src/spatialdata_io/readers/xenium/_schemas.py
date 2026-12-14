@@ -118,7 +118,7 @@ CIRCLE_COLUMNS = (CELL_ID, "x_centroid", "y_centroid", "cell_area")
 CELL_REQUIRED = (CELL_ID, *CELL_FLOATS, *CELL_REQUIRED_COUNTS)
 # Documented cells-table columns the reader relies on by name; XOA 2.0+ adds the
 # segmentation method.
-CELL_COLUMNS = (*CELL_REQUIRED, *CELL_OPTIONAL_COUNTS, "segmentation_method")
+CELL_COLUMNS = (*CELL_REQUIRED, *CELL_OPTIONAL_COUNTS, "segmentation_method", "z_level")
 # Observation columns the reader adds; a cells table must not already have them.
 READER_OBS = ("label_id", "nucleus_centroid_x", "nucleus_centroid_y", "region")
 
@@ -273,6 +273,7 @@ def cell_types(family: Family) -> pa.Schema:
             *((name, FLOAT64) for name in CELL_FLOATS),
             *((name, UINT64) for name in counts),
             ("segmentation_method", STRING),
+            ("z_level", FLOAT64),
         ]
     )
 
@@ -492,6 +493,21 @@ def require_finite(
         )
 
 
+def _validate_cell_measurements(
+    table: pa.Table, required: Sequence[str], *, path: Path, context: ReaderErrorContext
+) -> None:
+    """Check selected centroids and areas, allowing missing nucleus areas."""
+    for name in CELL_FLOATS:
+        if name not in required:
+            continue
+        values = table[name].to_numpy()
+        require_finite(values, name, path=path, context=context, allow_nan=name == "nucleus_area")
+        if name in ("cell_area", "nucleus_area") and (values < 0).any():
+            raise ReaderFormatError(
+                context=context, path=path, found=f"negative {name} values", expected=f"nonnegative {name}"
+            )
+
+
 def normalize_cell_table(
     table: pa.Table, declared: pa.Schema, *, required: Sequence[str], path: Path, context: ReaderErrorContext
 ) -> tuple[pa.Table, pd.Index]:
@@ -509,6 +525,8 @@ def normalize_cell_table(
             column = normalize_text(table[field.name], field.name, path=path, context=context)
         else:
             column = cast_column(table[field.name], field.type, field.name, path=path, context=context)
+        if field.name == "z_level":
+            require_finite(column.drop_null().to_numpy(), field.name, path=path, context=context)
         if field.name == "nucleus_area":
             # Writers store missing nucleus areas as null or NaN. Normalize both to NaN.
             column = column.fill_null(float("nan"))
@@ -521,15 +539,7 @@ def normalize_cell_table(
             context=context, path=path, found="missing required values", expected="complete cell records"
         )
 
-    for name in CELL_FLOATS:
-        if name not in required:
-            continue
-        values = table[name].to_numpy()
-        require_finite(values, name, path=path, context=context, allow_nan=name == "nucleus_area")
-        if name in ("cell_area", "nucleus_area") and (values < 0).any():
-            raise ReaderFormatError(
-                context=context, path=path, found=f"negative {name} values", expected=f"nonnegative {name}"
-            )
+    _validate_cell_measurements(table, required, path=path, context=context)
 
     ids = id_index(cell_column)
     if not ids.is_unique:

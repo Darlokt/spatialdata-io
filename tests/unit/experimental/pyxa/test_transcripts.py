@@ -14,7 +14,7 @@ from numpy.testing import assert_array_equal
 from spatialdata.transformations import Identity, get_transformation
 
 from spatialdata_io.experimental.pyxa import _transcripts as transcripts
-from spatialdata_io.experimental.pyxa._schemas import STRING_DTYPE, TRANSCRIPTS_CONTEXT, bind_transcripts
+from spatialdata_io.experimental.pyxa._schemas import STRING_DTYPE, TRANSCRIPTS_CONTEXT, bind_counts, bind_transcripts
 from spatialdata_io.experimental.pyxa._transcripts import read_transcripts
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
@@ -38,6 +38,12 @@ def setup_blocks(mocker: MockerFixture) -> None:
     mocker.patch.object(transcripts, "read_csv_blocks", partial(read_csv_blocks, block_bytes=500))
 
 
+def _counts(root: Path) -> TabularSource:
+    path = ArtifactFile(root / "cell_by_gene_v1.csv")
+    path.write_text('cell_id,GeneB,"Gene,C",Undetected\n')
+    return bind_counts(path)
+
+
 def _write_source(path: Path, last_record: str = _UNASSIGNED) -> TabularSource:
     path.write_text(
         _HEADER + "GeneB,009,007,000,-1,-0.5,1.25,2,1.5,2.5,ignore\n" * 23 + last_record,
@@ -52,7 +58,7 @@ class TestReadTranscripts:
         source = _write_source(tmp_path / "transcripts.csv")
         tasks = mocker.Mock()
         with Callback(pretask=tasks):
-            points = read_transcripts(source, features=_FEATURES, cell_ids=_CELL_IDS)
+            points = read_transcripts(source, counts=_counts(tmp_path), cell_ids=_CELL_IDS)
         tasks.assert_not_called()
         assert points.npartitions == 2
         assert points["Gene"].cat.known
@@ -102,7 +108,7 @@ class TestReadTranscripts:
         self, tmp_path: Path, last_record: str, message: str
     ) -> None:
         source = _write_source(tmp_path / "transcripts.csv", last_record)
-        points = read_transcripts(source, features=_FEATURES, cell_ids=_CELL_IDS)
+        points = read_transcripts(source, counts=_counts(tmp_path), cell_ids=_CELL_IDS)
         assert points.npartitions == 2
         first = points.partitions[0].compute()
         assert not first.empty
@@ -116,7 +122,7 @@ class TestReadTranscripts:
     def test_zero_assigned_ids(self, tmp_path: Path, record: str) -> None:
         path = ArtifactFile(tmp_path / "transcripts.csv")
         path.write_text(_HEADER + record, encoding="utf-8")
-        points = read_transcripts(bind_transcripts(path), features=_FEATURES, cell_ids=_CELL_IDS)
+        points = read_transcripts(bind_transcripts(path), counts=_counts(tmp_path), cell_ids=_CELL_IDS)
         result = points.compute()
         assert result["assigned"].tolist() == ([False] if record else [])
         assert points["Gene"].cat.categories.tolist() == list(_FEATURES)

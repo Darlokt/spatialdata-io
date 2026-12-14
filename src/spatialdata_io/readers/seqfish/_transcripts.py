@@ -44,7 +44,11 @@ from spatialdata.transformations import Identity
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
+from spatialdata_io.readers._utils.points import (
+    categorize_features,
+    require_known_categories,
+    suppress_points_index_warning,
+)
 from spatialdata_io.readers.seqfish._schemas import (
     COUNTS_CONTEXT,
     TRANSCRIPTS_CONTEXT,
@@ -140,13 +144,7 @@ def read_transcripts(
     points = blocks.map_partitions(
         normalize_transcript_partition, features=vocabulary, path=path, owners=owners, meta=meta
     )
-    if not points["name"].cat.known:
-        raise ReaderFormatError(
-            context=COUNTS_CONTEXT,
-            path=counts,
-            found="feature vocabulary containing __UNKNOWN_CATEGORIES__",
-            expected="feature names representable as known Dask categories for transcripts",
-        )
+    require_known_categories(points["name"], context=COUNTS_CONTEXT, path=counts)
 
     # Known categories and sort=False keep the model parser from scanning the
     # features or the index. Unknown divisions are intentional for independent

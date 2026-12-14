@@ -60,7 +60,7 @@ PROTEIN_KIT = (
 DEFAULT_TYPES = ("Gene Expression", "Protein Expression")
 TWINS = ("cells.csv.gz", "cell_boundaries.csv.gz", "nucleus_boundaries.csv.gz", "cell_feature_matrix.tar.gz")
 METADATA = ("experiment.xenium", "metrics_summary.csv", "gene_panel.json")
-STORE_COLUMNS = {"label_id", "nucleus_centroid_x", "nucleus_centroid_y"}
+STORE_COLUMNS = {"label_id", "nucleus_centroid_x", "nucleus_centroid_y", "z_level"}
 POLYGON_SET_COLUMNS = {"nucleus_count", "segmentation_method"}
 # cell_area is mask pixels times a pixel area: XOA 1.0-1.3 use the float64 square
 # of the pixel size, XOA 1.9 onwards the float32 product (measured on these bundles).
@@ -239,6 +239,14 @@ class TestXeniumData:
         assert _obs(table)["cell_id"].tolist() == _text(cells)
         assert get_table_keys(table) == ("cell_labels", "region", "label_id")
         assert _obs(table)["label_id"].is_unique
+        with ZipStore(root / "cells.zarr.zip", mode="r") as store:
+            summary = zarr.open_group(store=store, mode="r")["cell_summary"]
+            assert isinstance(summary, zarr.Array)
+            names = summary.attrs["column_names"]
+            assert isinstance(names, list)
+            np.testing.assert_array_equal(
+                _obs(table)["z_level"].to_numpy(), summary[:, names.index("z_level")], strict=True
+            )
         assert result.attrs.get("spatialdata_io_format_version") == dataset.version
 
     @pytest.mark.parametrize("dataset", DATASETS, ids=_ids(DATASETS))

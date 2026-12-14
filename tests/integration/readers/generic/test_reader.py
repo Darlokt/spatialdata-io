@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from typing import TYPE_CHECKING, cast
 
 import imagecodecs
@@ -631,3 +632,11 @@ def test_docstring_generic_to_zarr(tmp_path: Path, run_docstring: RunDocstring) 
     write_tiff(tmp_path / "slide.tif", np.arange(24, dtype=np.uint16).reshape(2, 3, 4), "CYX")
     write_geojson(tmp_path / "regions.geojson", [box(0, 0, 2, 2)])
     run_docstring(generic_to_zarr)
+
+
+def test_truncated_tiff_has_reader_context(tmp_path: Path) -> None:
+    path = tmp_path / "truncated.tif"
+    path.write_bytes(b"II*\x00")
+    with pytest.raises(struct.error) as error:
+        image(path, coordinate_system="pixels", data_axes="yx")
+    assert any("generic" in note and str(path) in note for note in error.value.__notes__)

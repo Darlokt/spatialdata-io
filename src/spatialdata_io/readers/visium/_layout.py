@@ -347,8 +347,16 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
             root.caller_file(original[0], context=_context("full-resolution image", version)), original[1]
         )
 
+    skip_previews = (
+        elements == "all"
+        and spots is None
+        and root.optional_directory("spatial", context=_context("spatial directory")) is None
+    )
+
     def preview(name: Element, filename: str) -> ArtifactFile | None:
         """Require an explicitly selected preview and allow absent previews in the default read."""
+        if skip_previews:
+            return None
         context = _context(name.replace("_", " "), version)
         if elements is None or elements == "all":
             return root.optional_file(f"spatial/{filename}", context=context)

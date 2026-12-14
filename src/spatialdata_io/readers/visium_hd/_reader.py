@@ -217,7 +217,7 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     Parameters
     ----------
     path
-        Space Ranger ``outs`` directory.
+        Space Ranger ``outs`` directory or one run assembled from extracted downloads.
     elements
         Pass ``"all"`` to discover available products including CytAssist
         and nucleus counts when their required inputs are present.

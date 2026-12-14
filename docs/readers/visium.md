@@ -88,8 +88,8 @@ column names are repaired with a warning. For example, `gene ids` becomes
 `gene_ids_1` when `gene_ids` already holds the feature identifiers.
 
 Integer counts retain their source precision through conversion. Duplicate
-HDF5 entries for one barcode and feature fail. Repeated Matrix Market records
-add exactly. [Completed-count dtype policy](../user-guide/spatialdata/tables.md#raw-count-precision)
+HDF5 entries for one barcode and feature fail. Matrix Market inputs require
+an integer coordinate matrix. Repeated records add exactly. [Completed-count dtype policy](../user-guide/spatialdata/tables.md#raw-count-precision)
 
 ## Supported layouts
 
@@ -151,6 +151,8 @@ required positions. Discover previews independently, each with its required scal
 factors. Include the original only when supplied in `fullres_image_file`.
 
 Omit `elements` to read spots, available previews and any supplied original.
+With `elements="all"`, a supplied original alone is sufficient even when
+the `spatial/` directory is absent.
 An explicit sequence replaces that selection. Supply each name once.
 Missing requested products raise an error. Unselected files are skipped.
 

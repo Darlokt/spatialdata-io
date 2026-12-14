@@ -95,8 +95,10 @@ shared reader and package provenance.
 The table has one row per retained cell, with the original text cell IDs as
 observation names. `var_names` follow the source feature order.
 
-- `X` is a SciPy CSR array. Only names matching `Blank-[1-9][0-9]*` exactly
-  are controls. Their measurements form the CSR array `obsm["blank"]` with
+- `X` is a SciPy CSR array. The reader treats exact `Blank-N` names as controls
+  for nonnegative decimal integers without leading zeros. This includes
+  `Blank-0` in the [mouse liver panel](https://info.vizgen.com/mouse-liver-data).
+  `Blank-01` and `blank-2` remain genes. Their measurements form the CSR array `obsm["blank"]` with
   names in `uns["blank_names"]`. Both arrays use float32 for counts through
   2²⁴ and float64 above that. Source counts above 2⁵³ fail.
   [Raw-count precision](../user-guide/spatialdata/tables.md#raw-count-precision)
@@ -175,7 +177,9 @@ With `elements="all"`, discover the cell table when counts and metadata coexist.
 Events require their corresponding count header. Include available mosaics,
 footprints and all occupied indexed boundary planes in numeric order. Set
 `boundary_z_layers` to narrow or reorder the planes. Unindexed rows still
-contribute to footprints.
+contribute to footprints. An empty `images/` directory or one containing
+only calibration does not add a mosaic requirement. Mosaics without a
+calibration file retain their own `mosaic_pixels` frame with a warning.
 
 The default requires `table`, `cell_boundaries`, `transcripts` and `mosaics`.
 A nonempty sequence replaces the defaults. Every requested output is required.
@@ -298,6 +302,7 @@ plane or dropping every geometry of a requested element fails.
 
 The event CSV requires `gene`, `global_x` and `global_y`. Genes are categorical
 in paired count-header order, including controls and unused features.
+Dask reserves the feature name `__UNKNOWN_CATEGORIES__` for transcript reads.
 
 | Optional field | Output |
 | --- | --- |

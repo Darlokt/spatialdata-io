@@ -52,7 +52,11 @@ from spatialdata.transformations import Identity, Scale
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
-from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
+from spatialdata_io.readers._utils.points import (
+    categorize_features,
+    require_known_categories,
+    suppress_points_index_warning,
+)
 from spatialdata_io.readers.cosmx._schemas import (
     CELL,
     CELL_ID,
@@ -249,13 +253,7 @@ def read_transcripts(
     raw = source.types.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = _events(raw.copy(), owners=owners, path=path)
     frame = _frame(source, raw).map_partitions(_events, owners=owners, path=path, meta=meta)
-    if not frame["target"].cat.known:
-        raise schema_error(
-            count_path,
-            COUNTS,
-            found="a target name reserved by Dask for unknown categories",
-            expected="a known categorical vocabulary for lazy transcripts",
-        )
+    require_known_categories(frame["target"], context=ReaderErrorContext("cosmx", COUNTS), path=count_path)
 
     transformations: dict[str, BaseTransformation] = {
         global_frame(pixel_size_um): (

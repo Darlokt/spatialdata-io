@@ -323,7 +323,8 @@ Each point has `qv` (float32), `codeword` and `feature_index` (uint32),
 categorical `feature_name`, nullable int64 `cell_id` and boolean
 `overlaps_nucleus`. Indices refer to the molecule vocabulary and can differ
 from table column positions. A valid feature with no molecules yields a typed
-empty result. Parquet readback can lose unused categories on empty points.
+empty result. Dask reserves the feature name `__UNKNOWN_CATEGORIES__` even
+when selecting a subset of the vocabulary. Parquet readback can lose unused categories on empty points.
 
 ## Performance and memory
 

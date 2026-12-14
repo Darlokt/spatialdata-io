@@ -162,6 +162,20 @@ class TestPyxa:
             with pytest.raises(ReaderFormatError, match=reason):
                 pyxa(root, elements=["transcripts"])
 
+    def test_reserved_transcript_vocabulary(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path)
+        counts = root / "cell_by_gene_v1.csv"
+        header, *rows = counts.read_text().splitlines()
+        counts.write_text(header + ",__UNKNOWN_CATEGORIES__\n" + "".join(row + ",0\n" for row in rows))
+        tasks: list[object] = []
+        with (
+            Callback(pretask=lambda *args: tasks.append(args)),
+            pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as error,
+        ):
+            pyxa(root, elements=("transcripts",))
+        assert not tasks
+        assert error.value.path == counts
+
     def test_malformed_parquet_carries_selected_revision(self, tmp_path: Path) -> None:
         root = write_export(tmp_path)
         path = root / "segmentation_geometries_v1.parquet"

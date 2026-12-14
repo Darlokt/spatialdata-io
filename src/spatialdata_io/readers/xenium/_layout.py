@@ -17,7 +17,7 @@ Artifacts, with the alternatives discovery accepts::
     ├── cells.parquet | cells.csv | cells.csv.gz
     ├── cell_boundaries.*, nucleus_boundaries.*   # same twins as cells
     ├── transcripts.zarr.zip                      # explicit Explorer selection
-    ├── transcripts.parquet | transcripts.csv     # a gzip CSV alone is rejected
+    ├── transcripts.parquet | transcripts.csv | transcripts.csv.gz
     ├── cell_feature_matrix.h5 | cell_feature_matrix/ | cell_feature_matrix.tar.gz
     ├── cells.zarr.zip                       # masks and cell-ID mappings
     ├── morphology_focus.ome.tif | morphology_focus/*.ome.tif
@@ -203,7 +203,7 @@ class XeniumLayout:
 
 
 def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErrorContext) -> TabularSource:
-    """Prefer Parquet, then a single CSV twin or the seekable transcript CSV.
+    """Prefer Parquet, then CSV, allowing bounded gzip for legacy transcripts.
 
     Cell and boundary CSVs may be plain or gzip, and two spellings are
     ambiguous. For transcripts, prefer a decompressed copy beside its
@@ -239,22 +239,12 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
                 path=archive,
                 found="only Explorer transcript events",
                 expected=(
-                    'Parquet or plain CSV for assignments, or transcripts_source="explorer" '
+                    'Parquet, plain CSV or bounded gzip CSV for assignments, or transcripts_source="explorer" '
                     "(--transcripts-source explorer) for events without assignments"
                 ),
             )
         return TabularSource(root.file(parquet_name, context=context), "parquet", types)
 
-    if stem == "transcripts":
-        raise ReaderFormatError(
-            context=context,
-            path=compressed,
-            found="only a gzip-compressed transcript CSV",
-            expected=(
-                "transcripts.parquet or a decompressed transcripts.csv "
-                "(run python -m gzip -d transcripts.csv.gz in the bundle directory)"
-            ),
-        )
     return TabularSource(compressed, "csv_gz", types)
 
 
@@ -479,7 +469,7 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         If the root or a required artifact is missing or of the wrong kind.
     ReaderFormatError
         If ``experiment.xenium`` is malformed or unsupported, a twin is
-        ambiguous, transcripts exist only as gzip CSV, a requested image entry is
+        ambiguous, a requested image entry is
         absent, or post-Xenium images are ambiguous.
     """
     root = DatasetRoot.open(path, context=ReaderErrorContext("xenium", "dataset root"), path_policy=path_policy)

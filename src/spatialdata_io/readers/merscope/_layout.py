@@ -157,7 +157,9 @@ def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
     return candidates[0]
 
 
-def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozenset[str] | None) -> Mosaics:
+def _mosaics(
+    root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozenset[str] | None, *, optional: bool
+) -> Mosaics | None:
     """Require one file per selected stain and numeric plane, sorting stains lexically.
 
     A plane number identifies the same plane regardless of zero padding.
@@ -188,6 +190,8 @@ def _mosaics(root: DatasetRoot, z_layers: tuple[int, ...] | None, stains: frozen
         files[key] = _file(root, f"images/{entry.name}", "mosaic channel")
 
     if not available_layers:
+        if optional:
+            return None
         raise ReaderFormatError(
             context=_MOSAIC_CONTEXT,
             path=directory,
@@ -244,14 +248,17 @@ def _available(root: DatasetRoot, analysis: DatasetRoot, *, require_planes: bool
     if "images" in instrument:
         products.add("mosaics")
 
-    if not products:
+    return frozenset(products)
+
+
+def _require_products(root: DatasetRoot, products: frozenset[Element], images: Mosaics | None) -> None:
+    if not products.difference({"mosaics"}) and images is None:
         raise ReaderFormatError(
             context=_ROOT_CONTEXT,
             path=root.path,
             found="no available elements",
             expected="a supported MERSCOPE product",
         )
-    return frozenset(products)
 
 
 def discover_layout(  # noqa: PLR0913 - Only normalized product and source choices enter discovery.
@@ -319,7 +326,9 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
             vocabulary = tables.counts if tables is not None else _file(analysis, "cell_by_gene.csv", COUNTS)
             transcripts = TranscriptSource(current, vocabulary, "current")
 
-    images = _mosaics(root, mosaic_z_layers, stains) if "mosaics" in elements else None
+    images = _mosaics(root, mosaic_z_layers, stains, optional=discover_all) if "mosaics" in elements else None
+    if discover_all:
+        _require_products(root, elements, images)
     return MerscopeLayout(
         root, acquisition, "vpt" if vpt_directory is not None else "instrument", tables, images, boundaries, transcripts
     )

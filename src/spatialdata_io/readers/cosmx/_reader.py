@@ -225,6 +225,8 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
 
     result = SpatialData(images=images, labels=labels, points=points, tables=tables)
     identity: dict[str, JsonValue] = {"file_prefix": layout.file_prefix}
+    if source is not None and source.transcripts is not None:
+        identity["transcript_targets"] = list(source.features)
     if size is not None:
         identity["pixel_size_um"] = size
     result.attrs["cosmx"] = identity

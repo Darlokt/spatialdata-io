@@ -86,6 +86,7 @@ class FeatureIndex:
     features: pd.Index
     barcodes: pd.Index
     barcode_path: Path
+    feature_path: Path
 
 
 def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource, context: ReaderErrorContext) -> FeatureIndex:
@@ -103,7 +104,9 @@ def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource, context: 
                 found=f"empty or repeated {name}",
                 expected="unique nonempty feature names and barcodes",
             )
-    return FeatureIndex(features, barcodes, source.barcodes.file if isinstance(source, MtxFiles) else source.file)
+    if isinstance(source, MtxFiles):
+        return FeatureIndex(features, barcodes, source.barcodes.file, source.features.file)
+    return FeatureIndex(features, barcodes, source.file, source.file)
 
 
 def _source_path(source: CountSource) -> Path:
@@ -117,26 +120,30 @@ def _extract_archive(
     """Require all three MEX members and skip matrix extraction for transcript-only reads."""
     try:
         with tarfile.open(file, "r:gz") as archive:
-            members = [
-                member
-                for member in archive
-                if member.isfile()
-                and PurePosixPath(member.name).parent == PurePosixPath("cell_feature_matrix")
-                and PurePosixPath(member.name).name in _MTX_MEMBERS
-            ]
-
-            names = [PurePosixPath(member.name).name for member in members]
-            if set(names) != _MTX_MEMBERS or len(names) != len(_MTX_MEMBERS):
+            members = [member for member in archive if PurePosixPath(member.name).name in _MTX_MEMBERS]
+            paths = [PurePosixPath(member.name) for member in members]
+            if (
+                len(paths) != len(_MTX_MEMBERS)
+                or {path.name for path in paths} != _MTX_MEMBERS
+                or len({path.parent for path in paths}) != 1
+                or any(
+                    path.is_absolute() or ".." in path.parts or len(path.parent.parts) > 1 or "\\" in path.as_posix()
+                    for path in paths
+                )
+                or any(not member.isfile() for member in members)
+            ):
                 raise ReaderFormatError(
                     context=context,
                     path=file,
                     found=f"members {sorted(member.name for member in members)}",
-                    expected="exactly one cell_feature_matrix/{barcodes,features}.tsv.gz and matrix.mtx.gz",
+                    expected="exactly one MEX trio in cell_feature_matrix/, a single folder or the archive root",
                 )
 
-            # The data filter additionally rejects links and unsafe names.
+            # Never use a deposited parent name to construct a destination path.
             selected = [
-                member for member in members if not metadata_only or PurePosixPath(member.name).name != "matrix.mtx.gz"
+                member.replace(name=f"cell_feature_matrix/{path.name}", deep=False)
+                for member, path in zip(members, paths, strict=True)
+                if not metadata_only or path.name != "matrix.mtx.gz"
             ]
             archive.extractall(destination, members=selected, filter="data")
     except (tarfile.TarError, gzip.BadGzipFile, EOFError, zlib.error) as error:

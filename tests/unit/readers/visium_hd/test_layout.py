@@ -44,6 +44,103 @@ class TestDiscoverLayout:
         assert (layout.segmentation is not None) == version.startswith("4")
         assert layout.images is None
 
+    @pytest.mark.parametrize("kind", ["flat", "wrapped", "two-wrappers"])
+    def test_competing_bin_roots(self, tmp_path: Path, kind: str) -> None:
+        write_bundle(tmp_path, sizes=(2,), segmented=False)
+        if kind == "flat":
+            (tmp_path / "square_008um").mkdir()
+        else:
+            (tmp_path / "a_binned_outputs/binned_outputs/square_002um").mkdir(parents=True)
+            if kind == "two-wrappers":
+                (tmp_path / "b_binned_outputs").mkdir()
+                (tmp_path / "binned_outputs").rename(tmp_path / "b_binned_outputs/binned_outputs")
+        with pytest.raises(ReaderFormatError, match="candidates"):
+            discover_layout(tmp_path, _DEFAULT)
+
+    @pytest.mark.parametrize("conflict", ["anonymous", "mismatch", "two-images", "mapping", "bins"])
+    def test_download_conflicts(self, tmp_path: Path, conflict: str) -> None:
+        prefix = "" if conflict == "anonymous" else "slide_"
+        write_bundle(tmp_path, sizes=(2,), prefix=prefix)
+        images = tmp_path / ("other_spatial" if conflict == "mismatch" else "slide_spatial") / "spatial"
+        images.mkdir(parents=True)
+        (images / "tissue_hires_image.png").touch()
+        if conflict == "two-images":
+            (tmp_path / "spatial").mkdir()
+            (tmp_path / "spatial/tissue_lowres_image.png").touch()
+        elif conflict == "mapping":
+            (tmp_path / "segmented_outputs/barcode_mappings.parquet").rename(
+                tmp_path / "other_barcode_mappings.parquet"
+            )
+        elif conflict == "bins":
+            (tmp_path / "other_binned_outputs").mkdir()
+            (tmp_path / "binned_outputs").rename(tmp_path / "other_binned_outputs/binned_outputs")
+        with pytest.raises(ReaderFormatError, match=r"candidates|prefix"):
+            discover_layout(tmp_path, Selection(discover_all=True))
+        if conflict != "bins":
+            discover_layout(tmp_path, Selection(elements=frozenset({"bins"})))
+
+    def test_empty_download_wrappers_do_not_shadow_selected_sources(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, images=True)
+        (tmp_path / "other_spatial").mkdir()
+        (tmp_path / "other_binned_outputs").mkdir()
+        layout = discover_layout(tmp_path, _IMAGES)
+        assert isinstance(layout, VisiumHDLayout)
+        assert layout.images is not None
+        assert layout.images.hires == tmp_path / "binned_outputs/square_002um/spatial/tissue_hires_image.png"
+
+    def test_staged_logical_prefix_and_selected_image(self, tmp_path: Path) -> None:
+        root = tmp_path / "staged"
+        write_bundle(root, sizes=(2,), feature_slice_name="hd_feature_slice.h5", segmented=False)
+        target = (root / "hd_feature_slice.h5").rename(root / "hash")
+        (root / "a_hd_feature_slice.h5").symlink_to(target)
+        external = tmp_path / "other_spatial"
+        (external / "spatial").mkdir(parents=True)
+        (external / "spatial/tissue_hires_image.png").touch()
+        (root / "a_spatial").symlink_to(external, target_is_directory=True)
+        (root / "spatial").mkdir()
+        (root / "spatial/tissue_lowres_image.png").touch()
+        selection = Selection(elements=frozenset({"hires_image"}))
+        with pytest.raises(ReaderFormatError, match="outside"):
+            discover_layout(root, selection)
+        layout = discover_layout(root, selection, path_policy="relaxed")
+        assert isinstance(layout, VisiumHDLayout)
+        assert layout.images is not None
+        assert layout.images.hires == root / "a_spatial/spatial/tissue_hires_image.png"
+        (root / "a_spatial").unlink()
+        external.rename(root / "a_spatial")
+        discover_layout(root, selection)
+
+    @pytest.mark.parametrize("policy", ["strict", "relaxed"])
+    def test_wrapped_directory_names_precede_link_targets(
+        self, tmp_path: Path, policy: Literal["strict", "relaxed"]
+    ) -> None:
+        write_bundle(tmp_path, sizes=(2,), prefix="slide_", segmented=False)
+        bins = tmp_path / "cache1"
+        bins.mkdir()
+        (tmp_path / "binned_outputs").rename(bins / "binned_outputs")
+        (tmp_path / "slide_binned_outputs").symlink_to(bins, target_is_directory=True)
+        images = tmp_path / "cache2"
+        (images / "spatial").mkdir(parents=True)
+        (images / "spatial/tissue_hires_image.png").touch()
+        (tmp_path / "slide_spatial").symlink_to(images, target_is_directory=True)
+        selection = Selection(elements=frozenset({"hires_image"}))
+        layout = discover_layout(tmp_path, selection, path_policy=policy)
+        assert isinstance(layout, VisiumHDLayout)
+        assert layout.images is not None
+        assert layout.images.hires == images / "spatial/tissue_hires_image.png"
+        (tmp_path / "slide_spatial").rename(tmp_path / "other_spatial")
+        with pytest.raises(ReaderFormatError, match="prefix"):
+            discover_layout(tmp_path, selection, path_policy=policy)
+
+    def test_wrapped_preview_requires_native_grid(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(8,), prefix="slide_", segmented=False)
+        images = tmp_path / "slide_spatial/spatial"
+        images.mkdir(parents=True)
+        (images / "tissue_hires_image.png").touch()
+        with pytest.raises(ReaderFormatError, match="native 2"):
+            discover_layout(tmp_path, Selection(discover_all=True))
+        discover_layout(tmp_path, Selection(elements=frozenset({"bins"})))
+
     def test_selected_raw_and_nested_mappings(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2, 6), prefix="abc_")
         layout = discover_layout(

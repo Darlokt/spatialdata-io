@@ -671,16 +671,44 @@ class TestRegistration:
 
 
 class TestImagesAndLabels:
+    @pytest.mark.parametrize("bins", ["canonical", "flat", "wrapped"])
+    def test_extracted_downloads(self, tmp_path: Path, bins: str) -> None:
+        root = tmp_path / "source"
+        write_bundle(root, version="3.1.0", sizes=(2, 8), segmented=False, images=True, prefix="slide_")
+        selected = ("bins", "hires_image", "lowres_image", "cytassist_image")
+        reference = visium_hd(shutil.copytree(root, tmp_path / "canonical"), elements=selected)
+        spatial = root / "slide_spatial/spatial"
+        spatial.mkdir(parents=True)
+        binned = root / "binned_outputs"
+        for path in (binned / "square_002um/spatial").iterdir():
+            if path.suffix in {".png", ".tiff"}:
+                path.rename(spatial / path.name)
+        if bins == "flat":
+            for grid in binned.iterdir():
+                grid.rename(root / grid.name)
+            binned.rmdir()
+        elif bins == "wrapped":
+            (root / "slide_binned_outputs").mkdir()
+            binned.rename(root / "slide_binned_outputs/binned_outputs")
+        assert set(visium_hd(root).images) == {"hires_image", "lowres_image"}
+        result = visium_hd(root, elements="all")
+        assert set(result.images) == {"hires_image", "lowres_image", "cytassist_image"}
+        assert [table.shape for table in result.tables.values()] == [(4, 3), (4, 3)]
+        assert_spatial_data_objects_are_identical(result, reference)
+        if bins == "wrapped":
+            output = tmp_path / "all.zarr"
+            check_all_products("visium-hd", root, output, reference)
+            root.rename(tmp_path / "moved")
+            reopened = read_zarr(output)
+            assert_array_equal(reopened.images["hires_image"].data[:, 0, 0].compute(), [0, 1, 2])
+
     @pytest.mark.parametrize("split", [False, True], ids=["empty-root", "split-root-and-bin"])
     def test_partial_root_spatial_keeps_available_images(self, tmp_path: Path, *, split: bool) -> None:
         write_bundle(tmp_path, segmented=False, images=True)
         root_spatial = tmp_path / "spatial"
         root_spatial.mkdir()
         if split:
-            shutil.move(
-                tmp_path / "binned_outputs/square_002um/spatial/tissue_hires_image.png",
-                root_spatial / "tissue_hires_image.png",
-            )
+            _write_png(root_spatial / "tissue_hires_image.png", np.full((48, 48, 3), 43, dtype=np.uint8))
         result = visium_hd(
             tmp_path, elements=("bins", "hires_image", "lowres_image", "cytassist_image"), bin_sizes=(8,)
         )
@@ -693,7 +721,7 @@ class TestImagesAndLabels:
         assert hires.shape == (3, 48, 48)
         assert lowres.shape == (3, 24, 24)
         assert hires.dtype == lowres.dtype == np.uint8
-        assert_array_equal(hires.data[:, 0, 0].compute(), [0, 1, 2])
+        assert_array_equal(hires.data[:, 0, 0].compute(), [43, 43, 43] if split else [0, 1, 2])
         assert_array_equal(lowres.data[:, 0, 0].compute(), [0, 0, 0])
 
     def test_channel_names_and_frames_end_to_end(self, tmp_path: Path) -> None:

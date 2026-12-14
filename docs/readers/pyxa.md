@@ -271,7 +271,8 @@ Use `elements=("transcripts",)` to read `points["transcripts"]`. Each point
 preserves one exported transcript record, with XYZ in global micrometres,
 its `Gene`, the original `cell_id`, native pixel coordinates, ROI and FOV.
 The boolean `assigned` distinguishes vendor-assigned records from those
-with an ID ending in `_-1`.
+with an ID ending in `_-1`. Dask reserves the feature name
+`__UNKNOWN_CATEGORIES__` for transcript reads.
 
 ```{warning}
 Two cells can overlap even on the same segmentation plane. The export can

@@ -248,7 +248,10 @@ Event values are checked during computation or writing.
 The categorical `target` uses the full matrix vocabulary, including unused
 features. The feature name `__UNKNOWN_CATEGORIES__` is reserved for
 transcript reads. A wholly empty points element retains categories in memory.
-After a Parquet round trip its unused vocabulary may be lost.
+After a Parquet round trip its unused categories may be lost. Whenever
+transcripts are selected, the complete target list in count-column order
+is available in `sdata.attrs["cosmx"]["transcript_targets"]`, including
+for points-only reads. Empty points have no defined spatial extent.
 
 ### CSV grammar
 

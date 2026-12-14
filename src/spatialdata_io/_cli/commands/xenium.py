@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     type=click.Choice(["auto", "explorer"]),
     default="auto",
     show_default=True,
-    help="Use Parquet or plain CSV (auto), or Explorer ZIP events without cell assignments.",
+    help="Use Parquet, plain CSV or bounded gzip CSV (auto), or Explorer ZIP events without cell assignments.",
 )
 @click.option(
     "--feature-types",

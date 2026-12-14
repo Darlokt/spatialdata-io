@@ -150,6 +150,7 @@ class TestCellTypes:
         assert text.field("cell_id").type == pa.string()
         assert integer.field("cell_id").type == pa.uint64()
         assert all(text.field(name).type == pa.float64() for name in CELL_FLOATS)
+        assert text.field("z_level").type == pa.float64()
         assert text.field("nucleus_count").type == pa.uint64()
         assert all(text.field(name).type == pa.uint64() for name in (*CELL_REQUIRED_COUNTS, *CELL_OPTIONAL_COUNTS))
         assert text.field("segmentation_method").type == pa.string()

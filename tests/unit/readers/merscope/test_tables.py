@@ -68,14 +68,14 @@ class TestReadCells:
         assert table.X.has_canonical_format
         assert table.obs_names.tolist() == ["b", "a"]
         assert table.obs_names.name is None
-        assert table.var_names.tolist() == ["B", "A", "BlanketGene", "blank-2", "Blank-0"]
+        assert table.var_names.tolist() == ["B", "A", "BlanketGene", "blank-2"]
         assert cells.features == ("B", "Blank-1", "A", "BlanketGene", "blank-2", "Blank-0")
-        np.testing.assert_array_equal(table.X.data, [4, 7, 10, 1, 7, 8, 11])
+        np.testing.assert_array_equal(table.X.data, [4, 7, 10, 7, 8, 11])
         blanks = table.obsm["blank"]
         assert isinstance(blanks, sparse.csr_array)
-        assert blanks.shape == (2, 1)
-        np.testing.assert_array_equal(blanks.data, [2, 5])
-        assert table.uns["blank_names"] == ["Blank-1"]
+        assert blanks.shape == (2, 2)
+        np.testing.assert_array_equal(blanks.data, [2, 1, 5])
+        assert table.uns["blank_names"] == ["Blank-1", "Blank-0"]
         assert table.obs["annotation"].tolist() == ["NA", "0001"]
         assert isinstance(table.obs["annotation"].dtype, pd.StringDtype)
         assert table.obs["volume"].dtype == np.dtype("float64")
@@ -244,10 +244,10 @@ class TestFinalizeTable:
         result.write_h5ad(destination)
         restored = ad.read_h5ad(destination)
         assert restored.obs["EntityID"].tolist() == ["b", "a"]
-        assert restored.uns["blank_names"].tolist() == ["Blank-1"]
+        assert restored.uns["blank_names"].tolist() == ["Blank-1", "Blank-0"]
         restored_blanks = restored.obsm["blank"]
         assert isinstance(restored_blanks, sparse.csr_array | sparse.csr_matrix)
-        np.testing.assert_array_equal(restored_blanks.data, [2, 5])
+        np.testing.assert_array_equal(restored_blanks.data, [2, 1, 5])
 
     def test_matching_source_target_is_categorical_only_when_linked(self, tmp_path: Path) -> None:
         files = _sources(

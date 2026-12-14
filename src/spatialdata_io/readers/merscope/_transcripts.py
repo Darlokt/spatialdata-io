@@ -35,8 +35,13 @@ from spatialdata.transformations import Identity
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
+from spatialdata_io.readers._utils.points import (
+    categorize_features,
+    require_known_categories,
+    suppress_points_index_warning,
+)
 from spatialdata_io.readers.merscope._schemas import (
+    COUNTS,
     STRING_DTYPE,
     TRANSCRIPTS,
     schema_error,
@@ -140,6 +145,8 @@ def build_transcripts(
         cell_population=population,
         meta=meta,
     )
+
+    require_known_categories(normalized["gene"], context=ReaderErrorContext("merscope", COUNTS), path=source.vocabulary)
 
     # Unsorted independent partitions are intentional. Known feature categories
     # and sort=False avoid the public model's eager category/index scans.

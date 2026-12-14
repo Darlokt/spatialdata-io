@@ -26,6 +26,7 @@ TIFF and its temporary stores before returning either selection.
 
 from __future__ import annotations
 
+import struct
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from operator import index
@@ -458,7 +459,7 @@ def inspect_tiff_if_recognized(
             include_base_planes=include_base_planes,
             include_imagej_labels=include_imagej_labels,
         )
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, struct.error) as error:
         add_reader_context(error, context=context, path=path)
         raise
 

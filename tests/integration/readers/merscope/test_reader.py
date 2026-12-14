@@ -557,14 +557,14 @@ class TestPersistence:
         result = merscope(fixture.root, elements=("table",))
         table = result.tables["table"]
         assert isinstance(table.X, sparse.csr_array)
-        assert table.X.shape == (1024, 129)
-        assert table.X.nnz == 1025
+        assert table.X.shape == (1024, 128)
+        assert table.X.nnz == 1024
         assert table.obs_names.tolist() == identifiers
         blanks = table.obsm["blank"]
         assert isinstance(blanks, sparse.csr_array)
-        assert blanks.shape == (1024, 1)
-        assert_array_equal(blanks.data, [5])
-        assert table.uns["blank_names"] == ["Blank-1"]
+        assert blanks.shape == (1024, 2)
+        assert_array_equal(blanks.data, [5, 7])
+        assert table.uns["blank_names"] == ["Blank-1", "Blank-0"]
 
     @pytest.mark.parametrize(("profile", "reassigned"), [("standard", False), ("cellpose", True), ("watershed", False)])
     def test_zarr_roundtrip_preserves_values_footprints_and_linkage(
@@ -722,6 +722,48 @@ class TestProvenance:
         assert points.get_partition(0).compute()["z_raw"].eq(2.5).all()
         with pytest.raises(ReaderFormatError, match="global_z"):
             points.get_partition(points.npartitions - 1).compute()
+
+
+@pytest.mark.parametrize("calibration", [True, False])
+def test_all_without_mosaic_files(tmp_path: Path, *, calibration: bool) -> None:
+    root = write_merscope_dataset(tmp_path / "input").root
+    for image in (root / "images").glob("*.tif"):
+        image.unlink()
+    if not calibration:
+        (root / "images/micron_to_mosaic_pixel_transform.csv").unlink()
+    (root / "cell_boundaries.parquet").unlink()
+    expected = merscope(root, elements=("table", "transcripts"))
+    assert_spatial_data_objects_are_identical(merscope(root, elements="all"), expected)
+    with pytest.raises(ReaderFormatError, match="no supported mosaic"):
+        merscope(root, elements=("mosaics",))
+    if calibration:
+        check_all_products("merscope", root, tmp_path / "products.zarr", expected)
+
+
+def test_control_panel_keeps_transcript_vocabulary(tmp_path: Path) -> None:
+    root = write_merscope_dataset(tmp_path).root
+    counts = root / "cell_by_gene.csv"
+    counts.write_text(counts.read_text().replace("ZeroGene", "Blank-0"))
+    events = root / "detected_transcripts.csv"
+    events.write_text(events.read_text().replace("ZeroGene", "Blank-0"))
+    result = merscope(root, elements=("transcripts", "table"))
+    assert result.tables["table"].uns["blank_names"] == ["Blank-1", "Blank-0"]
+    assert result.points["transcripts"].compute()["gene"].tolist()[-1] == "Blank-0"
+    result.write(tmp_path / "panel.zarr")
+    restored = read_zarr(tmp_path / "panel.zarr")
+    assert_array_equal(restored.tables["table"].uns["blank_names"], ["Blank-1", "Blank-0"])
+    assert restored.points["transcripts"].compute()["gene"].tolist()[-1] == "Blank-0"
+
+
+def test_vpt_fallback_rejects_reserved_instrument_feature(tmp_path: Path, mocker: MockerFixture) -> None:
+    root = write_merscope_dataset(tmp_path, profile="cellpose2").root
+    counts = root / "cell_by_gene.csv"
+    counts.write_text("cell,__UNKNOWN_CATEGORIES__,GeneB,GeneA,ZeroGene,Blank-1\n")
+    tasks = mocker.Mock()
+    with Callback(pretask=tasks), pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as error:
+        merscope(root, elements=("table", "transcripts"), vpt_directory="vpt")
+    assert error.value.path == counts
+    tasks.assert_not_called()
 
 
 def test_all_available_products(tmp_path: Path) -> None:

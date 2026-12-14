@@ -214,8 +214,10 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         Combining masks with circles, transcripts or polygons also checks
         the native cell identities against the selected sources.
     transcripts_source
-        "auto" reads assigned and unassigned events from Parquet or plain CSV
-        with matrix axes. "explorer" requires transcripts and reads only
+        "auto" reads assigned and unassigned events from Parquet or CSV
+        with matrix axes. A legacy gzip-only CSV forms one lazy partition
+        limited to 128 MiB of decompressed input with a 64 KiB header limit.
+        "explorer" requires transcripts and reads only
         level zero of transcripts.zarr.zip (4.2, 5.0 or 5.2). No matrix is
         needed for these events. They have XYZ, qv, transcript_id, fov_name,
         codeword_index and feature_name in archive order, without cell
@@ -306,8 +308,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
         - ``obs``: the cells-table columns in source order, plus ``label_id``
           (uint32) and the nucleus centroids when ``cells.zarr.zip`` is
-          present. Cells-table column names that SpatialData does not accept
-          are renamed with a warning.
+          present. Optional float64 ``z_level`` preserves the native per-cell
+          level and must agree with any nonmissing cells-file values.
+          Cells-table column names that SpatialData does not accept are renamed with a warning.
         - ``obsm["spatial"]``: float64 cell centroids in µm, described in
           ``uns["spatialdata_io_positions"]``.
         - ``var``: every selected source feature annotation, such as
@@ -336,7 +339,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         If a required artifact is missing or of the wrong kind.
     ReaderFormatError
         If the bundle violates its documented contract, including unsupported
-        versions, ambiguous twins, gzip-only transcripts,
+        versions, ambiguous twins,
         identity or label mismatches, malformed tables, geometry or images, or
         protein without the HDF5 scaling factor. The error includes the format
         version when known.
@@ -357,7 +360,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     Notes
     -----
-    For Parquet and plain CSV, to compare transcript points with Gene Expression counts, keep rows
+    For Parquet and CSV, to compare transcript points with Gene Expression counts, keep rows
     with ``qv >= 20`` whose assigned cell ID and gene name occur in the
     selected table. Count by cell and feature in table order. See
     :ref:`Comparing transcripts with counts <xenium-transcripts>`.
@@ -458,6 +461,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
             source.transcripts,
             experiment.family,
             features=axes.features,
+            feature_path=axes.feature_path,
             cells=population,
             context=context("transcripts"),
         )

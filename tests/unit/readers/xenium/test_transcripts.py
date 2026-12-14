@@ -52,6 +52,7 @@ def _read(bundle: fx.XeniumFixture, kind: str = "parquet") -> dd.DataFrame:
         source,
         bundle.profile.family,
         features=pd.Index(bundle.features, dtype="str"),
+        feature_path=bundle.root / "cell_feature_matrix.h5",
         cells=_cells(bundle),
         context=CONTEXT,
     )
@@ -100,7 +101,12 @@ class TestReadTranscripts:
         source = TabularSource(ArtifactFile(path), "csv", transcript_types("hex_ids"))
 
         points = read_transcripts(
-            source, "hex_ids", features=pd.Index(["007"]), cells=pd.Index(["010"]), context=CONTEXT
+            source,
+            "hex_ids",
+            features=pd.Index(["007"]),
+            feature_path=tmp_path / "matrix.h5",
+            cells=pd.Index(["010"]),
+            context=CONTEXT,
         )
         frame = points.compute()
 
@@ -312,7 +318,12 @@ class TestReadTranscripts:
         source = TabularSource(ArtifactFile(path), "parquet", transcript_types("integer_ids"))
         cells = id_index(pa.array([1, 2, 3, 4, 2**63 - 1, 2**63 - 2, 2**64 - 1], pa.uint64()))
         points = read_transcripts(
-            source, "integer_ids", features=pd.Index(bundle.features), cells=cells, context=CONTEXT
+            source,
+            "integer_ids",
+            features=pd.Index(bundle.features),
+            feature_path=bundle.root / "cell_feature_matrix.h5",
+            cells=cells,
+            context=CONTEXT,
         )
         frame = points.compute()
         assert frame["cell_id"].iloc[:3].tolist() == [2**63 - 1, 2**63 - 2, -1]
@@ -320,7 +331,12 @@ class TestReadTranscripts:
         _rewrite(path, "cell_id", pa.array([2**63 - 3, *ids[1:]], pa.int64()))
         with pytest.raises(ReaderFormatError, match="unknown cell_id"):
             read_transcripts(
-                source, "integer_ids", features=pd.Index(bundle.features), cells=cells, context=CONTEXT
+                source,
+                "integer_ids",
+                features=pd.Index(bundle.features),
+                feature_path=bundle.root / "cell_feature_matrix.h5",
+                cells=cells,
+                context=CONTEXT,
             ).compute()
 
     # Arrow's int64 grammar reads 0xffffffffffffffff as -1, the unassigned sentinel.

@@ -12,6 +12,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 import zarr
+from dask.callbacks import Callback
 from spatialdata import SpatialData, read_zarr
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity, get_transformation
@@ -80,6 +81,20 @@ class TestReadTranscripts:
         assert get_transformation(points, to_coordinate_system="global") == Identity()
         assert points.known_divisions
         pd.testing.assert_frame_equal(points.compute()[_COLUMNS], _expected())
+
+    def test_reserved_unselected_feature_does_not_trigger_a_scan(self, tmp_path: Path) -> None:
+        def reserved(root: zarr.Group) -> None:
+            root.attrs["gene_names"] = [*TRANSCRIPT_NAMES[:-1], "__UNKNOWN_CATEGORIES__"]
+
+        path = write_transcripts(tmp_path / "transcripts.zarr.zip", configure=reserved)
+        tasks: list[object] = []
+        with (
+            Callback(pretask=lambda *args: tasks.append(args)),
+            pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as error,
+        ):
+            _ = read_transcripts(ArtifactFile(path), features=("G2",))
+        assert not tasks
+        assert error.value.path == path
 
     def test_subset_preserves_ordinals_and_known_categories(self, tmp_path: Path) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")

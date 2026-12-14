@@ -3,7 +3,7 @@
 Rows and features follow count file order. Metadata is aligned to those rows
 by exact cell identity. Both files must describe the same cells.
 
-``Blank-<positive integer>`` controls move from ``X`` to CSR ``obsm["blank"]``
+``Blank-<nonnegative integer>`` controls move from ``X`` to CSR ``obsm["blank"]``
 with their names in ``uns["blank_names"]``. Expression and controls share one
 dtype, float32 through 2**24 and float64 through 2**53.
 Centroids ``center_x``/``center_y`` become ``obsm["spatial"]`` (float64

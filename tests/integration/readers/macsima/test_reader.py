@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import struct
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -412,3 +413,12 @@ def test_docstring_macsima(tmp_path: Path, run_docstring: RunDocstring) -> None:
     for folder in ("A", "B"):
         write_stack(tmp_path / "experiment" / folder, SCAN_CHANNELS)
     run_docstring(macsima)
+
+
+def test_truncated_tiff_has_reader_context(tmp_path: Path) -> None:
+    write_stack(tmp_path, [SCAN_CHANNELS[0]])
+    path = tmp_path / "truncated.tif"
+    path.write_bytes(b"II*\x00")
+    with pytest.raises(struct.error) as error:
+        macsima(tmp_path)
+    assert any("macsima" in note and str(path) in note for note in error.value.__notes__)

@@ -8,7 +8,7 @@ remain exact text. Semantic validation follows typed ingestion.
     The first column holds the cell ID regardless of its header, which may
     be empty. Each subsequent column is a feature. Counts are nonnegative
     uint64 integers under Arrow's typed CSV grammar. Features named
-    ``Blank-<positive integer>`` are negative controls.
+    ``Blank-<nonnegative integer>`` are negative controls.
 
 ``cell_metadata.csv``
     Named columns in any order: ``EntityID``, ``center_x`` and ``center_y``
@@ -68,7 +68,7 @@ TRANSCRIPTS: Artifact = "transcripts"
 
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 GEOMETRY_REPRESENTATION_DTYPE = pd.CategoricalDtype(["union_footprint", "source_components"])
-_BLANK_NAME = re.compile(r"Blank-[1-9][0-9]*")
+_BLANK_NAME = re.compile(r"Blank-(?:0|[1-9][0-9]*)")
 _METADATA_FLOATS = frozenset(
     {
         "center_x",
@@ -118,7 +118,7 @@ def count_columns(columns: Sequence[str], path: ArtifactFile) -> tuple[str, ...]
 
 
 def blank_columns(features: Sequence[str]) -> tuple[bool, ...]:
-    """Identify only canonical positive-numbered ``Blank-N`` control names."""
+    """Identify only canonical nonnegative ``Blank-N`` control names."""
     return tuple(_BLANK_NAME.fullmatch(feature) is not None for feature in features)
 
 

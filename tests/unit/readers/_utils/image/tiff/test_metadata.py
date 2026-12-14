@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Literal
 
@@ -63,6 +64,13 @@ class TestInspectTiffIfRecognized:
         path = ArtifactFile(tmp_path / "other")
         path.write_bytes(b"other")
         assert inspect_tiff_if_recognized(path, context=_RASTER_CONTEXT) is None
+
+    def test_truncated_tiff_has_reader_context(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "short.tif")
+        path.write_bytes(b"II*\x00")
+        with pytest.raises(struct.error) as error:
+            inspect_tiff_if_recognized(path, context=_RASTER_CONTEXT)
+        assert _RASTER_CONTEXT.describe(path=path) in error.value.__notes__[0]
 
     def test_damaged_recognized_file(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "truncated")

@@ -290,7 +290,7 @@ def merscope(  # noqa: PLR0913 - Explicit format choices keep the public boundar
           ``ZLevel`` in micrometres when supplied.
         - ``tables["table"]``: rows in count-file order, features in
           count-header order. ``X`` is a CSR sparse array of gene counts,
-          ``obsm["blank"]`` a CSR array of ``Blank-<n>`` controls named by
+          ``obsm["blank"]`` a CSR array of ``Blank-<n>`` controls including ``Blank-0``, named by
           ``uns["blank_names"]``; both float32 through 2**24, otherwise
           float64 through 2**53. ``obsm["spatial"]`` holds float64
           micrometre centroids; ``obs`` holds the cell metadata (``fov`` and

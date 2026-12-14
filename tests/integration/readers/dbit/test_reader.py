@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+import struct
 from typing import TYPE_CHECKING
 
 import anndata as ad
@@ -606,3 +607,11 @@ def test_docstring_dbit(tmp_path: Path, run_docstring: RunDocstring) -> None:
     root.mkdir()
     write_layout(root)
     run_docstring(dbit)
+
+
+def test_truncated_tiff_has_reader_context(tmp_path: Path) -> None:
+    path = tmp_path / "truncated.tif"
+    path.write_bytes(b"II*\x00")
+    with pytest.raises(struct.error) as error:
+        dbit(tmp_path, dataset_id="run", elements=("tissue_image",), tissue_image_file=path)
+    assert any("dbit" in note and str(path) in note for note in error.value.__notes__)

@@ -3,12 +3,40 @@
 from __future__ import annotations
 
 import warnings
+from typing import TYPE_CHECKING
 
+import dask.dataframe as dd
 import pandas as pd
 import pyarrow as pa
 import pytest
+from dask.callbacks import Callback
 
-from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.points import (
+    categorize_features,
+    require_known_categories,
+    suppress_points_index_warning,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_known_categories_check_only_reads_metadata(tmp_path: Path) -> None:
+    context = ReaderErrorContext("example", "counts")
+    path = tmp_path / "panel.csv"
+    tasks: list[object] = []
+    with Callback(pretask=lambda key, *_: tasks.append(key)):
+        for feature in ("unused", "__UNKNOWN_CATEGORIES__"):
+            values = pd.Series(pd.Categorical(["A"], categories=["A", feature]))
+            genes = dd.from_pandas(values, npartitions=1)
+            if feature == "unused":
+                require_known_categories(genes, context=context, path=path)
+            else:
+                with pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as caught:
+                    require_known_categories(genes, context=context, path=path)
+                assert caught.value.path == path
+    assert tasks == []
 
 
 class TestCategorizeFeatures:

@@ -81,6 +81,7 @@ class CellStore:
     cell_methods: NDArray[np.str_] | None
     nucleus_centroids: NDArray[np.float64] | None
     nucleus_counts: NDArray[np.uint64] | None
+    z_level: NDArray[np.float64] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,8 +232,10 @@ def _polygon_sets(
     return cell_labels, nucleus_cells, _methods(store, cell_set, cell_index) if table else None
 
 
-def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[np.uint64] | None]:
-    """Return nucleus centroids (NaN without a nucleus) and, when stored, nucleus counts."""
+def _summary(
+    store: _Store, n_cells: int
+) -> tuple[NDArray[np.float64], NDArray[np.uint64] | None, NDArray[np.float64] | None]:
+    """Return nucleus centroids and optional nucleus counts and per-cell Z levels."""
     summary = store.array("cell_summary")
     columns = summary_columns(
         summary.shape,
@@ -250,15 +253,18 @@ def _summary(store: _Store, n_cells: int) -> tuple[NDArray[np.float64], NDArray[
     centroids = np.column_stack([column("nucleus_centroid_x"), column("nucleus_centroid_y")])
     if np.isinf(centroids).any():
         raise store.error(found="infinite nucleus centroids", expected="finite nucleus centroids or NaN")
+    levels = column("z_level") if "z_level" in columns else None
+    if levels is not None and not np.isfinite(levels).all():
+        raise store.error(found="nonfinite z_level", expected="finite cell Z levels")
     if "nucleus_count" not in columns:
-        return centroids, None
+        return centroids, None, levels
 
     counts = column("nucleus_count")
     # The checked cast rejects nonfinite, fractional, negative and overflowing counts.
     counts_column = cast_column(
         pa.chunked_array([counts]), pa.uint64(), "nucleus_count", path=store.path, context=store.context
     )
-    return centroids, counts_column.to_numpy()
+    return centroids, counts_column.to_numpy(), levels
 
 
 def _masks(store: _Store, pixel_size: float | None) -> MaskGrid | None:
@@ -307,7 +313,7 @@ def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, ta
     values or a polygon-set permutation. If table annotations are needed,
     compare any reported nucleus counts with the full set of owners.
     """
-    methods = owners = centroids = counts = None
+    methods = owners = centroids = counts = levels = None
     if family == "integer_ids":
         labels = _labels(store, store.integers("cell_id"), "integer cell IDs")
         ids = pd.Index(labels)
@@ -319,7 +325,7 @@ def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, ta
             labels, owners, methods = _polygon_sets(store, roles, len(ids), table=table)
 
     if table:
-        centroids, counts = _summary(store, len(ids))
+        centroids, counts, levels = _summary(store, len(ids))
         if (
             owners is not None
             and counts is not None
@@ -329,7 +335,7 @@ def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, ta
                 found="nucleus_count differing from nucleus owners",
                 expected="one count per cell matching the native nucleus set",
             )
-    return CellStore(ids, labels, owners, methods, centroids, counts)
+    return CellStore(ids, labels, owners, methods, centroids, counts, levels)
 
 
 def read_cells_store(

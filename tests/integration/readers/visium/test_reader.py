@@ -16,7 +16,7 @@ from anndata.tests.helpers import assert_equal
 from click.testing import CliRunner
 from dask.callbacks import Callback
 from scipy import sparse
-from spatialdata import SpatialData, transform
+from spatialdata import SpatialData, read_zarr, transform
 from spatialdata.models import get_table_keys
 from spatialdata.testing import assert_spatial_data_objects_are_identical
 from spatialdata.transformations import BaseTransformation, get_transformation
@@ -292,6 +292,39 @@ class TestProductSelection:
         np.testing.assert_array_equal(
             _affine_matrix(result.images["fullres_image"], "global"), np.diag([0.5, 0.5, 1.0])
         )
+
+    def test_discover_original_without_previews(self, tmp_path: Path) -> None:
+        root = tmp_path / "source"
+        root.mkdir()
+        original = "slide.tiff"
+        tifffile.imwrite(root / original, np.arange(80, dtype=np.uint8).reshape(8, 10))
+        expected = visium(root, elements=("fullres_image",), fullres_image_file=original)
+        spatial = root / "spatial"
+        for _ in range(2):
+            assert_spatial_data_objects_are_identical(
+                visium(root, elements="all", fullres_image_file=original), expected
+            )
+            spatial.mkdir(exist_ok=True)
+        spatial.rmdir()
+        output = tmp_path / "out.zarr"
+        result = CliRunner().invoke(
+            visium_command, ["-i", str(root), "-o", str(output), "--elements", "all", "--fullres-image-file", original]
+        )
+        assert result.exit_code == 0, (result.exception, result.output)
+        reopened = read_zarr(output)
+        assert set(reopened.images) == {"fullres_image"}
+        np.testing.assert_array_equal(reopened.images["fullres_image"].to_numpy()[0], np.arange(80).reshape(8, 10))
+        with pytest.raises(FileNotFoundError):
+            visium(root, elements=("hires_image",))
+        with pytest.raises(ReaderFormatError, match="no available elements"):
+            visium(root, elements="all")
+        spatial.touch()
+        with pytest.raises(NotADirectoryError):
+            visium(root, elements="all", fullres_image_file=original)
+        spatial.unlink()
+        spatial.symlink_to(root / "absent")
+        with pytest.raises(FileNotFoundError):
+            visium(root, elements="all", fullres_image_file=original)
 
     def test_spots_validate_unused_grid_sites(self, tmp_path: Path) -> None:
         write_spots(tmp_path)

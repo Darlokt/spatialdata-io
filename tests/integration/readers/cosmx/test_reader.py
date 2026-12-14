@@ -230,7 +230,7 @@ class TestCosmx:
         assert list(result.labels) == ["fov_2_cell_labels", "fov_10_cell_labels"]
         assert list(result.points) == ["transcripts"]
         assert result.attrs == {
-            "cosmx": {"file_prefix": "Run_1"},
+            "cosmx": {"file_prefix": "Run_1", "transcript_targets": list(fixture.features)},
             "spatialdata_io_reader": "cosmx",
             "spatialdata_io_software_version": __version__,
         }
@@ -591,6 +591,21 @@ class TestCosmx:
         write_cosmx_dataset(tmp_path, rasters=False)
         with pytest.raises(ValueError, match="require"):
             cosmx(tmp_path, chunks=64)
+
+    def test_empty_transcripts_keep_panel_after_reopening(self, tmp_path: Path) -> None:
+        fixture = write_cosmx_dataset(tmp_path, rasters=False)
+        path = tmp_path / "Run_1_tx_file.csv"
+        path.write_text(path.read_text().splitlines()[0] + "\n")
+        tasks: list[object] = []
+        with Callback(pretask=lambda *args: tasks.append(args)):
+            result = cosmx(tmp_path, elements=("transcripts",))
+        assert not tasks
+        output = tmp_path / "empty.zarr"
+        result.write(output)
+        restored = read_zarr(output)
+        assert not restored.tables
+        assert restored.points["transcripts"].compute().empty
+        assert restored.attrs["cosmx"]["transcript_targets"] == list(fixture.features)
 
     def test_reserved_dask_category_is_rejected_without_a_scan(self, tmp_path: Path) -> None:
         write_cosmx_dataset(tmp_path, rasters=False)

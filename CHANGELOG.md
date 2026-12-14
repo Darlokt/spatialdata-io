@@ -258,7 +258,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   link by `cell_id`. `global` is now in micrometres. [#198](https://github.com/scverse/spatialdata-io/issues/198)
   Label outputs require vendor
   masks. For stripped deposits, omit labels and select an available shapes target or
-  an unlinked table. Decompress gzip-only transcript CSVs before reading them.
+  an unlinked table. Stage gzip transcript CSVs larger than 128 MiB decoded as plain CSV.
   `xenium_aligned_image()` requires `pixel_size`. `xenium_explorer_selection()`
   returns polygons indexed by selection with coordinates in micrometres.
   [Xenium](docs/readers/xenium.md)
@@ -301,6 +301,34 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   preserve exact unsigned integers, including decimal spellings such as `12.0`.
   The reader rejects missing or subunit anisotropy in a supplied column and
   nonfinite transcript stack positions.
+
+- MERSCOPE now stores `Blank-0` with the negative controls. Reconvert tables
+  containing `Blank-0` in `var_names` before repeating expression analyses.
+  With `elements="all"`, an empty or calibration-only image directory no
+  longer requires mosaics.
+
+- Xenium restores per-cell `z_level` from native summaries and reconciles it
+  with optional numeric cells-file values. It reads legacy gzip transcript
+  CSVs up to 128 MiB decoded and unambiguous repackaged MEX archives.
+  [Xenium inputs](docs/readers/xenium.md)
+
+- Visium discovers a supplied full-resolution image with `elements="all"`
+  even if there is no `spatial/` directory.
+
+- MERSCOPE, Pyxa, Atera and Xenium reject the reserved Dask feature name
+  `__UNKNOWN_CATEGORIES__` before it triggers an eager scan of transcript data.
+
+- CosMx stores the ordered transcript target list in
+  `sdata.attrs["cosmx"]["transcript_targets"]` so it survives even when
+  there are no events.
+
+- TIFF inspection preserves the reader and file path in exception notes
+  when a recognized TIFF header is truncated.
+
+- Visium HD reads flat bins and extracted download directories, including
+  previews and CytAssist images in a matching spatial download. Ambiguous
+  layouts and conflicting download prefixes raise an error.
+  [Extracted downloads](docs/readers/visium_hd.md#extracted-downloads)
 
 - Visium HD validates filtered tissue membership, source barcode coordinates,
   nucleus owners and continuous registration across the slide. CytAssist
@@ -350,7 +378,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   CODEX resolves the selected processor CSV or FCS relative to the dataset
   directory. [Curio](docs/readers/curio.md), [CODEX](docs/readers/codex.md)
 - Visium HD provides a named `global` frame even for files without a sample
-  prefix. Use `include_images=False` for image-free output. CytAssist-only runs
+  prefix. Use `elements=("bins",)` for bins alone. CytAssist-only runs
   can omit the full-resolution microscopy image and its microscope transforms.
   [#422](https://github.com/scverse/spatialdata-io/issues/422), [#140](https://github.com/scverse/spatialdata-io/issues/140), [#270](https://github.com/scverse/spatialdata-io/issues/270)
 - CosMx links cell IDs within each FOV and preserves case-variant annotations

@@ -140,6 +140,18 @@ def test_invalid_metadata(tmp_path: Path, member: str, change: dict[str, object]
         _read(broken)
 
 
+def test_reserved_categories_without_matrix(tmp_path: Path) -> None:
+    path = fx.write_explorer(tmp_path, defect="reserved")
+    tasks: list[object] = []
+    with (
+        Callback(pretask=lambda *args: tasks.append(args)),
+        pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as error,
+    ):
+        explorer.read_explorer_transcripts(ArtifactFile(path), features=None, context=CONTEXT)
+    assert error.value.path == path
+    assert not tasks
+
+
 def test_duplicate_payload(tmp_path: Path) -> None:
     path = fx.write_explorer(tmp_path)
     with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):

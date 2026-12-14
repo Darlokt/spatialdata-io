@@ -357,7 +357,7 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
         if isinstance(source, FullCounts) and source.studio is not None:
             studio = read_studio(source.studio, ids)
         if source.transcripts is not None:
-            points["transcripts"] = read_transcripts(source.transcripts, features=features, cell_ids=metadata.index)
+            points["transcripts"] = read_transcripts(source.transcripts, counts=source.counts, cell_ids=metadata.index)
 
     ranks = None
     if layout.geometry is not None:

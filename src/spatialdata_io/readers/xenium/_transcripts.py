@@ -8,8 +8,8 @@ remain unknown. Every numeric field must hold a number, so an empty one is a
 malformed record. Integer cell IDs (XOA 1.0-1.2) are signed to keep ``-1``.
 The CSV reader checks for decimal digits or ``-1`` before casting, because
 Arrow's grammar would wrap hexadecimal ``0xffffffffffffffff`` to ``-1``.
-Discovery requires a seekable source. A plain transcript CSV takes precedence
-over its gzip companion when both are present.
+A plain transcript CSV takes precedence over its gzip companion. A gzip-only
+source is one lazy partition limited to 128 MiB of decompressed input.
 
 Tasks read the documented fields and validate each partition on demand.
 Values must be non-null, floating-point measurements finite and
@@ -31,7 +31,8 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import io
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import dask
@@ -44,8 +45,14 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
+from spatialdata_io.readers._utils.csv.records import parse_csv_records
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.points import categorize_features, suppress_points_index_warning
+from spatialdata_io.readers._utils.points import (
+    categorize_features,
+    require_known_categories,
+    suppress_points_index_warning,
+)
 from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
     CELL_ID,
@@ -63,13 +70,18 @@ from spatialdata_io.readers.xenium._schemas import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._layout import TabularSource
     from spatialdata_io.readers.xenium._version import Family
 
 # Measured on 5 M rows (569 MB): streaming partitions is about 20 % faster than with
 # the shared 8 MiB default, for about a third more peak memory.
 _BLOCK_BYTES = 64 * 1024 * 1024
+_GZIP_BYTES = 2 * _BLOCK_BYTES
+_GZIP_HEADER_BYTES = 64 * 1024
 _COORDINATES = {"x_location": "x", "y_location": "y", "z_location": "z"}
 _FEATURE = "feature_name"
 
@@ -172,8 +184,77 @@ def _normalize_block(block: pd.DataFrame, spec: _Partitioning) -> pd.DataFrame:
     return frame
 
 
-def _parse(frame: dd.DataFrame, *, known_divisions: bool) -> dd.DataFrame:
-    """Parse points without index or category scans."""
+def _gzip_header(path: ArtifactFile, context: ReaderErrorContext) -> tuple[str, ...]:
+    """Bound header discovery even if an old compressed export lacks a newline."""
+    with open_csv_stream(path, context=context, compressed=True) as stream:
+        header = stream.readline(_GZIP_HEADER_BYTES + 1)
+    if len(header) > _GZIP_HEADER_BYTES:
+        raise ReaderFormatError(
+            context=context, path=path, found="oversized transcript header", expected="a gzip CSV header up to 64 KiB"
+        )
+    with io.BytesIO(header) as source:
+        return csv_header(path, context=context, source=source)
+
+
+def _gzip_partition(spec: _Partitioning, names: tuple[str, ...], schema: pa.Schema) -> pd.DataFrame:
+    """Decode a legacy stream once per execution, including concatenated gzip members."""
+    path = spec.source.file
+    with open_csv_stream(path, context=spec.context, compressed=True) as stream:
+        header = stream.readline(_GZIP_HEADER_BYTES + 1)
+        with io.BytesIO(header) as source:
+            if len(header) > _GZIP_HEADER_BYTES or csv_header(path, context=spec.context, source=source) != names:
+                raise ReaderFormatError(
+                    context=spec.context,
+                    path=path,
+                    found="changed transcript header",
+                    expected="the original CSV header",
+                )
+        remaining = _GZIP_BYTES - len(header)
+        block = bytearray()
+        while chunk := stream.read(min(1024 * 1024, remaining - len(block) + 1)):
+            if len(block) + len(chunk) > remaining:
+                raise ReaderFormatError(
+                    context=spec.context,
+                    path=path,
+                    found="more than 128 MiB of decoded transcripts",
+                    expected="Parquet or a decompressed CSV (stage with python -m gzip -d transcripts.csv.gz)",
+                )
+            block.extend(chunk)
+    frame = parse_csv_records(block, header=names, schema=schema, context=spec.context, path=path)
+    return _normalize_block(frame, spec)
+
+
+def read_transcripts(  # noqa: PLR0913 - Each vocabulary has its own source and error context.
+    source: TabularSource,
+    family: Family,
+    *,
+    features: pd.Index,
+    feature_path: Path,
+    cells: pd.Index,
+    context: ReaderErrorContext,
+) -> dd.DataFrame:
+    """Return micrometre transcript points; construction reads only a header or footer.
+
+    Parameters
+    ----------
+    source
+        ``transcripts.parquet`` or a plain or gzip-compressed transcript CSV.
+    family
+        Identifier family of the bundle.
+    features
+        Count-matrix feature names in source order; the known categories of
+        ``feature_name``.
+    feature_path
+        Matrix or feature file declaring the transcript vocabulary.
+    cells
+        Cell IDs a transcript may be assigned to (uint64 for integer IDs).
+    context
+        Reader and artifact identity for header and partition failures.
+    """
+    frame = _partitions(source, family, features=features, cells=cells, context=context)
+    require_known_categories(
+        frame[_FEATURE], context=replace(context, artifact="cell-feature matrix"), path=feature_path
+    )
     with suppress_points_index_warning():
         return PointsModel.parse(
             frame,
@@ -181,29 +262,14 @@ def _parse(frame: dd.DataFrame, *, known_divisions: bool) -> dd.DataFrame:
             feature_key=_FEATURE,
             instance_key=CELL_ID,
             transformations={"global": Identity()},
-            sort=known_divisions,
+            sort=frame.known_divisions,
         )
 
 
-def read_transcripts(
+def _partitions(
     source: TabularSource, family: Family, *, features: pd.Index, cells: pd.Index, context: ReaderErrorContext
 ) -> dd.DataFrame:
-    """Return micrometre transcript points; construction reads only a header or footer.
-
-    Parameters
-    ----------
-    source
-        ``transcripts.parquet`` or a plain ``transcripts.csv``.
-    family
-        Identifier family of the bundle.
-    features
-        Count-matrix feature names in source order; the known categories of
-        ``feature_name``.
-    cells
-        Cell IDs a transcript may be assigned to (uint64 for integer IDs).
-    context
-        Reader and artifact identity for header and partition failures.
-    """
+    """Build lazy event partitions from the selected encoding."""
     path = source.file
     row_counts: list[int] = []
     if source.kind == "parquet":
@@ -214,7 +280,7 @@ def read_transcripts(
             validate_parquet_types(schema, source.types, path=path, context=context)
             row_counts = [parquet.metadata.row_group(index).num_rows for index in range(parquet.num_row_groups)]
     else:
-        names = csv_header(path, context=context)
+        names = _gzip_header(path, context) if source.kind == "csv_gz" else csv_header(path, context=context)
         types = transcript_columns(names, source.types, path=path, context=context)
 
     spec = _Partitioning(
@@ -227,22 +293,26 @@ def read_transcripts(
     if source.kind == "parquet":
         groups = [(index, rows) for index, rows in enumerate(row_counts) if rows]
         if not groups:
-            return _parse(dd.from_pandas(meta, npartitions=1), known_divisions=False)
+            return dd.from_pandas(meta, npartitions=1)
         offsets = np.cumsum([0, *(rows for _, rows in groups)]).tolist()
         parts = [
             dask.delayed(_read_row_group)(shared, index, offset)
             for (index, _), offset in zip(groups, offsets, strict=False)
         ]
         divisions = (*offsets[:-1], offsets[-1] - 1)
-        return _parse(dd.from_delayed(parts, meta=meta, divisions=divisions), known_divisions=True)
+        return dd.from_delayed(parts, meta=meta, divisions=divisions)
 
     # Integer cell IDs are read as text: Arrow would wrap hexadecimal in their signed type.
+    csv_schema = pa.schema(types | {CELL_ID: STRING})
+    if source.kind == "csv_gz":
+        partition = dask.delayed(_gzip_partition)(shared, names, csv_schema)
+        return dd.from_delayed([partition], meta=meta)
     blocks = read_csv_blocks(
         path,
         header=names,
-        schema=pa.schema(types | {CELL_ID: STRING}),
+        schema=csv_schema,
         context=context,
         block_bytes=_BLOCK_BYTES,
     ).to_delayed()
     parts = [dask.delayed(_normalize_block)(block, shared) for block in blocks]
-    return _parse(dd.from_delayed(parts, meta=meta), known_divisions=False)
+    return dd.from_delayed(parts, meta=meta)

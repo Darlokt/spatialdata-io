@@ -57,7 +57,7 @@ PROFILES = [
 PROFILE_IDS = ["xoa-1.0", "xoa-1.1", "xoa-1.2", "xoa-1.3", "xoa-1.9", "xoa-2.0", "xoa-3.0", "xoa-4.0", "format-6.1"]
 
 HALF = fx.PIXEL_SIZE / 2
-STORE_COLUMNS = ("label_id", "nucleus_centroid_x", "nucleus_centroid_y")
+STORE_COLUMNS = ("label_id", "nucleus_centroid_x", "nucleus_centroid_y", "z_level")
 
 
 def _read_without_store(root: Path, *, nuclei: bool) -> SpatialData:
@@ -111,6 +111,7 @@ class TestXenium:
         assert get_table_keys(table) == ("cell_labels", "region", "label_id")
         np.testing.assert_array_equal(table.obs["label_id"].to_numpy(), np.asarray(bundle.cell_labels, np.uint32))
         assert table.obs["label_id"].dtype == np.uint32
+        np.testing.assert_array_equal(table.obs["z_level"].to_numpy(), np.array([0.0, 1.25, 2.5, 3.75]), strict=True)
         np.testing.assert_array_equal(
             table.obsm["spatial"], annotations_frame(table.obs)[["x_centroid", "y_centroid"]].to_numpy()
         )
@@ -168,6 +169,72 @@ class TestXenium:
             np.testing.assert_array_equal(xy, [[13, 12], [9, 7]])
             np.testing.assert_array_equal(pixels["z"], [0, 3])
             np.testing.assert_array_equal(labels.to_numpy()[xy[:, 1], xy[:, 0]], [3, 1])
+
+    @pytest.mark.parametrize("kind", ["csv", "parquet"])
+    def test_unknown_feature_categories_fail_before_event_reads(
+        self, tmp_path: Path, kind: Literal["csv", "parquet"]
+    ) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(transcripts=kind))
+        path = tmp_path / "cell_feature_matrix.h5"
+        with h5py.File(path, "r+") as handle:
+            names = handle["matrix/features/name"][:].tolist()
+            names[-1] = b"__UNKNOWN_CATEGORIES__"
+            del handle["matrix/features/name"]
+            handle["matrix/features/name"] = np.asarray(names)
+        tasks: list[object] = []
+        with (
+            Callback(pretask=lambda *args: tasks.append(args)),
+            pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as error,
+        ):
+            xenium(tmp_path, elements=("transcripts",))
+        assert not tasks
+        assert error.value.path == path
+
+    def test_legacy_gzip_transcripts(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_1_0, fx.Options(transcripts="csv"))
+        path = tmp_path / "transcripts.csv"
+        compressed = path.with_suffix(".csv.gz")
+        data = path.read_bytes()
+        split = data.index(b"\n") + 5
+        compressed.write_bytes(gzip.compress(data[:split]) + gzip.compress(data[split:]))
+        expected = xenium(tmp_path, elements=("transcripts",)).points["transcripts"].compute()
+        path.unlink()
+        tasks: list[object] = []
+        with Callback(pretask=lambda *args: tasks.append(args)):
+            result = xenium(tmp_path, elements=("transcripts",))
+        assert not tasks
+        pd.testing.assert_frame_equal(result.points["transcripts"].compute(), expected)
+        result.write(tmp_path / "points.zarr")
+        assert len(read_zarr(tmp_path / "points.zarr").points["transcripts"].compute()) == len(expected)
+        with monkeypatch.context() as limits:
+            limits.setattr("spatialdata_io.readers.xenium._transcripts._GZIP_BYTES", len(data) - 1)
+            with pytest.raises(ReaderFormatError, match="decompress"):
+                result.points["transcripts"].compute()
+        compressed.write_bytes(gzip.compress(data + b" " * 65536)[:-2])
+        with pytest.raises(ReaderFormatError, match="gzip"):
+            xenium(tmp_path, elements=("transcripts",)).points["transcripts"].compute()
+        compressed.write_bytes(gzip.compress(b"x" * 100000))
+        with pytest.raises(ReaderFormatError, match="header"):
+            xenium(tmp_path, elements=("transcripts",))
+
+    @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_9, fx.XOA_3_0], ids=["integer", "hex", "polygon-sets"])
+    def test_csv_and_native_levels_round_trip(self, tmp_path: Path, profile: fx.Profile) -> None:
+        fx.write_xenium_bundle(tmp_path, profile, fx.Options(tables="csv"))
+        path = tmp_path / "cells.csv"
+        header, *rows = path.read_text().splitlines()
+        levels = ["0.0", "1.25", "", "3.75"]
+        path.write_text(
+            header
+            + ",z_level,Z_LEVEL\n"
+            + "".join(f"{row},{level},keep\n" for row, level in zip(rows, levels, strict=True))
+        )
+        with pytest.warns(UserWarning, match="Z_LEVEL_1"):
+            table_only = xenium(tmp_path, elements=("table",), table_target=None)
+        target = tmp_path / "table.zarr"
+        table_only.write(target)
+        obs = read_zarr(target).tables["table"].obs
+        np.testing.assert_array_equal(obs["z_level"].to_numpy(), np.array([0.0, 1.25, 2.5, 3.75]), strict=True)
+        assert obs["Z_LEVEL_1"].tolist() == ["keep"] * 4
 
     def test_registered_vertices_fall_on_their_mask_pixels(self, tmp_path: Path) -> None:
         # The half-pixel translation moves boundary coordinates onto pixel centres.

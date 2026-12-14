@@ -660,7 +660,7 @@ def _cell_summary(profile: Profile, fixture: XeniumFixture) -> tuple[list[str], 
                 nucleus_x,
                 nucleus_y,
                 pixels * PIXEL_SIZE**2 if owned else float("nan"),
-                float(cell + 3),
+                cell * 1.25,
             ]
         )
     if profile.family == "polygon_sets":
@@ -1010,7 +1010,10 @@ def write_explorer(root: Path, version: str = "5.2", *, defect: str = "") -> Pat
             "dataset_uuid": "00000000-0000-0000-0000-000000000001",
             "number_rnas": 5 if defect == "total" else 4,
             "number_genes": 2,
-            "gene_names": ["GeneC", "Missing" if defect == "missing_gene" else "GeneA"],
+            "gene_names": [
+                "__UNKNOWN_CATEGORIES__" if defect == "reserved" else "GeneC",
+                "Missing" if defect == "missing_gene" else "GeneA",
+            ],
             "codeword_count": 3,
             "codeword_gene_mapping": [1, 0, 1],
             "fov_names": ["F02", "F01"],

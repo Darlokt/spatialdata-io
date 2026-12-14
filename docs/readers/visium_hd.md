@@ -231,6 +231,42 @@ Loose downloads may prefix `feature_slice.h5`, `hd_feature_slice.h5` and
 and the indicated directories. Multiple candidates for a required file raise.
 See the [dataset path policy](../user-guide/spatialdata/paths.md) for staging and symlinks.
 
+### Extracted downloads
+
+You can also read a single run assembled from extracted downloads.
+For example, point the reader at the parent of these entries.
+
+```text
+dataset/
+├── slide_feature_slice.h5
+├── slide_binned_outputs/
+│   └── binned_outputs/
+│       ├── square_002um/
+│       └── square_008um/
+└── slide_spatial/
+    └── spatial/
+        ├── tissue_hires_image.png
+        ├── tissue_lowres_image.png
+        └── cytassist_image.tiff
+```
+
+Use exactly one bin layout. The reader accepts the usual `binned_outputs/`,
+a single `<prefix>_binned_outputs/binned_outputs/`, or the square directories
+directly under the input root. It never combines grids from separate layouts.
+
+One root image directory may supply selected images, either `spatial/` or
+`<prefix>_spatial/spatial/`. Each missing image falls back independently
+to the native 2 µm spatial directory. Selecting only `elements=("bins",)`
+skips image discovery. Images still require native calibration.
+
+Nonempty download prefixes on selected bins, root images, feature slices
+and barcode mappings must agree. The reader uses staged names before
+following symlinks. A wrapped image directory requires a matching prefix on
+another consumed source. For anonymous bins, verify that the images belong
+to the run and stage them directly under `spatial/` if necessary.
+Prefixes describe packaging only. Library IDs and software versions are
+checked independently inside the selected HDF5 files.
+
 ### Files to keep for each selection
 
 - Images and segmentation require native 2 µm positions and scale factors. The grid

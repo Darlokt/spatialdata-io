@@ -32,6 +32,7 @@ from zarr.storage import ZipStore
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
+from spatialdata_io.readers._utils.points import require_known_categories
 from spatialdata_io.readers.xenium._schemas import explorer_arrays
 
 if TYPE_CHECKING:
@@ -317,6 +318,7 @@ def read_explorer_transcripts(
         offsets.append(offsets[-1] + sum(s.stop - s.start for s in batch))
 
     frame = dd.from_delayed(parts, meta=meta, divisions=(*offsets[:-1], offsets[-1] - 1))
+    require_known_categories(frame["feature_name"], context=context, path=path)
     return PointsModel.parse(
         frame,
         coordinates={"x": "x", "y": "y", "z": "z"},

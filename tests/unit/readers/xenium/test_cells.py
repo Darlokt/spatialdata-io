@@ -287,6 +287,40 @@ class TestReadCellsStore:
         assert counts.dtype == np.uint64
         assert int(counts[0]) == int(value)
 
+    def test_reordered_z_level_without_nucleus_count(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_0)
+
+        def reorder(group: zarr.Group) -> None:
+            summary = group["cell_summary"]
+            assert isinstance(summary, zarr.Array)
+            names = summary.attrs["column_names"]
+            assert isinstance(names, list)
+            summary.attrs["column_names"] = [names[-1], *names[1:-1], names[0]]
+            values = np.asarray(summary[:])
+            summary[:] = values[:, [6, 1, 2, 3, 4, 5, 0]]
+
+        _rewrite(bundle.root / "cells.zarr.zip", reorder)
+        store = _read(bundle)
+        assert store.nucleus_counts is None
+        np.testing.assert_array_equal(store.z_level, [0.0, 1.25, 2.5, 3.75])
+
+    def test_optional_z_level_by_name(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_0)
+        path = tmp_path / "cells.zarr.zip"
+        _rewrite(path, _assign("cell_summary", (0, 6), np.inf))
+        with pytest.raises(ReaderFormatError, match="z_level"):
+            _read(bundle)
+
+        def omit(group: zarr.Group) -> None:
+            summary = group["cell_summary"]
+            assert isinstance(summary, zarr.Array)
+            names = summary.attrs["column_names"]
+            assert isinstance(names, list)
+            summary.attrs["column_names"] = [name if name != "z_level" else "extra" for name in names]
+
+        _rewrite(path, omit)
+        assert _read(bundle).z_level is None
+
     def test_summary_disagrees_with_native_nucleus_set(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
         _rewrite(bundle.root / "cells.zarr.zip", _assign("cell_summary", (0, 7), 2))

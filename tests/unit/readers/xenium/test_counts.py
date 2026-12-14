@@ -366,6 +366,33 @@ class TestReadFeatureIndex:
         with pytest.raises(ReaderFormatError, match="exactly one"):
             read_counts(source, None, None, context=COUNTS)
 
+    @pytest.mark.parametrize("parent", ["", "deposit/", "a/b/", "../", "/abs/", "mixed/", "link/"])
+    def test_repackaged_archive(self, tmp_path: Path, parent: str) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("mtx",)))
+        path = tmp_path / "cell_feature_matrix.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            for member in sorted((tmp_path / "cell_feature_matrix").iterdir()):
+                folder = "" if parent == "mixed/" and member.name == "matrix.mtx.gz" else parent
+                info = tarfile.TarInfo(folder + member.name)
+                payload = member.read_bytes()
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+            if parent == "link/":
+                extra = tarfile.TarInfo(parent + "matrix.mtx.gz")
+                extra.type = tarfile.SYMTYPE
+                extra.linkname = "features.tsv.gz"
+                archive.addfile(extra)
+        source = MtxArchive(ArtifactFile(path))
+        if parent in ("", "deposit/"):
+            index = read_feature_index(source, context=COUNTS)
+            assert index.features.tolist() == list(bundle.features)
+            assert index.barcodes.tolist() == list(bundle.barcodes)
+            result = read_counts(source, "all", None, context=COUNTS)
+            np.testing.assert_array_equal(result.matrix.toarray(), bundle.counts)
+        else:
+            with pytest.raises(ReaderFormatError, match="exactly one"):
+                read_feature_index(source, context=COUNTS)
+
     def test_metadata_only_archive_reads_never_extract_matrix(self, tmp_path: Path, mocker: MockerFixture) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("mtx_archive",)))
         extract = mocker.spy(tarfile.TarFile, "extractall")

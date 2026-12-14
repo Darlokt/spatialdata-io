@@ -34,6 +34,16 @@ Compare the keys, shapes and coordinate systems with the **Output** section
 of your [reader guide](../../readers/index.md). The summary does not read every
 pixel. For images or labels, inspect a [small window at native resolution](rasters.md#select-the-base-array).
 
+## Check raster units in other tools
+
+When opening a store outside SpatialData, verify the reader's coordinate
+frame and a known distance before making physical measurements. SpatialData
+0.8.0 can preserve a calibrated transformation while omitting units on
+the raster axes and writing the placeholder `unit` on transformation axes.
+A viewer may display pixels even when the reader provides a mapping to
+micrometres. Check the [coordinate systems](coordinates.md) after reopening
+with SpatialData. Avoid applying the scale a second time.
+
 ## Check a linked table
 
 For the [homepage Xenium conversion](../../index.md#convert-a-dataset),

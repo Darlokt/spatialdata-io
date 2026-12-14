@@ -66,7 +66,7 @@ class TestBlankColumns:
         assert blank_columns(("Blank-1", "Blank-20", "Blank-0", "blank-2", "BlanketGene", "Blank-01", "Gene")) == (
             True,
             True,
-            False,
+            True,
             False,
             False,
             False,

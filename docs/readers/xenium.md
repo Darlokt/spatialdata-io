@@ -101,9 +101,18 @@ order across the cells file, count matrix and native store when used.
 | `transcript_counts`, `control_probe_counts`, `control_codeword_counts`, `total_counts` | Required uint64 summaries. |
 | `unassigned_codeword_counts`, `deprecated_codeword_counts`, `genomic_control_counts`, `nucleus_count` | Optional nullable uint64 summaries. |
 | `label_id` | uint32 mask label, added when the cells store is used. |
+| `z_level` | Optional float64 cell Z level from the native summary or cells file. Zero is a valid measurement. |
 | `nucleus_centroid_x`, `nucleus_centroid_y` | Float64 XY micrometres when the cells store is used. |
 | `segmentation_method` | Source cell annotation when available, including in the XOA 2.0 cells store. |
 | `region` | The linked element name when a table target is selected. |
+
+[10x documents cell Z in micrometres](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/1.9/tutorials/outputs/xoa-output-zarr).
+Earlier exports such as XOA 1.0.2 retain the native values without inferring
+units from the file version. This annotation leaves XY coordinates and
+transcript Z unchanged. The exact `z_level` column in a cells file is numeric.
+Nonmissing entries must be finite and agree exactly with a native summary
+when both are present. Empty CSV fields and Parquet nulls require a native
+value for that cell. These checks precede geometry filtering.
 
 CSV inputs keep additional undocumented source columns as text. XOA 2.0
 also supplies `nucleus_count` from the cells store.
@@ -162,7 +171,7 @@ outs/
 ├── cells.parquet                      # or cells.csv(.gz)
 ├── cell_boundaries.parquet            # or cell_boundaries.csv(.gz)
 ├── nucleus_boundaries.parquet         # or nucleus_boundaries.csv(.gz)
-├── transcripts.parquet                # or transcripts.csv
+├── transcripts.parquet                # or transcripts.csv or transcripts.csv.gz
 ├── transcripts.zarr.zip               # optional Explorer events
 ├── cell_feature_matrix.h5             # or cell_feature_matrix/ or cell_feature_matrix.tar.gz
 ├── cells.zarr.zip                     # masks; required for labels
@@ -191,11 +200,13 @@ outs/
 
 For cells and boundaries, the reader prefers Parquet. Without it, supply
 exactly one corresponding CSV, plain or compressed. For transcripts with assignments,
-supply `transcripts.parquet` or `transcripts.csv`. If you only have
-`transcripts.csv.gz`, run `python -m gzip -d transcripts.csv.gz` in the
-staged bundle directory. Python writes `transcripts.csv` and keeps the archive.
-This lets workers seek directly to each block. A single gzip member would
-require decompressing all events even to read a small sample.
+the preference is `transcripts.parquet`, then `transcripts.csv`, then legacy
+`transcripts.csv.gz`. [XOA 3.0 removed the gzip CSV](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/release-notes/release-notes-for-xoa).
+The decompressed CSV header may use up to 64 KiB. Computing any selection decodes one
+partition of at most 128 MiB of uncompressed CSV including the header.
+Larger streams fail during computation. For large inputs or repeated queries,
+run `python -m gzip -d transcripts.csv.gz` in a staging directory. Python
+writes a seekable `transcripts.csv` and keeps the archive.
 For events without assignments, see [Explorer archives](#explorer-archives).
 
 Keep all `.ome.tif` files beside the focus entry named in `experiment.xenium`.
@@ -376,7 +387,7 @@ python -m spatialdata_io xenium -i outs -o reports.zarr --elements table --table
 (xenium-transcripts)=
 ### Transcripts
 
-With `transcripts_source="auto"` the reader uses Parquet or plain CSV.
+With `transcripts_source="auto"` the reader uses Parquet, plain CSV or a bounded legacy gzip CSV.
 It keeps every decoded transcript, including unassigned molecules,
 controls and low-quality calls. To compare points with **Gene Expression**
 counts, keep only rows that meet all three conditions.
@@ -391,6 +402,7 @@ aggregate in batches to avoid loading all molecules into memory.
 Protein Expression measures stain intensity and cannot be reconstructed
 from transcript points.
 
+Dask reserves `__UNKNOWN_CATEGORIES__` in both matrix and Explorer transcript vocabularies.
 Points store float32 XYZ in µm and categorical `feature_name` with the full
 matrix vocabulary in source order. Unassigned `cell_id` is `UNASSIGNED` or
 `-1` for integer IDs. Other columns include `transcript_id`, `overlaps_nucleus`,
@@ -666,6 +678,13 @@ The reader looks for gene counts in this order:
 1. `cell_feature_matrix.h5`
 2. A Matrix Market directory named `cell_feature_matrix/` containing `matrix.mtx.gz`, `barcodes.tsv.gz` and `features.tsv.gz`
 3. `cell_feature_matrix.tar.gz` containing those same three files under `cell_feature_matrix/`
+
+Repackaged archives can also place the trio at the archive root or inside
+one common top-level directory. All three must be regular files. Duplicate
+names, links for required files, mixed parents and deeper nesting fail.
+Unrelated members are ignored. Matrix Market counts require an integer
+coordinate header. A floating-point re-export needs conversion back to
+validated integer counts before use.
 
 Matrix barcodes and feature names must be nonempty and unique even for a points-only read. Each required archive member must occur exactly once. A transcript-only read can use the barcodes and feature names without extracting the matrix. For a deposit with only a Zarr count matrix, obtain one of the count sources above. The separate `cells.zarr.zip` supplies segmentation and cell-ID mappings.
 
