@@ -1,6 +1,6 @@
 @ECHO OFF
 
-pushd %~dp0
+pushd "%~dp0"
 
 REM Command file for Sphinx documentation
 
@@ -24,6 +24,7 @@ if errorlevel 9009 (
 )
 
 if "%1" == "" goto help
+if /I "%1" == "clean" if exist "reference\api" rmdir /S /Q "reference\api"
 
 %SPHINXBUILD% -M %1 %SOURCEDIR% %BUILDDIR% %SPHINXOPTS% %O%
 goto end

@@ -4,13 +4,12 @@
     "project_url": "https://github.com/scverse/spatialdata-io",
     "repo": ".",
     "branches": [
-        "faster-imports",
         "main"
     ],
     "dvcs": "git",
     "environment_type": "virtualenv",
     "pythons": [
-        "3.13"
+        "3.14"
     ],
     "build_command": [],
     "install_command": [
@@ -25,11 +24,5 @@
     "benchmark_dir": "benchmarks",
     "hash_length": 8,
     "build_cache_size": 2,
-    "install_timeout": 600,
-    "repeat": 5,
-    "processes": 1,
-    "attribute_selection": [
-        "time_*",
-        "peakmem_*"
-    ]
+    "install_timeout": 600
 }

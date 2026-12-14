@@ -96,11 +96,47 @@ uv run --no-sync python -m tests.check_reader_coverage
 
 ### Continuous integration
 
-Pull requests run the stable-dependency suite on Python 3.12 and 3.14. An advisory job on Python 3.14 also installs pre-release dependencies to catch incompatibilities before release. The matrix is defined in `pyproject.toml` and run by `.github/workflows/test.yaml`.
+GitHub Actions uses uv to resolve the dependency groups in `pyproject.toml`
+on each clean checkout. The local `uv.lock` is ignored. See
+[the test matrix](testing.md#run-the-broader-checks) for the Python versions,
+downloaded-data tests and scheduled checks. Pull requests also check the
+distributions, code style, typing and benchmark discovery.
 
-CI runs the offline and downloaded-data selections separately. See
-[the broader checks](testing.md#run-the-broader-checks)
-for the full local test command and Hatch matrix.
+## Run benchmarks
+
+Install the `benchmark` group alongside your other groups. Check discovery
+without datasets, record the machine details once, then try the import
+benchmarks in the active checkout.
+
+```bash
+uv sync --group dev --group test --group doc --group benchmark
+uv run --no-sync asv check --python=same
+uv run --no-sync asv machine --yes
+uv run --no-sync asv run --python=same --quick -b ImportBenchmark
+```
+
+Each import runs in a fresh interpreter. ASV times the statement after
+interpreter startup. Omit `--quick` for repeated measurements.
+For reader benchmarks, set the corresponding variable to an absolute path
+and select one class with `-b`. Keep the same input for comparisons.
+
+| Class | Environment variable | Required input |
+| --- | --- | --- |
+| `IOBenchmarkXenium` | `SPATIALDATA_IO_XENIUM_BENCHMARK` | XOA bundle with masks, both boundaries, transcripts and focus images. Explorer and analysis cases require their respective files. |
+| `IOBenchmarkVisiumHD` | `SPATIALDATA_IO_VISIUM_HD_BENCHMARK` | Directory containing `binned_outputs` with filtered 8 µm counts and positions. |
+| `IOBenchmarkCosmx` | `SPATIALDATA_IO_COSMX_BENCHMARK` | Flat acquisition with counts, metadata, transcripts, composites and masks. |
+
+For example, after [downloading](datasets.md) `xenium_prime_mouse_ileum`, run
+
+```bash
+export SPATIALDATA_IO_XENIUM_BENCHMARK="$PWD/data/Xenium_Prime_Mouse_Ileum_tiny_outs"
+uv run --no-sync asv run --python=same -b IOBenchmarkXenium
+```
+
+Use `uv run --no-sync asv continuous -b ImportBenchmark main HEAD` to
+compare committed revisions with separate builds. ASV uses Python 3.14
+for these builds. Keep a local `main` branch for comparisons and
+`uv run --no-sync asv publish`.
 
 (code-style)=
 ## Check code style and types
