@@ -196,9 +196,11 @@ GRID_CONTEXT = ReaderErrorContext("xenium", "pixel grid", "6.0.0")
 class TestCheckGrid:
     """Masks and morphology images share one calibrated pixel grid."""
 
+    # Compatibility TODO (SpatialData)
+    # Both label fixtures can use np.zeros once the parse overloads accept integer NumPy arrays.
     def test_equal_grids_including_pyramids(self) -> None:
         image = Image2DModel.parse(np.zeros((2, 8, 6), dtype=np.float32), dims=("c", "y", "x"), scale_factors=[2])
-        labels = Labels2DModel.parse(np.zeros((8, 6), dtype=np.uint32), dims=("y", "x"))
+        labels = Labels2DModel.parse(da.zeros((8, 6), dtype=np.uint32), dims=("y", "x"))
         assert isinstance(image, DataTree)
         assert isinstance(labels, DataArray)
 
@@ -206,7 +208,7 @@ class TestCheckGrid:
 
     def test_unequal_grids_raise(self) -> None:
         image = Image2DModel.parse(np.zeros((2, 8, 6), dtype=np.float32), dims=("c", "y", "x"))
-        labels = Labels2DModel.parse(np.zeros((8, 5), dtype=np.uint32), dims=("y", "x"))
+        labels = Labels2DModel.parse(da.zeros((8, 5), dtype=np.uint32), dims=("y", "x"))
 
         with pytest.raises(ReaderFormatError, match="masks and morphology images on one pixel grid") as caught:
             check_grid({"morphology_focus": image, "cell_labels": labels}, Path("bundle"), GRID_CONTEXT)

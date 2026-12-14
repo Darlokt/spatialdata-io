@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from spatialdata_io import __version__
 
-if TYPE_CHECKING:
-    from collections.abc import MutableMapping
+
+class _ProvenanceAttrs(Protocol):
+    """Write strings and remove stale keys without assuming other values' types."""
+
+    def __setitem__(self, key: str, value: str, /) -> None: ...
+    def pop(self, key: str, default: None, /) -> object: ...
+
 
 _FORMAT_VERSION_KEY = "spatialdata_io_format_version"
 _READER_KEY = "spatialdata_io_reader"
@@ -15,7 +20,7 @@ _SOFTWARE_VERSION_KEY = "spatialdata_io_software_version"
 
 
 def set_reader_provenance(
-    attrs: MutableMapping[str, object],
+    attrs: _ProvenanceAttrs,
     /,
     *,
     reader: str,

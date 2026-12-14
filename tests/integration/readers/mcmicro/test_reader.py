@@ -27,6 +27,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_reader
 from spatialdata_io.readers.mcmicro import mcmicro
+from tests._assertions import json_object
 from tests.integration._elements import check_all_products
 from tests.integration.readers.mcmicro._fixtures import (
     _analytic_dataset,
@@ -343,7 +344,7 @@ def test_corrected_grid_and_retained_markers(tmp_path: Path, *, nf: bool, tma: b
         transform = get_transformation(result.labels[key], to_coordinate_system=frame)
         assert isinstance(transform, Scale)
         np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.4, 0.8, 1.0]))
-        assert result.attrs["mcmicro"]["regions"][key]["compartment"] == "nucleus"
+        assert json_object(result.attrs, "mcmicro", "regions", key)["compartment"] == "nucleus"
 
 
 @pytest.mark.parametrize("spacing", [(650.0, "nm"), None])
@@ -403,7 +404,9 @@ def test_s3_products_keep_independent_regions(tmp_path: Path) -> None:
         if product == "nuclei":
             paired = mcmicro(root)
             assert paired.tables["table"].obs["region"].tolist() == ["unmicst_cell_labels", "unmicst_nucleus_labels"]
-            assert {r["compartment"] for r in paired.attrs["mcmicro"]["regions"].values()} == {"nucleus"}
+            assert {
+                json_object(r)["compartment"] for r in json_object(paired.attrs, "mcmicro", "regions").values()
+            } == {"nucleus"}
     (root / "qc/params.yml").write_text(
         "workflow: {tma: false}\noptions: {s3seg: '--segmentCytoplasm segmentCytoplasm'}"
     )
@@ -411,11 +414,11 @@ def test_s3_products_keep_independent_regions(tmp_path: Path) -> None:
     assert not result.tables
     result.write(tmp_path / "s3.zarr")
     restored = read_zarr(tmp_path / "s3.zarr")
-    records = restored.attrs["mcmicro"]["regions"]
+    records = json_object(restored.attrs, "mcmicro", "regions")
     products = ["cell", "nucleus", "cell_ring", "cytoplasm", "cytoplasm_ring", "nucleus_ring"]
     assert set(records) == set(restored.labels) == {f"unmicst_{name}_labels" for name in products}
-    assert records["unmicst_cell_labels"]["compartment"] == "cell"
-    assert records["unmicst_nucleus_ring_labels"]["mask"] == "nucleiRing.ome.tif"
+    assert json_object(records, "unmicst_cell_labels")["compartment"] == "cell"
+    assert json_object(records, "unmicst_nucleus_ring_labels")["mask"] == "nucleiRing.ome.tif"
 
 
 @pytest.mark.cli

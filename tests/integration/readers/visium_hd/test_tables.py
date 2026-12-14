@@ -15,6 +15,7 @@ from xarray import DataArray
 
 from spatialdata_io import visium_hd
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from tests._assertions import json_object, numeric_array
 from tests.integration.readers.visium_hd._fixtures import (
     PROBE_COUNTS,
     PROBE_IDS,
@@ -77,8 +78,7 @@ class TestCountMatrices:
     ) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
         baseline = visium_hd(bundle.root, bin_sizes=(2,), bin_geometry="squares").tables["square_002um_table"]
-        positions = baseline.obsm["spatial"]
-        assert isinstance(positions, np.ndarray)
+        positions = numeric_array(baseline.obsm["spatial"])
         path = bundle.root / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5"
         with h5py.File(path, "r+") as handle:
             data = handle["matrix/data"][:].astype(source_dtype)
@@ -169,9 +169,10 @@ class TestProbeCounts:
             make_var_names_unique=False,
         )
 
-        assert result.attrs["visium_hd"]["spaceranger_version"] == version
-        assert result.attrs["visium_hd"].get("count_matrix_format_versions", []) == ([2] if segmented else [])
-        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["spaceranger_version"] == version
+        assert metadata.get("count_matrix_format_versions", []) == ([2] if segmented else [])
+        assert metadata["feature_slice_format_version"] == "0.1.0"
         assert result.coordinate_systems == ["global"]
         assert set(result.tables) == {"square_002um_table"} | ({"cell_table", "nucleus_table"} if segmented else set())
         table = result.tables["square_002um_table"]
@@ -205,8 +206,7 @@ class TestProbeCounts:
             assert shapes.index.tolist() == [1, 2, 3]
             assert_allclose(shapes.geometry.area, [4, 4, 4])
             centroids = shapes.geometry.centroid
-            coordinates = table.obsm["spatial"]
-            assert isinstance(coordinates, np.ndarray)
+            coordinates = numeric_array(table.obsm["spatial"])
             assert_allclose(coordinates, np.column_stack((centroids.x, centroids.y)))
         else:
             labels = result.labels["square_002um"]

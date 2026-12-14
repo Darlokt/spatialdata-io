@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._akoya._images import QpiScan
     from spatialdata_io.readers._akoya._transforms import Placement
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
 
 
 def _names[T: str](values: Sequence[T] | None, option: str) -> tuple[T, ...] | None:
@@ -153,10 +154,10 @@ def _intensities(region: Region, elements: tuple[Element, ...]) -> dict[str, Qpi
     return scans
 
 
-def _region_attributes(region: Region, grid: Placement) -> dict[str, object]:
+def _region_attributes(region: Region, grid: Placement) -> dict[str, JsonValue]:
     """Record the reference grid and compare sidecars with measured channel identities."""
     scan = region.reference
-    reference: dict[str, object] = {"role": region.role, "shape_yx": list(grid.shape)}
+    reference: dict[str, JsonValue] = {"role": region.role, "shape_yx": list(grid.shape)}
     if scan.format_version is not None:
         reference["description_version"] = scan.format_version
     elif len(set(scan.page_versions)) > 1:
@@ -195,12 +196,12 @@ def _assemble(
     )
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
-    attrs: dict[str, dict[str, object]] = {}
+    attrs: dict[str, JsonValue] = {}
     versions = set()
 
     for region in regions:
         grid = grids[region.prefix.removesuffix("_")]
-        products: dict[str, dict[str, object]] = {}
+        products: dict[str, JsonValue] = {}
         versions.add(region.reference.format_version)
         attrs[region.name] = _region_attributes(region, grid) | {"products": products}
 

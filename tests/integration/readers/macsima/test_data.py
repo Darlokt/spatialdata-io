@@ -14,6 +14,7 @@ from spatialdata.models import get_channel_names
 from spatialdata.transformations import Scale, get_transformation
 
 from spatialdata_io.readers.macsima import macsima
+from tests._assertions import json_object
 from tests.integration.readers.macsima._fixtures import full_resolution
 
 if TYPE_CHECKING:
@@ -97,7 +98,7 @@ class TestMacsimaData:
         pd.testing.assert_frame_equal(table.var, _EXPECTED[dataset], check_dtype=False, check_index_type=False)
         format_version = _FORMATS[dataset]
         assert result.attrs.get("spatialdata_io_format_version") == format_version
-        metadata = result.attrs["macsima"]["regions"]["region_001"]
+        metadata = json_object(result.attrs, "macsima", "regions", "region_001")
         assert metadata["folder"] == name
         assert metadata["software_versions"] == [_SOFTWARE[dataset]]
         assert metadata["format_versions"] == ([format_version] if format_version else [])

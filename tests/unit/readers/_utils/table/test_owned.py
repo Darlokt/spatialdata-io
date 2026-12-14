@@ -16,6 +16,7 @@ from scipy import sparse
 from spatialdata_io.readers._utils.table.owned import (
     SparseDuplicateSummary,
     _normalized_expression,
+    is_numpy_array,
     normalize_owned_anndata,
 )
 
@@ -23,6 +24,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest_mock import MockerFixture
+
+
+def test_is_numpy_array_requires_numpy_storage() -> None:
+    values = np.arange(4, dtype=np.uint32).reshape(2, 2)
+    assert is_numpy_array(values[:, :1])
+    assert not is_numpy_array(da.from_array(values))
+    assert not is_numpy_array(sparse.csr_array(values))
+    assert not is_numpy_array(pd.DataFrame(values))
+    assert is_numpy_array(values)
 
 
 def _assert_canonical_csr(data: object) -> sparse.csr_array:
@@ -177,6 +187,7 @@ class TestNormalizeOwnedAnndata:
         adata.varp["correlations"] = sparse.csr_matrix([[1.0, 0.5], [0.5, 1.0]])
         raw_var = pd.DataFrame({"symbol": ["x", "y"]}, index=["v1", "v2"])
         adata.raw = ad.AnnData(np.asarray([[6, 0], [0, 7]], dtype=np.int16), var=raw_var)
+        assert adata.raw is not None
         raw_x = adata.raw.X
         spatial = adata.obsm["spatial"]
         loadings = adata.varm["loadings"]
@@ -188,6 +199,7 @@ class TestNormalizeOwnedAnndata:
 
         normalize_owned_anndata(adata)
 
+        assert adata.raw is not None
         assert adata.raw.X is raw_x
         assert isinstance(adata.raw.X, np.ndarray)
         assert adata.obsm["spatial"] is spatial
@@ -356,7 +368,7 @@ class TestNormalizeOwnedAnndata:
         assert [report.slot for report in reports] == ["X", "layers['counts']"]
         assert isinstance(table.X, sparse.csr_array)
         assert table.X.dtype == np.dtype(np.float32)
-        assert table.layers["counts"].dtype == np.dtype(np.float32)
+        assert _assert_canonical_csr(table.layers["counts"]).dtype == np.dtype(np.float32)
         assert len(recwarn) == 0
         normalize_owned_anndata(table, expression_layers=("counts",), duplicate_sums=reports)
         assert len(reports) == 2

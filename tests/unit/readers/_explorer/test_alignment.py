@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import warnings
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
+    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
+
 
 pytestmark = [pytest.mark.atera, pytest.mark.xenium]
 
@@ -33,6 +36,22 @@ pytestmark = [pytest.mark.atera, pytest.mark.xenium]
 MATRIX = [[0.00184638, 0.64417243, 1433.27392], [-0.6441724, 0.00184638, 12184.7121], [0.0, 0.0, 1.0]]
 CONTEXT = ReaderErrorContext("xenium", "image alignment", "6.0.0")
 KEYPOINT_HEADER = "fixedX,fixedY,alignmentX,alignmentY\n"
+
+
+def test_image_metadata_survives_json_round_trip() -> None:
+    pitch: RecoveredPitch = {"source": "mask_transform", "pixel_size_um": 0.25}
+    records: dict[str, alignment.ImageRegistration] = {
+        "he_image": {
+            "coordinate_system": "global",
+            "units": "micrometres",
+            "source": "matrix",
+            "landmark_check": "passed",
+            "landmark_count": 4,
+            "median_residual_px": 0.125,
+        }
+    }
+    assert json.loads(json.dumps(alignment.image_metadata(pitch))) == pitch
+    assert json.loads(json.dumps(alignment.image_metadata(records))) == records
 
 
 def _csv(path: Path, rows: list[list[float]] | str) -> ArtifactFile:

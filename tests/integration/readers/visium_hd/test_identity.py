@@ -12,6 +12,7 @@ import pytest
 from spatialdata_io import visium_hd
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium_hd import _counts, _metadata, _reader
+from tests._assertions import json_object
 from tests.integration.readers.visium_hd._fixtures import write_bundle
 
 if TYPE_CHECKING:
@@ -94,8 +95,9 @@ class TestSourceIdentity:
         write_bundle(tmp_path)
         _set_library(tmp_path / relative, "known-library")
         result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=sizes)
-        assert result.attrs["visium_hd"]["library_id"] == "known-library"
-        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["library_id"] == "known-library"
+        assert metadata["spaceranger_version"] == "4.1.0"
 
     def test_unselected_matrices_do_not_contribute_identity(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -109,8 +111,9 @@ class TestSourceIdentity:
                     source.attrs["version"] = 12
         result = visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,))
         assert set(result.tables) == {"square_008um_table"}
-        assert result.attrs["visium_hd"]["library_id"] == "selected-library"
-        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["library_id"] == "selected-library"
+        assert metadata["count_matrix_format_versions"] == [2]
 
     def test_consumed_matrix_versions_are_scoped_by_artifact_kind(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
@@ -121,8 +124,9 @@ class TestSourceIdentity:
 
         result = visium_hd(tmp_path, bin_sizes=(2, 8))
 
-        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2, 12]
-        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "12.0.0-rc2"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["count_matrix_format_versions"] == [2, 12]
+        assert metadata["feature_slice_format_version"] == "12.0.0-rc2"
         assert "spatialdata_io_format_version" not in result.attrs
 
     @pytest.mark.parametrize("discover", [False, True])
@@ -142,7 +146,7 @@ class TestSourceIdentity:
             bin_counts="raw",
         )
         assert "nucleus_table" in result.tables
-        assert result.attrs["visium_hd"]["library_id"] == "raw-library"
+        assert json_object(result.attrs, "visium_hd")["library_id"] == "raw-library"
         paths = [call.args[0] for call in identity.call_args_list]
         assert paths.count(raw) == 1
         assert [call.args[0] for call in decode.call_args_list].count(raw) == 1
@@ -164,17 +168,19 @@ class TestSourceIdentity:
         assert not result.tables
         assert set(result.shapes) == ({"nucleus_boundaries"} if nucleus_only else set())
         assert set(result.images) == (set() if nucleus_only else {"hires_image", "lowres_image", "cytassist_image"})
-        assert result.attrs["visium_hd"]["library_id"] == "feature-library"
-        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
-        assert "count_matrix_format_versions" not in result.attrs["visium_hd"]
-        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["library_id"] == "feature-library"
+        assert metadata["spaceranger_version"] == "4.1.0"
+        assert "count_matrix_format_versions" not in metadata
+        assert metadata["feature_slice_format_version"] == "0.1.0"
 
     def test_source_without_version_takes_no_part_in_agreement(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False)
         _set_version(tmp_path / "feature_slice.h5", None)
         result = visium_hd(tmp_path, bin_sizes=(8,))
-        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.1.0"
-        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["spaceranger_version"] == "4.1.0"
+        assert metadata["feature_slice_format_version"] == "0.1.0"
 
     def test_count_free_feature_without_version_records_none(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, segmented=False, images=True)
@@ -186,9 +192,10 @@ class TestSourceIdentity:
         assert set(result.images) == {"hires_image", "lowres_image"}
         assert result.attrs["spatialdata_io_reader"] == "visium_hd"
         assert "spatialdata_io_format_version" not in result.attrs
-        assert "spaceranger_version" not in result.attrs["visium_hd"]
-        assert "source_software_versions" not in result.attrs["visium_hd"]
-        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert "spaceranger_version" not in metadata
+        assert "source_software_versions" not in metadata
+        assert metadata["feature_slice_format_version"] == "0.1.0"
 
     @pytest.mark.parametrize("unused_counts", [False, True], ids=["no-count-files", "unused-count-files"])
     def test_count_free_read_requires_feature_identity(self, tmp_path: Path, *, unused_counts: bool) -> None:
@@ -207,8 +214,9 @@ class TestSourceIdentity:
         with warnings.catch_warnings():
             warnings.filterwarnings("error", message=".*untested")
             result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table") if segmented else ("bins",))
-        assert result.attrs["visium_hd"]["spaceranger_version"] == version
-        assert result.attrs["visium_hd"]["source_software_versions"] == sorted([version, f"spaceranger-{version}"])
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["spaceranger_version"] == version
+        assert metadata["source_software_versions"] == sorted([version, f"spaceranger-{version}"])
         assert set(result.tables) == {"square_002um_table", "square_008um_table", "square_016um_table"} | (
             {"cell_table", "nucleus_table"} if segmented else set()
         )

@@ -67,6 +67,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata, TiffPageMetadata
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _TIFF_RGB_AXES = {"S", "Y", "X"}
@@ -99,9 +100,9 @@ class QpiChannel:
         """A declared name usable for matching, independent of display names."""
         return self.biomarker or self.band
 
-    def attributes(self, name: str) -> dict[str, object]:
+    def attributes(self, name: str) -> dict[str, JsonValue]:
         """Pair this channel's display name with its measured and matched profile metadata."""
-        details: dict[str, object] = {k: list(v) if isinstance(v, tuple) else v for k, v in self.quantities}
+        details: dict[str, JsonValue] = {k: list(v) if isinstance(v, tuple) else v for k, v in self.quantities}
         details.update(
             id=self.channel_id,
             source_name=self.sample or self.marker or self.channel_id,
@@ -462,9 +463,9 @@ def read_scan(
     )
 
 
-def scan_attributes(scan: QpiScan, channel_names: tuple[str, ...]) -> dict[str, object]:
+def scan_attributes(scan: QpiScan, channel_names: tuple[str, ...]) -> dict[str, JsonValue]:
     """Build a portable summary of the scan, independent of filenames or raw XML."""
-    attrs: dict[str, object] = {
+    attrs: dict[str, JsonValue] = {
         "generation": scan.generation,
         "description_version": scan.format_version,
         "software": scan.software,

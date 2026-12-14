@@ -21,6 +21,7 @@ from spatialdata_io import atera
 from spatialdata_io._cli import cli
 from spatialdata_io.converters.legacy_anndata import to_legacy_anndata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration._elements import check_all_products
 from tests.integration.readers.atera._fixtures import (
     BARCODES,
@@ -59,11 +60,17 @@ class TestAtera:
 
         with pytest.warns(UserWarning, match="atera.*mask.*homogeneous_transform"):
             mask = atera(tmp_path, elements=["cell_labels"])
-        assert mask.attrs["atera"]["pixel_calibration"] == {"source": "mask_transform", "pixel_size_um": 0.25}
+        assert json_object(mask.attrs, "atera")["pixel_calibration"] == {
+            "source": "mask_transform",
+            "pixel_size_um": 0.25,
+        }
 
         with pytest.warns(UserWarning, match="atera.*native morphology OME"):
             img = atera(tmp_path, elements=["morphology_focus"], morphology_focus_level=1)
-        assert img.attrs["atera"]["pixel_calibration"] == {"source": "morphology_ome", "pixel_size_um": 0.25}
+        assert json_object(img.attrs, "atera")["pixel_calibration"] == {
+            "source": "morphology_ome",
+            "pixel_size_um": 0.25,
+        }
 
         transform = get_transformation(img.images["morphology_focus"], to_coordinate_system="global")
         assert not isinstance(transform, dict)
@@ -72,7 +79,10 @@ class TestAtera:
         target = tmp_path / "recovered.zarr"
         img.write(target)
         reopened = read_zarr(target)
-        assert reopened.attrs["atera"]["pixel_calibration"] == img.attrs["atera"]["pixel_calibration"]
+        assert (
+            json_object(reopened.attrs, "atera")["pixel_calibration"]
+            == json_object(img.attrs, "atera")["pixel_calibration"]
+        )
 
         axes = ("c", "y", "x")
         image = reopened.images["morphology_focus"]
@@ -127,9 +137,9 @@ class TestAtera:
             data = atera(tmp_path, elements=["morphology_focus", "he_image", "if_image"], morphology_focus_level=1)
         assert not tasks
         assert set(data.images) == {"he_image", "if_image", "morphology_focus"}
-        records = data.attrs["atera"]["image_registration"]
+        records = json_object(data.attrs, "atera", "image_registration")
         assert set(records) == {"he_image", "if_image"}
-        he_record = records["he_image"]
+        he_record = json_object(records, "he_image")
         if registration == "none":
             assert he_record == {
                 "source": "unregistered",
@@ -139,7 +149,7 @@ class TestAtera:
             }
         elif registration == "keypoints":
             assert he_record["fit_model"] == "similarity"
-            assert records["if_image"]["source"] == "keypoints"
+            assert json_object(records, "if_image")["source"] == "keypoints"
         elif registration == "matrix":
             assert he_record["landmark_check"] == "unavailable"
             assert "median_residual_px" not in he_record
@@ -586,7 +596,7 @@ def test_cli_writes_selected_table_and_fitted_he_image(tmp_path: Path, runner: C
     assert result.exit_code == 0, result.output
     restored = read_zarr(output)
     assert restored.attrs["spatialdata_io_reader"] == "atera"
-    assert restored.attrs["atera"]["image_registration"] == {
+    assert json_object(restored.attrs, "atera")["image_registration"] == {
         "he_image": {
             "source": "keypoints",
             "fit_model": "similarity",

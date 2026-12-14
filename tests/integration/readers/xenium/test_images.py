@@ -15,6 +15,7 @@ from xarray import DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium import xenium
+from tests._assertions import json_object
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import global_transform, single_scale
 
@@ -32,15 +33,15 @@ class TestMissingPitch:
 
         with pytest.warns(UserWarning, match="xenium.*native morphology OME"):
             both = xenium(bundle.root, elements=("morphology_focus", "cell_labels", "he_image"))
-        attrs = both.attrs["xenium"]
-        assert "pixel_size" not in attrs["experiment"]
+        attrs = json_object(both.attrs, "xenium")
+        assert "pixel_size" not in json_object(attrs, "experiment")
         assert attrs["pixel_calibration"] == {"source": "morphology_ome", "pixel_size_um": fx.PIXEL_SIZE}
         assert both.coordinate_systems == ["global"]
 
         target = tmp_path / "recovered.zarr"
         both.write(target)
         reopened = read_zarr(target)
-        assert reopened.attrs["xenium"]["pixel_calibration"] == attrs["pixel_calibration"]
+        assert json_object(reopened.attrs, "xenium")["pixel_calibration"] == attrs["pixel_calibration"]
 
         # NGFF includes the existing channel axis in the transform. Compare both maps in CYX order.
         axes = ("c", "y", "x")
@@ -53,7 +54,7 @@ class TestMissingPitch:
 
         with pytest.warns(UserWarning, match="xenium.*masks/homogeneous_transform"):
             mask = xenium(bundle.root, elements=("cell_labels",))
-        assert mask.attrs["xenium"]["pixel_calibration"]["source"] == "mask_transform"
+        assert json_object(mask.attrs, "xenium", "pixel_calibration")["source"] == "mask_transform"
         assert global_transform(mask.labels["cell_labels"]) == global_transform(both.labels["cell_labels"])
 
         transcripts = xenium(bundle.root, elements=("transcripts",))
@@ -86,7 +87,7 @@ class TestAlignedImages:
 
         result = xenium(bundle.root)
 
-        records = result.attrs["xenium"]["image_registration"]
+        records = json_object(result.attrs, "xenium", "image_registration")
         assert set(records) == {"he_image", "if_image"}
         assert records["he_image"] == {
             "source": "matrix",
@@ -176,7 +177,7 @@ class TestAlignedImages:
 
         transform = global_transform(result.images["he_image"])
         assert isinstance(transform, Affine)
-        record = result.attrs["xenium"]["image_registration"]["he_image"]
+        record = json_object(result.attrs, "xenium", "image_registration", "he_image")
         if uses_matrix:
             assert record["landmark_check"] == "high_residual"
             assert record["landmark_count"] == 4

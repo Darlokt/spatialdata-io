@@ -30,12 +30,14 @@ from spatialdata_io.readers.macsima._schemas import MAX_ID
 from spatialdata_io.readers.macsima._tables import make_channel_table
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from anndata import AnnData
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.macsima._layout import MacsimaLayout, Region
 
 
@@ -115,10 +117,15 @@ def _tables(region: Region, products: tuple[Element, ...]) -> dict[str, AnnData]
     return tables
 
 
-def _provenance(region: Region, products: tuple[Element, ...], versions: set[str | None]) -> dict[str, object]:
+def _metadata_values(values: Iterable[str | None]) -> list[JsonValue]:
+    """List each declared producer or version label once in lexical order."""
+    return [*sorted({value for value in values if value})]
+
+
+def _provenance(region: Region, products: tuple[Element, ...], versions: set[str | None]) -> dict[str, JsonValue]:
     """Associate each output label with its source UUID and summarize only emitted measurements."""
     emitted: set[int] = set()
-    by_product = {}
+    by_product: dict[str, JsonValue] = {}
     for product in products:
         indices = region.indices(product)
         emitted.update(indices)
@@ -131,13 +138,13 @@ def _provenance(region: Region, products: tuple[Element, ...], versions: set[str
     sources = [region.channels[i].source for i in emitted]
     formats = {s.context.detected_version for s in sources}
     versions.update(formats)
-    record: dict[str, object] = {
+    record: dict[str, JsonValue] = {
         "folder": region.name,
         "profile": region.channels[0].source.acquisition.profile,
-        "software_versions": sorted({s.software for s in sources if s.software}),
-        "format_versions": sorted(v for v in formats if v),
-        "preprocessors": sorted({s.preprocessor for s in sources if s.preprocessor}),
-        "preprocessor_versions": sorted({s.preprocessor_version for s in sources if s.preprocessor_version}),
+        "software_versions": _metadata_values(s.software for s in sources),
+        "format_versions": _metadata_values(formats),
+        "preprocessors": _metadata_values(s.preprocessor for s in sources),
+        "preprocessor_versions": _metadata_values(s.preprocessor_version for s in sources),
         "products": by_product,
     }
     if "fullres_image" in products or "nuclei_image" in products:
@@ -159,7 +166,7 @@ def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: Rast
     images: dict[str, DataArray | DataTree] = {}
     tables: dict[str, AnnData] = {}
     versions: set[str | None] = set()
-    regions = {}
+    regions: dict[str, JsonValue] = {}
     for region in layout.regions:
         available = tuple(p for p in products if region.indices(p))
         tables.update(_tables(region, available))

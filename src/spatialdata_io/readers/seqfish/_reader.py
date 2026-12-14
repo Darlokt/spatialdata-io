@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.seqfish._layout import EventFiles, RoiLayout
     from spatialdata_io.readers.seqfish._tables import Counts
 
@@ -261,10 +262,10 @@ def seqfish(  # noqa: PLR0913 - Public reader choices are explicit.
                 raise ValueError(message)
 
     output = _Elements()
-    records = []
+    records: list[JsonValue] = []
     for roi in layout.rois:
         features = _read_roi(roi, roi.elements, output, options, policy=policy, table_target=table_target)
-        record: dict[str, str | list[str]] = {
+        record: dict[str, JsonValue] = {
             "prefix": roi.prefix,
             "discriminator": roi.discriminator,
             "frame": roi.frame,

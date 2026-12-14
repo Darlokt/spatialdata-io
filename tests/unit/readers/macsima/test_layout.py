@@ -11,6 +11,7 @@ import pytest
 
 from spatialdata_io import macsima
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration.readers.macsima._fixtures import (
     SCAN_CHANNELS,
     full_resolution,
@@ -105,7 +106,7 @@ def test_logical_link_order_and_region_name(tmp_path: Path) -> None:
     (root / "b.tif").symlink_to(root / "0.bin")
     (tmp_path / "linked").symlink_to(root, target_is_directory=True)
     result = macsima(tmp_path, layout="multiple_regions")
-    assert result.attrs["macsima"]["regions"]["region_001"]["folder"] == "linked"
+    assert json_object(result.attrs, "macsima", "regions", "region_001")["folder"] == "linked"
     image = full_resolution(result.images["region_001_fullres_image"])
     np.testing.assert_array_equal(image.data.compute(), np.stack(planes[::-1]))
 

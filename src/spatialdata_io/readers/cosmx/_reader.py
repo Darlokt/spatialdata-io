@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
     from dask.dataframe import DataFrame
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
+
 
 def _pixel_size(value: float | None) -> float | None:
     """Accept a finite positive micrometre scale or leave global coordinates in pixels."""
@@ -222,7 +224,7 @@ def cosmx(  # noqa: PLR0913, RUF100 - Explicit supported format options.
         tables["table"] = build_table(expression, metadata, source.features, regions=regions, pixel_size_um=size)
 
     result = SpatialData(images=images, labels=labels, points=points, tables=tables)
-    identity: dict[str, str | float] = {"file_prefix": layout.file_prefix}
+    identity: dict[str, JsonValue] = {"file_prefix": layout.file_prefix}
     if size is not None:
         identity["pixel_size_um"] = size
     result.attrs["cosmx"] = identity

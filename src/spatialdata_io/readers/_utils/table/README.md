@@ -191,7 +191,7 @@ retaining existing valid NaNs, width, and finite values. Readers requiring the
 distinction must keep the default rejection until a supported lossless
 representation is established.
 
-Supported AnnData (>=0.13) and pandas (>=3.0) versions persist nullable pandas
+Supported AnnData (>=0.13.5) and pandas (>=3.0) versions persist nullable pandas
 string extensions under their default settings. The helper does not override
 caller settings. Round-trip tests use public H5AD/Zarr writers and verify
 exact integer widths/values, missingness, strings, indexes, and linkage, with

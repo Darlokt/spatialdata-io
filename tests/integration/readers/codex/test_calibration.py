@@ -17,6 +17,7 @@ from spatialdata.transformations import Affine, BaseTransformation, get_transfor
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
+from tests._assertions import json_object, numeric_array
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     experiment_metadata,
@@ -96,7 +97,7 @@ class TestCodexCalibration:
         assert isinstance(table.obs, pd.DataFrame)
         np.testing.assert_array_equal(table.obs[["x", "y"]].to_numpy(), [[20, 1.5], [2.5, 30], [13, 8]])
         assert set(table.obsm) == {"spatial"}
-        assert table.obsm["spatial"].dtype == np.float64
+        assert numeric_array(table.obsm["spatial"]).dtype == np.float64
         circle_transform = get_transformation(result.shapes["cell_circles"], to_coordinate_system="global")
         image_transform = get_transformation(result.images["fullres_image"], to_coordinate_system="global")
         assert isinstance(circle_transform, BaseTransformation)
@@ -115,13 +116,13 @@ class TestCodexCalibration:
         selected = sidecar if absolute else Path("experiment.json")
         result = codex(tmp_path, experiment_file=selected)
         np.testing.assert_array_equal(result.tables["table"].obsm["spatial"], [[10, 0.75], [1.25, 15], [6.5, 4]])
-        assert result.attrs["akoya"]["experiment_version"] == version
+        assert json_object(result.attrs, "akoya")["experiment_version"] == version
         calibration = result.tables["table"].uns[POSITIONS_KEY]["coordinates"]["spatial"]["calibration"]["global"]
         assert calibration.startswith("Caller-associated Akoya experiment")
         with pytest.raises(ValueError, match="conflicts"):
             codex(tmp_path, experiment_file=selected, pixel_size_um=0.6)
         matching = codex(tmp_path, experiment_file=selected, pixel_size_um=0.5)
-        assert matching.attrs["akoya"]["experiment_version"] == version
+        assert json_object(matching.attrs, "akoya")["experiment_version"] == version
         assert "spatialdata_io_format_version" not in codex(tmp_path, pixel_size_um=0.5).attrs
 
     def test_no_automatic_sidecar_or_image_association(self, tmp_path: Path) -> None:

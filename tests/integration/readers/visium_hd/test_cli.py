@@ -14,6 +14,7 @@ from spatialdata.models import get_table_keys
 from xarray import DataArray
 
 from spatialdata_io._cli.commands.visium_hd import visium_hd_command
+from tests._assertions import json_object
 from tests.integration.readers.visium_hd._fixtures import PROBE_COUNTS, PROBE_IDS, write_bundle, write_probe_counts
 
 if TYPE_CHECKING:
@@ -41,8 +42,8 @@ class TestVisiumHDCommand:
             assert isinstance(labels, DataArray)
             grid = labels.data.compute()
             assert_array_equal(grid[table.obs["array_row"], table.obs["array_col"]], table.obs["instance_id"])
-            assert reopened.attrs["visium_hd"]["registration_source"] == "coarse_positions"
-            assert reopened.attrs["visium_hd"]["bins"][name]["bin_size_um"] in (6, 16)
+            assert json_object(reopened.attrs, "visium_hd")["registration_source"] == "coarse_positions"
+            assert json_object(reopened.attrs, "visium_hd", "bins", name)["bin_size_um"] in (6, 16)
 
     def test_source_points(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path / "outs", sizes=(8,), segmented=False)
@@ -64,7 +65,7 @@ class TestVisiumHDCommand:
         )
         assert result.exit_code == 0, result.output
         reopened = read_zarr(target)
-        assert reopened.attrs["visium_hd"]["bin_geometry"] == "source_points"
+        assert json_object(reopened.attrs, "visium_hd")["bin_geometry"] == "source_points"
         table = reopened.tables["square_008um_table"]
         assert table.uns["spatialdata_attrs"]["region"] == "square_008um"
         points = reopened.points["square_008um"].compute()

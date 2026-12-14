@@ -18,6 +18,7 @@ from xarray import DataArray
 
 from spatialdata_io.experimental import pyxa
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration._elements import check_all_products
 from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic
 
@@ -71,7 +72,7 @@ class TestPyxa:
         store = tmp_path / "region.zarr"
         data.write(store)
         for obj in (data, sd.read_zarr(store)):
-            assert obj.attrs["pyxa"]["assumed_micrometre_axes"] == ["z", "y", "x"]
+            assert json_object(obj.attrs, "pyxa")["assumed_micrometre_axes"] == ["z", "y", "x"]
             assert obj.attrs["spatialdata_io_format_version"] == "v1"
             table = obj.tables["table"]
             assert table.obs_names.tolist() == ["cell_007", "cell_2", "cell_10"]

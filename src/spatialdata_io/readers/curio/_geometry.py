@@ -14,7 +14,7 @@ https://help.takarabio.com/36168/kb/article/135263/what-is-the-spatial-resolutio
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import geopandas as gpd
 import numpy as np
@@ -23,6 +23,7 @@ from spatialdata.transformations import Scale
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.table.owned import is_numpy_array
 
 if TYPE_CHECKING:
     import anndata as ad
@@ -41,7 +42,7 @@ _COORDINATES = ReaderErrorContext("curio", "spatial coordinates")
 def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer | np.floating]:
     """Require one finite XY pair per bead within the supported float64 precision limits."""
     xy = table.obsm.get(key)
-    if not isinstance(xy, np.ndarray) or xy.shape != (table.n_obs, 2):
+    if not is_numpy_array(xy) or xy.shape != (table.n_obs, 2):
         raise ReaderFormatError(
             context=_COORDINATES,
             path=path,
@@ -49,11 +50,14 @@ def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer |
             expected=f"obsm[{key!r}] as a ({table.n_obs}, 2) XY array",
         )
     if xy.dtype.kind in "iu":
+        # The dtype kind establishes the integer scalar type.
+        integers = cast("NDArray[np.integer]", xy)
         # Convert the extrema to Python ints to avoid unsigned or floating promotion.
-        if int(xy.min()) >= -_EXACT_INTEGER_LIMIT and int(xy.max()) <= _EXACT_INTEGER_LIMIT:
-            return xy
+        if int(integers.min()) >= -_EXACT_INTEGER_LIMIT and int(integers.max()) <= _EXACT_INTEGER_LIMIT:
+            return integers
     elif xy.dtype.kind == "f" and xy.dtype.itemsize <= np.dtype(np.float64).itemsize and np.isfinite(xy).all():
-        return xy
+        # The dtype kind establishes the floating scalar type.
+        return cast("NDArray[np.floating]", xy)
     raise ReaderFormatError(
         context=_COORDINATES,
         path=path,

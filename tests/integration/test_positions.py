@@ -20,6 +20,7 @@ from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
+from tests._assertions import numeric_array
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -142,8 +143,7 @@ class TestPositionsPersistence:
         pd.testing.assert_frame_equal(restored.obs, table.obs)
         for key in ("spatial", "spatial_grid", "spatial_source"):
             np.testing.assert_array_equal(restored.obsm[key], table.obsm[key], strict=True)
-        physical = restored.obsm["spatial"]
-        assert isinstance(physical, np.ndarray)
+        physical = numeric_array(restored.obsm["spatial"])
         assert physical.dtype == np.dtype(np.float64)
         assert np.isfinite(physical).all()
         assert isinstance(restored.X, sparse.csr_array)
@@ -175,7 +175,9 @@ class TestPositionsPersistence:
         before = table.copy()
         selections: dict[str, list[int]] = {"reordered": [3, 0, 2], "boolean": [0, 1], "empty": []}
         indexes = selections[selection]
-        selected = table[np.asarray([True, True, False, False])] if selection == "boolean" else table[indexes]
+        selected = (
+            table[np.asarray([True, True, False, False], dtype=np.bool_)] if selection == "boolean" else table[indexes]
+        )
         selected = selected.copy()
         path = tmp_path / f"slice.{storage}"
         with ad.settings.override(use_sparse_array_on_read=True):
@@ -274,8 +276,7 @@ class TestPositionsExternalBehavior:
     def test_transform_change_does_not_refresh_snapshot(self) -> None:
         table = _table(row_frames=False)
         sdata = _spatial_data(table, row_frames=False)
-        physical = table.obsm["spatial"]
-        assert isinstance(physical, np.ndarray)
+        physical = numeric_array(table.obsm["spatial"])
         snapshot = physical.copy()
         declaration = deepcopy(table.uns[POSITIONS_KEY])
         offset = Translation([100.0, -20.0], axes=("x", "y"))
@@ -290,8 +291,7 @@ class TestPositionsExternalBehavior:
         table.obsm["spatial"] = np.asarray([[np.nan, 2]], dtype=np.float64)
         parsed = TableModel.parse(table)
         TableModel.validate(parsed)
-        physical = parsed.obsm["spatial"]
-        assert isinstance(physical, np.ndarray)
+        physical = numeric_array(parsed.obsm["spatial"])
         assert np.isnan(physical[0, 0])
         assert parsed.n_obs == 1
 
@@ -299,8 +299,7 @@ class TestPositionsExternalBehavior:
         caller = _table(row_frames=False)
         before = caller.copy()
         exported = caller.copy()
-        exported_positions = exported.obsm["spatial"]
-        assert isinstance(exported_positions, np.ndarray)
+        exported_positions = numeric_array(exported.obsm["spatial"])
         exported_positions += np.asarray([100.0, 200.0])
         exported.uns[POSITIONS_KEY]["coordinates"]["spatial"]["frame"] = "registered_export"
         assert not np.shares_memory(exported.obsm["spatial"], caller.obsm["spatial"])

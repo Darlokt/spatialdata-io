@@ -17,6 +17,7 @@ from xarray import DataArray
 
 from spatialdata_io import codex, phenocycler
 from spatialdata_io._cli import cli
+from tests._assertions import json_object, json_records
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -144,12 +145,13 @@ class TestPhenoCyclerPublicScans:
         assert len(set(names)) == scan.shape[0]
         assert sdata.attrs["spatialdata_io_reader"] == "phenocycler"
         assert sdata.attrs["spatialdata_io_format_version"] == scan.version
-        metadata = sdata.attrs["akoya"]["regions"][scan.region]["products"][element]
+        metadata = json_object(sdata.attrs, "akoya", "regions", scan.region, "products", element)
+        channels = json_records(metadata["channels"])
         assert metadata["generation"] == scan.generation
         assert metadata["description_version"] == scan.version
         if scan.reagent is not None:
             position, reagent = scan.reagent
-            channel = metadata["channels"][position]
+            channel = channels[position]
             assert {field: channel[field] for field in reagent} == reagent
 
         numerator, denominator = scan.pixels_per_cm
@@ -168,10 +170,9 @@ class TestPhenoCyclerPublicScans:
         # band. Reading a full RGB page here would materialize about 2.5 GB.
         y, x = scan.window_origin
         expected, expected_channels = _reference_window(source, y, x)
-        assert [channel["name"] for channel in metadata["channels"]] == names
+        assert [channel["name"] for channel in channels] == names
         assert [
-            (channel["page_index"], channel.get("biomarker"), channel.get("band_name"))
-            for channel in metadata["channels"]
+            (channel["page_index"], channel.get("biomarker"), channel.get("band_name")) for channel in channels
         ] == expected_channels
         np.testing.assert_array_equal(image.data[:, y : y + 8, x : x + 8].compute(scheduler="synchronous"), expected)
 
@@ -183,8 +184,8 @@ class TestPhenoCyclerPublicScans:
         assert codex_data.attrs["spatialdata_io_reader"] == "codex"
         assert codex_data.attrs["spatialdata_io_format_version"] == "3"
         region = "Arlene_Tonsil_9x9"
-        cim = codex_data.attrs["akoya"]["regions"][region]
-        product = pheno.attrs["akoya"]["regions"][region]["products"]["fullres_image"]
+        cim = json_object(codex_data.attrs, "akoya", "regions", region)
+        product = json_object(pheno.attrs, "akoya", "regions", region, "products", "fullres_image")
         for field in ("channels", "description_version", "generation", "stage_position_um", "pixel_size_um"):
             assert cim[field] == product[field]
         element = "fullres_image"

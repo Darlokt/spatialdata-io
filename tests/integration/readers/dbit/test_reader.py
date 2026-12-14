@@ -24,6 +24,7 @@ import spatialdata_io.readers._utils.image.tiff.read as tiff_tasks
 from spatialdata_io import __version__, dbit
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration._elements import check_all_products
 from tests.integration.readers.dbit._fixtures import IDS, write_layout
 
@@ -314,7 +315,7 @@ class TestDbitImages:
             dest = tmp_path / f"level{level}.zarr"
             result.write(dest)
             for data in (result, sd.read_zarr(dest)):
-                meta = data.attrs["dbit"]
+                meta = json_object(data.attrs, "dbit")
                 assert (meta["image_frame"], meta["image_width"], meta["image_height"]) == (frame, width, height)
                 assert (meta["tiff_series"], meta["tiff_level"]) == (1, level)
                 assert meta["image_alignment"] == "grid_extent"
@@ -355,7 +356,7 @@ def test_unregistered_frames_and_independent_selection(tmp_path: Path, height: i
         assert set(data.coordinate_systems) == {"dbit___grid", "dbit___image_pixels"}
         assert get_transformation(data.shapes["spot_squares"], get_all=True) == {"dbit___grid": Identity()}
         assert get_transformation(data.images["tissue_image"], get_all=True) == {"dbit___image_pixels": Identity()}
-        assert data.attrs["dbit"]["image_alignment"] == "unregistered"
+        assert json_object(data.attrs, "dbit")["image_alignment"] == "unregistered"
         assert data.tables["table"].obs_names.tolist() == IDS
     path.rename(tmp_path / "pixels")
     path.symlink_to("missing")

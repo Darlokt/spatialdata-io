@@ -12,6 +12,7 @@ from spatialdata.transformations import BaseTransformation, Identity, get_transf
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers.codex._tables import _make_shapes, _set_positions
+from tests._assertions import numeric_array
 
 
 class TestMakeShapes:
@@ -101,8 +102,7 @@ class TestSetPositions:
             _set_positions(table, coordinates, pixel_size_um=scale, calibration="Caller metric.")
 
         np.testing.assert_array_equal(table.obsm["spatial"], np.full((3, 2), expected))
-        physical = table.obsm["spatial"]
-        assert isinstance(physical, np.ndarray)
+        physical = numeric_array(table.obsm["spatial"])
         np.testing.assert_array_equal(np.signbit(physical), np.signbit(np.full((3, 2), expected)))
         np.testing.assert_array_equal(coordinates, original)
-        assert table.obsm["spatial"].dtype == np.dtype(np.float64)
+        assert physical.dtype == np.dtype(np.float64)

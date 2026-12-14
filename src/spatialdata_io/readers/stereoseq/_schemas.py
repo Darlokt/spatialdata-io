@@ -59,6 +59,7 @@ from scipy.sparse import csc_array, csc_matrix, csr_array, csr_matrix
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
+from spatialdata_io.readers._utils.table.owned import is_numpy_array
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -385,7 +386,7 @@ def validate_analysis_table(table: AnnData, path: ArtifactFile, *, cell: bool) -
             )
 
     matrix = table.X
-    if not isinstance(matrix, (np.ndarray, csr_array, csc_array, csr_matrix, csc_matrix)):
+    if not is_numpy_array(matrix) and not isinstance(matrix, (csr_array, csc_array, csr_matrix, csc_matrix)):
         raise schema_error(path, "X", found=type(matrix).__name__, expected="a materialized numerical expression array")
     values = matrix if isinstance(matrix, np.ndarray) else matrix.data
     if values.dtype.kind not in "iuf":

@@ -23,10 +23,12 @@ if TYPE_CHECKING:
     import dask.dataframe as dd
     from pytest_mock import MockerFixture
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
+
 CONTEXT = ReaderErrorContext("xenium", "Explorer transcripts", "6.0")
 
 
-def _read(path: Path) -> tuple[dd.DataFrame, dict[str, object]]:
+def _read(path: Path) -> tuple[dd.DataFrame, dict[str, JsonValue]]:
     return explorer.read_explorer_transcripts(
         ArtifactFile(path), features=pd.Index(["GeneA", "GeneB", "GeneC"]), context=CONTEXT
     )

@@ -123,7 +123,8 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
   acquisition generation from the scan when checking bit-depth companions.
   [Reader version policy](docs/development/readers.md#bind-format-differences-at-discovery)
 
-- Require SpatialData 0.8 or newer for linked expression tables with AnnData 0.13.
+- Require SpatialData 0.8 or newer for linked expression tables. AnnData 0.13.5
+  or newer avoids deprecation warnings when reading string data with pandas 3.1.
 
 - Tiled TIFF reads can decode a single native tile directly through tifffile.
   This reduces per-tile overhead for crops and whole-image reads while keeping
@@ -274,7 +275,7 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 - The CLI mirrors reader options in kebab case, including repeatable pyramid
   factors. Run `python -m spatialdata_io <reader> --help` for the available
   options. [Command line](docs/reference/cli.md)
-- The package requires AnnData 0.13+, pandas 3+, PyArrow 21+, SciPy 1.15+,
+- The package requires AnnData 0.13.5+, pandas 3+, PyArrow 21+, SciPy 1.15+,
   Zarr 3.2+, tifffile 2026.5.2+ and imagecodecs 2026.5.10+. Xenium conversion
   and writing to SpatialData Zarr are tested on pandas 3. Development checks
   use Ruff and Pyrefly. [Contributing](docs/development/contributing.md), [#364](https://github.com/scverse/spatialdata-io/issues/364)

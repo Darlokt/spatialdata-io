@@ -25,6 +25,7 @@ from xarray import DataArray
 from spatialdata_io import visium_hd
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.visium_hd import _reader
+from tests._assertions import json_object, numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
 from tests.integration._elements import check_all_products
 from tests.integration.readers.visium_hd._fixtures import (
@@ -57,13 +58,13 @@ class TestSourcePoints:
         assert result.coordinate_systems == ["global"]
         assert list(result.labels) == ["square_006um", "square_008um", "square_016um"]
 
-        attrs = result.attrs["visium_hd"]
+        attrs = json_object(result.attrs, "visium_hd")
         assert attrs["registration_source"] == "coarse_positions"
         assert attrs["registration_bin_size_um"] == 6
 
         for size in (6, 8, 16):
             name = f"square_{size:03d}um"
-            assert attrs["bins"][name]["bin_size_um"] == size
+            assert json_object(attrs, "bins", name)["bin_size_um"] == size
             table = result.tables[name + "_table"]
             assert get_table_keys(table) == (name, "region", "instance_id")
             assert isinstance(table.X, csr_array)
@@ -78,8 +79,7 @@ class TestSourcePoints:
             raw = visium_hd(tmp_path, elements=("bins",), bin_sizes=(16,), bin_counts="raw", bin_geometry="squares")
         shape = raw.shapes["square_016um"]
         assert_allclose(shape.geometry.area, 256)
-        xy = raw.tables["square_016um_table"].obsm["spatial"]
-        assert isinstance(xy, np.ndarray)
+        xy = numeric_array(raw.tables["square_016um_table"].obsm["spatial"])
         assert_allclose(np.linalg.norm(xy[1] - xy[0]), 16)
         assert_allclose(xy, np.column_stack((shape.geometry.centroid.x, shape.geometry.centroid.y)))
 
@@ -101,7 +101,7 @@ class TestSourcePoints:
         with pytest.warns(UserWarning, match="too few independent sites.*fullres_pixels"):
             result = visium_hd(tmp_path, elements=elements)
         assert list(result.points) == ["square_016um"]
-        assert result.attrs["visium_hd"]["registration_source"] == "unregistered"
+        assert json_object(result.attrs, "visium_hd")["registration_source"] == "unregistered"
 
         with pytest.raises(ReaderFormatError, match="more than four sites"):
             visium_hd(tmp_path, elements=elements, bin_geometry="labels")
@@ -176,7 +176,7 @@ class TestSourcePoints:
         assert_array_equal(table.obsm["spatial_pixels"], points[["x", "y"]].to_numpy())
         assert "spatial" not in table.obsm
         assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial_pixels"]["units"] == "pixel"
-        assert "image_affine_max_residual_um" not in result.attrs["visium_hd"]
+        assert "image_affine_max_residual_um" not in json_object(result.attrs, "visium_hd")
         with pytest.raises(ReaderFormatError):
             visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="squares")
         (tmp_path / "binned_outputs/square_002um").touch()
@@ -246,20 +246,22 @@ class TestVisiumHD:
         if null_pair == "microscope":
             with pytest.warns(UserWarning, match="null microscope transforms.*Fitted"):
                 result = visium_hd(bundle.root, bin_geometry="squares")
-            assert result.attrs["visium_hd"]["registration_source"] == "positions"
+            registration = "positions"
         else:
             result = visium_hd(bundle.root, bin_geometry="squares")
-            assert result.attrs["visium_hd"]["registration_source"] == "feature_slice"
+            registration = "feature_slice"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["registration_source"] == registration
         bin_names = {f"square_{size:03d}um" for size in sizes}
         assert set(result.tables) == {f"{name}_table" for name in bin_names} | ({"cell_table"} if segmented else set())
         assert set(result.shapes) == bin_names | ({"cell_boundaries", "nucleus_boundaries"} if segmented else set())
         assert result.coordinate_systems == ["global"]
-        assert result.attrs["visium_hd"]["library_id"] is None
+        assert metadata["library_id"] is None
         assert "spatialdata_io_format_version" not in result.attrs
-        assert result.attrs["visium_hd"]["spaceranger_version"] == version
-        assert result.attrs["visium_hd"]["source_software_versions"] == [f"spaceranger-{version}"]
-        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
-        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
+        assert metadata["spaceranger_version"] == version
+        assert metadata["source_software_versions"] == [f"spaceranger-{version}"]
+        assert metadata["count_matrix_format_versions"] == [2]
+        assert metadata["feature_slice_format_version"] == "0.1.0"
         for size in sizes:
             table = result.tables[f"square_{size:03d}um_table"]
             assert isinstance(table.X, csr_array)
@@ -268,7 +270,7 @@ class TestVisiumHD:
             assert table.var_names.tolist() == ["Gene", "Gene-1", "Other"]
             assert table.var["genome"].tolist() == ["mouse", "human", "mouse"]
             assert table.var["feature_types"].tolist() == ["Gene Expression"] * 3
-            assert table.obsm["spatial"].dtype == np.float64
+            assert numeric_array(table.obsm["spatial"]).dtype == np.float64
             assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["position"] == "nominal bin centre"
             transforms = get_transformation(result.shapes[f"square_{size:03d}um"], get_all=True)
             assert isinstance(transforms, dict)
@@ -389,7 +391,7 @@ class TestNucleusCounts:
         assert table.X.dtype == np.dtype(np.float32)
         assert_array_equal(table.X.toarray(), [[0, 0, 4], [0, 0, 0]])
         bins = result.tables["square_002um_table"]
-        assert bins.obsm["spatial"].dtype == np.dtype(np.float64)
+        assert numeric_array(bins.obsm["spatial"]).dtype == np.dtype(np.float64)
         assert_array_equal(bins.obs["instance_id"], [1, 2, 3, 4])
 
     @pytest.mark.parametrize(
@@ -401,8 +403,7 @@ class TestNucleusCounts:
     ) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,))
         baseline = visium_hd(bundle.root, elements=("cell_table", "nucleus_table")).tables["nucleus_table"]
-        positions = baseline.obsm["spatial"]
-        assert isinstance(positions, np.ndarray)
+        positions = numeric_array(baseline.obsm["spatial"])
         path = bundle.root / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
         with h5py.File(path, "r+") as handle:
             data = handle["matrix/data"][:].astype(source_dtype)
@@ -613,7 +614,7 @@ class TestRegistration:
         (tmp_path / "feature_slice.h5").unlink()
         with pytest.warns(UserWarning, match="missing feature slice.*Fitted"):
             result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
-        assert result.attrs["visium_hd"]["registration_source"] == "positions"
+        assert json_object(result.attrs, "visium_hd")["registration_source"] == "positions"
         table = result.tables["square_008um_table"]
         assert isinstance(table.X, csr_array)
         assert_array_equal(table.X.toarray(), bundle.raw[8][bundle.filtered_rows[8]])

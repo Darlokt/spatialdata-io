@@ -20,7 +20,7 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 import pyarrow.csv as pacsv
@@ -36,7 +36,9 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from spatialdata.transformations import Affine, BaseTransformation
 
+    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _MATRIX_SHAPE = (3, 3)
@@ -184,6 +186,13 @@ class ImageRegistration(TypedDict):
     landmark_count: NotRequired[int]
     median_residual_px: NotRequired[float]
     max_residual_px: NotRequired[float]
+
+
+def image_metadata(value: dict[str, ImageRegistration] | RecoveredPitch) -> dict[str, JsonValue]:
+    """Publish completed Explorer registration or calibration records as JSON."""
+    # Both TypedDicts contain only JSON scalars. Mutable dictionaries are
+    # invariant, so widen the records only at publication without copying.
+    return cast("dict[str, JsonValue]", value)
 
 
 def _check_alignment(

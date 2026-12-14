@@ -15,6 +15,7 @@ from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import _schemas, _square
 from spatialdata_io.readers.stereoseq._metadata import inspect_square
 from spatialdata_io.readers.stereoseq._square import read_square
+from tests._assertions import require_csr
 from tests.integration.readers.stereoseq._fixtures import write_numeric_gef, write_square_gef
 
 if TYPE_CHECKING:
@@ -37,7 +38,7 @@ class TestReadSquare:
         assert isinstance(table.X, csr_array)
         assert table.X.dtype == np.dtype(np.float64 if wide else np.float32)
         assert_array_equal(table.X.data, [2**53 if wide else 6, 3])
-        assert_array_equal(table.layers["exon"].data, [2**53 - 1 if wide else 3, 1])
+        assert_array_equal(require_csr(table.layers["exon"]).data, [2**53 - 1 if wide else 3, 1])
         assert_array_equal(result.coordinates, [[5, 6], [1, 2]])
 
     def test_unsupported_modality_fails_before_square_payload_discovery(self, tmp_path: Path) -> None:
@@ -74,7 +75,7 @@ class TestReadSquare:
         assert_array_equal(result.coordinates, [[5, 6], [1, 2]])
         assert_array_equal(table.X.data, [300, 3])
         assert_array_equal(table.X.indices, [0, 1])
-        assert_array_equal(table.layers["exon"].data, [3, 1])
+        assert_array_equal(require_csr(table.layers["exon"]).data, [3, 1])
         assert result.bin_size == 50
         assert result.source.grid.origin == (0, 0)
         assert result.source.grid.resolution == 500
@@ -278,7 +279,7 @@ class TestReadSquareAggregation:
             group["expression"].attrs.update(attrs)
         (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
         assert isinstance(result.table.X, csr_array)
-        assert result.table.X.dtype == result.table.layers["exon"].dtype == np.dtype(np.float64)
+        assert result.table.X.dtype == require_csr(result.table.layers["exon"]).dtype == np.dtype(np.float64)
         assert int(result.table.X.data[0]) == 2**24 + 1
 
     @pytest.mark.parametrize(("dtype", "maximum"), [("u1", 255), ("u2", 65535), ("u4", 4294967295)])
@@ -322,8 +323,9 @@ class TestReadSquareAggregation:
         else:
             (result,) = read_square(inspect_square(ArtifactFile(path), (1,)))
             assert isinstance(result.table.X, csr_array)
-            assert result.table.X.dtype == result.table.layers["exon"].dtype == np.dtype(np.float64)
-            assert int(result.table.layers["exon"].data[0]) == 2**53
+            exon = require_csr(result.table.layers["exon"])
+            assert result.table.X.dtype == exon.dtype == np.dtype(np.float64)
+            assert int(exon.data[0]) == 2**53
 
     @pytest.mark.parametrize(
         ("values", "error"),

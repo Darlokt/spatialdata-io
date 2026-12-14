@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeGuard, cast
 
 import pyarrow.csv as pacsv
 
@@ -35,8 +35,9 @@ from spatialdata_io.readers.xenium._schemas import METRIC_TYPES, header_types
 from spatialdata_io.readers.xenium._version import detect_version
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._counts import FeatureSelection
     from spatialdata_io.readers.xenium._layout import XeniumLayout
@@ -118,7 +119,7 @@ class Experiment:
     family: Family
     pixel_size: float | None
     images: Mapping[str, str]
-    attrs: Mapping[str, object]
+    attrs: Mapping[str, JsonValue]
 
     def context(self, artifact: str) -> ReaderErrorContext:
         """Return the error context of a bundle artifact with the detected format version."""
@@ -138,7 +139,7 @@ class ProteinTarget:
 class ProteinPanel:
     """Protein panel identity and per-feature annotations keyed by public feature ID."""
 
-    identity: Mapping[str, object]
+    identity: Mapping[str, JsonValue]
     targets: Mapping[str, ProteinTarget]
 
 
@@ -154,7 +155,7 @@ class GeneCoverage:
 class GenePanel:
     """Gene panel identity and coverage keyed by exact (ID, name) pairs."""
 
-    identity: Mapping[str, object]
+    identity: Mapping[str, JsonValue]
     coverage: Mapping[tuple[str, str], GeneCoverage]
 
 
@@ -179,11 +180,20 @@ def _object(value: object, name: str, path: ArtifactFile, context: ReaderErrorCo
     return cast("dict[str, object]", value)
 
 
-def _public_value(value: object) -> bool:
+def _public_text(value: str) -> bool:
+    return not (PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute())
+
+
+def _public_value(value: object) -> TypeGuard[str | int | float | bool | None]:
     """Exclude absolute paths and structured payloads from published metadata."""
     if isinstance(value, str):
-        return not (PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute())
+        return _public_text(value)
     return value is None or isinstance(value, (bool, int, float))
+
+
+def _public_fields(source: dict[str, object], keys: Iterable[str]) -> dict[str, JsonValue]:
+    """Select declared scalar fields in publication order, preserving explicit nulls."""
+    return {key: value for key in keys if key in source and _public_value(value := source[key])}
 
 
 def read_experiment(path: ArtifactFile) -> Experiment:
@@ -223,20 +233,20 @@ def read_experiment(path: ArtifactFile) -> Experiment:
             context=context, path=path, found=f"images = {images!r}", expected="nonempty relative image paths"
         )
 
-    attrs = {key: value for key, value in experiment.items() if key in _EXPERIMENT_KEYS and _public_value(value)}
+    attrs: dict[str, JsonValue] = {
+        key: value for key, value in experiment.items() if key in _EXPERIMENT_KEYS and _public_value(value)
+    }
     subpanels = experiment.get("protein_subpanel_ids")
-    if isinstance(subpanels, list) and all(isinstance(item, str) and _public_value(item) for item in subpanels):
+    if isinstance(subpanels, list) and all(isinstance(item, str) and _public_text(item) for item in subpanels):
         attrs["protein_subpanel_ids"] = subpanels
     if "xenium_ranger" in experiment:
         ranger = _object(experiment["xenium_ranger"], "xenium_ranger", path, context)
-        attrs["xenium_ranger"] = {
-            key: ranger[key] for key in _RANGER_KEYS if key in ranger and _public_value(ranger[key])
-        }
+        attrs["xenium_ranger"] = _public_fields(ranger, _RANGER_KEYS)
 
     return Experiment(version, family, pixel_size, {key: str(value) for key, value in images.items()}, attrs)
 
 
-def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str, object]:
+def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str, JsonValue]:
     """Read a bounded one-record summary, preserving unknown metrics as literal text.
 
     Empty fields become ``None``. Reject nonfinite numeric measurements
@@ -271,7 +281,11 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
             raise ReaderFormatError(
                 context=context, path=path, found=f"nonfinite metric {name}", expected="finite metrics or empty fields"
             )
-    return {name: value for name, value in values.items() if _public_value(value) and _public_value(name)}
+    return {
+        name: value
+        for name, value in values.items()
+        if _public_value(value) and isinstance(name, str) and _public_text(name)
+    }
 
 
 def _payload(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, object], dict[str, object]]:
@@ -281,15 +295,12 @@ def _payload(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str,
     return payload, _object(payload.get("panel"), "payload.panel", path, context)
 
 
-def _panel_identity(panel: dict[str, object], path: ArtifactFile, context: ReaderErrorContext) -> dict[str, object]:
+def _panel_identity(panel: dict[str, object], path: ArtifactFile, context: ReaderErrorContext) -> dict[str, JsonValue]:
     """Keep recognized scalar panel fields without interpreting target annotations."""
     identity = _object(panel.get("identity", {}), "panel.identity", path, context)
-    values = {
-        key: identity[key]
-        for key in ("design_id", "name", "version")
-        if key in identity and _public_value(identity[key])
-    }
-    return values | {key: panel[key] for key in _PANEL_KEYS if key in panel and _public_value(panel[key])}
+    values = _public_fields(identity, ("design_id", "name", "version"))
+    values.update(_public_fields(panel, _PANEL_KEYS))
+    return values
 
 
 def _gene_coverage(
@@ -353,7 +364,7 @@ def read_gene_panel(path: ArtifactFile, *, include_coverage: bool, context: Read
     identity = _panel_identity(panel, path, context)
     # Gene panels record their specification version beside the panel.
     spec = payload.get("spec_version")
-    if isinstance(spec, str) and _public_value(spec):
+    if isinstance(spec, str) and _public_text(spec):
         identity["spec_version"] = spec
     coverage = (
         _gene_coverage(payload["targets"], path, context)
@@ -416,10 +427,10 @@ def read_protein_panel(
 
 def read_metadata(
     layout: XeniumLayout, features: FeatureSelection, *, table: bool
-) -> tuple[dict[str, object], GenePanel | None, ProteinPanel | None]:
+) -> tuple[dict[str, JsonValue], GenePanel | None, ProteinPanel | None]:
     """Collect dataset metadata and decode only the requested panel annotations."""
     context = layout.experiment.context
-    attrs: dict[str, object] = {"experiment": dict(layout.experiment.attrs)}
+    attrs: dict[str, JsonValue] = {"experiment": dict(layout.experiment.attrs)}
     if layout.metrics is not None:
         attrs["metrics_summary"] = read_metrics(layout.metrics, context=context("metrics_summary.csv"))
 

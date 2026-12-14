@@ -17,6 +17,7 @@ from spatialdata.transformations import get_transformation
 from spatialdata_io import stereoseq
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import numeric_array, require_csr
 from tests.integration.readers.stereoseq._fixtures import write_analysis, write_dataset
 
 if TYPE_CHECKING:
@@ -68,12 +69,12 @@ class TestStereoseqPositions:
             assert declaration["spatial"]["axes"] == ["x", "y"]
             assert declaration["spatial"]["units"] == "micrometer"
             assert declaration["spatial_grid"]["units"] == "grid"
-            assert table.obsm["spatial"].dtype == np.float64
-            np.testing.assert_array_equal(table.obsm["spatial"], table.obsm["spatial_grid"] * 0.5)
+            assert numeric_array(table.obsm["spatial"]).dtype == np.float64
+            np.testing.assert_array_equal(table.obsm["spatial"], numeric_array(table.obsm["spatial_grid"]) * 0.5)
         np.testing.assert_array_equal(result.tables["cell_table"].obsm["spatial"], [[5, 10], [15, 20]])
         np.testing.assert_array_equal(result.tables["bin_50_table"].obsm["spatial"], [[25, 0], [0.5, 1]])
         analysis_key = "cell_analysis_r0_5_table" if family == "outs" else "cell_analysis_table"
-        assert result.tables[analysis_key].obsm["spatial_grid"].dtype == np.uint32
+        assert numeric_array(result.tables[analysis_key].obsm["spatial_grid"]).dtype == np.uint32
         table = result.tables["cell_table"]
         points = result.points["cell_centroids"]
         native = points.compute().loc[table.obs["instance_id"], ["x", "y"]].to_numpy()
@@ -110,7 +111,7 @@ class TestStereoseqPositions:
         )
         table = result.tables["cell_analysis_r0_5_table"]
         np.testing.assert_array_equal(table.obsm["spatial_grid"], [[30, 40]], strict=False)
-        assert table.obsm["spatial_grid"].dtype == source.obsm["spatial"].dtype
+        assert numeric_array(table.obsm["spatial_grid"]).dtype == numeric_array(source.obsm["spatial"]).dtype
         np.testing.assert_array_equal(table.obsm["spatial"], [[15, 20]])
         assert table.obs_names.equals(source.obs_names)
         assert_equal(table.raw, source.raw, exact=True)
@@ -132,7 +133,7 @@ class TestStereoseqPositions:
 
         table = result.tables["cell_analysis_r0_5_table"]
         assert result.points["cell_analysis_r0_5_points"].compute().index.equals(table.obs_names)
-        np.testing.assert_array_equal(result.tables["cell_table"].layers["exon"].data, [6])
+        np.testing.assert_array_equal(require_csr(result.tables["cell_table"].layers["exon"]).data, [6])
         analysis = ad.read_h5ad(fixture.analysis)
         analysis.obs["id"] = [999, 100]
         analysis.write_h5ad(fixture.analysis)

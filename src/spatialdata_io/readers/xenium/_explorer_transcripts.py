@@ -17,7 +17,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from zipfile import BadZipFile, ZipFile
 
 import dask
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from zarr.core.metadata import ArrayMetadata
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _TARGET_BYTES = 16 * 1024**2
@@ -73,7 +74,7 @@ def _names(value: object, field: str) -> tuple[str, ...]:
 
 def _declarations(
     path: ArtifactFile, context: ReaderErrorContext, root: dict[str, object], features: pd.Index | None
-) -> tuple[_Archive, dict[str, object]]:
+) -> tuple[_Archive, dict[str, JsonValue]]:
     for field in ("major_version", "minor_version", "number_genes", "codeword_count"):
         if type(root[field]) is not int:
             message = f"expected integer {field}"
@@ -101,7 +102,10 @@ def _declarations(
         message = "number_genes or codeword_count disagrees with vocabularies"
         raise ValueError(message)
 
-    facts = {name: root[name] for name in ("spatial_units", "coordinate_space", "number_rnas")}
+    # The strict JSON decoder supplies only JSON values. _tiles validates the RNA count.
+    facts: dict[str, JsonValue] = {
+        name: cast("JsonValue", root[name]) for name in ("spatial_units", "coordinate_space", "number_rnas")
+    }
     facts.update(source="explorer", archive_version=version)
 
     if "dataset_uuid" in root:
@@ -276,7 +280,7 @@ def _partition(spec: _Archive, batch: tuple[_Slice, ...], offset: int) -> pd.Dat
 
 def read_explorer_transcripts(
     path: ArtifactFile, *, features: pd.Index | None, context: ReaderErrorContext
-) -> tuple[dd.DataFrame, dict[str, object]]:
+) -> tuple[dd.DataFrame, dict[str, JsonValue]]:
     """Validate the ZIP declarations and return lazy events with archive provenance."""
     try:
         with ZipFile(path) as archive:

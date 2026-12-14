@@ -17,6 +17,7 @@ from spatialdata_io import steinbock
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.steinbock._rasters import _read_raster
+from tests._assertions import json_object
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -151,12 +152,12 @@ def test_ome_units_and_partial_consistency(tmp_path: Path) -> None:
     tifffile.imwrite(image, data, metadata={"PhysicalSizeX": 500, "PhysicalSizeXUnit": "nm", "PhysicalSizeY": 2.5})
     tifffile.imwrite(mask, data, ome=True, metadata={"PhysicalSizeX": 0.5})
     result = steinbock(tmp_path, elements=["fullres_image", "cell_labels"])
-    entry = result.attrs["steinbock"]["acquisitions"]["cell_labels"]
+    entry = json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")
     assert entry["spacing_xy_um"] == [0.5, 2.5]
     assert entry["frame"] == "global"
     tifffile.imwrite(image, data, metadata={"PhysicalSizeY": 2.5})
     result = steinbock(tmp_path, elements=["fullres_image", "cell_labels"])
-    assert result.attrs["steinbock"]["acquisitions"]["cell_labels"]["units"] == "pixel"
+    assert json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")["units"] == "pixel"
     tifffile.imwrite(mask, data, ome=True, metadata={"PhysicalSizeY": 2.6, "PhysicalSizeX": 0.5})
     with pytest.raises(ReaderFormatError, match=r"image OME and mask OME"):
         steinbock(tmp_path, elements=["fullres_image", "cell_labels"])

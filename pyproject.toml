@@ -25,7 +25,7 @@ dynamic = [
   "version", # allow version to be set by git tags
 ]
 dependencies = [
-  "anndata>=0.13",
+  "anndata>=0.13.5",
   "click",
   "dask[array,dataframe]",
   "geopandas",

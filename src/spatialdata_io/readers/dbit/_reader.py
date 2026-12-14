@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
 
 
@@ -226,7 +227,7 @@ def dbit(  # noqa: PLR0913 - Explicit scientific and source choices.
     images = {}
     shapes = {}
     tables = {}
-    metadata: dict[str, str | int | float | list[str]] = {"dataset_id": layout.dataset_id}
+    metadata: dict[str, JsonValue] = {"dataset_id": layout.dataset_id}
     grid = None
     if layout.image is not None:
         images["tissue_image"], grid = read_image(

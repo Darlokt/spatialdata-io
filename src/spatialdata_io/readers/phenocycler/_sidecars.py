@@ -36,8 +36,7 @@ from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers.phenocycler._schemas import channel_schema, hubmap_annotations
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _SIDECAR_BYTES = 4 * 1024 * 1024
@@ -54,7 +53,7 @@ def _check_size(data: bytes, path: ArtifactFile, context: ReaderErrorContext) ->
         )
 
 
-def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int], set[str]]:
+def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, JsonValue], set[str]]:
     """Read a bounded Fusion protocol and return its cycle summary and distinct markers."""
     try:
         with path.open("rb") as source:
@@ -77,7 +76,7 @@ def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int
             context=context, path=path, found="a non-array wells field", expected="an array of Fusion protocol wells"
         )
 
-    details = {"cycle_count": protocol.cycles}
+    details: dict[str, JsonValue] = {"cycle_count": protocol.cycles}
     if protocol.version is not None:
         details["format_version"] = protocol.version
     return details, {channel.marker for channel in protocol.channels}
@@ -85,7 +84,7 @@ def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, int
 
 def _channels_csv(
     path: ArtifactFile, context: ReaderErrorContext, names: set[str], channel_count: int
-) -> Mapping[str, object]:
+) -> dict[str, JsonValue]:
     """Read one bounded panel and preserve its meaning.
 
     HuBMAP rows describe individual measured channels, including repeats.
@@ -124,7 +123,7 @@ def _channels_csv(
 
 def _summary(
     markers: set[str], scan_markers: set[str], context: ReaderErrorContext, path: ArtifactFile
-) -> dict[str, int]:
+) -> dict[str, JsonValue]:
     """Count marker agreement and warn when the sidecar and measured vocabularies differ."""
     matching = markers & scan_markers
     if markers and markers != scan_markers:
@@ -142,9 +141,9 @@ def read_sidecars(
     names: set[str],
     channel_count: int,
     detected_version: str | None,
-) -> dict[str, object]:
+) -> dict[str, JsonValue]:
     """Compare distinct biological names independently of the measured sample count."""
-    result: dict[str, object] = {}
+    result: dict[str, JsonValue] = {}
     if xpd is not None:
         context = ReaderErrorContext("phenocycler", "XPD protocol", detected_version)
         details, markers = _xpd(xpd, context)

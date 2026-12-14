@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+import dask.array as da
 import numpy as np
 import pandas as pd
 import pytest
@@ -28,6 +29,7 @@ from spatialdata.transformations import (
 from spatialdata_io import codex, cosmx, curio
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.converters.legacy_anndata import from_legacy_anndata, to_legacy_anndata
+from tests._assertions import numeric_array
 from tests.integration.readers.codex._fixtures import write_csv
 from tests.integration.readers.cosmx._fixtures import write_cosmx_dataset
 from tests.integration.readers.curio._fixtures import write_curio
@@ -99,7 +101,11 @@ def _linked(kind: Literal["shapes", "labels", "points"] = "shapes") -> SpatialDa
     pixels[1:3, 2:4] = 3
     pixels[3:5, 7:10] = 9
     pixels[5, 5] = 5
-    labels = Labels2DModel.parse(pixels, dims=("y", "x"), chunks=(3, 5), transformations={"global": transform})
+    # Compatibility TODO (SpatialData)
+    # Pass pixels directly once Labels2DModel.parse accepts integer NumPy arrays in its overloads.
+    labels = Labels2DModel.parse(
+        da.from_array(pixels), dims=("y", "x"), chunks=(3, 5), transformations={"global": transform}
+    )
     return SpatialData(labels={"cells": labels}, tables={"table": table})
 
 
@@ -159,7 +165,7 @@ class TestToLegacyAnndata:
         assert actual is not source.tables["table"]
         assert isinstance(actual.X, csr_array)
         actual.X.data[0] = 90
-        actual.obsm["spatial"][0, 0] = 90
+        numeric_array(actual.obsm["spatial"])[0, 0] = 90
         actual.uns["experiment"]["settings"][0] = 90
         assert_equal(source.tables["table"], original)
 
@@ -199,7 +205,7 @@ class TestToLegacyAnndata:
 
         assert ("spatial" in actual.obsm) == (units == "pixel")
         np.testing.assert_array_equal(actual.obsm[destination], xy)
-        assert actual.obsm[destination].dtype == np.int64
+        assert numeric_array(actual.obsm[destination]).dtype == np.int64
         assert actual.uns[POSITIONS_KEY]["coordinates"][destination]["units"] == units
         assert actual.uns[POSITIONS_KEY]["coordinates"][destination]["frame"] == "source"
 
@@ -260,7 +266,7 @@ class TestToLegacyAnndata:
         np.testing.assert_array_equal(actual.obsm["spatial"], [[4, 3], [108, 34], [10, 9]])
         np.testing.assert_array_equal(actual.obsm["spatial_original"], original.obsm["spatial"])
         np.testing.assert_array_equal(actual.obsm["spatial_pixels"], original.obsm["spatial_pixels"])
-        assert actual.obsm["spatial"].dtype == np.float64
+        assert numeric_array(actual.obsm["spatial"]).dtype == np.float64
         descriptions = actual.uns[POSITIONS_KEY]["coordinates"]
         assert descriptions["spatial_original"] == original.uns[POSITIONS_KEY]["coordinates"]["spatial"]
         assert descriptions["spatial"]["frame"] == "integrated"
@@ -426,7 +432,7 @@ class TestFromLegacyAnndata:
         _assert_expression(table, original)
         assert isinstance(table.X, csr_array)
         table.X.data[0] = 90
-        table.obsm["spatial_pixels"][0, 0] = 90
+        numeric_array(table.obsm["spatial_pixels"])[0, 0] = 90
         assert_equal(source, original)
 
     def test_declared_physical_positions_without_images_keep_their_units(self) -> None:
@@ -482,6 +488,7 @@ class TestFromLegacyAnndata:
         source.obsp["distance"] = np.arange(9).reshape(3, 3)
         source.varp["similarity"] = np.arange(4).reshape(2, 2)
         source.varm["loading"] = np.array([[11], [13]])
+        source.raw = source.copy()
         unused = mocker.MagicMock()
         unused.__deepcopy__ = mocker.Mock(side_effect=AssertionError("Unselected pixel buffer was copied"))
         source.uns["spatial"] = {"a": {"images": {"hires": unused}}, "b": {"metadata": {"value": [7]}}}
@@ -500,9 +507,10 @@ class TestFromLegacyAnndata:
         assert isinstance(selected.raw.X, csr_array)
         assert selected.raw.var_names.tolist() == ["GeneB", "GeneA"]
         np.testing.assert_array_equal(selected.raw.X.data, [3, 4, 1])
+        np.testing.assert_array_equal(selected.raw.to_adata().varm["loading"], [[11], [13]])
         selected.uns["spatial"]["b"]["metadata"]["value"][0] = 9
         selected.raw.X.data[0] = 6
-        source.obsp["distance"][2, 2] = 0
+        numeric_array(source.obsp["distance"])[2, 2] = 0
         assert source.uns["spatial"]["b"]["metadata"]["value"] == [7]
         assert source.raw is not None
         assert isinstance(source.raw.X, csr_array)

@@ -20,6 +20,7 @@ from spatialdata_io import __version__
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
+from tests._assertions import json_object, numeric_array
 from tests.integration._elements import check_all_products
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
@@ -66,7 +67,7 @@ class TestCodex:
         assert not result.points
         assert result.attrs["spatialdata_io_reader"] == "codex"
         assert result.attrs["spatialdata_io_software_version"] == __version__
-        assert result.attrs["akoya"]["regions"]["reg001"]["source_region"] == "1"
+        assert json_object(result.attrs, "akoya", "regions", "reg001")["source_region"] == "1"
 
         table = result.tables["reg001_table"]
         assert isinstance(table.X, sparse.csr_array)
@@ -431,8 +432,8 @@ class TestCodexNativeLayouts:
         experiment = tmp_path / "experiment.json"
         experiment.write_text(json.dumps(experiment_metadata(version, 250)))
         separate = codex(tmp_path, experiment_file=experiment)
-        assert separate.attrs["akoya"]["experiment_version"] == version
-        assert separate.attrs["akoya"]["regions"]["reg001"]["description_version"] == "5"
+        assert json_object(separate.attrs, "akoya")["experiment_version"] == version
+        assert json_object(separate.attrs, "akoya", "regions", "reg001")["description_version"] == "5"
         assert separate.attrs["spatialdata_io_format_version"] == "5"
         transform = get_transformation(separate.images["reg001_fullres_image"], to_coordinate_system="image_um")
         assert isinstance(transform, BaseTransformation)
@@ -466,8 +467,7 @@ class TestCodexNativeLayouts:
             np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.4, 0.4, 1]))
             table = result.tables[f"{region}_table"]
             assert table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["frame"] == frame
-            positions = table.obsm["spatial"]
-            assert isinstance(positions, np.ndarray)
+            positions = numeric_array(table.obsm["spatial"])
             np.testing.assert_allclose(positions, [[8, 0.6], [1, 12], [5.2, 3.2]])
 
 
@@ -492,10 +492,10 @@ def test_cim_ranks_and_product_subsets(tmp_path: Path) -> None:
     assert list(result.images) == ["scan_002_fullres_image"]
     assert result.images["scan_002_fullres_image"].dtype == np.uint8
     assert list(result.labels) == ["scan_002_cell_labels"]
-    assert result.attrs["akoya"]["regions"][second]["scan_stem"] == second
+    assert json_object(result.attrs, "akoya", "regions", second)["scan_stem"] == second
     labels = codex(tmp_path, elements=("cell_labels",), label_files=masks)
     assert list(labels.labels) == ["scan_002_cell_labels"]
-    assert "channels" not in labels.attrs["akoya"]["regions"][second]
+    assert "channels" not in json_object(labels.attrs, "akoya", "regions", second)
     assert list(codex(standard).images) == ["fullres_image"]
     images = codex(tmp_path, regions=(second, first)).images
     assert list(images) == ["scan_002_fullres_image", "scan_001_fullres_image"]
@@ -511,7 +511,7 @@ def test_cim_numeric_population_requires_binding(tmp_path: Path) -> None:
     result = codex(scan, cell_table_file="cells.fcs", elements=("fullres_image", "cell_circles"))
     assert not result.tables
     assert result.shapes["cell_circles"].index.tolist() == [7, 2, 11]
-    assert result.attrs["akoya"]["regions"]["Slide_Scan1"]["source_region"] == "1"
+    assert json_object(result.attrs, "akoya", "regions", "Slide_Scan1")["source_region"] == "1"
 
 
 def test_all_available_products(tmp_path: Path) -> None:

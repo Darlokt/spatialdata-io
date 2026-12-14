@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from xarray import DataArray
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.codex._layout import CodexLayout, RasterSource
     from spatialdata_io.readers.codex._transforms import Calibration
 
@@ -408,14 +409,14 @@ def _assemble(
     shapes: dict[str, GeoDataFrame] = {}
     images: dict[str, DataArray | DataTree] = {}
     labels: dict[str, DataArray | DataTree] = {}
-    metadata: dict[str, dict[str, object]] = {}
+    metadata: dict[str, JsonValue] = {}
 
     for entry in layout.regions:
         name = entry.name
         prefix = f"{name}_" if multiple else ""
         frame = table_frame(name, multiple=multiple, calibrated=calibration is not None)
-        products: dict[str, dict[str, str]] = {}
-        info: dict[str, object] = {"products": products}
+        products: dict[str, JsonValue] = {}
+        info: dict[str, JsonValue] = {"products": products}
         metadata[name] = info
 
         mask_dtype = None
@@ -461,7 +462,7 @@ def _assemble(
                 products["table"] = {"key": entry.cell_table.table_key, "source_region": entry.cell_table.region}
 
     result = SpatialData(images=images, shapes=shapes, labels=labels, tables=tables)
-    akoya: dict[str, object] = {"regions": metadata}
+    akoya: dict[str, JsonValue] = {"regions": metadata}
     if calibration and calibration.producer_version:
         akoya["experiment_version"] = calibration.producer_version
     result.attrs["akoya"] = akoya
@@ -472,7 +473,7 @@ def _assemble(
     return result
 
 
-def _image_metadata(ref: RasterSource) -> dict[str, object]:
+def _image_metadata(ref: RasterSource) -> dict[str, JsonValue]:
     """Publish acquisition declarations without implying measurements on a grid-only read."""
     if isinstance(ref.image, QpiScan):
         info = scan_attributes(ref.image, ref.image.channel_ids)

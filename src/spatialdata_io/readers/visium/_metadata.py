@@ -52,6 +52,7 @@ from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
 if TYPE_CHECKING:
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 MAX_SCALE_BYTES = 64 * 1024
@@ -92,9 +93,9 @@ class CountMetadata:
         }
 
 
-def dataset_metadata(dataset_id: str | None, counts: CountMetadata | None) -> dict[str, str | int]:
+def dataset_metadata(dataset_id: str | None, counts: CountMetadata | None) -> dict[str, JsonValue]:
     """Publish only declared or resolved identity fields."""
-    values: dict[str, str | int] = {}
+    values: dict[str, JsonValue] = {}
     if dataset_id is not None:
         values["dataset_id"] = dataset_id
     if counts is not None:

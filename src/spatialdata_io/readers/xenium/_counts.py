@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from scipy import sparse
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
     from spatialdata_io.readers.xenium._layout import CountSource
     from spatialdata_io.readers.xenium._metadata import GenePanel, ProteinPanel
@@ -75,7 +76,7 @@ class Counts:
     axes: FeatureIndex
     feature_ids: pd.Index
     var: pd.DataFrame
-    protein: dict[str, object] | None
+    protein: dict[str, JsonValue] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,7 +340,7 @@ def read_counts(
     if coverage_panel is not None:
         _gene_annotations(var, coverage_panel, path, context)
 
-    protein: dict[str, object] | None = None
+    protein: dict[str, JsonValue] | None = None
     is_protein = selected_types == _PROTEIN_EXPRESSION
     if is_protein.any():
         factor = _protein_scaling(source, context)

@@ -19,6 +19,7 @@ from spatialdata.models import get_table_keys
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium import _transcripts, xenium
+from tests._assertions import json_object
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import annotations_frame, expression
 
@@ -119,8 +120,8 @@ class TestExpression:
         )
         assert protein["long_name"].tolist() == ["PD-1 protein", "VISTA protein"]
         assert protein["codeword_index"].tolist() == [16, 17]
-        assert result.attrs["xenium"]["protein"] == {"scaling_factor": 10, "metric": "MEAN_PER_CELL_STAIN"}
-        assert result.attrs["xenium"]["protein_panel"]["panel_type"] == "PANEL_TYPE_PROTEIN"
+        assert json_object(result.attrs, "xenium")["protein"] == {"scaling_factor": 10, "metric": "MEAN_PER_CELL_STAIN"}
+        assert json_object(result.attrs, "xenium", "protein_panel")["panel_type"] == "PANEL_TYPE_PROTEIN"
 
     def test_gene_coverage_preserves_sources_and_missing_values(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
@@ -140,7 +141,7 @@ class TestExpression:
         assert var.loc["GeneB", "gene_coverage_current"] == 6
         assert var.loc[var["feature_types"] != "Gene Expression", columns].isna().all().all()
         assert var[columns].dtypes.tolist() == [pd.UInt64Dtype(), pd.UInt64Dtype()]
-        assert result.attrs["xenium"]["gene_panel"]["design_id"] == "synthetic_v1"
+        assert json_object(result.attrs, "xenium", "gene_panel")["design_id"] == "synthetic_v1"
         np.testing.assert_array_equal(
             expression(table).toarray(), bundle.expected_expression(tuple(dict.fromkeys(bundle.feature_types)))
         )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeGuard, cast
 
 import numpy as np
 from scipy import sparse
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from anndata import AnnData
+    from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
@@ -50,6 +51,14 @@ class SparseDuplicateSummary:
         if self.source_dtype != self.result_dtype:
             message += f"; promoted {self.source_dtype} to {self.result_dtype} to preserve exact sums"
         return message
+
+
+# Compatibility TODO (Pyrefly)
+# Inline isinstance checks once Pyrefly retains NumPy's dtype when narrowing
+# AnnData's array API protocol to ndarray.
+def is_numpy_array(value: object, /) -> TypeGuard[NDArray[np.generic]]:
+    """Narrow an AnnData slot to NumPy storage without reading or converting it."""
+    return isinstance(value, np.ndarray)
 
 
 def require_owned_in_memory_anndata(adata: AnnData, /) -> None:

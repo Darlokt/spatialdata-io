@@ -16,6 +16,7 @@ from spatialdata.transformations import get_transformation
 from xarray import DataArray
 
 from spatialdata_io import merscope
+from tests._assertions import numeric_array
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,8 +46,7 @@ def test_vpt_u2os(require_test_dataset: Callable[[str], Path]) -> None:
     np.testing.assert_array_equal(table.var_names, counts.columns)
     np.testing.assert_array_equal(table.obs_names, counts.index)
     np.testing.assert_array_equal(table.obs["EntityID"], data.shapes["cell_boundaries"].index)
-    centres = table.obsm["spatial"]
-    assert isinstance(centres, np.ndarray)
+    centres = numeric_array(table.obsm["spatial"])
     np.testing.assert_allclose(centres, meta[["center_x", "center_y"]].to_numpy(), rtol=0, atol=1e-12)
 
     source = pq.read_table(root / "cell_boundaries.parquet", columns=["EntityID", "ZIndex", "Geometry"])

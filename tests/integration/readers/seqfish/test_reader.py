@@ -25,6 +25,7 @@ from spatialdata_io._cli.commands.seqfish import seqfish_command
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.seqfish._layout import DEFAULT_ELEMENTS, Element
+from tests._assertions import json_object
 from tests.integration._elements import check_all_products
 from tests.integration.readers.seqfish._fixtures import invalidate_first_cell, write_dataset
 
@@ -89,7 +90,7 @@ class TestSeqfish:
             assert_array_equal(table.X.indptr, [0, 1, 2])
         with pytest.warns(UserWarning, match="ROI file prefix"):
             ordered = seqfish(root, elements=("cell_circles",), rois=("global", "Roi 1"))
-        assert ordered.attrs["seqfish"]["rois"] == [
+        assert json_object(ordered.attrs, "seqfish")["rois"] == [
             {"prefix": "global", "discriminator": "global", "frame": "roi_global"},
             {"prefix": "Roi 1", "discriminator": "Roi_1", "frame": "roi_Roi_1"},
         ]
@@ -182,7 +183,7 @@ class TestSeqfish:
         points.write(path)
         root.rename(tmp_path / "moved")
         saved = read_zarr(path)
-        assert saved.attrs["seqfish"]["rois"] == [
+        assert json_object(saved.attrs, "seqfish")["rois"] == [
             {"prefix": "Roi1", "discriminator": "Roi1", "frame": "global", "features": ["B", "A", "Unused"]}
         ]
         assert saved.points["transcripts_Roi1"].compute()["name"].tolist() == (["A"] if body.strip() else [])

@@ -85,6 +85,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium_hd._layout import DepositedBins
 
@@ -396,10 +397,10 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
     )
 
 
-def deposited_metadata(layout: DepositedBins) -> dict[str, object]:
+def deposited_metadata(layout: DepositedBins) -> dict[str, JsonValue]:
     """Require one pixel scale across grids before combining their stored positions."""
     version = layout.identity.spaceranger_version
-    bins: dict[str, object] = {}
+    bins: dict[str, JsonValue] = {}
     pixel_size = None
 
     for source in layout.bins:
@@ -427,9 +428,9 @@ def deposited_metadata(layout: DepositedBins) -> dict[str, object]:
     }
 
 
-def dataset_metadata(identity: Identity) -> dict[str, object]:
+def dataset_metadata(identity: Identity) -> dict[str, JsonValue]:
     """Publish reconciled producer information for the selected artifacts."""
-    source_attrs: dict[str, object] = {"library_id": identity.library_id}
+    source_attrs: dict[str, JsonValue] = {"library_id": identity.library_id}
 
     if (version := identity.spaceranger_version) is not None:
         source_attrs["spaceranger_version"] = version

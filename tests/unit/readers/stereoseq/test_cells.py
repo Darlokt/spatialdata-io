@@ -15,6 +15,7 @@ from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import _cells, _schemas
 from spatialdata_io.readers.stereoseq._cells import read_cells
 from spatialdata_io.readers.stereoseq._metadata import inspect_cells
+from tests._assertions import require_csr
 from tests.integration.readers.stereoseq._fixtures import write_cell_gef, write_numeric_gef
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ class TestReadCells:
         assert_array_equal(table.X.data, [12, 2**53 if wide else 11, 22])
         assert_array_equal(table.X.indices, [0, 1, 1])
         assert_array_equal(table.X.indptr, [0, 2, 3])
-        assert_array_equal(table.layers["exon"].data, [4, 2**53 - 1 if wide else 7, 6])
+        assert_array_equal(require_csr(table.layers["exon"]).data, [4, 2**53 - 1 if wide else 7, 6])
         assert table.obs["cellTypeID"].tolist() == [2**64 - 1, 0]
         assert table.obs["clusterID"].tolist() == [0, 2**64 - 1]
         for name in ("cellTypeID", "clusterID"):
@@ -129,7 +130,7 @@ class TestReadCells:
         assert_array_equal(result.cell_ids, [200, 100])
         assert_array_equal(result.coordinates, [[10, 20], [30, 40]])
         assert_array_equal(table.X.data, [11, 22])
-        assert_array_equal(table.layers["exon"].data, [5, 6])
+        assert_array_equal(require_csr(table.layers["exon"]).data, [5, 6])
         assert (result.borders is not None) is read_borders
         assert result.source.grid.origin == (0, 0)
         assert result.source.grid.resolution == 500
@@ -172,7 +173,7 @@ class TestReadCells:
         result = read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
         assert isinstance(result.table.X, csr_array)
         assert_array_equal(result.table.X.data, np.array([12, 2**53, 22], dtype=np.float64))
-        assert_array_equal(result.table.layers["exon"].data, [4, 7, 6])
+        assert_array_equal(require_csr(result.table.layers["exon"]).data, [4, 7, 6])
         assert isinstance(result.table.X, csr_array)
         assert result.table.X.has_canonical_format
 

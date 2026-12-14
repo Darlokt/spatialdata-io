@@ -48,6 +48,8 @@ from spatialdata_io.readers.mcmicro._tables import Quantification, build_table, 
 if TYPE_CHECKING:
     import numpy as np
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
+
 
 def _identifier(name: str, value: object) -> None:
     """Require a nonblank string while preserving its exact spelling."""
@@ -177,10 +179,10 @@ def _inspect(
     return images, labels, panel
 
 
-def _region(core: int | None, mask: Segmentation, *, corrected: bool) -> dict[str, str | int]:
+def _region(core: int | None, mask: Segmentation, *, corrected: bool) -> dict[str, JsonValue]:
     """Record the mask compartment and the source of its grid even when the image is omitted."""
     role = "background_subtracted_image" if corrected else "registered_image"
-    record: dict[str, str | int] = {
+    record: dict[str, JsonValue] = {
         "method": mask.method,
         "mask": mask.name,
         "product": mask.product,
@@ -348,7 +350,7 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
         selection.require(groups, layout.root.path / layout.sample, "measurements")
 
     labels = {}
-    regions = {}
+    regions: dict[str, JsonValue] = {}
     for number, mask, source in targets:
         if "segmentations" in layout.elements or mask.key in measured:
             labels[mask.key] = read_labels(source, options)
@@ -372,7 +374,12 @@ def mcmicro(  # noqa: PLR0913, RUF100 - Explicit public selection and shared ras
         )
 
     set_reader_provenance(result.attrs, reader="mcmicro")
-    result.attrs["mcmicro"] = {"pipeline": layout.workflow.pipeline, "dataset_id": layout.sample, "regions": regions}
+    metadata: dict[str, JsonValue] = {
+        "pipeline": layout.workflow.pipeline,
+        "dataset_id": layout.sample,
+        "regions": regions,
+    }
     if layout.workflow.revision:
-        result.attrs["mcmicro"]["revision"] = layout.workflow.revision
+        metadata["revision"] = layout.workflow.revision
+    result.attrs["mcmicro"] = metadata
     return result

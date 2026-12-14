@@ -16,6 +16,7 @@ from spatialdata.models import get_table_keys
 
 from spatialdata_io import stereoseq
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import require_csr
 from tests.integration.readers.stereoseq._fixtures import write_analysis, write_dataset
 
 if TYPE_CHECKING:
@@ -143,7 +144,7 @@ class TestStereoseqAnalysisExpression:
         assert len(result.tables) == 2
         for table in result.tables.values():
             assert isinstance(table.X, sparse.csr_array)
-            assert table.X.dtype == table.layers["counts"].dtype == np.dtype(np.float32)
+            assert table.X.dtype == require_csr(table.layers["counts"]).dtype == np.dtype(np.float32)
             assert int(table.X[0, 0]) == 200
 
     def test_expected_square_record_sums_do_not_warn(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:

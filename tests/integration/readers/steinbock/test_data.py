@@ -17,6 +17,7 @@ from scipy import sparse
 from scipy.ndimage import center_of_mass
 
 from spatialdata_io import steinbock
+from tests._assertions import numeric_array
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -57,9 +58,9 @@ def _audit_measurements(project: Path) -> None:
     assert isinstance(table.X, sparse.csr_array)
     assert table.X.nnz == 1909000
     assert isinstance(reference.obs, pd.DataFrame)
-    assert isinstance(reference.X, np.ndarray)
+    reference_counts = numeric_array(reference.X)
     assert isinstance(table.obsm["spatial"], np.ndarray)
-    expected = sparse.csr_array(reference.X)
+    expected = sparse.csr_array(reference_counts)
     for attr in ("data", "indices", "indptr"):
         np.testing.assert_array_equal(getattr(table.X, attr), getattr(expected, attr))
     channels = [f"{c}_{n}" for c, n in zip(reference.var["channel"], reference.var["name"], strict=True)]
@@ -86,7 +87,7 @@ def _audit_measurements(project: Path) -> None:
         for channel, plane in enumerate(image.data.compute()):
             totals = np.bincount(labels.ravel(), weights=plane.ravel())
             means = (totals[ids] / areas).astype(np.float32)
-            np.testing.assert_array_max_ulp(means, reference.X[rows, channel], maxulp=1)
+            np.testing.assert_array_max_ulp(means, reference_counts[rows, channel], maxulp=1)
         np.testing.assert_array_equal(table.obsm["spatial_pixels"][rows], xy)
         # The alternate segmentation has matching filenames and dimensions.
         other = tifffile.imread(project / "masks_ilastik" / filename)

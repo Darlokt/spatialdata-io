@@ -107,6 +107,7 @@ def test_annotation_and_embedding_roundtrip(iss_dataset: IssDataset, tmp_path: P
     assert "spatial" not in reopened.obsm
     np.testing.assert_array_equal(reopened.obsm["spatial_source"], table.obsm["spatial"], strict=True)
     np.testing.assert_array_equal(reopened.layers["dense"], table.layers["dense"], strict=True)
+    assert reopened.raw is not None
     assert reopened.raw.var_names.tolist() == ["raw_gene"]
     assert_equal(reopened.obsp["pairs"], table.obsp["pairs"])
     assert_equal(reopened.varp["pairs"], table.varp["pairs"])

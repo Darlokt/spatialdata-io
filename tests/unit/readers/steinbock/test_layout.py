@@ -11,6 +11,7 @@ import tifffile
 from spatialdata_io import steinbock
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.steinbock._layout import discover_layout
+from tests._assertions import json_object
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -91,6 +92,6 @@ def test_staged_ancestor_and_absolute_directory(tmp_path: Path) -> None:
             steinbock(root, elements=["cell_labels"], mask_directory=directory)
         result = steinbock(root, elements=["cell_labels"], mask_directory=directory, path_policy="relaxed")
         np.testing.assert_array_equal(result.labels["cell_labels"].data.compute(), values)
-        assert result.attrs["steinbock"]["acquisitions"]["cell_labels"]["image"] == "a.tiff"
+        assert json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")["image"] == "a.tiff"
     with pytest.raises(ReaderFormatError):
         steinbock(root, elements=["cell_labels"], mask_directory="../files/masks", path_policy="relaxed")

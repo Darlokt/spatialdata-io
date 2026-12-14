@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.steinbock._layout import Element, ImageLayout
     from spatialdata_io.readers.steinbock._rasters import Rasters
 
@@ -149,13 +150,13 @@ def steinbock(  # noqa: PLR0913, RUF100 - Explicit product, source and shared ra
 
 def _attributes(
     layout: ImageLayout | MaskLayout, rasters: Mapping[str, Rasters], *, explicit: bool
-) -> dict[str, object]:
+) -> dict[str, JsonValue]:
     """Record each acquisition's frame and spacing and how the table was paired with its masks."""
-    acquisitions = {}
+    acquisitions: dict[str, JsonValue] = {}
     for name, item in rasters.items():
         grid = item.grid
         key = grid.acquisition.key
-        entry: dict[str, object] = {"image": name, "frame": grid.frame, "units": "pixel"}
+        entry: dict[str, JsonValue] = {"image": name, "frame": grid.frame, "units": "pixel"}
         if item.image is not None:
             entry["fullres_image"] = item.image.source.key
         if item.labels is not None:
@@ -164,8 +165,8 @@ def _attributes(
             entry.update(
                 units="micrometer",
                 calibration_source=grid.calibration.source,
-                spacing_xy_um=list(grid.calibration.spacing),
             )
+            entry["spacing_xy_um"] = list(grid.calibration.spacing)
         acquisitions[key] = entry
 
     missing = [item.grid.frame for item in rasters.values() if item.grid.calibration is None]
@@ -175,7 +176,7 @@ def _attributes(
             f"Keeping their pixel frames, starting with {missing[0]}. See attrs['steinbock']['acquisitions']."
         )
 
-    attrs: dict[str, object] = {"acquisitions": acquisitions}
+    attrs: dict[str, JsonValue] = {"acquisitions": acquisitions}
     if isinstance(layout, MaskLayout) and layout.table is not None:
         attrs["table"] = {
             "mask_directory": layout.mask_name,

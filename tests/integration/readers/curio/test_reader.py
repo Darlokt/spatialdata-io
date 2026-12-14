@@ -17,6 +17,7 @@ from spatialdata.transformations import Scale, get_transformation
 from spatialdata_io import __version__, curio
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import numeric_array
 from tests.integration.readers.curio._fixtures import write_curio
 
 if TYPE_CHECKING:
@@ -48,8 +49,7 @@ def _check_table(table: ad.AnnData, *, analysis: bool) -> None:
     np.testing.assert_array_equal(table.X.indptr, [0, 2, 3, 5])
     assert set(table.obsm) == {"spatial_pixels", "spatial", "X_pca"}
     np.testing.assert_array_equal(table.obsm["spatial_pixels"], [[-9253.7, 14319.3], [-10400, 1860], [20, -2]])
-    physical = table.obsm["spatial"]
-    assert isinstance(physical, np.ndarray)
+    physical = numeric_array(table.obsm["spatial"])
     assert physical.dtype == np.float64
     np.testing.assert_allclose(
         physical, [[-5987.1439, 9264.5871], [-6728.8, 1203.42], [12.94, -1.294]], rtol=0, atol=2e-12

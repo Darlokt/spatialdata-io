@@ -18,6 +18,7 @@ from spatialdata.transformations import Scale, get_transformation
 from spatialdata_io import macsima
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration._elements import check_all_products
 from tests.integration.readers.macsima._fixtures import (
     MICS_CHANNELS,
@@ -166,7 +167,7 @@ def test_crossed_image_and_table_dependencies(tmp_path: Path) -> None:
     )
     assert restored.tables["channel_table"].var_names.tolist() == ["CD3", "DAPI"]
     assert restored.attrs["spatialdata_io_format_version"] == "v1.1"
-    metadata = restored.attrs["macsima"]["regions"]["region_001"]
+    metadata = json_object(restored.attrs, "macsima", "regions", "region_001")
     assert metadata["format_versions"] == ["v1.1"]
     assert metadata["frame"] == "global"
     assert metadata["unit"] == "µm"
@@ -204,7 +205,7 @@ def test_independent_regions_and_releases(tmp_path: Path) -> None:
     for frame in result.coordinate_systems:
         _landmark(result, f"{frame}_fullres_image", frame)
     assert "spatialdata_io_format_version" not in result.attrs
-    assert result.attrs["macsima"]["regions"]["region_002"]["software_versions"] == ["v8.2"]
+    assert json_object(result.attrs, "macsima", "regions", "region_002")["software_versions"] == ["v8.2"]
     with pytest.raises(ReaderFormatError, match="profile"):
         macsima(tmp_path)
 
@@ -310,10 +311,10 @@ def test_table_only_conversion(tmp_path: Path, runner: CliRunner) -> None:
     assert not result.images
     assert list(result.tables) == ["channel_table"]
     assert result.tables["channel_table"].var_names.tolist() == ["CD3"]
-    region = result.attrs["macsima"]["regions"]["region_001"]
+    region = json_object(result.attrs, "macsima", "regions", "region_001")
     assert "frame" not in region
     assert "unit" not in region
-    assert list(region["products"]) == ["channel_table"]
+    assert list(json_object(region, "products")) == ["channel_table"]
 
 
 @pytest.mark.cli

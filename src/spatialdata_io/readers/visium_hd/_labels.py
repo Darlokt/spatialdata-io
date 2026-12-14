@@ -18,7 +18,7 @@ References
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 from dask.array.core import Array
@@ -26,10 +26,9 @@ from dask.base import tokenize
 from numpy.typing import NDArray
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Affine
+from xarray import DataArray
 
 if TYPE_CHECKING:
-    from xarray import DataArray
-
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
@@ -151,13 +150,15 @@ def make_bin_labels(  # noqa: PLR0913, RUF100 - Explicit grid, frame and raster 
     labels = _lazy_bin_grid(rows, cols, instance_ids, shape, (chunk_y, chunk_x))
 
     matrix = frame.grid_um_to_global @ np.diag([pitch, pitch, 1.0])
-    # SpatialData annotates both single-scale and multiscale returns as a union.
-    return cast(
-        "DataArray",
-        Labels2DModel.parse(
-            labels,
-            dims=("y", "x"),
-            chunks=options.label_chunks(),
-            transformations={"global": Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))},
-        ),
+    result = Labels2DModel.parse(
+        labels,
+        dims=("y", "x"),
+        chunks=options.label_chunks(),
+        transformations={"global": Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))},
     )
+    # Compatibility TODO (SpatialData)
+    # Return parse() directly once the minimum version has the single-scale overload (0.9+).
+    if not isinstance(result, DataArray):
+        msg = "Expected a single-scale label array for the selected bin grid."
+        raise TypeError(msg)
+    return result

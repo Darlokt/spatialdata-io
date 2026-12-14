@@ -29,6 +29,7 @@ from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers.merscope import merscope
+from tests._assertions import json_object
 from tests._fixtures.positions import assert_position_roundtrip
 from tests.integration._elements import check_all_products
 from tests.integration.readers.merscope._fixtures import MerscopeFixture, write_merscope_dataset
@@ -582,7 +583,9 @@ class TestPersistence:
         assert_position_roundtrip(table, tmp_path / "positions")
         assert isinstance(restored_table.X, sparse.csr_array | sparse.csr_matrix)
         assert_array_equal(restored_table.X.data, table.X.data)
-        assert_array_equal(restored_table.obsm["blank"].data, table.obsm["blank"].data)
+        blanks = restored_table.obsm["blank"]
+        assert isinstance(blanks, sparse.csr_array | sparse.csr_matrix)
+        assert_array_equal(blanks.data, table.obsm["blank"].data)
         assert_array_equal(restored_table.uns["blank_names"], ["Blank-1"])
         assert get_table_keys(restored_table) == ("cell_boundaries", "cells_region", "EntityID")
         assert restored_table.obs_names.tolist() == list(fixture.cell_ids)
@@ -674,8 +677,8 @@ class TestProvenance:
         with pytest.warns(UserWarning, match="merscope.*VPT.*instrument transcripts.*original_cell_id"):
             data = merscope(fixture.root, elements=("table", "transcripts"), vpt_directory="vpt")
         assert data.tables["table"].var_names.tolist() == ["GeneB", "GeneA", "ZeroGene"]
-        assert data.attrs["merscope"]["analysis"] == "vpt"
-        assert data.attrs["merscope"]["event_origin"] == "instrument"
+        assert json_object(data.attrs, "merscope")["analysis"] == "vpt"
+        assert json_object(data.attrs, "merscope")["event_origin"] == "instrument"
         points = data.points["transcripts"]
         assert _instance_key(points) is None
         assert points["gene"].cat.known
@@ -712,7 +715,7 @@ class TestProvenance:
             "spatialdata_io.readers.merscope._transcripts.read_csv_blocks", partial(read_csv_blocks, block_bytes=128)
         )
         data = merscope(fixture.root, elements=("transcripts",), vpt_directory="vpt")
-        assert data.attrs["merscope"]["event_origin"] == "vpt"
+        assert json_object(data.attrs, "merscope")["event_origin"] == "vpt"
         points = data.points["transcripts"]
         assert _instance_key(points) is None
         assert {"cell_id", "original_cell_id"}.isdisjoint(points.columns)

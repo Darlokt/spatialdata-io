@@ -27,6 +27,7 @@ from spatialdata_io import __version__
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.cosmx import _transcripts, cosmx
+from tests._assertions import numeric_array
 from tests.integration._elements import check_all_products
 from tests.integration.readers.cosmx._fixtures import (
     LANDMARKS,
@@ -757,19 +758,20 @@ class TestCosmxCalibration:
         table = result.tables["table"]
         points = result.points["transcripts"]
         events = points.compute()
+        pixels = numeric_array(table.obsm["spatial_global_pixels"])
         np.testing.assert_array_equal(
-            table.obsm["spatial_global_pixels"],
+            pixels,
             [global_xy(fov, cell, "flat_2021") for fov in POSITIONS for cell in LANDMARKS],
         )
         global_frame = "global_pixels" if pixel_size_um is None else "global"
         if pixel_size_um is not None:
-            np.testing.assert_array_equal(table.obsm["spatial"], table.obsm["spatial_global_pixels"] * scale)
+            np.testing.assert_array_equal(table.obsm["spatial"], pixels * scale)
         for index, fov in enumerate(POSITIONS):
             # Bounds combine the half printed units of the local and global cell centers.
             half = np.array([0.1 if fov == 2 else 0.055, 0.1])
             for cell, (row, column) in LANDMARKS.items():
                 center = np.array([column + 0.5, row + 0.5, 1.0])
-                expected = table.obsm["spatial_global_pixels"][index * 2 + cell - 1]
+                expected = pixels[index * 2 + cell - 1]
                 for raster in (result.images[f"fov_{fov}_composite_image"], result.labels[f"fov_{fov}_cell_labels"]):
                     observed = (_transform(raster, global_frame) @ center)[:2] / scale
                     assert np.all(np.abs(observed - expected) <= half)

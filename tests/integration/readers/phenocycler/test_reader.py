@@ -21,6 +21,7 @@ from spatialdata_io import phenocycler
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
+from tests._assertions import json_object, json_records
 from tests.integration._elements import check_all_products
 from tests.integration.readers.phenocycler._fixtures import (
     CIM_PROFILE,
@@ -90,12 +91,12 @@ class TestPhenocycler:
         assert get_channel_names(image) == (["r", "g", "b"] if rgb else ["DAPI", "CD3"])
         np.testing.assert_array_equal(image.data.compute(), expected)
         assert get_transformation(image, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
-        scan = result.attrs["akoya"]["regions"]["Tonsil_Scan1"]["products"]["fullres_image"]
+        scan = json_object(result.attrs, "akoya", "regions", "Tonsil_Scan1", "products", "fullres_image")
         assert scan["generation"] == generation
         assert scan["software"] == software
         assert scan["description_version"] == result.attrs["spatialdata_io_format_version"] == "5"
         assert scan["pixel_size_um"] == [0.5, 0.5]
-        assert [channel["page_index"] for channel in scan["channels"]] == ([0, 0, 0] if rgb else [0, 3])
+        assert [channel["page_index"] for channel in json_records(scan["channels"])] == ([0, 0, 0] if rgb else [0, 3])
         assert result.attrs["spatialdata_io_reader"] == "phenocycler"
 
     @pytest.mark.parametrize(("compressed", "tiled"), [("deflate", True), (None, False)])
@@ -144,12 +145,14 @@ class TestPhenocycler:
         assert list(image.children) == ["scale0", "scale1"]
         assert list(image["scale0"].data_vars) == ["image"]
         assert image["scale1"]["image"].shape == (2, 16, 24)
-        attrs = result.attrs["akoya"]["regions"]["Slide_Scan1"]
+        attrs = json_object(result.attrs, "akoya", "regions", "Slide_Scan1")
         assert attrs["channels_csv"] == {"marker_count": 2, "matching_marker_count": 2}
         assert attrs["xpd"] == {"marker_count": 2, "matching_marker_count": 2, "cycle_count": 1, "format_version": 2}
-        assert attrs["products"]["fullres_image"]["channels"][0]["id"] == "DAPI"
-        assert attrs["products"]["fullres_image"]["channels"][0]["name"] == "Nuclei"
-        assert attrs["products"]["fullres_image"]["channels"][0]["profile_cycle"] == 1
+        product = json_object(attrs, "products", "fullres_image")
+        first = json_records(product["channels"])[0]
+        assert first["id"] == "DAPI"
+        assert first["name"] == "Nuclei"
+        assert first["profile_cycle"] == 1
         assert "/private/" not in json.dumps(result.attrs)
         assert "private-host" not in json.dumps(result.attrs)
         assert str(tmp_path) not in json.dumps(result.attrs)
@@ -163,7 +166,7 @@ class TestPhenocycler:
         np.testing.assert_array_equal(tree["scale0"]["image"].data.compute(), expected)
 
         explicit = phenocycler(raw / "Slide_Scan1.qptiff")
-        assert "channels_csv" not in explicit.attrs["akoya"]["regions"]["Slide_Scan1"]
+        assert "channels_csv" not in json_object(explicit.attrs, "akoya", "regions", "Slide_Scan1")
 
     def test_extended_range_and_physical_region_placement(self, tmp_path: Path) -> None:
         first = tmp_path / "A_Scan1.qptiff"
@@ -201,7 +204,7 @@ class TestPhenocycler:
         assert get_transformation(preferred, get_all=True) == get_transformation(ordinary, get_all=True)
         product = phenocycler(tmp_path, elements=["companion_image"], regions=["A_Scan1"])
         assert list(product.images) == ["region_001_companion_image"]
-        assert list(product.attrs["akoya"]["regions"]["A_Scan1"]["products"]) == ["companion_image"]
+        assert list(json_object(product.attrs, "akoya", "regions", "A_Scan1", "products")) == ["companion_image"]
 
     def test_unrelated_and_uncalibrated_frames(self, tmp_path: Path) -> None:
         write_qptiff(tmp_path / "A.qptiff", slide_id="A")
@@ -252,10 +255,10 @@ class TestPhenocycler:
         im = result.images["fullres_image"]
         assert isinstance(im, DataArray)
         np.testing.assert_array_equal(im.data.compute(), values[None])
-        scan = result.attrs["akoya"]["regions"]["component"]["products"]["fullres_image"]
+        scan = json_object(result.attrs, "akoya", "regions", "component", "products", "fullres_image")
         assert scan["pixel_size_um"] is None
         assert scan["nominal_pixel_size_um"] == 0.5
-        channel = scan["channels"][0]
+        channel = json_records(scan["channels"])[0]
         assert channel["sample_min"] == pytest.approx(-0.4)
         assert channel["sample_max"] == pytest.approx(10.1)
         assert channel["exposure_us"] == 2000
@@ -290,8 +293,8 @@ class TestPhenocycler:
         result.write(store)
         reopened = read_zarr(store)
         assert get_channel_names(reopened.images["fullres_image"]) == ["channel_0", "F4/80"]
-        info = reopened.attrs["akoya"]["regions"]["mixed"]
-        assert info["reference"]["page_versions"] == ["5", "6"]
+        info = json_object(reopened.attrs, "akoya", "regions", "mixed")
+        assert json_object(info, "reference")["page_versions"] == ["5", "6"]
         assert "spurious" not in json.dumps(info)
         assert "secret" not in json.dumps(info)
         other = second.replace("<ImageType>", "<AcquisitionSoftware>Fusion 1.0</AcquisitionSoftware><ImageType>")
@@ -380,7 +383,7 @@ class TestPhenocycler:
         sdata.write(output)
         stored = read_zarr(output)
         assert stored.images["fullres_image"].c.values.tolist() == ["CD3", "CD3 (2)", "channel_2"]
-        assert stored.attrs["akoya"]["regions"]["Sample"]["channels_csv"]["annotations"] == [
+        assert json_object(stored.attrs, "akoya", "regions", "Sample", "channels_csv")["annotations"] == [
             {
                 "channel id": "Channel:0:2",
                 "is channel used for nuclei segmentation": False,
@@ -434,7 +437,7 @@ class TestPhenocycler:
         store = tmp_path / "labels.zarr"
         data.write(store)
         stored = read_zarr(store)
-        assert stored.attrs["akoya"]["regions"] == {
+        assert json_object(stored.attrs, "akoya")["regions"] == {
             region: {
                 "reference": {
                     "role": "extended",
@@ -590,7 +593,9 @@ class TestPhenocycler:
         assert set(stored.labels) == {"region_001_instance_labels", "region_002_instance_labels"}
         assert set(stored.images) == {f"region_{k:03d}_fullres_image" for k in (1, 2, 3)}
         assert get_channel_names(stored.images["region_003_fullres_image"]) == ["Nuclei", "T cells"]
-        channels = stored.attrs["akoya"]["regions"]["C"]["products"]["fullres_image"]["channels"]
+        channels = json_records(
+            json_object(stored.attrs, "akoya", "regions", "C", "products", "fullres_image")["channels"]
+        )
         assert [ch["id"] for ch in channels] == ["DAPI", "CD3"]
         for rank, expected, centre in ((1, full, [10000.25, 20000.25, 1]), (2, crop, [10004.5, 20003.5, 1])):
             tree = stored.labels[f"region_{rank:03d}_instance_labels"]

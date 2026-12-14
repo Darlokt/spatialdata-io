@@ -22,6 +22,7 @@ from spatialdata_io.converters.legacy_anndata._schemas import (
     table_linkage,
     validate_in_memory,
 )
+from tests._assertions import numeric_array
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -170,7 +171,7 @@ class TestCoordinateArray:
     @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
     def test_rejects_nonfinite_coordinates(self, value: float) -> None:
         table = _table()
-        table.obsm["spatial"][1, 0] = value
+        numeric_array(table.obsm["spatial"])[1, 0] = value
         with pytest.raises(ValueError, match="nonfinite"):
             coordinate_array(table, "spatial")
 
@@ -412,7 +413,7 @@ class TestStorePositions:
         metadata = parse_positions(table)
         store_positions(table, metadata)
 
-        assert table.obsm["spatial"].dtype == np.float64
+        assert numeric_array(table.obsm["spatial"]).dtype == np.float64
         np.testing.assert_array_equal(table.obsm["spatial"], physical)
         assert table.obsm["spatial_pixels"] is native
         assert table.uns[POSITIONS_KEY] is metadata

@@ -16,6 +16,7 @@ from spatialdata.transformations import get_transformation
 from spatialdata_io import merscope
 from spatialdata_io._cli.commands.merscope import merscope_command
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object
 from tests.integration.readers.merscope._fixtures import write_merscope_dataset
 
 if TYPE_CHECKING:
@@ -100,7 +101,9 @@ def test_staged_selection_matches_python(tmp_path: Path) -> None:
         assert plane.geometry.to_wkb().tolist() == expected.shapes["cell_boundaries_z2"].geometry.to_wkb().tolist()
         assert isinstance(table.X, sparse.csr_array | sparse.csr_matrix)
         assert_array_equal(table.X.data, [101, 104, 103, 101])
-        assert_array_equal(table.obsm["blank"].data, [102, 105])
+        blanks = table.obsm["blank"]
+        assert isinstance(blanks, sparse.csr_array | sparse.csr_matrix)
+        assert_array_equal(blanks.data, [102, 105])
         stored = result.images["mosaic_z0"]
         assert stored.coords["c"].values.tolist() == ["DAPI"]
         reopened = get_transformation(stored, get_all=True)
@@ -125,7 +128,7 @@ def test_default_conversion_with_events(tmp_path: Path, runner: CliRunner) -> No
     assert set(data.images) == {"mosaic_z0", "mosaic_z2"}
     assert set(data.shapes) == {"cell_boundaries"}
     assert get_table_keys(data.tables["table"]) == ("cell_boundaries", "cells_region", "EntityID")
-    assert data.attrs["merscope"]["event_origin"] == "instrument"
+    assert json_object(data.attrs, "merscope")["event_origin"] == "instrument"
     events = data.points["transcripts"].compute()
     assert events["cell_id"].tolist() == ["1001", "2002", "3003", "-1"]
     assert_array_equal(events["z_raw"], [0, 2, 2, 0])

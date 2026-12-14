@@ -33,6 +33,7 @@ from spatialdata_io.converters.legacy_anndata._schemas import (
     observed_frames,
     parse_positions,
     point_coordinates,
+    raw_varm,
     store_positions,
     table_linkage,
     validate_in_memory,
@@ -294,13 +295,15 @@ def _own_library(selected: AnnData, name: str | None) -> AnnData:
     # Observation slicing leaves uns intact. Filter it before the deep copy.
     uns = dict(selected.uns)
     uns["spatial"] = {name: libraries[name]}
+    # Compatibility TODO (AnnData)
+    # Pass the Raw copy directly once all supported constructors type it as an input (0.14+).
+    raw = None if selected.raw is None else selected.raw.copy()
     # In-memory validation established that both annotation frames are pandas.
     table = AnnData(
         obs=cast("pd.DataFrame", selected.obs).copy(),
         var=cast("pd.DataFrame", selected.var).copy(),
         uns=deepcopy(uns),
-        # AnnData.copy passes Raw here too, though the constructor only annotates mappings.
-        raw=None if selected.raw is None else selected.raw.copy(),  # pyrefly: ignore[bad-argument-type]
+        raw=None if raw is None else {"X": raw.X, "var": raw.var, "varm": raw_varm(raw)},
     )
     # AnnData 0.13 includes X in layers[None]. Copying both would duplicate X.
     table.layers.update(selected.layers.copy())

@@ -16,6 +16,7 @@ from spatialdata.transformations import Affine, BaseTransformation, get_transfor
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.codex import codex
+from tests._assertions import json_object, numeric_array
 from tests.integration.readers.codex._fixtures import (
     cell_frame,
     write_csv,
@@ -104,8 +105,7 @@ class TestLabelLinkage:
         assert table.uns["spatialdata_io_source_region"] == region
         assert get_table_keys(table) == (centroids, "region", "cell_id")
         assert table.obs["cell_id"].tolist() == [7, 2, 11]
-        positions = table.obsm["spatial"]
-        assert isinstance(positions, np.ndarray)
+        positions = numeric_array(table.obsm["spatial"])
         np.testing.assert_allclose(positions, [[10, 0.75], [1.25, 15], [6.5, 4]])
         query = stored.query.bounding_box(
             axes=("x", "y"),
@@ -208,7 +208,7 @@ def test_registered_target_switch(tmp_path: Path) -> None:
     root.rename(tmp_path / "offline")
     for key, link, cell in (("cell_circles", "reg001_cell_circles", 7), ("cell_labels", "cell_labels", 11)):
         stored = read_zarr(tmp_path / f"{key}.zarr")
-        products = stored.attrs["akoya"]["regions"]["reg001"]["products"]
+        products = json_object(stored.attrs, "akoya", "regions", "reg001", "products")
         assert products["cell_labels"] == {"key": "cell_labels", "source_region": "flat"}
         assert products["table"] == {"key": "reg001_table", "source_region": "reg001"}
         table = stored.tables["reg001_table"]

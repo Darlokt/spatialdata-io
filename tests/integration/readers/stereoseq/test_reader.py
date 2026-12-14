@@ -19,6 +19,7 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.stereoseq import stereoseq
+from tests._assertions import numeric_array, require_csr
 from tests.integration._elements import check_all_products
 from tests.integration.readers.stereoseq._fixtures import (
     Family,
@@ -41,8 +42,7 @@ if TYPE_CHECKING:
 
 def _counts(table: ad.AnnData, *, layer: str | None = None) -> csr_array:
     value = table.X if layer is None else table.layers[layer]
-    assert isinstance(value, csr_array)
-    return value
+    return require_csr(value)
 
 
 class TestStereoseq:
@@ -56,7 +56,7 @@ class TestStereoseq:
             table = result.tables[f"bin_{size}_table"]
             assert isinstance(table.X, csr_array)
             assert_array_equal(table.X.data, [count, 3])
-            assert_array_equal(table.layers["exon"].data, [exon, 1])
+            assert_array_equal(_counts(table, layer="exon").data, [exon, 1])
             assert table.obsm["spatial_grid"][0, 0] == x
         with h5py.File(f.square, "r+") as data:
             del data["geneExp/bin50"]
@@ -291,8 +291,7 @@ class TestStereoseq:
         table = result.tables["bin_1_table"]
         assert table.uns["stereoseq"]["origin"] == [7, 9]
         assert_array_equal(table.obsm["spatial_grid"], [[5, 6], [1, 2]])
-        positions = table.obsm["spatial"]
-        assert isinstance(positions, np.ndarray)
+        positions = numeric_array(table.obsm["spatial"])
         assert_array_equal(positions, [[2.5, 3], [0.5, 1]])
         points = result.points["bin_1_points"]
         assert get_transformation(points, get_all=True) == {"global": Scale([0.5, 0.5], axes=("x", "y"))}
@@ -607,6 +606,7 @@ class TestStereoseq:
             _, joined = join_spatialelement_table(
                 sdata=restored, spatial_element_names=[target], table_name=name, how="left", match_rows="left"
             )
+            assert joined is not None
             assert_array_equal(joined.obs["instance_id"], restored_index)
             table_path = tmp_path / f"{name}.h5ad"
             result.tables[name].write_h5ad(table_path)

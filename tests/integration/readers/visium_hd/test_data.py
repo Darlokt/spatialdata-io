@@ -15,6 +15,7 @@ from scipy.sparse import csr_array
 from shapely.geometry import Polygon
 
 from spatialdata_io import visium_hd
+from tests._assertions import json_object, numeric_array
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -93,16 +94,15 @@ class TestVisiumHDData:
             with pytest.warns(UserWarning, match=f"Fitted registration from the {sizes[0]} µm grid"):
                 reduced = visium_hd(tmp_path, bin_sizes=sizes, path_policy="relaxed")
 
-            assert reduced.attrs["visium_hd"]["registration_bin_size_um"] == sizes[0]
+            assert json_object(reduced.attrs, "visium_hd")["registration_bin_size_um"] == sizes[0]
             for size in sizes:
                 key = f"square_{size:03d}um"
                 table = reduced.tables[key + "_table"]
                 reference = native.tables[key + "_table"]
                 assert_array_equal(table.obs_names, reference.obs_names)
 
-                actual, expected = table.obsm["spatial"], reference.obsm["spatial"]
-                assert isinstance(actual, np.ndarray)
-                assert isinstance(expected, np.ndarray)
+                actual = numeric_array(table.obsm["spatial"])
+                expected = numeric_array(reference.obsm["spatial"])
                 assert_allclose(actual, expected, atol=0.001, rtol=0)
                 assert_array_equal(reduced.labels[key].to_numpy(), native.labels[key].to_numpy())
 
@@ -138,10 +138,11 @@ class TestVisiumHDData:
         assert table.var["feature_types"].unique().tolist() == ["Gene Expression"]
         assert result.coordinate_systems == ["global"]
         assert "spatialdata_io_format_version" not in result.attrs
-        assert result.attrs["visium_hd"]["spaceranger_version"] == "4.0.1"
-        assert result.attrs["visium_hd"]["source_software_versions"] == ["spaceranger-4.0.1"]
-        assert result.attrs["visium_hd"]["count_matrix_format_versions"] == [2]
-        assert result.attrs["visium_hd"]["feature_slice_format_version"] == "0.1.0"
+        metadata = json_object(result.attrs, "visium_hd")
+        assert metadata["spaceranger_version"] == "4.0.1"
+        assert metadata["source_software_versions"] == ["spaceranger-4.0.1"]
+        assert metadata["count_matrix_format_versions"] == [2]
+        assert metadata["feature_slice_format_version"] == "0.1.0"
 
     @pytest.mark.slow
     def test_nucleus_counts_and_polygon_vertices(self, require_test_dataset: Callable[[str], Path]) -> None:
@@ -168,8 +169,7 @@ class TestVisiumHDData:
                 np.ones(bins.n_obs),
             )
         )
-        spatial = bins.obsm["spatial"]
-        assert isinstance(spatial, np.ndarray)
+        spatial = numeric_array(bins.obsm["spatial"])
         rigid = np.linalg.lstsq(grid, spatial, rcond=None)[0]
         affine = np.column_stack((rigid, [0.0, 0.0, 1.0]))
         with h5py.File(root / "feature_slice.h5", "r") as source:

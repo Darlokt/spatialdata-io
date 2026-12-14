@@ -13,6 +13,7 @@ from spatialdata.transformations import Affine, Translation
 
 from spatialdata_io import xenium
 from spatialdata_io._cli import cli
+from tests._assertions import json_object
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import annotations_frame, global_transform
 
@@ -56,7 +57,7 @@ def test_explicit_cli_selection_and_metadata_round_trip(
     assert not (tmp_path / "missing.zarr").exists()
     root.rename(tmp_path / "offline")
     restored = read_zarr(output)
-    assert "image_registration" not in restored.attrs["xenium"]
+    assert "image_registration" not in json_object(restored.attrs, "xenium")
     assert not restored.labels
     assert not restored.points
     assert not restored.images
@@ -76,7 +77,7 @@ def test_explicit_cli_selection_and_metadata_round_trip(
         expected.tables["table"].uns["diffexp"]["gene_expression_graphclust"],
         check_exact=True,
     )
-    assert restored.attrs["xenium"]["metrics_summary"] == {
+    assert json_object(restored.attrs, "xenium")["metrics_summary"] == {
         "code": "007",
         "num_cells_detected": 4,
         "extension": "18446744073709551615",
@@ -93,7 +94,7 @@ def test_zarr_round_trip_through_the_cli(tmp_path: Path, runner: CliRunner) -> N
     assert invoked.exit_code == 0, invoked.output
     bundle.root.rename(tmp_path / "offline")
     restored = read_zarr(output)
-    assert restored.attrs["xenium"]["image_registration"] == {
+    assert json_object(restored.attrs, "xenium")["image_registration"] == {
         "he_image": {
             "source": "keypoints",
             "fit_model": "affine",
@@ -114,7 +115,7 @@ def test_zarr_round_trip_through_the_cli(tmp_path: Path, runner: CliRunner) -> N
     assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame"] == "global"
     assert len(restored.points["transcripts"]) == len(bundle.transcripts.x)
     assert restored.shapes["nucleus_boundaries"].index.tolist() == list(bundle.nucleus_labels)
-    assert restored.attrs["xenium"]["protein"] == {"scaling_factor": 10, "metric": "MEAN_PER_CELL_STAIN"}
+    assert json_object(restored.attrs, "xenium")["protein"] == {"scaling_factor": 10, "metric": "MEAN_PER_CELL_STAIN"}
     selected = [i for i, kind in enumerate(bundle.feature_types) if kind in fx.DEFAULT_TYPES]
     assert table.var["probe_annotation"].tolist() == [f"panel-{i}" for i in selected]
     np.testing.assert_array_equal(table.var["is_target"], np.asarray(selected) % 2 == 0)
@@ -153,7 +154,7 @@ def test_explorer_transcripts_cli(tmp_path: Path, runner: CliRunner) -> None:
     assert result.exit_code == 0, result.exception
     minimal.rename(tmp_path / "offline")
     restored = read_zarr(output)
-    assert restored.attrs["xenium"]["transcripts"] == mixed.attrs["xenium"]["transcripts"]
+    assert json_object(restored.attrs, "xenium")["transcripts"] == json_object(mixed.attrs, "xenium")["transcripts"]
     assert restored.attrs["spatialdata_io_format_version"] == "6.0.0"
     assert not restored.tables
     points = restored.points["transcripts"]

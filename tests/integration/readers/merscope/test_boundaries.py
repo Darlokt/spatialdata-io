@@ -19,6 +19,7 @@ from spatialdata.transformations import Identity, get_transformation
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.merscope import _geometry as merscope_geometry
 from spatialdata_io.readers.merscope import merscope
+from tests._assertions import json_object
 from tests.integration.readers.merscope._fixtures import write_merscope_dataset
 
 if TYPE_CHECKING:
@@ -242,7 +243,7 @@ class TestBoundarySlices:
         assert set(slices.shapes) == {"cell_boundaries_z0"}
         expected = slices.shapes["cell_boundaries_z0"]
         assert isinstance(expected.geometry.iloc[1], Polygon)
-        assert slices.attrs["merscope"]["segmentation"] == "watershed"
+        assert json_object(slices.attrs, "merscope")["segmentation"] == "watershed"
         store = tmp_path / "planes.zarr"
         slices.write(store, shapes_geometry_encoding="geoarrow")
         plane = read_zarr(store).shapes["cell_boundaries_z0"]
@@ -348,7 +349,9 @@ class TestOriginalPopulations:
         assert isinstance(table.X, sparse.csr_array)
         assert table.X.dtype == np.dtype("float32")
         assert_array_equal(table.obsm["spatial"], [[10, 1], [21, 1]])
-        assert_array_equal(table.obsm["blank"].data, [105])
+        blanks = table.obsm["blank"]
+        assert isinstance(blanks, sparse.csr_array | sparse.csr_matrix)
+        assert_array_equal(blanks.data, [105])
         assert data.shapes["cell_boundaries_z0"]["EntityID"].tolist() == list(fixture.cell_ids)
         assert data.shapes["cell_boundaries"].index.tolist() == ["9002", "9003"]
         table.obs["EntityID"] = "modified"

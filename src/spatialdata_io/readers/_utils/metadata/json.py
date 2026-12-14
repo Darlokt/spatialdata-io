@@ -23,6 +23,12 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
+# SpatialData stores reader attributes as JSON. Tuples and non-string keys
+# would change representation when the store is reopened.
+# Compatibility TODO (SpatialData)
+# Use its JSONValue type once every supported version exports it from a public module.
+type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
+
 _EXPECTED = "a UTF-8 JSON object with unique names and finite numbers"
 _DUPLICATE_NAME = "a duplicate object name"
 _NUMBER_OVERFLOW = "a number outside the finite float range"

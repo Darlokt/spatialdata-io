@@ -27,6 +27,7 @@ from scipy import sparse
 from spatialdata import SpatialData
 from zarr.storage import LocalStore
 
+from spatialdata_io.readers._utils.table.owned import is_numpy_array
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.atera._schemas import TABLE_CENTROIDS, TABLE_OBS_REQUIRED, TABLE_VAR_REQUIRED
 from spatialdata_io.writers._output import new_output
@@ -168,7 +169,7 @@ def _write_counts(root: zarr.Group, table: AnnData, layer: str | None, axis: Lit
         msg = f"Missing raw count layer {layer!r}. Available layers: {list(table.layers)}."
         raise ValueError(msg)
     values = table.X if layer is None else table.layers[layer]
-    if not isinstance(values, (np.ndarray, sparse.sparray, sparse.spmatrix)):
+    if not is_numpy_array(values) and not isinstance(values, (sparse.sparray, sparse.spmatrix)):
         msg = "Atera export requires in-memory NumPy or SciPy counts."
         raise TypeError(msg)
     counts = as_csr_array(values)

@@ -21,6 +21,7 @@ from spatialdata.transformations import Identity, Scale, Translation, get_transf
 from spatialdata_io import __version__
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers.xenium import xenium
+from tests._assertions import json_object
 from tests.integration._elements import check_all_products
 from tests.integration.readers.xenium import _fixtures as fx
 from tests.integration.readers.xenium._assertions import (
@@ -144,7 +145,7 @@ class TestXenium:
             None if profile.version is None else ".".join(str(part) for part in profile.version if part is not None)
         )
         assert result.attrs.get("spatialdata_io_format_version") == version
-        experiment = result.attrs["xenium"]["experiment"]
+        experiment = json_object(result.attrs, "xenium", "experiment")
         assert experiment["pixel_size"] == fx.PIXEL_SIZE
         assert "images" not in experiment
         assert "xenium_explorer_files" not in experiment
@@ -277,7 +278,7 @@ class TestXenium:
 
         assert profile.version is not None
         assert result.attrs["spatialdata_io_format_version"] == ".".join(map(str, profile.version))
-        ranger_attrs = result.attrs["xenium"]["experiment"]["xenium_ranger"]
+        ranger_attrs = json_object(result.attrs, "xenium", "experiment", "xenium_ranger")
         assert "command_line" not in ranger_attrs
         assert ranger_attrs["version"] == "xenium-3.1.0.5"
 

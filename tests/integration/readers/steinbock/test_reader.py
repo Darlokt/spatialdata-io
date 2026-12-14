@@ -17,6 +17,7 @@ from spatialdata.transformations import get_transformation
 from spatialdata_io import steinbock
 from spatialdata_io._cli import cli
 from spatialdata_io.readers._utils.errors import ReaderFormatError
+from tests._assertions import json_object, numeric_array
 from tests.integration._elements import check_all_products
 from tests.integration._guides import run_guide
 from tests.integration.readers.steinbock._fixtures import write_project
@@ -75,7 +76,7 @@ def test_full_project(tmp_path: Path) -> None:
     assert table.obs["cell_id"].dtype == np.dtype("uint16")
     assert table.obs["region"].tolist() == ["cell_labels_b", "cell_labels_a"] * 2
     assert table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]["frame_key"] == "spatial_frame"
-    assert result.attrs["steinbock"]["table"]["pairing"] == "default"
+    assert json_object(result.attrs, "steinbock", "table")["pairing"] == "default"
     assert result.attrs["spatialdata_io_reader"] == "steinbock"
     for index, name in enumerate(("a", "b")):
         image = result.images[f"fullres_image_{name}"]
@@ -125,7 +126,7 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
         assert table.obs["region"].tolist() == ["cell_labels_b", "cell_labels_a"] * 2
         np.testing.assert_array_equal(table.obs["cell_id"], [7, 7, 1, 1])
         np.testing.assert_array_equal(table.obsm["spatial"], [[3.5, 6], [1.75, 5], [8, 13.5], [4, 11.25]])
-        attrs = reopened.attrs["steinbock"]
+        attrs = json_object(reopened.attrs, "steinbock")
         assert attrs["table"] == {
             "mask_directory": "masks_deepcell",
             "table_file": "cells.h5ad",
@@ -138,8 +139,9 @@ def test_staged_cli_matches_python(tmp_path: Path, runner: CliRunner, monkeypatc
         for name, spacing in [("a", [0.5, 2.5]), ("b", [1.0, 3.0])]:
             key = f"cell_labels_{name}"
             np.testing.assert_array_equal(reopened.labels[key].data.compute(), expected)
-            assert attrs["acquisitions"][key]["calibration_source"] == "images.csv"
-            np.testing.assert_array_equal(attrs["acquisitions"][key]["spacing_xy_um"], spacing)
+            acquisition = json_object(attrs, "acquisitions", key)
+            assert acquisition["calibration_source"] == "images.csv"
+            np.testing.assert_array_equal(acquisition["spacing_xy_um"], spacing)
             transform = get_transformation(reopened.labels[key], to_coordinate_system=f"um_{name}")
             assert not isinstance(transform, dict)
             np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([*spacing, 1]))
@@ -207,7 +209,7 @@ def test_selected_dependencies_and_calibration(tmp_path: Path) -> None:
     image.write_bytes(b"broken")
     table = steinbock(root, elements=("table", "cell_labels"))
     assert not table.images
-    assert table.attrs["steinbock"]["acquisitions"]["cell_labels"]["calibration_source"] == "H5AD"
+    assert json_object(table.attrs, "steinbock", "acquisitions", "cell_labels")["calibration_source"] == "H5AD"
     (root / "cells.h5ad").write_bytes(b"broken")
     with pytest.warns(UserWarning, match="steinbock.*XY calibration.*pixels_a"):
         masks = steinbock(root, elements=["cell_labels"])
@@ -355,8 +357,9 @@ def test_centroid_free_persistence(tmp_path: Path) -> None:
         assert a.obs["spatial_pixel_frame"].tolist() == ["custom"] * 4
         assert a.raw is not None
         np.testing.assert_array_equal(a.raw.X, table.X)
-        assert sparse.issparse(a.obsp["neighbors"])
-        assert a.obsp["neighbors"].nnz == 4
+        neighbors = a.obsp["neighbors"]
+        assert isinstance(neighbors, sparse.csr_array | sparse.csr_matrix)
+        assert neighbors.nnz == 4
 
 
 def test_float16_grid_bound(tmp_path: Path) -> None:
@@ -376,7 +379,7 @@ def test_float16_grid_bound(tmp_path: Path) -> None:
     table.obs["centroid-1"] = np.array([2050, 0], dtype=np.float16)
     table.write_h5ad(path)
     a = steinbock(root, elements=["table"]).tables["table"]
-    assert a.obsm["spatial_pixels"].dtype == np.dtype("float64")
+    assert numeric_array(a.obsm["spatial_pixels"]).dtype == np.dtype("float64")
     assert a.obsm["spatial_pixels"][0, 0] == 2050
 
 
@@ -502,9 +505,9 @@ def test_staged_table_path_and_logical_names(tmp_path: Path) -> None:
     with pytest.raises(ReaderFormatError):
         steinbock(root, elements=["table"], mask_directory="masks", table_file="cells.h5ad")
     result = steinbock(root, elements=["table"], mask_directory="masks", table_file="cells.h5ad", path_policy="relaxed")
-    assert result.attrs["steinbock"]["table"]["table_file"] == "cells.h5ad"
+    assert json_object(result.attrs, "steinbock", "table")["table_file"] == "cells.h5ad"
     absolute = steinbock(root, elements=["table"], mask_directory=root / "masks", table_file=external)
-    assert absolute.attrs["steinbock"]["table"]["table_file"] == "measurements.h5ad"
+    assert json_object(absolute.attrs, "steinbock", "table")["table_file"] == "measurements.h5ad"
     assert str(tmp_path) not in str(absolute.attrs)
     assert absolute.tables["table"].obs_names.equals(result.tables["table"].obs_names)
 
@@ -525,7 +528,7 @@ def test_centroid_free_ome_validation(tmp_path: Path) -> None:
         steinbock(root)
     result = steinbock(root, elements=["table"])
     assert "spatialdata_io_positions" not in result.tables["table"].uns
-    assert result.attrs["steinbock"]["acquisitions"]["cell_labels"]["units"] == "pixel"
+    assert json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")["units"] == "pixel"
 
 
 def test_ome_reconciled_with_table_before_scaling(tmp_path: Path) -> None:
@@ -540,7 +543,7 @@ def test_ome_reconciled_with_table_before_scaling(tmp_path: Path) -> None:
         metadata={"axes": "CYX", "PhysicalSizeX": 0.50000000000001, "PhysicalSizeY": 2.5},
     )
     result = steinbock(root)
-    attrs = result.attrs["steinbock"]["acquisitions"]["cell_labels"]
+    attrs = json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")
     assert attrs["calibration_source"] == "H5AD"
     assert attrs["spacing_xy_um"] == [0.5, 2.5]
     tifffile.imwrite(image, data, photometric="minisblack", metadata={"axes": "CYX", "PhysicalSizeX": 0.51})

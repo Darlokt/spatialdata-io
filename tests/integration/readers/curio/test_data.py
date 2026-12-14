@@ -12,6 +12,7 @@ from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 
 from spatialdata_io import curio
+from tests._assertions import numeric_array
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -25,8 +26,7 @@ def test_choroid_plexus(require_test_dataset: Callable[[str], Path], tmp_path: P
     counts = sparse.csr_array(source.X)
     assert counts.shape == (8173, 18343)
     assert counts.nnz == 99122
-    xy = source.obsm["X_spatial"]
-    assert isinstance(xy, np.ndarray)
+    xy = numeric_array(source.obsm["X_spatial"])
 
     result = curio(root)
     assert isinstance(result.tables["table"].X, sparse.csr_array)
@@ -45,6 +45,5 @@ def test_choroid_plexus(require_test_dataset: Callable[[str], Path], tmp_path: P
         assert (sparse.csr_array(table.X) - counts).count_nonzero() == 0
         np.testing.assert_array_equal(shapely.get_coordinates(circles.geometry), xy)
         np.testing.assert_array_equal(table.obsm["spatial_pixels"], xy)
-        physical = table.obsm["spatial"]
-        assert isinstance(physical, np.ndarray)
+        physical = numeric_array(table.obsm["spatial"])
         np.testing.assert_allclose(physical, xy.astype(np.float64) * 0.647)

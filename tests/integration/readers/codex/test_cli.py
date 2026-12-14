@@ -14,6 +14,7 @@ from spatialdata.transformations import Affine
 
 from spatialdata_io._cli import cli
 from spatialdata_io.readers.codex import codex
+from tests._assertions import json_object
 from tests.integration.readers.codex._fixtures import (
     write_csv,
     write_processor_markers,
@@ -164,7 +165,7 @@ def test_selects_one_native_region(tmp_path: Path, runner: CliRunner) -> None:
     assert not stored.tables
     image = stored.images["reg002_fullres_image"]
     assert image.coords["c"].to_numpy().tolist() == ["DAPI", "CD3"]
-    assert stored.attrs["akoya"]["regions"]["reg002"]["channels"] == [
+    assert json_object(stored.attrs, "akoya", "regions", "reg002")["channels"] == [
         {"biomarker": "DAPI", "cycle": 2, "channel": 1},
         {"biomarker": "CD3", "cycle": 10, "channel": 2},
     ]

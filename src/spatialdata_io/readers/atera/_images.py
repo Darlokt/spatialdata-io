@@ -40,7 +40,7 @@ import numpy as np
 from spatialdata.models import Image2DModel, Image3DModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._explorer.alignment import image_registration
+from spatialdata_io.readers._explorer.alignment import image_metadata, image_registration
 from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._explorer.alignment import AlignedImage, ImageRegistration
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._cells import Cells
     from spatialdata_io.readers.atera._layout import AteraLayout, Morphology
@@ -232,7 +233,7 @@ def build_images(
     layout: AteraLayout,
     cells: Cells | None,
     raster: RasterOptions,
-) -> tuple[dict[str, DataArray | DataTree], dict[str, object]]:
+) -> tuple[dict[str, DataArray | DataTree], dict[str, JsonValue]]:
     """Resolve the native ROI pitch before registering any post-run stains."""
     images: dict[str, DataArray | DataTree] = {}
     pitches = []
@@ -266,10 +267,10 @@ def build_images(
     )
     images.update(aligned)
 
-    attrs: dict[str, object] = {}
+    attrs: dict[str, JsonValue] = {}
     if records:
-        attrs["image_registration"] = records
+        attrs["image_registration"] = image_metadata(records)
     if recovered:
-        attrs["pixel_calibration"] = recovered
+        attrs["pixel_calibration"] = image_metadata(recovered)
 
     return images, attrs

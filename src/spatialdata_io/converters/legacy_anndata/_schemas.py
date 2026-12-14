@@ -9,7 +9,7 @@ physical coordinates only on an owned table.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -19,12 +19,27 @@ from spatialdata.models import get_table_keys
 
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
 from spatialdata_io.readers._utils.table.membership import TableLinkage
+from spatialdata_io.readers._utils.table.owned import is_numpy_array
 
 if TYPE_CHECKING:
-    from anndata import AnnData
+    from anndata import AnnData, Raw
 
 
 _XY_AXES = ("x", "y")
+
+
+# Compatibility TODO (AnnData)
+# Use raw.varm directly and remove this protocol and raw_varm when the minimum
+# AnnData version types Raw as a valid descriptor owner (fixed in 0.14).
+class _RawAnnotations(Protocol):
+    @property
+    def varm(self) -> Mapping[str, object]: ...
+
+
+def raw_varm(raw: Raw) -> Mapping[str, object]:
+    """Borrow raw feature annotations across AnnData versions."""
+    # AnnData 0.13 types the shared descriptor owner as AnnData alone.
+    return cast("_RawAnnotations", raw).varm
 
 
 def validate_in_memory(table: AnnData) -> None:
@@ -50,9 +65,7 @@ def validate_in_memory(table: AnnData) -> None:
             msg = "Legacy AnnData conversion requires eager pandas DataFrame raw feature metadata."
             raise TypeError(msg)
         _eager_array(table.raw.X, label="raw.X", allow_none=True)
-        # AnnData types the shared descriptor owner as AnnData although Raw
-        # intentionally exposes the same eager aligned mapping.
-        for key, value in table.raw.varm.items():  # pyrefly: ignore[bad-argument-type]
+        for key, value in raw_varm(table.raw).items():
             _eager_array(value, label=f"raw.varm[{key!r}]")
 
 
@@ -71,7 +84,7 @@ def coordinate_array(table: AnnData, key: str) -> npt.NDArray[np.number]:
         msg = f"Coordinate declaration references missing obsm[{key!r}]."
         raise ValueError(msg)
     values = table.obsm[key]
-    if not isinstance(values, np.ndarray) or values.dtype.kind not in "iuf":
+    if not is_numpy_array(values) or values.dtype.kind not in "iuf":
         msg = f"obsm[{key!r}] must be an eager real numerical NumPy array."
         raise TypeError(msg)
     if values.shape != (table.n_obs, 2):

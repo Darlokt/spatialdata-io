@@ -15,6 +15,7 @@ from spatialdata.models import get_table_keys
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium import visium
+from tests._assertions import json_object
 from tests.integration.readers.visium._fixtures import (
     _MEX_MEMBERS,
     _write_h5,
@@ -285,7 +286,7 @@ class TestSourceIdentity:
 
         result = visium(tmp_path)
 
-        assert result.attrs["visium"]["dataset_id"] == "legacy"
+        assert json_object(result.attrs, "visium")["dataset_id"] == "legacy"
         assert set(result.shapes) == {"spot_circles"}
         assert result.tables["table"].obs["region"].tolist() == ["spot_circles"] * 3
 

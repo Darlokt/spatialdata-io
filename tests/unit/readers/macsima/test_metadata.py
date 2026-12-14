@@ -16,6 +16,7 @@ from spatialdata_io import macsima
 from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.macsima import _metadata
+from tests._assertions import json_object
 from tests.integration.readers.macsima._fixtures import (
     MICS_CHANNELS,
     SCAN_CHANNELS,
@@ -249,7 +250,7 @@ def test_absent_optional_owners_and_local_counter(tmp_path: Path) -> None:
     result = macsima(tmp_path)
     assert result.tables["channel_table"].var_names.tolist() == ["CD3"]
     assert pd.isna(result.tables["channel_table"].var["well"].iloc[0])
-    assert result.attrs["macsima"]["regions"]["region_001"]["software_versions"] == []
+    assert json_object(result.attrs, "macsima", "regions", "region_001")["software_versions"] == []
 
 
 def test_rejects_oversize_description(tmp_path: Path) -> None:

@@ -15,10 +15,12 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
+
 _CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
 
 
-def _read(source: Path, *names: str) -> dict[str, object]:
+def _read(source: Path, *names: str) -> dict[str, JsonValue]:
     path = require_file(source, context=_CONTEXT)
     return read_sidecars(
         path if path.suffix == ".xpd" else None,

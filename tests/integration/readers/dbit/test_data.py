@@ -13,6 +13,7 @@ from spatialdata import read_zarr
 from spatialdata.models import get_table_keys
 
 from spatialdata_io.readers.dbit import dbit
+from tests._assertions import numeric_array
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -78,12 +79,10 @@ def test_prepared_mouse_e10(require_test_dataset: Callable[[str], Path], tmp_pat
     source = _prepare_layout(root, prepared)
     result = dbit(prepared)
     assert not result.images
-    source_counts = source.X
-    assert isinstance(source_counts, np.ndarray)
+    source_counts = numeric_array(source.X)
     counts = sparse.csr_array(source_counts)
     assert counts.nnz == 3_903_498
-    xy = source.obsm["spatial"]
-    assert isinstance(xy, np.ndarray)
+    xy = numeric_array(source.obsm["spatial"])
     assert (xy[:, 0] != xy[:, 1]).sum() == 920
     assert isinstance(result.tables["table"].X, sparse.csr_array)
     result.write(tmp_path / "out.zarr")

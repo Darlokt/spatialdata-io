@@ -26,6 +26,7 @@ from spatialdata_io import __version__
 from spatialdata_io._cli.commands.visium import visium_command
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium import visium
+from tests._assertions import numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
 from tests.integration._elements import check_all_products
 from tests.integration.readers.visium._fixtures import (
@@ -478,7 +479,7 @@ class TestRegistration:
                 np.testing.assert_array_equal(_affine_matrix(image, "sample_pixels"), np.diag([step, step, 1.0]))
                 global_transform = _affine_matrix(image, "global")
                 np.testing.assert_array_equal(global_transform, np.diag([step / 2, step / 2, 1.0]))
-                png_centres = table.obsm["spatial_pixels"] / step
+                png_centres = numeric_array(table.obsm["spatial_pixels"]) / step
                 np.testing.assert_array_equal(png_centres @ global_transform[:2, :2].T, expected_um)
 
     def test_isotropic_original_rejects_nonfinite_calibrated_centres(self, tmp_path: Path) -> None:

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from xarray import DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.visium_hd._counts import Counts
     from spatialdata_io.readers.visium_hd._layout import BinGeometry, BinLayout, DepositedBins, VisiumHDLayout
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
@@ -78,7 +79,7 @@ def aligned_bins(
         yield size, grid, counts, aligned
 
 
-def _source_points(layout: DepositedBins, attrs: dict[str, object], *, make_var_names_unique: bool) -> SpatialData:
+def _source_points(layout: DepositedBins, attrs: dict[str, JsonValue], *, make_var_names_unique: bool) -> SpatialData:
     """Read each deposited grid independently without projecting a slide extent."""
     attrs.update(
         bin_geometry="source_points",

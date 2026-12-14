@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._explorer.alignment import image_metadata
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
@@ -413,9 +414,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     images, records, recovered = build_images(layout, raster, labels, native.masks.spacing_xy if native.masks else None)
     if recovered:
-        attrs["pixel_calibration"] = recovered
+        attrs["pixel_calibration"] = image_metadata(recovered)
     if records:
-        attrs["image_registration"] = records
+        attrs["image_registration"] = image_metadata(records)
 
     table_data = cells = axes = None
     if isinstance(source, TableSource):

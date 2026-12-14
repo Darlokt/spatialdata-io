@@ -29,6 +29,7 @@ from spatialdata_io.readers.xenium._tables import (
     read_cells,
     reconcile_cells,
 )
+from tests._assertions import numeric_array
 from tests.integration.readers.xenium import _fixtures as fx
 
 if TYPE_CHECKING:
@@ -322,7 +323,7 @@ class TestBuildTable:
         np.testing.assert_array_equal(
             table.obsm["spatial"], obs[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)
         )
-        assert table.obsm["spatial"].dtype == np.float64
+        assert numeric_array(table.obsm["spatial"]).dtype == np.float64
         description = table.uns["spatialdata_io_positions"]["coordinates"]["spatial"]
         assert description["frame"] == "global"
         assert description["position"] == "vendor cell centroid"

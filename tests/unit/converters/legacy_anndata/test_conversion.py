@@ -19,6 +19,7 @@ from spatialdata.transformations import Identity
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.converters import legacy_anndata
 from spatialdata_io.converters.legacy_anndata import from_legacy_anndata, to_legacy_anndata
+from tests._assertions import numeric_array
 
 
 def _table(*, units: Literal["micrometer", "pixel", "grid", "unknown"] = "micrometer") -> AnnData:
@@ -291,7 +292,7 @@ class TestLocationImport:
         xy = np.array([[2**53 + 1 if dtype == np.int64 else 7, 2], [6, 8]], dtype=dtype)
         table.obsm["spatial"] = xy
         result = from_legacy_anndata(table)
-        native = result.tables["table"].obsm["spatial_pixels"]
+        native = numeric_array(result.tables["table"].obsm["spatial_pixels"])
         assert native.dtype == dtype
         np.testing.assert_array_equal(native, xy)
         points = result.points["locations"].compute()
@@ -324,7 +325,7 @@ class TestLocationImport:
 
     def test_requires_agreement_on_population_and_calibration(self) -> None:
         table = _table()
-        table.obsm["other"] = table.obsm["spatial"].copy()
+        table.obsm["other"] = numeric_array(table.obsm["spatial"]).copy()
         coords = table.uns[POSITIONS_KEY]["coordinates"]
         coords["other"] = dict(coords["spatial"], calibration={"sample": "different"})
         sdata = SpatialData(tables={"table": table})

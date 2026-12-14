@@ -245,7 +245,8 @@ class TestFinalizeTable:
         restored = ad.read_h5ad(destination)
         assert restored.obs["EntityID"].tolist() == ["b", "a"]
         assert restored.uns["blank_names"].tolist() == ["Blank-1"]
-        restored_blanks = sparse.csr_array(restored.obsm["blank"])
+        restored_blanks = restored.obsm["blank"]
+        assert isinstance(restored_blanks, sparse.csr_array | sparse.csr_matrix)
         np.testing.assert_array_equal(restored_blanks.data, [2, 5])
 
     def test_matching_source_target_is_categorical_only_when_linked(self, tmp_path: Path) -> None:

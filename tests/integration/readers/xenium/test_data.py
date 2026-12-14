@@ -33,6 +33,7 @@ from zarr.storage import ZipStore
 
 from spatialdata_io._cli.commands.xenium import xenium_command
 from spatialdata_io.readers.xenium import xenium
+from tests._assertions import json_object
 from tests.integration.readers.xenium._assertions import expression, global_transform, mask_gain
 
 if TYPE_CHECKING:
@@ -209,7 +210,7 @@ class TestXeniumData:
         expected = pq.read_table(root / "transcripts.parquet", columns=columns).to_pandas().set_index("transcript_id")
         assert frame.index.is_unique
         assert expected.index.is_unique
-        assert len(frame) == len(expected) == events.attrs["xenium"]["transcripts"]["number_rnas"]
+        assert len(frame) == len(expected) == json_object(events.attrs, "xenium", "transcripts")["number_rnas"]
         aligned = expected.loc[frame.index]
         for column in aligned:
             np.testing.assert_array_equal(
@@ -385,7 +386,10 @@ class TestXeniumData:
         table = result.tables["table"]
         assert _same(expression(table), raw.matrix)
         assert table.var_names.tolist() == ["PD-1", "VISTA", "PD-L1", "LAG-3"]
-        assert result.attrs["xenium"]["protein"] == {"scaling_factor": factor, "metric": "MEAN_PER_CELL_STAIN"}
+        assert json_object(result.attrs, "xenium")["protein"] == {
+            "scaling_factor": factor,
+            "metric": "MEAN_PER_CELL_STAIN",
+        }
 
     def test_boosted_panel_coverage(self, require_test_dataset: Callable[[str], Path]) -> None:
         root = require_test_dataset("xenium_protein_kidney")

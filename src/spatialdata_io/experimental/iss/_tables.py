@@ -86,9 +86,8 @@ def read_table(
     if make_var_names_unique and not table.var_names.is_unique:
         if isinstance(table.var_names, pd.CategoricalIndex):
             # Suffixes are outside the closed vocabulary of a categorical index.
-            # AnnData accepts named indexes but annotates the setter as Sequence[str].
-            names = pd.Index(table.var_names.tolist(), name=table.var_names.name)
-            table.var_names = names  # pyrefly: ignore[bad-argument-type]
+            # var_names_make_unique propagates the final index to aligned frames.
+            var.index = pd.Index(table.var_names.tolist(), name=table.var_names.name)
         table.var_names_make_unique()
         for key, annotation in table.varm.items():
             if isinstance(annotation, pd.DataFrame):

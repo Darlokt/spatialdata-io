@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
 
 HUBMAP_CHANNEL_FIELDS = pa.schema(
     [
@@ -78,7 +79,7 @@ def channel_schema(
 
 def hubmap_annotations(
     rows: pa.Table, channel_count: int, *, context: ReaderErrorContext, path: Path
-) -> list[dict[str, str | bool]]:
+) -> list[JsonValue]:
     """Validate one annotation per measured channel and preserve the submitter's IDs.
 
     The submitted channel IDs may use a different convention from QPI biomarker

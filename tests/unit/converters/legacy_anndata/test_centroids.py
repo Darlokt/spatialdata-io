@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+import dask.array as da
 import numpy as np
 import pandas as pd
 import pytest
@@ -56,7 +57,11 @@ def _scene(kind: Literal["shapes", "points", "labels"] = "shapes") -> tuple[Spat
     pixels = np.zeros((4, 5), dtype=np.uint16)
     pixels[0, 3] = 11
     pixels[2:4, 0:2] = 5
-    labels = Labels2DModel.parse(pixels, dims=("y", "x"), chunks=(2, 3), transformations={"analysis": transform})
+    # Compatibility TODO (SpatialData)
+    # Pass pixels directly once Labels2DModel.parse accepts integer NumPy arrays in its overloads.
+    labels = Labels2DModel.parse(
+        da.from_array(pixels), dims=("y", "x"), chunks=(2, 3), transformations={"analysis": transform}
+    )
     return SpatialData(labels={"cells": labels}, tables={"table": table}), table
 
 
