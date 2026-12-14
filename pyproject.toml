@@ -4,7 +4,7 @@ requires = [ "hatch-vcs", "hatchling" ]
 
 [project]
 name = "spatialdata-io"
-description = "SpatialData IO for common techs"
+description = "Read spatial omics datasets into SpatialData and convert them to Zarr"
 readme = "README.md"
 license = { file = "LICENSE" }
 maintainers = [
@@ -48,18 +48,17 @@ dependencies = [
   "zarr>=3.2",
 ]
 # https://docs.pypi.org/project_metadata/#project-urls
-urls.Documentation = "https://spatialdata-io.readthedocs.io/"
+urls.Documentation = "https://spatialdata.scverse.org/projects/io/en/stable/"
 urls.Homepage = "https://github.com/scverse/spatialdata-io"
 urls.Source = "https://github.com/scverse/spatialdata-io"
 
 [dependency-groups]
 dev = [
+  { include-group = "download" },
   "pandas-stubs",
-  "pooch>=1.9",
   "prek>=0.5",
   "pyproject-fmt>=2.26",
   "pyrefly>=1.5.2",
-  "requests",
   "ruff>=0.17.6",
   "scipy-stubs",
   "twine>=4.0.2",
@@ -70,16 +69,19 @@ dev = [
   "zizmor>=1.28",
 ]
 test = [
-  "coverage",          # Per-reader coverage reports.
-  "numcodecs",         # Native Atera compressed-string fixtures.
-  # PyArrow 22 cannot read two deliberately truncated Xenium test fixtures.
-  # https://github.com/scverse/spatialdata-io/issues/334
+  { include-group = "download" },
+  "cloudpickle",
+  "coverage",                     # Per-reader coverage reports.
+  "numcodecs",                    # Native Atera compressed-string fixtures.
+  # PyArrow 22.0.0 fails on valid Xenium Parquet files (apache/arrow#47992).
   "pyarrow!=22",
   "pytest",
   "pytest-cov>=7",
   "pytest-mock",
   "pytest-xdist>=3.8",
+  "scikit-image",
 ]
+benchmark = [ "asv" ]
 doc = [
   "ipykernel",
   "ipython",
@@ -91,6 +93,7 @@ doc = [
   "sphinx-design",
   "sphinxcontrib-bibtex>=1",
 ]
+download = [ "pooch>=1.9", "requests" ]
 
 [tool.hatch]
 version.source = "vcs"
@@ -259,6 +262,7 @@ markers = [
 ]
 strict = true
 testpaths = [ "tests" ]
+tmp_path_retention_policy = "failed"
 xfail_strict = true
 
 [tool.coverage]
