@@ -1,16 +1,21 @@
-![SpatialData banner](docs/_static/img/spatialdata_horizontal.svg)
+![SpatialData banner](https://raw.githubusercontent.com/scverse/spatialdata/main/docs/_static/img/spatialdata_horizontal.svg)
 
 # spatialdata-io
 
 [![Tests][badge-tests]][link-tests]
+[![Coverage][badge-coverage]][link-coverage]
 [![Documentation][badge-docs]][link-docs]
-[![DOI](https://zenodo.org/badge/544045123.svg)](https://zenodo.org/badge/latestdoi/544045123)
+[![DOI][badge-doi]][link-doi]
 [![PyPI][badge-pypi]][link-pypi]
 [![Anaconda-Server Badge](https://anaconda.org/conda-forge/spatialdata-io/badges/version.svg)](https://anaconda.org/conda-forge/spatialdata-io)
 
 [badge-tests]: https://github.com/scverse/spatialdata-io/actions/workflows/test.yaml/badge.svg
 [link-tests]: https://github.com/scverse/spatialdata-io/actions/workflows/test.yaml
+[badge-coverage]: https://codecov.io/gh/scverse/spatialdata-io/branch/main/graph/badge.svg
+[link-coverage]: https://codecov.io/gh/scverse/spatialdata-io
 [badge-docs]: https://img.shields.io/readthedocs/spatialdata-io
+[badge-doi]: https://zenodo.org/badge/github/544045123.svg
+[link-doi]: https://doi.org/10.5281/zenodo.8399658
 [badge-pypi]: https://badge.fury.io/py/spatialdata-io.svg
 [link-pypi]: https://pypi.org/project/spatialdata-io/
 
@@ -54,11 +59,21 @@ from spatialdata import read_zarr
 
 from spatialdata_io import xenium
 
-sdata = xenium("outs")
+sdata = xenium("outs", elements=("table", "cell_labels"))
 sdata.write("sample.zarr")
 restored = read_zarr("sample.zarr")
 print(restored)
 ```
+
+The equivalent command writes the cell table and its linked segmentation mask.
+
+```bash
+python -m spatialdata_io xenium -i outs -o sample.zarr --elements table --elements cell_labels
+```
+
+Choose one of these methods. To discover all available products, use
+`xenium("outs", elements="all")` or replace the two CLI selectors with
+`--elements all`. Omit the selection for the reader's defaults.
 
 For a complete example, [download a small Xenium experiment](docs/getting-started/first-conversion.md)
 and verify its saved counts, or [create a TIFF locally](docs/getting-started/first-image.md).
@@ -91,6 +106,10 @@ JPEG and polygonal GeoJSON files. Use `generic_to_zarr()` to create a store
 or append one element with `append=True`. The [in situ sequencing (ISS) reader](docs/readers/iss.md)
 and [Stellaromics Pyxa reader](docs/readers/pyxa.md) are available from
 `spatialdata_io.experimental`.
+
+The [experimental Atera writers](docs/writers/atera/index.md) export a
+cell-feature matrix to a native Atera Zarr ZIP or prepare transcript
+coordinates and annotations for Proseg in Parquet.
 
 Trademarks belong to their respective owners.
 
