@@ -327,6 +327,7 @@ target = "cell_feature_matrix.tar.gz"
 # Classic Visium source datasets are licensed as CC BY 4.0:
 # https://www.10xgenomics.com/datasets/human-lymph-node-1-standard-1-1-0
 # https://www.10xgenomics.com/datasets/adult-mouse-brain-coronal-section-fresh-frozen-1-standard
+# https://www.10xgenomics.com/datasets/gene-and-protein-expression-library-of-human-breast-cancer-cytassist-ffpe-2-standard
 # Versioned test assets retain only the filtered count matrix and spatial output.
 
 [[datasets]]
@@ -362,6 +363,24 @@ target = "filtered_feature_bc_matrix.h5"
 [[datasets.assets]]
 url = "https://cf.10xgenomics.com/samples/spatial-exp/2.1.0/V1_Adult_Mouse_Brain/V1_Adult_Mouse_Brain_spatial.tar.gz"
 known_hash = "sha256:0d92485e0b6993bd92cfacca77d3a118daac354540af8316eba54775d1286f84"
+target = "."
+extract = true
+
+[[datasets]]
+key = "visium_v2_1_cytassist_human_breast_cancer"
+group = "visium"
+extracted_dir = "CytAssist_FFPE_Protein_Expression_Human_Breast_Cancer"
+source = "10x Genomics Visium CytAssist human breast cancer gene and protein expression (FFPE), Space Ranger 2.1.0, CC BY 4.0"
+include_in_artifact = true
+
+[[datasets.assets]]
+url = "https://cf.10xgenomics.com/samples/spatial-exp/2.1.0/CytAssist_FFPE_Protein_Expression_Human_Breast_Cancer/CytAssist_FFPE_Protein_Expression_Human_Breast_Cancer_filtered_feature_bc_matrix.h5"
+known_hash = "sha256:a9c14932648ab1cce86e90e8fea63c1e518451e3bdacf462246e4bea49d433ef"
+target = "CytAssist_FFPE_Protein_Expression_Human_Breast_Cancer_filtered_feature_bc_matrix.h5"
+
+[[datasets.assets]]
+url = "https://cf.10xgenomics.com/samples/spatial-exp/2.1.0/CytAssist_FFPE_Protein_Expression_Human_Breast_Cancer/CytAssist_FFPE_Protein_Expression_Human_Breast_Cancer_spatial.tar.gz"
+known_hash = "sha256:9732a0013708bfb3721615357b4a5bb5f3df592ea621887576e39a8ce490e1f0"
 target = "."
 extract = true
 

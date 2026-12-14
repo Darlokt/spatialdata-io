@@ -78,7 +78,7 @@ available through the downloader.
 The shared artifact omits unused morphology stacks, transcript CSVs, HTML
 reports and auxiliary archives from the Xenium breast and lung bundles.
 With the current registry, allow about 4.2 GiB for extracted default data
-with the artifact or 4.6 GiB for a fresh direct download, plus space for
+with the artifact or 4.7 GiB for a fresh direct download, plus space for
 staging, the environment and temporary test files. Local downloads retain
 the full ZIP contents. Existing directories are reused unless you pass
 `--force`.
@@ -198,6 +198,12 @@ def test_seqfish_roi_dimensions(require_test_dataset: Callable[[str], Path]) -> 
     sdata = seqfish(require_test_dataset("seqfish"), elements=("table",), rois=("Roi1",), table_target=None)
     assert sdata.tables["table_Roi1"].shape == (62, 12)
 ```
+
+The [Visium](../readers/visium.md) tests use
+`visium_v2_1_cytassist_human_breast_cancer` to check how the reader
+distinguishes a gene and two antibodies that share the name `PTPRC`.
+The download includes the filtered matrix and spatial archive with both
+preview images. It omits the full-resolution microscope image.
 
 The [DBiT](../readers/dbit.md) E10 test checks the archived coordinate
 identifiers against the source XY embedding. It uses the published paired
