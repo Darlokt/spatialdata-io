@@ -252,6 +252,7 @@ def _available(root: DatasetRoot, analysis: DatasetRoot, *, require_planes: bool
 
 
 def _require_products(root: DatasetRoot, products: frozenset[Element], images: Mosaics | None) -> None:
+    """Reject an all-elements discovery with neither a non-mosaic product nor a resolved mosaic."""
     if not products.difference({"mosaics"}) and images is None:
         raise ReaderFormatError(
             context=_ROOT_CONTEXT,

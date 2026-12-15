@@ -181,6 +181,7 @@ def _object(value: object, name: str, path: ArtifactFile, context: ReaderErrorCo
 
 
 def _public_text(value: str) -> bool:
+    """Screen metadata text for absolute paths using POSIX and Windows rules."""
     return not (PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute())
 
 

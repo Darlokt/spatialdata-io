@@ -62,6 +62,7 @@ class _Slice:
 
 
 def _names(value: object, field: str) -> tuple[str, ...]:
+    """Require a nonempty list of distinct, nonempty strings and preserve its order."""
     if (
         not isinstance(value, list)
         or not value
@@ -76,6 +77,7 @@ def _names(value: object, field: str) -> tuple[str, ...]:
 def _declarations(
     path: ArtifactFile, context: ReaderErrorContext, root: dict[str, object], features: pd.Index | None
 ) -> tuple[_Archive, dict[str, JsonValue]]:
+    """Validate the version, global micrometre frame and vocabularies, then select provenance fields."""
     for field in ("major_version", "minor_version", "number_genes", "codeword_count"):
         if type(root[field]) is not int:
             message = f"expected integer {field}"
@@ -122,6 +124,7 @@ def _declarations(
 
 
 def _tiles(grids: dict[str, object], total: object) -> tuple[tuple[str, int], ...]:
+    """Pair level-zero tile keys with positive counts that sum to the declared RNA total."""
     keys = grids["grid_keys"]
     counts = grids["grid_number_objects"]
     if (
@@ -152,6 +155,7 @@ def _tiles(grids: dict[str, object], total: object) -> tuple[tuple[str, int], ..
 
 
 def _chunk_alignment(group: zarr.Group, members: Counter[str], rows: int, arrays: dict[str, tuple[int, str]]) -> int:
+    """Verify array metadata and ZIP chunk presence, then return the common row stride."""
     alignment = 1
     for name, (width, dtype) in arrays.items():
         array = _array(group, name)
@@ -175,6 +179,7 @@ def _chunk_alignment(group: zarr.Group, members: Counter[str], rows: int, arrays
 def _inspect(
     spec: _Archive, archive: ZipFile, tiles: tuple[tuple[str, int], ...], grids: dict[str, object], version: str
 ) -> list[tuple[_Slice, ...]]:
+    """Check archive declarations and plan chunk-aligned batches in declared tile order."""
     members = Counter(archive.namelist())
     for name, count in members.items():
         if count > 1 and name != "grids/.zattrs":
@@ -219,6 +224,7 @@ def _inspect(
 
 
 def _array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
+    """Resolve the named tile member and require it to be a Zarr array."""
     array = group[name]
     if not isinstance(array, zarr.Array):
         message = f"expected array {group.path}/{name}"
@@ -227,6 +233,7 @@ def _array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
 
 
 def _events(group: zarr.Group, part: _Slice, spec: _Archive) -> pd.DataFrame:
+    """Decode and validate one row slice, resolving vocabulary codes and packed transcript IDs."""
     tile = group[part.key]
     if not isinstance(tile, zarr.Group):
         message = f"missing group {part.key}"
@@ -266,6 +273,7 @@ def _events(group: zarr.Group, part: _Slice, spec: _Archive) -> pd.DataFrame:
 
 
 def _partition(spec: _Archive, batch: tuple[_Slice, ...], offset: int) -> pd.DataFrame:
+    """Open the archive for one batch and assign consecutive row indices from the supplied offset."""
     try:
         with ZipStore(spec.path, read_only=True) as store:
             group = zarr.open_group(store=store, path="grids/0", mode="r", zarr_format=2, use_consolidated=False)

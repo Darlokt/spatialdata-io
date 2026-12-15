@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 
 def _check_name(name: str) -> None:
+    """Require a nonempty Zarr array name without a leading dot or path separators."""
     if not isinstance(name, str) or not name or name.startswith(".") or "/" in name or "\\" in name:
         msg = f"Expected a single Zarr array name, found {name!r}."
         raise ValueError(msg)
@@ -77,6 +78,7 @@ def _annotations(table: AnnData) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def _palette(colors: np.ndarray | list[str], count: int) -> np.ndarray:
+    """Pack one RGBA color per category into int32, defaulting RGB colors to full opacity."""
     if len(colors) != count or not all(
         isinstance(c, str) and re.fullmatch(r"#[\da-fA-F]{6}(?:[\da-fA-F]{2})?", c) for c in colors
     ):
@@ -109,6 +111,7 @@ def _column(group: zarr.Group, name: str, values: pd.Series) -> str:
 
 
 def _write_frame(root: zarr.Group, key: str, frame: pd.DataFrame, table: AnnData) -> list[JSON]:
+    """Write ordered annotation columns and palettes, and return their Atera declarations."""
     identifier = "barcode" if key == "obs" else "feature_id"
     group = root.create_group(
         key,
@@ -146,6 +149,7 @@ _EMBEDDING_RANK = 2
 
 
 def _embeddings(root: zarr.Group, key: str, values: Mapping[str, object]) -> list[JSON] | None:
+    """Write numeric two-dimensional embeddings, excluding the reader-generated spatial coordinates."""
     group = root.create_group(key, attributes={"encoding-type": "dict", "encoding-version": "0.1.0"})
     declarations: list[JSON] = []
     for name, embedding in values.items():
@@ -165,6 +169,7 @@ def _embeddings(root: zarr.Group, key: str, values: Mapping[str, object]) -> lis
 
 
 def _write_counts(root: zarr.Group, table: AnnData, layer: str | None, axis: Literal["cell", "feature"]) -> None:
+    """Write validated int32 counts in CSR for cell-major or CSC for feature-major storage."""
     if layer is not None and layer not in table.layers:
         msg = f"Missing raw count layer {layer!r}. Available layers: {list(table.layers)}."
         raise ValueError(msg)

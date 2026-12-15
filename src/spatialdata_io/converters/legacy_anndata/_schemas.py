@@ -33,7 +33,9 @@ _XY_AXES = ("x", "y")
 # AnnData version types Raw as a valid descriptor owner (fixed in 0.14).
 class _RawAnnotations(Protocol):
     @property
-    def varm(self) -> Mapping[str, object]: ...
+    def varm(self) -> Mapping[str, object]:
+        """Return the raw feature-aligned annotations by key."""
+        ...
 
 
 def raw_varm(raw: Raw) -> Mapping[str, object]:

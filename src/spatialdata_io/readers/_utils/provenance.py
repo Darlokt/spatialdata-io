@@ -10,8 +10,13 @@ from spatialdata_io import __version__
 class _ProvenanceAttrs(Protocol):
     """Write strings and remove stale keys without assuming other values' types."""
 
-    def __setitem__(self, key: str, value: str, /) -> None: ...
-    def pop(self, key: str, default: None, /) -> object: ...
+    def __setitem__(self, key: str, value: str, /) -> None:
+        """Store or replace a string-valued attribute."""
+        ...
+
+    def pop(self, key: str, default: None, /) -> object:
+        """Remove and return the attribute, or return None for an absent key."""
+        ...
 
 
 _FORMAT_VERSION_KEY = "spatialdata_io_format_version"
