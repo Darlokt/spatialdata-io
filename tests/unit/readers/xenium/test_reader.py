@@ -38,6 +38,7 @@ class TestXenium:
             ({"elements": ("transcripts",), "feature_types": "all"}, ValueError),
             ({"elements": ("if_image",), "he_alignment": "affine"}, ValueError),
             ({"he_alignment": 1}, TypeError),
+            ({"he_alignment": "rigid"}, ValueError),
             ({"table_target": 42}, TypeError),
             ({"analysis": 1}, TypeError),
         ],

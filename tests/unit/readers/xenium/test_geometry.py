@@ -19,9 +19,8 @@ from spatialdata_io.readers.xenium import _geometry
 from spatialdata_io.readers.xenium._cells import read_cells_store
 from spatialdata_io.readers.xenium._geometry import (
     apply_policy,
-    make_cell_polygons,
     make_circles,
-    make_nucleus_polygons,
+    make_polygons,
     read_polygons,
 )
 from spatialdata_io.readers.xenium._layout import TabularSource
@@ -284,7 +283,7 @@ class TestElements:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         polygons = read_polygons(_source(bundle, "cell"), "polygon_sets", "cell", _store(bundle), context=CONTEXT)
 
-        shapes = make_cell_polygons(polygons, np.array([True, False, True, True]), fx.PIXEL_SIZE)
+        shapes = make_polygons(polygons, np.array([True, False, True, True]), fx.PIXEL_SIZE)
 
         assert shapes.index.name == "cell_id"
         assert shapes.index.tolist() == [fx.HEX_IDS[0], fx.HEX_IDS[2], fx.HEX_IDS[3]]
@@ -304,7 +303,7 @@ class TestElements:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
         polygons = read_polygons(_source(bundle, "nucleus"), "polygon_sets", "nucleus", _store(bundle), context=CONTEXT)
 
-        shapes = make_nucleus_polygons(polygons, np.ones(4, dtype=bool), fx.PIXEL_SIZE)
+        shapes = make_polygons(polygons, np.ones(4, dtype=bool), fx.PIXEL_SIZE)
 
         assert shapes.index.name == "label_id"
         assert shapes.index.tolist() == [1, 2, 3, 4]
@@ -319,7 +318,7 @@ class TestElements:
             read_polygons(_source(bundle, "nucleus"), "hex_ids", "nucleus", None, context=CONTEXT)
         assert caught.value.context == CONTEXT
         with pytest.raises(ReaderFormatError, match="omit cell_boundaries from elements; found no polygons to return"):
-            make_cell_polygons(cells, np.zeros(4, dtype=bool), fx.PIXEL_SIZE)
+            make_polygons(cells, np.zeros(4, dtype=bool), fx.PIXEL_SIZE)
 
     def test_circles_have_the_exact_mask_area(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)

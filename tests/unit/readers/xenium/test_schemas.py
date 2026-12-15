@@ -29,7 +29,6 @@ from spatialdata_io.readers.xenium._schemas import (
     require_finite,
     require_no_nulls,
     summary_columns,
-    transcript_columns,
     transcript_types,
     validate_header,
     validate_membership,
@@ -166,12 +165,20 @@ class TestBoundaryTypes:
 
 
 class TestHeaderTypes:
-    """Undeclared header columns are read as text."""
+    """Full reads preserve file order and projections use schema order."""
 
     def test_declared_and_text(self) -> None:
-        types = header_types(["extra", "cell_id", "x_centroid"], cell_types("integer_ids"))
+        types = header_types(["extra", "cell_id", "x_centroid"], cell_types("integer_ids"), keep_extra=True)
 
         assert types == {"extra": pa.string(), "cell_id": pa.uint64(), "x_centroid": pa.float64()}
+
+    def test_project_in_schema_order(self) -> None:
+        names = ["is_gene", "future_column", "codeword_index", *reversed(TRANSCRIPT_REQUIRED)]
+        types = header_types(names, transcript_types("integer_ids"), keep_extra=False)
+
+        assert list(types) == [*TRANSCRIPT_REQUIRED, "codeword_index", "is_gene"]
+        assert types["codeword_index"] == pa.uint32()
+        assert types["cell_id"] == pa.int64()
 
 
 class TestTranscriptTypes:
@@ -181,23 +188,6 @@ class TestTranscriptTypes:
         assert transcript_types("integer_ids").field("cell_id").type == pa.int64()
         assert transcript_types("hex_ids").field("cell_id").type == pa.string()
         assert transcript_types("hex_ids").names[: len(TRANSCRIPT_REQUIRED)] == list(TRANSCRIPT_REQUIRED)
-
-
-class TestTranscriptColumns:
-    """Transcript tables project the documented columns only."""
-
-    def test_projects_documented_columns_only(self) -> None:
-        names = [*TRANSCRIPT_REQUIRED, "codeword_index", "is_gene", "future_column"]
-
-        types = transcript_columns(names, transcript_types("integer_ids"), path=PATH, context=CONTEXT)
-
-        assert list(types) == [*TRANSCRIPT_REQUIRED, "codeword_index", "is_gene"]
-        assert types["codeword_index"] == pa.uint32()
-        assert types["cell_id"] == pa.int64()
-
-    def test_requires_documented_columns(self) -> None:
-        with pytest.raises(ReaderFormatError, match="missing columns"):
-            transcript_columns(["cell_id", "feature_name"], transcript_types("hex_ids"), path=PATH, context=CONTEXT)
 
 
 class TestCastColumn:

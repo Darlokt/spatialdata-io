@@ -102,6 +102,26 @@ class TestReadCells:
         pd.testing.assert_frame_equal(parquet.frame, csv.frame)
         assert parquet.frame["nucleus_area"].dtype == pd.ArrowDtype(pa.float64())
 
+    @pytest.mark.parametrize("kind", ["csv", "parquet"])
+    def test_circle_projection_ignores_invalid_counts(self, tmp_path: Path, kind: Literal["csv", "parquet"]) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
+        table = pq.read_table(bundle.root / "cells.parquet")
+        invalid = pa.array(["invalid"] * table.num_rows)
+        table = table.set_column(table.column_names.index("total_counts"), "total_counts", invalid)
+        table = table.select(list(reversed(table.column_names)))
+        path = bundle.root / f"cells.{kind}"
+        if kind == "csv":
+            pacsv.write_csv(table, path)
+        else:
+            pq.write_table(table, path)
+        source = TabularSource(ArtifactFile(path), kind, cell_types("polygon_sets"))
+
+        cells = read_cells(source, context=CELLS, circles_only=True)
+        assert list(cells.frame) == ["cell_id", "x_centroid", "y_centroid", "cell_area"]
+        assert cells.ids.tolist() == list(bundle.cell_ids)
+        with pytest.raises(ReaderFormatError, match=r"total_counts|malformed CSV"):
+            read_cells(source, context=CELLS)
+
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_3, fx.XOA_2_0])
     def test_multichunk_floats_preserve_values_and_arrow_annotations(self, tmp_path: Path, profile: fx.Profile) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, profile)

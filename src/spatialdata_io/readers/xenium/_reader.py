@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._explorer.alignment import image_metadata
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
@@ -99,22 +98,19 @@ def _validate_sources(
     selected: frozenset[Element] | Literal["all"] | None, transcripts_source: str, he_alignment: str
 ) -> None:
     """Check optional source choices before discovery."""
-    if not isinstance(transcripts_source, str):
-        message = "transcripts_source must be a string."
-        raise TypeError(message)
-    if transcripts_source not in ("auto", "explorer") or (
-        transcripts_source != "auto" and isinstance(selected, frozenset) and "transcripts" not in selected
+    for option, value, choices, element in (
+        ("transcripts_source", transcripts_source, ("auto", "explorer"), "transcripts"),
+        ("he_alignment", he_alignment, ("auto", "similarity", "affine"), "he_image"),
     ):
-        message = "transcripts_source must be auto or explorer. Explorer requires transcripts."
-        raise ValueError(message)
-    if not isinstance(he_alignment, str):
-        message = "he_alignment must be a string."
-        raise TypeError(message)
-    if he_alignment not in ("auto", "affine", "similarity") or (
-        he_alignment != "auto" and isinstance(selected, frozenset) and "he_image" not in selected
-    ):
-        message = "he_alignment must be auto, affine or similarity. Explicit fits require he_image."
-        raise ValueError(message)
+        if not isinstance(value, str):
+            message = f"{option} must be a string."
+            raise TypeError(message)
+        if value not in choices:
+            message = f"{option} must be one of {choices}, found {value!r}."
+            raise ValueError(message)
+        if value != "auto" and isinstance(selected, frozenset) and element not in selected:
+            message = f"{option}={value!r} requires {element} in elements."
+            raise ValueError(message)
 
 
 def _segmentation(layout: XeniumLayout) -> Segmentation:
@@ -139,29 +135,19 @@ def _segmentation(layout: XeniumLayout) -> Segmentation:
     )
 
 
-def _resolve_segmentation(
-    layout: XeniumLayout, table_target: TableTarget | None, features: FeatureSelection, *, analysis: bool
-) -> tuple[Segmentation, frozenset[Element]]:
-    """Resolve the mask roles once before validating the final table target."""
+def _resolve_elements(layout: XeniumLayout, native: Segmentation, target: TableTarget | None) -> frozenset[Element]:
+    """Resolve candidate masks and verify the table target for elements="all"."""
     requested = layout.requested
-    if layout.discover_all:
-        _require_table(requested, table_target, features, analysis=analysis)
-
-    native = _segmentation(layout)
     if not layout.discover_all:
-        return native, requested
+        return requested
 
     # Ranger imports can contain placeholder masks with no corresponding polygon set.
     masks = native.masks.sources if native.masks is not None else {}
-    if "cell" not in masks:
-        requested = requested.difference(("cell_labels",))
-    if "nucleus" not in masks:
-        requested = requested.difference(("nucleus_labels",))
-
-    if "table" in requested and table_target is not None and table_target not in requested:
+    requested = requested.difference(f"{role}_labels" for role in ("cell", "nucleus") if role not in masks)
+    if "table" in requested and target is not None and target not in requested:
         raise layout.experiment.context("table target").error(
             layout.root.path,
-            found=f"no usable {table_target}",
+            found=f"no usable {target}",
             expected="the selected table target or table_target=None",
         )
 
@@ -169,7 +155,7 @@ def _resolve_segmentation(
         raise layout.experiment.context("elements").error(
             layout.root.path, found="no available elements", expected="at least one supported Xenium product"
         )
-    return native, requested
+    return requested
 
 
 def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format options form the public contract.
@@ -405,17 +391,18 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     )
     experiment = layout.experiment
     context = experiment.context
-    source = layout.expression
-    native, requested = _resolve_segmentation(layout, table_target, features, analysis=analysis)
+    if layout.discover_all:
+        _require_table(layout.requested, table_target, features, analysis=analysis)
+    native = _segmentation(layout)
+    requested = _resolve_elements(layout, native, table_target)
     attrs, genes, proteins = read_metadata(layout, features)
     labels = build_labels(layout, native.masks, requested, raster)
 
-    images, records, recovered = build_images(layout, raster, labels, native.masks.spacing_xy if native.masks else None)
-    if recovered:
-        attrs["pixel_calibration"] = image_metadata(recovered)
-    if records:
-        attrs["image_registration"] = image_metadata(records)
+    spacing = native.masks.spacing_xy if native.masks else None
+    images, pixel_size, image_attrs = build_images(layout, raster, labels, spacing)
+    attrs.update(image_attrs)
 
+    source = layout.expression
     table_data = cells = axes = None
     if isinstance(source, TableSource):
         cells = read_cells(source.cells, context=context("cells table"))
@@ -426,21 +413,13 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         axes = counts.axes
         if counts.protein is not None:
             attrs["protein"] = counts.protein
-    else:
-        if isinstance(source, PointsSource):
-            axes = read_feature_index(source.matrix, context=context("cell-feature matrix"))
-        if layout.circle_cells is not None:
-            cells = read_cells(layout.circle_cells, context=context("cells table"), circles_only=True)
+    elif isinstance(source, PointsSource):
+        axes = read_feature_index(source.matrix, context=context("cell-feature matrix"))
+    if layout.circle_cells is not None:
+        cells = read_cells(layout.circle_cells, context=context("cells table"), circles_only=True)
 
     population = reconcile_cells(cells, axes, native.cells, experiment=experiment)
-    shapes, keep = read_shapes(
-        layout,
-        native.cells,
-        population,
-        cells,
-        pixel_size=recovered["pixel_size_um"] if recovered else experiment.pixel_size,
-        policy=policy,
-    )
+    shapes, keep = read_shapes(layout, native.cells, population, cells, pixel_size=pixel_size, policy=policy)
 
     # Transcripts keep their original assignments, including cells removed by the geometry policy.
     points = {}
@@ -453,7 +432,6 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     elif source is not None and source.transcripts is not None and axes is not None and population is not None:
         points["transcripts"] = read_transcripts(
             source.transcripts,
-            experiment.family,
             features=axes.features,
             feature_path=axes.feature_path,
             cells=population,

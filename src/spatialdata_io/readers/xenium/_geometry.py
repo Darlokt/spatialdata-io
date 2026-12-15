@@ -1,5 +1,10 @@
 """Build Xenium boundary polygons and cell circles, applying the invalid-geometry policy.
 
+Read vertices eagerly via ``_tabular`` and preserve their order. Index cell
+polygons and circles by cell ID and nuclei by mask label.
+
+Notes
+-----
 Boundary files list one vertex per row: ``cell_id``, ``vertex_x``, ``vertex_y``
 (micrometres) and, from XOA 2.0, ``label_id``. Rows of one polygon are
 contiguous and each ring repeats its first vertex. Polygons are simplified for
@@ -34,26 +39,22 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-import pyarrow.csv as pacsv
 import shapely
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity, Translation
 
-from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
-from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
+    BOUNDARY_REQUIRED,
     CELL_ID,
     LABEL_ID,
     VERTICES,
-    boundary_columns,
     cast_column,
     id_index,
     normalize_ids,
     require_no_nulls,
-    validate_parquet_types,
 )
+from spatialdata_io.readers.xenium._tabular import read_records
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -111,41 +112,16 @@ def _read_vertices(source: TabularSource, context: ReaderErrorContext) -> _Verti
     compare the original vertices.
     """
     path, types = source.file, source.types
-    if source.kind == "parquet":
-        with open_parquet(path, context=context) as parquet:
-            schema = parquet.schema_arrow
-            columns = boundary_columns(schema.names, path=path, context=context)
-            validate_parquet_types(schema, types, path=path, context=context)
-            table = parquet.read(columns=list(columns))
-    else:
-        header = csv_header(path, context=context, compressed=source.kind == "csv_gz")
-        columns = boundary_columns(header, path=path, context=context)
-        with open_csv_stream(path, context=context, compressed=source.kind == "csv_gz") as stream:
-            table = pacsv.read_csv(
-                stream,
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types, include_columns=list(columns), null_values=[], strings_can_be_null=False
-                ),
-            )
-
+    table = read_records(source, BOUNDARY_REQUIRED, context=context, null_values=[])
     require_no_nulls(table, path=path, context=context)
     ids = id_index(normalize_ids(table[CELL_ID], types.field(CELL_ID).type, path=path, context=context))
 
-    # float32 vertices are exact in the float64 coordinates Shapely uses.
-    coordinates = np.column_stack(
-        [
-            np.asarray(
-                cast_column(table[name], types.field(name).type, name, path=path, context=context).to_numpy(),
-                dtype=np.float64,
-            )
-            for name in VERTICES
-        ]
-    )
+    def numeric(name: str) -> np.ndarray:
+        return cast_column(table[name], types.field(name).type, name, path=path, context=context).to_numpy()
 
-    labels = None
-    if LABEL_ID in columns:
-        kind = types.field(LABEL_ID).type
-        labels = np.asarray(cast_column(table[LABEL_ID], kind, LABEL_ID, path=path, context=context).to_numpy())
+    # Float32 vertices are exact in the float64 coordinates Shapely uses.
+    coordinates = np.stack([numeric(name) for name in VERTICES], axis=1, dtype=np.float64)
+    labels = numeric(LABEL_ID) if LABEL_ID in table.column_names else None
     return _Vertices(ids, labels, coordinates)
 
 
@@ -318,8 +294,18 @@ def apply_policy(polygons: Polygons, policy: InvalidGeometryPolicy) -> NDArray[n
     return ~invalid
 
 
-def _parse(frame: gpd.GeoDataFrame, polygons: Polygons, pixel_size: float) -> gpd.GeoDataFrame:
-    """Return nonempty shapes registered from pixel centres to the morphology corner frame."""
+def make_polygons(polygons: Polygons, kept: NDArray[np.bool_], pixel_size: float) -> gpd.GeoDataFrame:
+    """Index cells by owner and nuclei by mask label, retaining each nucleus's owner."""
+    cell_ids = polygons.cell_ids[kept].rename(CELL_ID)
+    if polygons.kind == "cell":
+        frame = gpd.GeoDataFrame(geometry=polygons.geometries[kept], index=cell_ids)
+    else:
+        if polygons.labels is None:
+            message = "Nucleus polygons require validated mask labels."
+            raise ValueError(message)
+        index = pd.Index(polygons.labels[kept], name=LABEL_ID)
+        frame = gpd.GeoDataFrame({CELL_ID: cell_ids.array}, geometry=polygons.geometries[kept], index=index)
+
     if frame.empty:
         raise polygons.context.error(
             polygons.path,
@@ -331,32 +317,13 @@ def _parse(frame: gpd.GeoDataFrame, polygons: Polygons, pixel_size: float) -> gp
     return ShapesModel.parse(frame, transformations={"global": Translation([half, half], axes=("x", "y"))})
 
 
-def make_cell_polygons(polygons: Polygons, kept: NDArray[np.bool_], pixel_size: float) -> gpd.GeoDataFrame:
-    """Index cell polygons by ``cell_id`` in the registered micrometre frame."""
-    index = polygons.cell_ids[kept].rename(CELL_ID)
-    frame = gpd.GeoDataFrame(geometry=gpd.GeoSeries(polygons.geometries[kept], index=index))
-    return _parse(frame, polygons, pixel_size)
-
-
-def make_nucleus_polygons(polygons: Polygons, kept: NDArray[np.bool_], pixel_size: float) -> gpd.GeoDataFrame:
-    """Index nucleus polygons by nucleus mask label, with their owning ``cell_id``."""
-    if polygons.labels is None:
-        message = "Nucleus polygons require validated mask labels."
-        raise ValueError(message)
-    index = pd.Index(polygons.labels[kept], name=LABEL_ID)
-    cell_ids = pd.Series(polygons.cell_ids[kept].array, index=index)
-    frame = gpd.GeoDataFrame({CELL_ID: cell_ids}, geometry=gpd.GeoSeries(polygons.geometries[kept], index=index))
-    return _parse(frame, polygons, pixel_size)
-
-
 def make_circles(cells: Cells, kept: NDArray[np.bool_] | None) -> gpd.GeoDataFrame:
     """Return circles centred on the reported centroids with area ``cell_area`` in square micrometres."""
     frame = cells.frame if kept is None else cells.frame.iloc[kept]
     centres = frame[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)
     radius = np.sqrt(frame["cell_area"].to_numpy(dtype=np.float64) / np.pi)
     index = (cells.ids if kept is None else cells.ids[kept]).rename(CELL_ID)
-    geometry = gpd.GeoSeries(shapely.points(centres), index=index)
-    frame = gpd.GeoDataFrame({"radius": pd.Series(radius, index=index)}, geometry=geometry)
+    frame = gpd.GeoDataFrame({"radius": radius}, geometry=shapely.points(centres), index=index)
     return ShapesModel.parse(frame, transformations={"global": Identity()})
 
 
@@ -374,42 +341,38 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
     Dropping a cell boundary also removes its circle and nucleus polygons.
     Dropping a nucleus boundary leaves the owning cell intact.
     """
-    family = layout.experiment.family
-    if pixel_size is None and (layout.cell_boundaries or layout.nucleus_boundaries):
-        raise layout.experiment.context("boundaries").error(
-            layout.root.path,
-            found="no pixel_size",
-            expected="manifest, mask or morphology pitch for the boundary half-pixel translation",
-        )
-
     elements: dict[str, gpd.GeoDataFrame] = {}
     dropped = pd.Index([])
+    experiment = layout.experiment
 
-    if layout.cell_boundaries is not None and pixel_size is not None:
-        context = layout.experiment.context("cell boundaries")
-        polygons = read_polygons(layout.cell_boundaries, family, "cell", store, population=population, context=context)
-        kept = apply_policy(polygons, policy)
-        dropped = polygons.cell_ids[~kept]
-        elements["cell_boundaries"] = make_cell_polygons(polygons, kept, pixel_size)
-
-    if layout.nucleus_boundaries is not None and pixel_size is not None:
-        context = layout.experiment.context("nucleus boundaries")
-        nuclei = read_polygons(
-            layout.nucleus_boundaries, family, "nucleus", store, population=population, context=context
-        )
+    # Process cells first so a dropped cell also removes all its nuclei.
+    for kind, source in (("cell", layout.cell_boundaries), ("nucleus", layout.nucleus_boundaries)):
+        if source is None:
+            continue
+        if pixel_size is None:
+            raise experiment.context("boundaries").error(
+                layout.root.path,
+                found="no pixel_size",
+                expected="manifest, mask or morphology pitch for the boundary half-pixel translation",
+            )
+        context = experiment.context(f"{kind} boundaries")
+        polygons = read_polygons(source, experiment.family, kind, store, population=population, context=context)
         # Ranger cells-only imports can declare an empty native nucleus set.
-        absent = (
-            layout.discover_all
+        if (
+            kind == "nucleus"
+            and layout.discover_all
             and store is not None
             and store.nucleus_cells is not None
             and len(store.nucleus_cells) == 0
-            and nuclei.cell_ids.empty
-        )
-        if not absent:
-            kept = apply_policy(nuclei, policy)
-            if len(dropped):
-                kept &= ~nuclei.cell_ids.isin(dropped)
-            elements["nucleus_boundaries"] = make_nucleus_polygons(nuclei, kept, pixel_size)
+            and polygons.cell_ids.empty
+        ):
+            continue
+        kept = apply_policy(polygons, policy)
+        if kind == "cell":
+            dropped = polygons.cell_ids[~kept]
+        elif len(dropped):
+            kept &= ~polygons.cell_ids.isin(dropped)
+        elements[f"{kind}_boundaries"] = make_polygons(polygons, kept, pixel_size)
 
     keep = ~cells.ids.isin(dropped) if cells is not None and len(dropped) else None
     if "cell_circles" in layout.requested and cells is not None:

@@ -1,13 +1,16 @@
 """Separate Xenium discovery metadata from the values published with the dataset.
 
-The experiment determines the bundle family, pixel calibration and morphology
-paths. Only recognized run and panel fields are eligible for dataset attributes.
+Read ``experiment.xenium`` eagerly for the bundle family, pixel calibration
+and morphology paths. Publish only recognized run and panel fields.
 Image paths, Ranger commands and nested producer payloads stay out of the store.
 
+Notes
+-----
 The one-row metrics CSV has a 1 MiB limit. Known numeric columns use explicit
 Arrow types. Unknown columns retain their text, including leading zeros.
 Empty fields become ``None``. Absolute paths in metric names or values
 exclude that metric from the published summary.
+
 Panel identities describe the run even when expression is omitted. Target
 annotations are decoded only for the requested feature types.
 
@@ -36,7 +39,7 @@ from spatialdata_io.readers.xenium._schemas import METRIC_TYPES, header_types
 from spatialdata_io.readers.xenium._version import detect_version
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -247,7 +250,7 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
         if "" in header:
             raise context.error(path, found="empty column name", expected="one nonempty header and one record")
         options = pacsv.ConvertOptions(
-            column_types=header_types(header, METRIC_TYPES),
+            column_types=header_types(header, METRIC_TYPES, keep_extra=True),
             include_columns=list(header),
             null_values=[""],
             strings_can_be_null=True,
@@ -265,11 +268,7 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
     for name, value in values.items():
         if isinstance(value, float) and not math.isfinite(value):
             raise context.error(path, found=f"nonfinite metric {name}", expected="finite metrics or empty fields")
-    return {
-        name: value
-        for name, value in values.items()
-        if _public_value(value) and isinstance(name, str) and _public_text(name)
-    }
+    return _public_fields(values, (name for name in header if _public_text(name)))
 
 
 def _payload(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, object], dict[str, object]]:
@@ -282,9 +281,22 @@ def _payload(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str,
 def _panel_identity(panel: dict[str, object], path: ArtifactFile, context: ReaderErrorContext) -> dict[str, JsonValue]:
     """Keep recognized scalar panel fields without interpreting target annotations."""
     identity = _object(panel.get("identity", {}), "panel.identity", path, context)
-    values = _public_fields(identity, ("design_id", "name", "version"))
-    values.update(_public_fields(panel, _PANEL_KEYS))
-    return values
+    return _public_fields(identity, ("design_id", "name", "version")) | _public_fields(panel, _PANEL_KEYS)
+
+
+def _targets(
+    values: object, location: str, path: ArtifactFile, context: ReaderErrorContext
+) -> Iterator[dict[str, object]]:
+    """Validate the target list and each record when annotations are selected."""
+    if type(values) is not list:
+        raise context.error(path, found="no targets list", expected=f"{location} as a list")
+    for item in values:
+        yield _object(item, "target", path, context)
+
+
+def _uint64(value: object) -> TypeGuard[int]:
+    """Panel counts and codeword indices must be exact JSON integers, excluding booleans."""
+    return type(value) is int and 0 <= value < 2**64
 
 
 def _gene_coverage(
@@ -296,12 +308,8 @@ def _gene_coverage(
     categories. Reject a second value in either category, even if the
     reported coverages agree.
     """
-    if type(values) is not list:
-        raise context.error(path, found="no targets list", expected="payload.targets as a list")
-
     coverage: dict[tuple[str, str], GeneCoverage] = {}
-    for item in values:
-        target = _object(item, "target", path, context)
+    for target in _targets(values, "payload.targets", path, context):
         kind = _object(target.get("type"), "target.type", path, context)
         if kind.get("descriptor") != "gene":
             continue
@@ -317,8 +325,7 @@ def _gene_coverage(
             and isinstance(name, str)
             and name
             and category in ("base", "current")
-            and type(count) is int
-            and 0 <= count < 2**64
+            and _uint64(count)
         ):
             raise context.error(
                 path,
@@ -365,25 +372,14 @@ def read_protein_panel(
         If requested targets are malformed or a ``public_id`` repeats.
     """
     _, panel = _payload(path, context)
-    if not include_targets:
-        return ProteinPanel(_panel_identity(panel, path, context), {})
-
-    targets_value = panel.get("targets")
-    if type(targets_value) is not list:
-        raise context.error(path, found="no targets list", expected="payload.panel.targets as a list")
-
     targets: dict[str, ProteinTarget] = {}
-    for item in targets_value:
-        target = _object(item, "target", path, context)
+    records = _targets(panel.get("targets"), "payload.panel.targets", path, context) if include_targets else ()
+    for target in records:
         public_id, long_name, clone, codeword = (
             target.get(key) for key in ("public_id", "long_name", "clone", "codeword_index")
         )
         if not (
-            isinstance(public_id, str)
-            and isinstance(long_name, str)
-            and isinstance(clone, str)
-            and type(codeword) is int
-            and 0 <= codeword <= 2**64 - 1
+            isinstance(public_id, str) and isinstance(long_name, str) and isinstance(clone, str) and _uint64(codeword)
         ):
             raise context.error(
                 path,
@@ -406,21 +402,19 @@ def read_metadata(
     if layout.metrics is not None:
         attrs["metrics_summary"] = read_metrics(layout.metrics, context=context("metrics_summary.csv"))
 
-    table = "table" in layout.requested
+    def selected(kind: str) -> bool:
+        return "table" in layout.requested and (features is None or features == "all" or kind in features)
+
     gene_panel = protein_panel = None
     if layout.gene_panel is not None:
         gene_panel = read_gene_panel(
-            layout.gene_panel,
-            context=context("gene_panel.json"),
-            include_coverage=table and (features is None or features == "all" or "Gene Expression" in features),
+            layout.gene_panel, context=context("gene_panel.json"), include_coverage=selected("Gene Expression")
         )
         attrs["gene_panel"] = dict(gene_panel.identity)
 
     if layout.protein_panel is not None:
         protein_panel = read_protein_panel(
-            layout.protein_panel,
-            context=context("protein_panel.json"),
-            include_targets=table and (features is None or features == "all" or "Protein Expression" in features),
+            layout.protein_panel, context=context("protein_panel.json"), include_targets=selected("Protein Expression")
         )
         attrs["protein_panel"] = dict(protein_panel.identity)
     return attrs, gene_panel, protein_panel

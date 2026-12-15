@@ -1,5 +1,11 @@
-"""Read Xenium morphology images lazily with their OME channel names.
+"""Register Xenium morphology and post-run images without reading pixels.
 
+Resolve the morphology pitch once for images and boundary vertices.
+Return the effective pitch and any recovered calibration or post-run
+registration metadata alongside the lazy images.
+
+Notes
+-----
 XOA 1.x writes single-file ``morphology_focus.ome.tif`` and
 ``morphology_mip.ome.tif``. XOA 2.0+ writes one OME-TIFF per channel in
 ``morphology_focus/`` (``morphology_focus_NNNN`` or, from 4.0,
@@ -10,8 +16,8 @@ pixels are returned as recorded.
 
 Morphology images and segmentation masks must share a pixel grid. Optional
 post-run H&E and IF images have independent grids. Their alignment maps them
-into the morphology frame when a registration is available. All TIFF pixels
-stay lazy through grid validation and pyramid construction.
+into the morphology frame when a registration is available. The shared
+TIFF reader owns file handles during inspection and lazy pixel reads.
 
 References
 ----------
@@ -33,7 +39,7 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 from xarray import DataTree
 
-from spatialdata_io.readers._explorer.alignment import image_registration
+from spatialdata_io.readers._explorer.alignment import image_metadata, image_registration
 from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
@@ -47,9 +53,9 @@ if TYPE_CHECKING:
     from xarray import DataArray
 
     from spatialdata_io.readers._explorer.alignment import ImageRegistration
-    from spatialdata_io.readers._explorer.transforms import RecoveredPitch
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.xenium._layout import MorphologyImage, XeniumLayout
 
 # Pixel sizes are decimal text in both experiment.xenium and the OME metadata.
@@ -144,8 +150,8 @@ def build_images(
     raster: RasterOptions,
     labels: dict[str, DataArray | DataTree],
     mask_spacing: tuple[float, float] | None,
-) -> tuple[dict[str, DataArray | DataTree], dict[str, ImageRegistration], RecoveredPitch | None]:
-    """Build morphology and post-run images with their available registrations."""
+) -> tuple[dict[str, DataArray | DataTree], float | None, dict[str, JsonValue]]:
+    """Return images, the effective pitch for boundaries and the registration and calibration metadata."""
     pixel_size = layout.experiment.pixel_size
     records: dict[str, ImageRegistration] = {}
     images: dict[str, DataArray | DataTree] = {}
@@ -165,7 +171,7 @@ def build_images(
 
     # A cell index may have been opened only to check transcript assignments.
     # Those coordinates are already physical and need no mask calibration.
-    recovered = None
+    attrs: dict[str, JsonValue] = {}
     needs_pitch = (
         labels
         or pitches
@@ -179,6 +185,7 @@ def build_images(
         )
         if recovered:
             pixel_size = recovered["pixel_size_um"]
+            attrs["pixel_calibration"] = image_metadata(recovered)
 
     # Post-run images may have an independent pixel frame when no registration was supplied.
     for image in layout.aligned:
@@ -189,7 +196,9 @@ def build_images(
         images[image.name] = read_post_run_image(
             image.file, transformations=transformations, data_axes=None, raster=raster, context=context
         )
-    return images, records, recovered
+    if records:
+        attrs["image_registration"] = image_metadata(records)
+    return images, pixel_size, attrs
 
 
 def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:

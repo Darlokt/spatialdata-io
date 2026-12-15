@@ -199,8 +199,8 @@ def _protein_annotations(
             expected="no source columns named long_name, clone or codeword_index when adding protein panel annotations",
         )
 
-    ids = var["gene_ids"].to_numpy(dtype=np.str_)
-    missing = [str(identifier) for identifier in ids[is_protein] if identifier not in panel.targets]
+    ids = var["gene_ids"]
+    missing = [identifier for identifier in ids[is_protein] if identifier not in panel.targets]
     if missing:
         raise replace(context, artifact="protein_panel.json").error(
             path, found=f"no targets for {missing!r}", expected="one target per protein feature"
@@ -230,11 +230,9 @@ def _gene_annotations(var: pd.DataFrame, panel: GenePanel, path: Path, context: 
         for identifier, name, kind in zip(var["gene_ids"], var.index, var["feature_types"], strict=True)
     ]
     dtype = pd.ArrowDtype(pa.uint64())
-    var["gene_coverage_base"] = pd.Series(
-        [entry.base if entry is not None else None for entry in coverage], index=var.index, dtype=dtype
-    )
+    var["gene_coverage_base"] = pd.Series([entry and entry.base for entry in coverage], index=var.index, dtype=dtype)
     var["gene_coverage_current"] = pd.Series(
-        [entry.current if entry is not None else None for entry in coverage], index=var.index, dtype=dtype
+        [entry and entry.current for entry in coverage], index=var.index, dtype=dtype
     )
 
 
@@ -302,19 +300,16 @@ def read_counts(
             var = var.loc[selected]
             selected_types = selected_types[selected]
 
-    coverage_panel = (
-        gene_panel
-        if gene_panel is not None and gene_panel.coverage and (selected_types == _GENE_EXPRESSION).any()
-        else None
-    )
+    if gene_panel is not None and (not gene_panel.coverage or not (selected_types == _GENE_EXPRESSION).any()):
+        gene_panel = None
     # Additional HDF5 feature datasets become var columns under their stored names.
     var.columns = sanitize_column_names(
         list(var.columns),
         source="xenium: the cell-feature matrix features",
-        reserved=(*_VAR_COLUMNS, *_GENE_COVERAGE_COLUMNS) if coverage_panel is not None else _VAR_COLUMNS,
+        reserved=(*_VAR_COLUMNS, *_GENE_COVERAGE_COLUMNS) if gene_panel is not None else _VAR_COLUMNS,
     )
-    if coverage_panel is not None:
-        _gene_annotations(var, coverage_panel, path, context)
+    if gene_panel is not None:
+        _gene_annotations(var, gene_panel, path, context)
 
     protein: dict[str, JsonValue] | None = None
     is_protein = selected_types == _PROTEIN_EXPRESSION

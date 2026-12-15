@@ -1,21 +1,19 @@
 """Construct lazy, projected Xenium transcript points with known feature categories.
 
-Parquet partitions follow row groups; their row counts come from the footer, so
-partitions carry a global, monotonic row index with known divisions. A plain CSV
-is split into newline-aligned blocks with a 64 MiB target.
-Each block assigns unique row labels using its file-order ordinal; divisions
-remain unknown. Every numeric field must hold a number, so an empty one is a
-malformed record. Integer cell IDs (XOA 1.0-1.2) are signed to keep ``-1``.
-The CSV reader checks for decimal digits or ``-1`` before casting, because
-Arrow's grammar would wrap hexadecimal ``0xffffffffffffffff`` to ``-1``.
-A plain transcript CSV takes precedence over its gzip companion. A gzip-only
-source is one lazy partition limited to 128 MiB of decompressed input.
+Inspect the header or footer at construction. Each task opens its source,
+reads the projected fields and validates assignments against the full
+matrix axes, including cells and features excluded from the table.
 
-Tasks read the documented fields and validate each partition on demand.
-Values must be non-null, floating-point measurements finite and
-``overlaps_nucleus`` binary. Features and assigned cells are checked against
-the full matrix axes even when the returned table is filtered. Unassigned
-transcripts carry ``UNASSIGNED`` or, for integer IDs, ``-1``.
+Notes
+-----
+Parquet row groups have known divisions from the footer. Plain CSV uses
+newline-aligned blocks with a 64 MiB target, file-order row labels and
+unknown divisions. A gzip-only source forms one partition capped at
+128 MiB of decompressed input.
+
+Projected fields must be complete, floating-point measurements finite
+and ``overlaps_nucleus`` binary. The declared assignment type determines
+the unassigned value, ``-1`` for signed integers or ``UNASSIGNED`` for text.
 
 Points retain source order and all quality scores. To compare with gene
 counts, select ``qv >= 20`` and match both the cell and the gene to the
@@ -36,7 +34,6 @@ from typing import TYPE_CHECKING
 
 import dask
 import dask.dataframe as dd
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 from spatialdata.transformations import Identity
@@ -46,28 +43,31 @@ from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
-from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
     CELL_ID,
     STRING,
+    TRANSCRIPT_REQUIRED,
     arrow_series,
     cast_column,
     decimal_ids,
+    header_types,
     normalize_ids,
     normalize_text,
     require_finite,
     require_no_nulls,
-    transcript_columns,
+    validate_header,
     validate_membership,
     validate_parquet_types,
 )
+from spatialdata_io.readers.xenium._tabular import open_parquet
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import numpy as np
+
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers.xenium._layout import TabularSource
-    from spatialdata_io.readers.xenium._version import Family
 
 # Measured on 5 M rows (569 MB): streaming partitions is about 20 % faster than with
 # the shared 8 MiB default, for about a third more peak memory.
@@ -86,10 +86,8 @@ class _Partitioning:
     """
 
     source: TabularSource
-    types: tuple[tuple[str, pa.DataType], ...]
     features: pd.Index
     cells: pd.Index
-    unassigned: int | str
     context: ReaderErrorContext
 
 
@@ -100,42 +98,37 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
     axes. Return numeric XYZ in micrometres and categorical feature names
     for PointsModel, retaining Arrow-backed annotations and all rows.
     """
-    path = spec.source.file
-    require_no_nulls(table, path=path, context=spec.context)
+    path, context = spec.source.file, spec.context
+    require_no_nulls(table, path=path, context=context)
 
     columns: dict[str, pd.Series | pd.Categorical | np.ndarray] = {}
-    for name, kind in spec.types:
+    for field in spec.source.types:
+        name, kind = field.name, field.type
         column = table[name]
-
-        if name == _FEATURE:
-            # Decode XOA 1.0 binary names before matching them to the shared feature vocabulary.
-            names = arrow_series(normalize_text(column, name, path=path, context=spec.context))
-            names.name = name
-            columns[name] = categorize_features(names, spec.features, context=spec.context, path=path)
-
-        elif name == CELL_ID:
+        if name == CELL_ID:
             if spec.source.kind != "parquet" and pa.types.is_integer(kind):
-                assignments = decimal_ids(column, kind, path=path, context=spec.context)
+                assignments = decimal_ids(column, kind, path=path, context=context)
             else:
-                assignments = normalize_ids(column, kind, path=path, context=spec.context)
+                assignments = normalize_ids(column, kind, path=path, context=context)
             ids = arrow_series(assignments)
-            # The sentinel is a valid assignment status but has no corresponding cell row.
+            # Unassigned molecules have no corresponding cell row.
+            unassigned = -1 if pa.types.is_integer(kind) else "UNASSIGNED"
             distinct = pd.Index(ids.unique())
-            validate_membership(
-                distinct[distinct != spec.unassigned], spec.cells, name, path=path, context=spec.context
-            )
+            validate_membership(distinct[distinct != unassigned], spec.cells, name, path=path, context=context)
             columns[name] = ids
         elif pa.types.is_string(kind):
-            columns[name] = arrow_series(normalize_text(column, name, path=path, context=spec.context))
-
+            text = arrow_series(normalize_text(column, name, path=path, context=context))
+            text.name = name
+            columns[name] = (
+                categorize_features(text, spec.features, context=context, path=path) if name == _FEATURE else text
+            )
         else:
-            values = cast_column(column, kind, name, path=path, context=spec.context)
+            values = cast_column(column, kind, name, path=path, context=context)
             if name == "overlaps_nucleus" and (values.to_numpy() > 1).any():
-                raise spec.context.error(path, found="nonbinary overlaps_nucleus", expected="0 or 1")
-
+                raise context.error(path, found="nonbinary overlaps_nucleus", expected="0 or 1")
             if pa.types.is_floating(kind):
                 numbers = values.to_numpy()
-                require_finite(numbers, name, path=path, context=spec.context)
+                require_finite(numbers, name, path=path, context=context)
                 if name in _COORDINATES:
                     columns[_COORDINATES[name]] = numbers
                     continue
@@ -147,7 +140,7 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
 def _read_row_group(spec: _Partitioning, row_group: int, offset: int) -> pd.DataFrame:
     """Read one projected Parquet row group and restore its absolute source row positions."""
     with open_parquet(spec.source.file, context=spec.context) as parquet:
-        table = parquet.read_row_group(row_group, columns=[name for name, _ in spec.types])
+        table = parquet.read_row_group(row_group, columns=spec.source.types.names)
 
     return _normalize(table, spec).set_axis(pd.RangeIndex(offset, offset + table.num_rows))
 
@@ -182,9 +175,8 @@ def _gzip_partition(spec: _Partitioning, names: tuple[str, ...], schema: pa.Sche
     return _normalize_block(frame, spec)
 
 
-def read_transcripts(  # noqa: PLR0913 - Each vocabulary has its own source and error context.
+def read_transcripts(
     source: TabularSource,
-    family: Family,
     *,
     features: pd.Index,
     feature_path: Path,
@@ -197,8 +189,6 @@ def read_transcripts(  # noqa: PLR0913 - Each vocabulary has its own source and 
     ----------
     source
         ``transcripts.parquet`` or a plain or gzip-compressed transcript CSV.
-    family
-        Identifier family of the bundle.
     features
         Count-matrix feature names in source order; the known categories of
         ``feature_name``.
@@ -209,7 +199,7 @@ def read_transcripts(  # noqa: PLR0913 - Each vocabulary has its own source and 
     context
         Reader and artifact identity for header and partition failures.
     """
-    frame = _partitions(source, family, features=features, cells=cells, context=context)
+    frame = _partitions(source, features=features, cells=cells, context=context)
     return parse_transcript_points(
         frame,
         axes="xyz",
@@ -223,45 +213,46 @@ def read_transcripts(  # noqa: PLR0913 - Each vocabulary has its own source and 
 
 
 def _partitions(
-    source: TabularSource, family: Family, *, features: pd.Index, cells: pd.Index, context: ReaderErrorContext
+    source: TabularSource, *, features: pd.Index, cells: pd.Index, context: ReaderErrorContext
 ) -> dd.DataFrame:
     """Build lazy event partitions from the selected encoding."""
     path = source.file
     row_counts: list[int] = []
+    required = tuple(TRANSCRIPT_REQUIRED)
     if source.kind == "parquet":
         with open_parquet(path, context=context) as parquet:
-            schema = parquet.schema_arrow
-            names = tuple(schema.names)
-            types = transcript_columns(names, source.types, path=path, context=context)
-            validate_parquet_types(schema, source.types, path=path, context=context)
+            footer = parquet.schema_arrow
+            names = tuple(footer.names)
+            validate_header(names, required, path=path, context=context)
+            validate_parquet_types(footer, source.types, path=path, context=context)
             row_counts = [parquet.metadata.row_group(index).num_rows for index in range(parquet.num_row_groups)]
     else:
         compressed = source.kind == "csv_gz"
         names = csv_header(
             path, context=context, compressed=compressed, max_bytes=_GZIP_HEADER_BYTES if compressed else None
         )
-        types = transcript_columns(names, source.types, path=path, context=context)
+        validate_header(names, required, path=path, context=context)
 
-    spec = _Partitioning(
-        source, tuple(types.items()), features, cells, -1 if family == "integer_ids" else "UNASSIGNED", context
-    )
-    # Read CSV integer assignments as text to reject hexadecimal spellings of the signed sentinel.
-    schema = pa.schema(types if source.kind == "parquet" else types | {CELL_ID: STRING})
+    types = header_types(names, source.types, keep_extra=False)
+    projected = replace(source, types=pa.schema(types))
+    spec = _Partitioning(projected, features, cells, context)
+    # CSV assignments start as text so hexadecimal cannot wrap to the signed sentinel.
+    schema = projected.types if source.kind == "parquet" else pa.schema(types | {CELL_ID: STRING})
     meta = _normalize(schema.empty_table(), spec)
     # Share the vocabularies so workers do not receive a copy with every partition task.
     shared = dask.delayed(spec, pure=True)
 
     if source.kind == "parquet":
-        groups = [(index, rows) for index, rows in enumerate(row_counts) if rows]
-        if not groups:
+        parts = []
+        offsets = [0]
+        for index, rows in enumerate(row_counts):
+            if rows:
+                parts.append(dask.delayed(_read_row_group)(shared, index, offsets[-1]))
+                offsets.append(offsets[-1] + rows)
+        if not parts:
             return dd.from_pandas(meta, npartitions=1)
-        offsets = np.cumsum([0, *(rows for _, rows in groups)]).tolist()
-        parts = [
-            dask.delayed(_read_row_group)(shared, index, offset)
-            for (index, _), offset in zip(groups, offsets, strict=False)
-        ]
-        divisions = (*offsets[:-1], offsets[-1] - 1)
-        return dd.from_delayed(parts, meta=meta, divisions=divisions)
+        # Dask includes the final division in the last partition.
+        return dd.from_delayed(parts, meta=meta, divisions=(*offsets[:-1], offsets[-1] - 1))
 
     if source.kind == "csv_gz":
         partition = dask.delayed(_gzip_partition)(shared, names, schema)

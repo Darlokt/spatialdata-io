@@ -1,14 +1,16 @@
 """Resolve the Xenium format family and files needed for the selected elements.
 
-Discovery reads ``experiment.xenium`` once and resolves only the artifacts that
-the selected products need. Parquet files are preferred over their CSV twins;
-an HDF5 count matrix over its MatrixMarket directory or archive. Image paths
-come from the ``images`` block of ``experiment.xenium``, never from version
-guesses, because Xenium Ranger keeps the input bundle's image files.
+Read ``experiment.xenium`` once to identify the format and the declared
+morphology images. Ranger can retain image files from an earlier run.
+The layout holds validated paths and schemas. It owns no open resources.
 
-An explicit selection requires every named output. Default and all-product discovery
-treats the post-run H&E and IF images as optional. A table and transcripts
-share a count source, while circles can use the cells file on its own.
+Notes
+-----
+Prefer Parquet over CSV and HDF5 over extracted or archived Matrix Market
+counts. Assigned transcripts share the table's matrix axes. Explorer
+events and cell circles can each be read without a matrix. Explicit
+selections require every named product. Other modes include post-run
+H&E and IF images when present.
 
 Artifacts, with the alternatives discovery accepts::
 
@@ -29,10 +31,6 @@ Artifacts, with the alternatives discovery accepts::
 A morphology image in its own directory must be an OME-linked set equal to the
 ``.ome.tif`` files beside it; the set is compared by file name, so symlinked
 members keep their bundle names.
-
-Each tabular source carries the declared Arrow types of its documented columns
-in the bundle's family (:mod:`._schemas`), so element readers never map the
-family to column types.
 
 References
 ----------
@@ -67,7 +65,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
     from spatialdata_io.readers.xenium._metadata import Experiment
 
-type TabularKind = Literal["parquet", "csv", "csv_gz"]
 type TableTarget = Literal["cell_labels", "cell_boundaries", "cell_circles"]
 
 _HE_SUFFIX = "he_image.ome.tif"
@@ -109,7 +106,7 @@ class TabularSource:
     """A selected Parquet or CSV file with its family-specific column types."""
 
     file: ArtifactFile
-    kind: TabularKind
+    kind: Literal["parquet", "csv", "csv_gz"]
     types: pa.Schema
 
 
@@ -157,7 +154,7 @@ class MorphologyImage:
 class AnalysisDirectory:
     """The extracted analysis CSVs in relative-path order."""
 
-    files: tuple[tuple[PurePosixPath, ArtifactFile], ...]
+    files: tuple[tuple[str, ArtifactFile], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,20 +212,17 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
         return TabularSource(parquet, "parquet", types)
 
     plain = root.optional_file(f"{stem}.csv", context=context)
-    # A decompressed transcript CSV can sit beside the original gzip archive.
-    if stem == "transcripts" and plain is not None:
-        return TabularSource(plain, "csv", types)
-
-    compressed = root.optional_file(f"{stem}.csv.gz", context=context)
-    if plain is not None and compressed is not None:
-        raise context.error(
-            root.path,
-            found=f"both {stem}.csv and {stem}.csv.gz without {stem}.parquet",
-            expected=f"{stem}.parquet or exactly one CSV twin",
-        )
+    # Only transcripts allow a decompressed copy beside the gzip original.
+    compressed_name = f"{stem}.csv.gz"
     if plain is not None:
+        if stem != "transcripts" and root.optional_file(compressed_name, context=context) is not None:
+            raise context.error(
+                root.path,
+                found=f"both {stem}.csv and {stem}.csv.gz without {stem}.parquet",
+                expected=f"{stem}.parquet or exactly one CSV twin",
+            )
         return TabularSource(plain, "csv", types)
-    if compressed is not None:
+    if (compressed := root.optional_file(compressed_name, context=context)) is not None:
         return TabularSource(compressed, "csv_gz", types)
     if stem == "transcripts" and (archive := root.optional_file("transcripts.zarr.zip", context=context)) is not None:
         raise context.error(
@@ -260,8 +254,17 @@ def _counts(root: DatasetRoot, context: ReaderErrorContext) -> CountSource:
     return H5Counts(root.file("cell_feature_matrix.h5", context=context))
 
 
-def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: str) -> MorphologyImage:
-    """Resolve a declared image and list the OME-TIFF names to check against its linked set."""
+def _morphology(
+    root: DatasetRoot,
+    experiment: Experiment,
+    name: Literal["morphology_focus", "morphology_mip"],
+    requested: frozenset[Element],
+) -> MorphologyImage | None:
+    """Resolve a selected image and the expected members of its OME-linked set."""
+    if name not in requested:
+        return None
+    key = f"{name}_filepath"
+    purpose = "morphology focus image" if name == "morphology_focus" else "maximum-intensity projection"
     context = experiment.context(purpose)
     declared = experiment.images.get(key)
     if declared is None:
@@ -273,15 +276,15 @@ def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: st
             else f"images.{key} naming the {purpose}",
         )
     entry = root.file(declared, context=context)
-    name = PurePosixPath(declared).name
-    if PurePosixPath(declared).parent == PurePosixPath():
-        return MorphologyImage(entry, name, frozenset({name}))
+    relative = PurePosixPath(declared)
+    if relative.parent == PurePosixPath():
+        return MorphologyImage(entry, relative.name, frozenset({relative.name}))
 
     paths = [path for path in list_directory(entry.parent, context=context) if path.name.endswith(".ome.tif")]
     for path in paths:
         if path != entry:
             root.file(path, context=context)
-    return MorphologyImage(entry, name, frozenset(path.name for path in paths))
+    return MorphologyImage(entry, relative.name, frozenset(path.name for path in paths))
 
 
 def _is_he_keypoints(path: ArtifactFile, *, context: ReaderErrorContext) -> bool:
@@ -355,16 +358,13 @@ def _aligned(
     requested image. Choosing an H&E alignment method also requires an H&E image.
     """
     context = experiment.context("post-Xenium images")
-    if elements is not None and elements.isdisjoint(("he_image", "if_image")):
-        return ()
-
-    if entries is None:
-        entries = list_directory(root.path, context=context)
     images: list[AlignedImage] = []
     for suffix, kind in _ALIGNED_SUFFIXES:
         if elements is not None and f"{kind}_image" not in elements:
             continue
 
+        if entries is None:
+            entries = list_directory(root.path, context=context)
         matches = [path for path in entries if path.name.endswith(suffix)]
         if len(matches) > 1:
             raise context.error(
@@ -372,40 +372,39 @@ def _aligned(
                 found=f"{len(matches)} {kind.upper()} images {[path.name for path in matches]}",
                 expected=f"at most one *{suffix}; read others with xenium_aligned_image",
             )
-        if not matches and (elements is not None or (kind == "he" and he_alignment != "auto")):
+        if not matches:
+            if elements is None and (kind == "if" or he_alignment == "auto"):
+                continue
             raise context.error(
                 root.path,
                 found="no H&E image" if kind == "he" else "no IF image",
                 expected=f"one *{suffix} for {kind}_image",
             )
 
-        if matches:
-            match = matches[0]
-            image = root.file(match, context=context)
-            if kind == "he":
-                alignment = _he_registration(root, match.name, he_alignment, context=context)
-            else:
-                name = match.name.removesuffix(".ome.tif") + "alignment.csv"
-                alignment = root.optional_file(name, context=context)
-            images.append(AlignedImage(image, kind, alignment))
+        match = matches[0]
+        image = root.file(match, context=context)
+        if kind == "he":
+            alignment = _he_registration(root, match.name, he_alignment, context=context)
+        else:
+            name = match.name.removesuffix(".ome.tif") + "alignment.csv"
+            alignment = root.optional_file(name, context=context)
+        images.append(AlignedImage(image, kind, alignment))
     return tuple(images)
 
 
 def _analysis(root: DatasetRoot, context: ReaderErrorContext) -> AnalysisSource:
     """Resolve the expanded analysis directory or fall back to its gzip archive."""
     directory = root.optional_directory("analysis", context=context)
-    if directory is not None:
-        return AnalysisDirectory(
-            tuple(
-                (
-                    PurePosixPath(file.relative_to(directory).as_posix()),
-                    root.file(file, context=context),
-                )
-                for file in sorted(list_directory(directory, context=context, recursive=True))
-                if file.name.endswith(".csv")
-            )
+    if directory is None:
+        return AnalysisArchive(root.file("analysis.tar.gz", context=context))
+    files = list_directory(directory, context=context, recursive=True)
+    return AnalysisDirectory(
+        tuple(
+            (file.relative_to(directory).as_posix(), root.file(file, context=context))
+            for file in sorted(files)
+            if file.name.endswith(".csv")
         )
-    return AnalysisArchive(root.file("analysis.tar.gz", context=context))
+    )
 
 
 def _available(
@@ -432,10 +431,9 @@ def _available(
     if "cells.zarr.zip" in names:
         products.update(("cell_labels", "nucleus_labels"))
 
-    if "morphology_focus_filepath" in experiment.images:
-        products.add("morphology_focus")
-    if "morphology_mip_filepath" in experiment.images:
-        products.add("morphology_mip")
+    for element in ("morphology_focus", "morphology_mip"):
+        if f"{element}_filepath" in experiment.images:
+            products.add(element)
     return frozenset(products)
 
 
@@ -456,8 +454,8 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         If the root or a required artifact is missing or of the wrong kind.
     ReaderFormatError
         If ``experiment.xenium`` is malformed or unsupported, a twin is
-        ambiguous, a requested image entry is
-        absent, or post-Xenium images are ambiguous.
+        ambiguous, a requested image entry is absent, or post-Xenium images
+        are ambiguous.
     """
     root = DatasetRoot.open(path, context=ReaderErrorContext("xenium", "dataset root"), path_policy=path_policy)
     experiment = read_experiment(
@@ -485,20 +483,25 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         else:
             transcripts = _tabular(root, "transcripts", transcript_types(family), context("transcripts"))
 
+    matrix_context = context("cell-feature matrix")
     expression: TableSource | PointsSource | None = None
     circle_cells = None
     if "table" in requested:
         expression = TableSource(
             _tabular(root, "cells", cell_types(family), context("cells table")),
-            _counts(root, context("cell-feature matrix")),
+            _counts(root, matrix_context),
             _analysis(root, context("analysis")) if analysis else None,
             transcripts,
         )
     else:
         if transcripts is not None:
-            expression = PointsSource(_counts(root, context("cell-feature matrix")), transcripts)
+            expression = PointsSource(_counts(root, matrix_context), transcripts)
         if "cell_circles" in requested:
             circle_cells = _tabular(root, "cells", cell_types(family), context("cells table"))
+
+    def boundaries(name: Literal["cell_boundaries", "nucleus_boundaries"]) -> TabularSource | None:
+        artifact = context(name.replace("_", " "))
+        return _tabular(root, name, boundary_types(family), artifact) if name in requested else None
 
     return XeniumLayout(
         root=root,
@@ -507,18 +510,10 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         circle_cells=circle_cells,
         explorer_transcripts=explorer_transcripts,
         expression=expression,
-        cell_boundaries=_tabular(root, "cell_boundaries", boundary_types(family), context("cell boundaries"))
-        if "cell_boundaries" in requested
-        else None,
-        nucleus_boundaries=_tabular(root, "nucleus_boundaries", boundary_types(family), context("nucleus boundaries"))
-        if "nucleus_boundaries" in requested
-        else None,
-        focus=_morphology(root, experiment, "morphology_focus_filepath", "morphology focus image")
-        if "morphology_focus" in requested
-        else None,
-        mip=_morphology(root, experiment, "morphology_mip_filepath", "maximum-intensity projection")
-        if "morphology_mip" in requested
-        else None,
+        cell_boundaries=boundaries("cell_boundaries"),
+        nucleus_boundaries=boundaries("nucleus_boundaries"),
+        focus=_morphology(root, experiment, "morphology_focus", requested),
+        mip=_morphology(root, experiment, "morphology_mip", requested),
         aligned=_aligned(root, experiment, he_alignment, None if elements == "all" else elements, entries),
         requested=requested,
         discover_all=elements == "all",

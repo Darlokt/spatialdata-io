@@ -3,9 +3,13 @@
 CSV coordinates are in micrometres in the morphology image frame. GeoJSON
 coordinates are pixels in the morphology or post-instrument image chosen
 at export. The caller supplies the corresponding image transformation.
-The `Explorer annotations guide
-<https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-selecting-multiple-regions-of-interest>`_
-describes the available export formats.
+Read the file eagerly and close it before returning shapes indexed by
+selection name.
+
+References
+----------
+- `10x Genomics, Selecting multiple regions of interest
+  <https://www.10xgenomics.com/support/software/xenium-explorer/latest/tutorials/xe-selecting-multiple-regions-of-interest>`_
 """
 
 from __future__ import annotations

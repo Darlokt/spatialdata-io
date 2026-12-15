@@ -24,17 +24,13 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.xenium._analysis import read_analysis
-from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
     CELL_COLUMNS,
     CELL_ID,
@@ -42,12 +38,10 @@ from spatialdata_io.readers.xenium._schemas import (
     CIRCLE_COLUMNS,
     READER_OBS,
     STRING_DTYPE,
-    header_types,
     integer_ids,
     normalize_cell_table,
-    validate_header,
-    validate_parquet_types,
 )
+from spatialdata_io.readers.xenium._tabular import read_records
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -89,32 +83,12 @@ def read_cells(source: TabularSource, *, context: ReaderErrorContext, circles_on
         areas or counts are negative, or ``nucleus_area`` is infinite (NaN
         marks cells without a nucleus).
     """
-    path = source.file
     required = CIRCLE_COLUMNS if circles_only else CELL_REQUIRED
-    types = pa.schema([source.types.field(name) for name in required]) if circles_only else source.types
-    if source.kind == "parquet":
-        with open_parquet(path, context=context) as parquet:
-            schema = parquet.schema_arrow
-            validate_header(schema.names, required, path=path, context=context)
-            validate_parquet_types(schema, types, path=path, context=context)
-            table = parquet.read(columns=list(required) if circles_only else None)
-    else:
-        header = csv_header(path, context=context, compressed=source.kind == "csv_gz")
-        validate_header(header, required, path=path, context=context)
-        columns = required if circles_only else header
-        with open_csv_stream(path, context=context, compressed=source.kind == "csv_gz") as stream:
-            table = pacsv.read_csv(
-                stream,
-                convert_options=pacsv.ConvertOptions(
-                    column_types=header_types(columns, types),
-                    include_columns=list(columns),
-                    null_values=[""],
-                    strings_can_be_null=False,
-                ),
-            )
-
-    table, ids = normalize_cell_table(table, types, required=required, path=path, context=context)
-    return Cells(table.to_pandas(types_mapper=pd.ArrowDtype), ids, path)
+    if circles_only:
+        source = replace(source, types=pa.schema([source.types.field(name) for name in required]))
+    table = read_records(source, required, context=context, null_values=[""], keep_extra=not circles_only)
+    table, ids = normalize_cell_table(table, source.types, required=required, path=source.file, context=context)
+    return Cells(table.to_pandas(types_mapper=pd.ArrowDtype), ids, source.file)
 
 
 def reconcile_cells(

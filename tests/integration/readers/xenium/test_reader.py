@@ -428,6 +428,12 @@ class TestXeniumPathPolicy:
             xenium(bundle.root, path_policy="relaxed")
 
 
+def test_all_requires_a_product_beyond_metadata(tmp_path: Path) -> None:
+    (tmp_path / "experiment.xenium").write_text('{"analysis_sw_version":"Xenium-1.0.1","pixel_size":0.2125}')
+    with pytest.raises(ReaderFormatError, match="no available elements"):
+        xenium(tmp_path, elements="all")
+
+
 def test_all_available_products(tmp_path: Path) -> None:
     root = tmp_path / "input"
     root.mkdir()

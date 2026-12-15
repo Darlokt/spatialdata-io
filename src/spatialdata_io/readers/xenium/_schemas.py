@@ -1,20 +1,20 @@
-"""Arrow types and column contracts of Xenium cells, boundaries, transcripts and analysis.
+"""Declare Arrow types and validate Xenium fields and identifiers.
 
-Parquet files and their CSV twins share one header per artifact. Named columns may
-appear in any order; documented columns have declared Arrow types per bundle
-family, and duplicate or empty names are rejected before any parser could repair
-them. Cells/boundary identifiers are positive ``uint64`` in the integer-ID family
-(XOA 1.0-1.2); transcript assignments stay signed ``int64`` to retain ``-1``. Other
-families use text IDs; binary text (XOA 1.0 feature names, XOA 1.3 cell IDs) is decoded
-strictly as UTF-8. Parquet columns are cast to the declared types; CSV twins are
-parsed by Arrow directly into them, so numbers follow Arrow's CSV grammar. The
-exception is the signed transcript cell ID, which a CSV must spell as decimal
-digits or ``-1``, because Arrow wraps hexadecimal in a signed type.
-Native cell summaries require float64 storage with unique nonempty string column
-names and the required nucleus centroid columns. Secondary analysis instead
-requires exact clustering headers and consecutive PCA/UMAP component columns
-after the barcode field. Metrics use unsigned counts, finite floating-point
-measurements and literal text for unrecognized fields.
+Discovery binds the cell, boundary and transcript schemas to the bundle
+family. File readers check names and storage types before reading rows.
+They validate values eagerly for cells and boundaries and per partition
+for transcripts.
+
+Notes
+-----
+XOA 1.0-1.2 uses positive uint64 cell IDs and signed int64 transcript
+assignments with ``-1`` for unassigned events. CSV assignments must be
+decimal because Arrow can wrap hexadecimal input to the sentinel.
+Decode binary feature names and later text IDs strictly as UTF-8.
+
+Native summaries require named float64 columns. Secondary analysis uses
+exact clustering headers and consecutive projection components. Unknown
+metrics retain their original text.
 
 References
 ----------
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.xenium._version import Family
 
 STRING = pa.string()
+_TEXT_STORAGE = (STRING, pa.large_string(), pa.binary(), pa.large_binary())
 STRING_DTYPE = pd.ArrowDtype(STRING)
 FLOAT64 = pa.float64()
 FLOAT32 = pa.float32()
@@ -175,9 +176,9 @@ def summary_columns(  # noqa: PLR0913, RUF100 - Native metadata and the external
         raise context.error(
             path, found=f"cell_summary of shape {shape} with columns {columns!r}", expected="one named column per value"
         )
-    if any(not isinstance(name, str) for name in columns):
-        raise context.error(path, found=f"cell_summary columns {columns!r}", expected="string column names")
     names = tuple(name for name in columns if isinstance(name, str))
+    if len(names) != len(columns):
+        raise context.error(path, found=f"cell_summary columns {columns!r}", expected="string column names")
     validate_header(names, ("nucleus_centroid_x", "nucleus_centroid_y"), path=path, context=context)
     if dtype.kind != "f" or dtype.itemsize != np.dtype(np.float64).itemsize:
         raise context.error(path, found=f"cell_summary dtype {dtype}", expected="float64 cell_summary storage")
@@ -246,12 +247,11 @@ def _id_type(family: Family) -> pa.DataType:
 
 def cell_types(family: Family) -> pa.Schema:
     """Return the declared types of the documented cells-table columns."""
-    counts = (*CELL_REQUIRED_COUNTS, *CELL_OPTIONAL_COUNTS)
     return pa.schema(
         [
             (CELL_ID, _id_type(family)),
             *((name, FLOAT64) for name in CELL_FLOATS),
-            *((name, UINT64) for name in counts),
+            *((name, UINT64) for name in (*CELL_REQUIRED_COUNTS, *CELL_OPTIONAL_COUNTS)),
             ("segmentation_method", STRING),
             ("z_level", FLOAT64),
         ]
@@ -265,30 +265,18 @@ def boundary_types(family: Family) -> pa.Schema:
     )
 
 
-def boundary_columns(names: Sequence[str], *, path: Path, context: ReaderErrorContext) -> tuple[str, ...]:
-    """Select documented vertex fields and the mask label when present."""
-    validate_header(names, BOUNDARY_REQUIRED, path=path, context=context)
-    return (*BOUNDARY_REQUIRED, *((LABEL_ID,) if LABEL_ID in names else ()))
-
-
 def transcript_types(family: Family) -> pa.Schema:
     """Return the declared transcript types, retaining signed unassigned ``-1`` IDs."""
     assignment_type = pa.int64() if family == "integer_ids" else STRING
     return pa.schema((TRANSCRIPT_REQUIRED | {CELL_ID: assignment_type} | TRANSCRIPT_OPTIONAL).items())
 
 
-def header_types(names: Sequence[str], declared: pa.Schema) -> dict[str, pa.DataType]:
-    """Return a type for every header column: the declared one, otherwise text."""
+def header_types(names: Sequence[str], declared: pa.Schema, *, keep_extra: bool) -> dict[str, pa.DataType]:
+    """Project in schema order or retain the full header in file order with extra CSV fields as text."""
+    if not keep_extra:
+        return {field.name: field.type for field in declared if field.name in names}
     types = {field.name: field.type for field in declared}
     return {name: types.get(name, STRING) for name in names}
-
-
-def transcript_columns(
-    names: Sequence[str], declared: pa.Schema, *, path: Path, context: ReaderErrorContext
-) -> dict[str, pa.DataType]:
-    """Return the projected documented transcript columns of a header and their types."""
-    validate_header(names, tuple(TRANSCRIPT_REQUIRED), path=path, context=context)
-    return {field.name: field.type for field in declared if field.name in names}
 
 
 def cast_column(
@@ -322,22 +310,12 @@ def validate_parquet_types(source: pa.Schema, declared: pa.Schema, *, path: Path
             )
 
 
-def _text_storage(kind: pa.DataType) -> bool:
-    """Recognize the Arrow text and binary encodings accepted by the text decoder."""
-    return (
-        pa.types.is_string(kind)
-        or pa.types.is_large_string(kind)
-        or pa.types.is_binary(kind)
-        or pa.types.is_large_binary(kind)
-    )
-
-
 def _compatible_parquet_type(stored: pa.DataType, field: pa.Field) -> bool:
     """Check whether the stored Parquet type can be decoded as the declared field."""
     if stored == field.type:
         return True
     if pa.types.is_string(field.type):
-        return _text_storage(stored)
+        return stored in _TEXT_STORAGE
     if field.name == CELL_ID:
         return pa.types.is_integer(stored)
     if pa.types.is_boolean(field.type):
@@ -351,7 +329,7 @@ def _compatible_parquet_type(stored: pa.DataType, field: pa.Field) -> bool:
 def normalize_text(column: pa.ChunkedArray, name: str, *, path: Path, context: ReaderErrorContext) -> pa.ChunkedArray:
     """Return non-null ``string`` values; binary text is decoded strictly as UTF-8."""
     kind = column.type
-    if not _text_storage(kind):
+    if kind not in _TEXT_STORAGE:
         raise context.error(path, found=f"{name} of type {kind}", expected=f"{name} as UTF-8 text")
     try:
         # Arrow validates UTF-8 when casting binary to text.

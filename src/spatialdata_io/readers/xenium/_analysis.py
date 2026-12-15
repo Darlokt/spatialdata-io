@@ -1,12 +1,18 @@
 """Read opt-in Xenium secondary analysis aligned to the cells by exact barcode.
 
-XOA writes an extracted ``analysis/`` directory (1.0.x) or ``analysis.tar.gz``
-(1.9+) with one schema from XOA 1.0.2 to 4.0:
+Read the selected CSVs eagerly and close each stream before opening the
+next. Read archive members in physical order and return annotations in
+path order, matching the extracted directory.
+
+Notes
+-----
+The reader accepts these layouts in ``analysis/`` and ``analysis.tar.gz``
+as observed in XOA 1.0.2 to 4.0 outputs.
 
 - ``clustering/<method>/clusters.csv``: ``Barcode,Cluster`` with positive
   integer clusters, becoming the categorical observation column ``<method>``
   whose text categories (``"1"``, ``"2"``, ...) follow numeric order, as
-  scanpy clusterings do;
+  scanpy clusterings do.
 - ``pca/<method>/projection.csv`` and ``umap/<method>/projection.csv``:
   ``Barcode,PC-1..`` or ``Barcode,UMAP-1..``, becoming float64
   ``obsm["pca_<method>"]`` and ``obsm["umap_<method>"]``.
@@ -163,7 +169,7 @@ def _members(
     if isinstance(source, AnalysisDirectory):
         files: list[tuple[AnalysisKind, str, Path]] = []
         for relative, path in source.files:
-            identity = _identity(relative.as_posix(), seen, path, context)
+            identity = _identity(relative, seen, path, context)
             if identity is not None:
                 files.append((*identity, path))
         for order, (kind, method, path) in enumerate(files):
