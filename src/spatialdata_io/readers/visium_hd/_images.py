@@ -41,7 +41,7 @@ from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.png import read_png
-from spatialdata_io.readers._utils.image.preview import validate_preview_grid
+from spatialdata_io.readers._utils.image.preview import PreviewReference, validate_preview_grid
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff, inspect_tiff_if_recognized
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
@@ -166,43 +166,40 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
 ) -> dict[str, DataArray | DataTree]:
     """Construct selected rasters without executing pixel tasks.
 
-    Check preview dimensions against the original when available, otherwise
-    compare lowres against hires. A single preview has no independent check.
+    Check each preview's full-resolution and global extents. Compare its
+    dimensions with the original if supplied, otherwise compare lowres with hires.
     """
     fullres = None if layout.fullres is None else _read_fullres(layout.fullres, options, version=version)
-    fullres_shape = None if fullres is None else (int(fullres.pixels.shape[2]), int(fullres.pixels.shape[1]))
-    # If there is no original image, the hires preview supplies the reference
-    # dimensions for validating the lowres preview.
+    reference = None
+    if fullres is not None:
+        height, width = (int(size) for size in fullres.pixels.shape[1:])
+        reference = PreviewReference((width, height), "full-resolution image")
+
     images: dict[str, DataArray | DataTree] = {}
-    hires_shape: tuple[int, int] | None = None
-    for name, artifact, path, scale in (
-        ("hires_image", "hires image", layout.hires, scales.hires),
-        ("lowres_image", "lowres image", layout.lowres, scales.lowres),
+    for name, path, scale in (
+        ("hires", layout.hires, scales.hires),
+        ("lowres", layout.lowres, scales.lowres),
     ):
         if path is None:
             continue
-
-        context = ReaderErrorContext("visium_hd", artifact, version)
+        context = ReaderErrorContext("visium_hd", f"{name} image", version)
         image = _Image(*normalize_cyx_image(read_png(path, context=context), None, context=context))
-
         height, width = (int(size) for size in image.pixels.shape[1:])
-        reference = fullres_shape if fullres_shape is not None else hires_shape
-        if reference is not None:
-            ratio = scale if fullres_shape is not None else scale / scales.hires
-            validate_preview_grid(
-                (width, height),
-                ratio,
-                reference,
-                tolerance=1 if fullres_shape is not None else 1 + ratio,
-                reference_name="full-resolution image" if fullres_shape is not None else "hires image",
-                context=context,
-                path=path,
-            )
-        if name == "hires_image":
-            hires_shape = (width, height)
+        shape = (width, height)
+        validate_preview_grid(shape, scale, reference=reference, context=context, path=path)
+        if reference is None and name == "hires":
+            reference = PreviewReference(shape, "hires image", scale)
 
-        matrix = frame.image_pixels_to_global @ np.diag([1 / scale, 1 / scale, 1.0])
-        images[name] = _parse(image, matrix, options.raster)
+        # Affine extrema occur at the four outer pixel corners.
+        corners = np.array([[0, 0, 1], [width, 0, 1], [width, height, 1], [0, height, 1]], dtype=np.float64)
+        with np.errstate(over="ignore", invalid="ignore"):
+            matrix = frame.image_pixels_to_global @ np.diag([1 / scale, 1 / scale, 1.0])
+            coordinates = corners @ matrix.T
+        if not np.isfinite(coordinates).all():
+            raise context.error(
+                path, found=f"{shape} at scale {scale}", expected="finite global coordinates at every preview corner"
+            )
+        images[f"{name}_image"] = _parse(image, matrix, options.raster)
 
     if fullres is not None:
         images["fullres_image"] = _parse(fullres, frame.image_pixels_to_global, options.raster)

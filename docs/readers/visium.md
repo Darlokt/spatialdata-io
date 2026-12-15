@@ -212,7 +212,14 @@ If you supply a full-resolution image, use the original Space Ranger image and
 select the TIFF series with the same level-zero grid and orientation.
 ```
 
-The reader checks the width and height of each preview against the original using the declared scale, regardless of image format or calibration. When only the previews are available, it compares their dimensions using the ratio of their scales. Each preview can differ by one pixel per axis through rounding or padding. When comparing two previews this yields a tolerance of `1 + lowres_scale / hires_scale` lowres pixels. A single preview without an original has no independent reference. The transforms always use the declared factors.
+The reader checks the width and height of each preview against the original
+using the declared scale, regardless of image format or calibration. When only
+the previews are available, it compares their dimensions using the ratio of
+their scales. Each preview can differ by one pixel per axis through rounding or
+padding. When comparing two previews this yields a tolerance of
+`1 + lowres_scale / hires_scale` lowres pixels. Even a single preview without
+an independent reference must have a finite extent in full-resolution pixels.
+The transforms always use the declared factors.
 
 The reader adds `global` when `PhysicalSizeX` and `PhysicalSizeY` describe the
 selected spatial axes and agree within a relative tolerance of `1e-12` in

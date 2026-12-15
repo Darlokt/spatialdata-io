@@ -62,7 +62,7 @@ def test_second_image_plane_orientation(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("shape", "dtype", "error"),
-    [((2, 8, 9), "u2", "2D axes"), ((8, 9), "f4", "integer label"), ((9, 8), "u2", "pixel extent")],
+    [((2, 8, 9), "u2", "one YX plane"), ((8, 9), "f4", "integer label"), ((9, 8), "u2", "pixel extent")],
 )
 def test_mask_grid(tmp_path: Path, shape: tuple[int, ...], dtype: str, error: str) -> None:
     tifffile.imwrite(tmp_path / "raw.ome.tif", np.ones((8, 9), dtype="u2"))

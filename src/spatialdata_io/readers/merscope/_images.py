@@ -25,7 +25,7 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
@@ -51,12 +51,7 @@ def _read_channel(path: ArtifactFile) -> Array:
     metadata = inspect_tiff(path, context=_CHANNEL_CONTEXT)
     selection = select_level(metadata, None, 0, context=_CHANNEL_CONTEXT)
     raster = read_tiff(selection, context=_CHANNEL_CONTEXT)
-    try:
-        array = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
-    except ValueError as error:
-        raise _CHANNEL_CONTEXT.error(
-            path, found=str(error), expected="a YX plane with only singleton nonspatial axes"
-        ) from error
+    array = normalize_yx_plane(raster, context=_CHANNEL_CONTEXT)
     if array.dtype.kind not in {"u", "i", "f"}:
         raise _CHANNEL_CONTEXT.error(
             path, found=str(array.dtype), expected="real integer or floating-point grayscale pixels"

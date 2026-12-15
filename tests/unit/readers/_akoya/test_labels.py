@@ -31,7 +31,7 @@ class TestReadMask:
         [
             ((10, 8), "float32", 1, "integer instance"),
             ((10, 8), "uint16", 4, "top-left"),
-            ((2, 10, 8), "uint16", 1, "one YX mask plane"),
+            ((2, 10, 8), "uint16", 1, "one YX plane"),
             ((5, 4), "uint16", 1, "equal extents"),
         ],
     )

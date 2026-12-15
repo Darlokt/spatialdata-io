@@ -34,7 +34,7 @@ from spatialdata.transformations import Scale
 from spatialdata.transformations import Sequence as TransformSequence
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.png import read_png
@@ -132,12 +132,7 @@ def read_labels(
     """Return lazy integer YX labels and their dtype, matching any selected image grid."""
     path = item.path
     raster = _source(path, item.encoding, _LABEL_CONTEXT)
-    try:
-        labels = normalize_raster_axes(raster.data, raster.axes, target_axes=_LABEL_AXES)
-    except ValueError as error:
-        raise _LABEL_CONTEXT.error(
-            path, found=str(error), expected="spatial axes ('y', 'x') with only singleton additional axes"
-        ) from error
+    labels = normalize_yx_plane(raster, context=_LABEL_CONTEXT)
 
     if grid is not None and labels.shape != grid:
         raise _LABEL_CONTEXT.error(path, found=f"YX shape {labels.shape}", expected=f"the FOV image grid {grid}")

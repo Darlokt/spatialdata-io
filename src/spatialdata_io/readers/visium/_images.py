@@ -35,7 +35,7 @@ from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.ome import PIXEL_SIZE_RTOL, ome_pixel_sizes_um
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.png import read_png
-from spatialdata_io.readers._utils.image.preview import validate_preview_grid
+from spatialdata_io.readers._utils.image.preview import PreviewReference, validate_preview_grid
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import (
@@ -214,7 +214,7 @@ def read_previews(
     """
     images: dict[str, DataArray | DataTree] = {}
     version = source.spots.version if source.spots else None
-    hires_shape = None
+    reference = None if fullres_shape is None else PreviewReference(fullres_shape, "full-resolution image")
     for name, path, scale in (
         ("hires", source.hires_image, grid.scales.hires),
         ("lowres", source.lowres_image, grid.scales.lowres),
@@ -226,28 +226,9 @@ def read_previews(
         height, width = (int(size) for size in image.shape[1:])
         shape = (width, height)
 
-        if fullres_shape is not None:
-            validate_preview_grid(
-                shape,
-                scale,
-                fullres_shape,
-                tolerance=1,
-                reference_name="full-resolution image",
-                context=context,
-                path=path,
-            )
-        elif hires_shape is not None:
-            ratio = scale / grid.scales.hires
-            validate_preview_grid(
-                shape, ratio, hires_shape, tolerance=1 + ratio, reference_name="hires image", context=context, path=path
-            )
-
-        if not isfinite(max(shape) / scale):
-            raise context.error(
-                path, found=f"{shape} at scale {scale}", expected="finite preview extent in full-resolution pixels"
-            )
-        if name == "hires":
-            hires_shape = (width, height)
+        validate_preview_grid(shape, scale, reference=reference, context=context, path=path)
+        if reference is None and name == "hires":
+            reference = PreviewReference(shape, "hires image", scale)
 
         transformations: dict[str, BaseTransformation] = {
             pixel_frame(grid.dataset_id, name): Identity(),

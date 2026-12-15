@@ -21,7 +21,7 @@ from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
-from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -76,12 +76,7 @@ def _mask(selection: TiffLevelSelection, raster: RasterOptions) -> da.Array:
             )
 
     source = read_tiff(selection, context=_LABELS, row_target=selection.storage.row_target(raster.label_chunks()))
-    try:
-        labels = normalize_raster_axes(source.data, source.axes, target_axes=("y", "x"))
-    except ValueError as error:
-        raise _LABELS.error(
-            selection.path, found=str(error), expected="2D axes YX with only singleton nonspatial axes"
-        ) from error
+    labels = normalize_yx_plane(source, context=_LABELS)
     if labels.dtype.kind not in {"i", "u"}:
         raise _LABELS.error(
             selection.path,

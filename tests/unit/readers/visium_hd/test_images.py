@@ -357,6 +357,20 @@ class TestReadImages:
             read_images(selected, frame, scales, source, _options(), version=VERSION)
         assert error.value.path == (layout.hires if has_hires else layout.lowres)
 
+    def test_preview_must_fit_in_global_coordinates(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "lowres.png")
+        _write_png(path, np.zeros((4, 4, 3), dtype=np.uint8))
+        layout = ImageLayout(None, path, None, None)
+        scales = ScaleFactors(hires=1.0, lowres=4e-308, microns_per_pixel=1.0)
+        # Each axis spans 1e308 full-resolution pixels. Only the (width, 0)
+        # corner overflows after the shear and translation.
+        matrix = np.array([[1.0, -1.0, 1e308], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        frame = replace(_identity_frame(), image_pixels_to_global=matrix)
+        with pytest.raises(ReaderFormatError, match="finite global") as error:
+            read_images(layout, frame, scales, None, _options(), version=VERSION)
+        assert error.value.context == ReaderErrorContext("visium_hd", "lowres image", VERSION)
+        assert error.value.path == path
+
     def test_preview_padding(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
         assert layout.fullres is not None

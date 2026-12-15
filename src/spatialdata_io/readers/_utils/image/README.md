@@ -38,11 +38,14 @@ A vendor reader owns:
 
 ## Validate a scaled preview
 
-`preview.validate_preview_grid()` compares the stored width and height with
-a reference grid multiplied by a declared scale. Supply an absolute tolerance
-in preview pixels and the preview artifact context. The reader chooses the
-reference and accounts for rounding on both grids. Each dimension must
-agree within that tolerance. No pixel data is read.
+`preview.validate_preview_grid(shape, scale, context=..., path=...)` checks
+that a preview's declared scale is positive and finite and its width and
+height fit in full-resolution pixels. Pass the original image as
+`reference=PreviewReference(shape, name)` or a previously validated preview
+as `reference=PreviewReference(shape, name, scale)`. Both shapes are in
+width, height order. Each preview contributes one pixel of rounding per
+axis, converted to the current grid using the ratio of declared scales.
+The reader chooses the reference and checks the final physical transform.
 
 ## Shared raster options
 
@@ -122,6 +125,11 @@ image = Image2DModel.parse(
 )
 ```
 
+For a grayscale channel or mask, use
+`axes.normalize_yx_plane(raster, context=...)`. It returns a lazy YX array,
+preserves spatial singletons and native chunks, and rejects nonspatial axes
+longer than one. The reader checks the pixel dtype and registration.
+
 `normalize_cyx_image(raster, data_axes, context=...)`
 is the shared 2D image contract of CODEX, DBiT, Visium, Visium HD and the
 Xenium aligned image. It reads the file's declared axes, or the caller's
@@ -188,7 +196,7 @@ the origin of the axes: axes declared by the file are malformed content, so
 the reader raises a `ReaderFormatError` chained from it, with its context and
 the file path; axes given by the caller's `data_axes` keep the `ValueError`,
 which gains a note naming the reader context and path. `normalize_cyx_image`
-applies this rule; other readers apply it locally.
+handles both cases. `normalize_yx_plane` uses only file-declared axes.
 
 ## TIFF and OME metadata
 

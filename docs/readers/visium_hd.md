@@ -542,6 +542,9 @@ original image, or compares lowres against hires when only previews are
 available. The check uses the declared scale factors and allows one pixel of
 rounding or padding per preview axis. For example, Space Ranger 4.0.1 can
 repeat the final lowres row without changing its declared scale factor.
+Even for a single preview, the extent in full-resolution pixels and the
+global coordinates of all four corners must be finite. Otherwise the reader
+raises a `ReaderFormatError` identifying the preview file.
 
 Hires, lowres and requested CytAssist images are resolved independently. For
 each artifact, `spatial/` at the dataset root takes precedence over

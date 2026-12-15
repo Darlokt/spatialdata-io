@@ -674,6 +674,16 @@ class TestRegistration:
 
 
 class TestImagesAndLabels:
+    def test_standalone_preview_extent_must_fit_in_full_resolution_pixels(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,), images=True)
+        spatial = tmp_path / "binned_outputs/square_002um/spatial"
+        path = spatial / "scalefactors_json.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "tissue_hires_scalef": 1e-308}))
+
+        with pytest.raises(ReaderFormatError, match="finite preview extent") as error:
+            visium_hd(tmp_path, elements=("hires_image",))
+        assert error.value.path == spatial / "tissue_hires_image.png"
+
     @pytest.mark.parametrize("bins", ["canonical", "flat", "wrapped"])
     def test_extracted_downloads(self, tmp_path: Path, bins: str) -> None:
         root = tmp_path / "source"

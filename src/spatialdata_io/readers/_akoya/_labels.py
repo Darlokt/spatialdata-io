@@ -30,7 +30,7 @@ from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._akoya._transforms import Placement, validate_xy_affine
-from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
+from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
@@ -72,10 +72,7 @@ def read_mask(
     metadata = inspect_tiff(source.path, context=context, include_pages=True)
     selection = select_level(metadata, None, 0, context=context)
     raster = read_tiff(selection, context=context)
-    try:
-        pixels = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
-    except ValueError as error:
-        raise context.error(source.path, found=str(error), expected="one YX mask plane") from error
+    pixels = normalize_yx_plane(raster, context=context)
 
     orientations = {page.orientation for page in metadata.pages or () if page.orientation is not None}
     if pixels.dtype.kind not in "iu" or orientations - {1}:

@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import dask.array as da
 import numpy as np
 import pytest
 from dask import delayed
+from dask.callbacks import Callback
 
-from spatialdata_io.readers._utils.image.axes import normalize_raster_axes, validate_data_axes
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.image.axes import normalize_raster_axes, normalize_yx_plane, validate_data_axes
+from spatialdata_io.readers._utils.image.raster import LazyRaster
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 class TestValidateDataAxes:
@@ -121,3 +126,27 @@ class TestNormalizeRasterAxes:
 
         with pytest.raises(ValueError, match=match):
             normalize_raster_axes(data, source_axes, target_axes=target_axes, add_missing=add_missing)
+
+
+class TestNormalizeYxPlane:
+    def test_only_drops_nonspatial_singletons_and_preserves_chunks(self) -> None:
+        pixels = np.arange(7, dtype=np.uint16).reshape(1, 7, 1, 1)
+        raster = LazyRaster(da.from_array(pixels, chunks=(1, 3, 1, 1)), tuple("TXyC"), ArtifactFile(Path("plane.tif")))
+        tasks: list[object] = []
+        with Callback(pretask=lambda key, *_: tasks.append(key)):
+            plane = normalize_yx_plane(raster, context=ReaderErrorContext("test", "channel"))
+
+        assert not tasks
+        assert plane.chunks == ((1,), (3, 3, 1))
+        np.testing.assert_array_equal(plane.compute(), pixels[0, :, :, 0].T, strict=True)
+
+    @pytest.mark.parametrize("axes", ["ZYX", "YXS", "CYX", "TYC"])
+    def test_incompatible_declared_axes(self, axes: str) -> None:
+        raster = LazyRaster(da.zeros((2, 3, 4)), tuple(axes), ArtifactFile(Path("mask.tif")))
+        context = ReaderErrorContext("test", "labels", "1.0")
+        with pytest.raises(ReaderFormatError, match="one YX plane") as error:
+            normalize_yx_plane(raster, context=context)
+        assert error.value.context == context
+        assert error.value.path == raster.path
+        assert isinstance(error.value.__cause__, ValueError)
+        assert error.value.found == str(error.value.__cause__)

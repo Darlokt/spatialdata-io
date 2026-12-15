@@ -9,6 +9,10 @@ import dask.array as da
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.image.raster import LazyRaster
+    from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
+
 
 def validate_data_axes(data_axes: object, /) -> str | None:
     """Validate a caller's ``data_axes`` override before any I/O and return it lowercase.
@@ -149,3 +153,17 @@ def normalize_raster_axes(
         result = da.expand_dims(result, axis=result.ndim)
         remaining.append(axis)
     return result.transpose(tuple(remaining.index(axis) for axis in target_axes))
+
+
+def normalize_yx_plane(raster: LazyRaster | TiffRaster, /, *, context: ReaderErrorContext) -> da.Array:
+    """Return one lazy YX plane, dropping only named singleton nonspatial axes.
+
+    Report incompatible file axes against the source artifact. The reader
+    owns pixel type, channel selection and registration.
+    """
+    try:
+        return normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
+    except ValueError as error:
+        raise context.error(
+            raster.path, found=str(error), expected="one YX plane with only singleton nonspatial axes"
+        ) from error
