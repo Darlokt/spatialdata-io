@@ -40,7 +40,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -52,15 +52,10 @@ if TYPE_CHECKING:
 STRING_DTYPE = pd.ArrowDtype(pa.string())
 _CSV_CELL_FIELDS = {"cell_id": pa.uint64(), "region": pa.string(), "x": pa.float64(), "y": pa.float64()}
 REQUIRED_COLUMNS = frozenset(_CSV_CELL_FIELDS)
-CELL_TABLE_CONTEXT = ReaderErrorContext("codex", "cell table")
+CELL_TABLE = ReaderErrorContext("codex", "cell table")
 _CYCLE_COLUMN = re.compile(r"cyc([0-9]+)_ch([0-9]+)")
 _CELL_ID_EXPECTED = "unique uint64 cell identifiers"
 _REGION_EXPECTED = "a positive numeric region or portable nonblank CSV region text"
-
-
-def schema_error(path: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
-    """Describe a cell-table schema violation."""
-    return CELL_TABLE_CONTEXT.error(path, found=found, expected=expected)
 
 
 def cell_columns(columns: list[str], path: ArtifactFile, *, native: bool = False) -> tuple[list[str], list[str]]:
@@ -70,12 +65,12 @@ def cell_columns(columns: list[str], path: ArtifactFile, *, native: bool = False
         or any(not isinstance(column, str) or not column or "\x00" in column for column in columns)
         or len(set(columns)) != len(columns)
     ):
-        raise schema_error(
+        raise CELL_TABLE.error(
             path, found="empty or duplicate column names", expected="nonempty unique source column names"
         )
 
     if not REQUIRED_COLUMNS.issubset(columns):
-        raise schema_error(
+        raise CELL_TABLE.error(
             path, found=f"columns {columns!r}", expected=f"required columns {sorted(REQUIRED_COLUMNS)!r}"
         )
 
@@ -83,10 +78,10 @@ def cell_columns(columns: list[str], path: ArtifactFile, *, native: bool = False
     for field in columns:
         if match := _CYCLE_COLUMN.fullmatch(field):
             if native and any(not token.strip("0") for token in match.groups()):
-                raise schema_error(path, found=field, expected="positive Processor cycle and channel numbers")
+                raise CELL_TABLE.error(path, found=field, expected="positive Processor cycle and channel numbers")
             features.append(field)
     if not features:
-        raise schema_error(path, found="no cycle channels", expected="at least one cycNNN_chNNN expression column")
+        raise CELL_TABLE.error(path, found="no cycle channels", expected="at least one cycNNN_chNNN expression column")
     feature_set = set(features)
     return features, [column for column in columns if column not in feature_set]
 
@@ -102,7 +97,7 @@ def csv_column_names(columns: list[str], path: ArtifactFile) -> tuple[list[str],
         for column in columns:
             name, sep, _ = column.partition(":")
             if sep and (name in REQUIRED_COLUMNS or _CYCLE_COLUMN.fullmatch(name)):
-                raise schema_error(path, found="mixed qualification", expected="plain or fully qualified fields")
+                raise CELL_TABLE.error(path, found="mixed qualification", expected="plain or fully qualified fields")
         return columns, None
 
     names: list[str] = []
@@ -110,7 +105,9 @@ def csv_column_names(columns: list[str], path: ArtifactFile) -> tuple[list[str],
     for column in columns:
         name, _, label = column.partition(":")
         if not label or "\x00" in label:
-            raise schema_error(path, found="empty or NUL-containing long label", expected="nonempty Akoya long labels")
+            raise CELL_TABLE.error(
+                path, found="empty or NUL-containing long label", expected="nonempty Akoya long labels"
+            )
         names.append(name)
         labels.append(label)
     return names, labels
@@ -121,11 +118,11 @@ def fcs_cell_ids(values: pd.Series, path: ArtifactFile) -> pd.Series:
     try:
         identifiers = pc.cast(pa.array(values), pa.uint64(), safe=True)
     except pa.ArrowInvalid as error:
-        raise schema_error(
+        raise CELL_TABLE.error(
             path, found=f"cell_id values that are not uint64 integers ({error})", expected=_CELL_ID_EXPECTED
         ) from error
     if identifiers.null_count:
-        raise schema_error(path, found="missing cell_id", expected=_CELL_ID_EXPECTED)
+        raise CELL_TABLE.error(path, found="missing cell_id", expected=_CELL_ID_EXPECTED)
     return pd.Series(identifiers, index=values.index, dtype=pd.ArrowDtype(pa.uint64()))
 
 
@@ -137,17 +134,17 @@ def region_name(regions: pd.Series, path: ArtifactFile, *, expected_region: str 
     export with no external region constraint.
     """
     if regions.isna().any() or regions.ne(regions.iloc[0]).any():
-        raise schema_error(path, found="missing or multiple regions", expected="one non-null region per cell table")
+        raise CELL_TABLE.error(path, found="missing or multiple regions", expected="one non-null region per cell table")
 
     region = regions.iloc[0]
     if isinstance(region, (int, float, np.integer, np.floating)):
         if isinstance(region, bool) or not np.isfinite(region) or region <= 0 or region != int(region):
-            raise schema_error(path, found=f"region {region!r}", expected=_REGION_EXPECTED)
+            raise CELL_TABLE.error(path, found=f"region {region!r}", expected=_REGION_EXPECTED)
         name = str(int(region))
     elif isinstance(region, str) and re.fullmatch(r"[\w. +()-]+", region) and region.strip(" ."):
         name = region
     else:
-        raise schema_error(path, found=f"region {region!r}", expected=_REGION_EXPECTED)
+        raise CELL_TABLE.error(path, found=f"region {region!r}", expected=_REGION_EXPECTED)
 
     if expected_region is None or name == expected_region:
         return name
@@ -159,7 +156,7 @@ def region_name(regions: pd.Series, path: ArtifactFile, *, expected_region: str 
         and source_number[1].lstrip("0") == expected_number[1].lstrip("0")
     ):
         return name
-    raise schema_error(path, found=f"region {name!r}", expected=f"the selected artifact region {expected_region!r}")
+    raise CELL_TABLE.error(path, found=f"region {name!r}", expected=f"the selected artifact region {expected_region!r}")
 
 
 def csv_types(columns: list[str], features: list[str]) -> pa.Schema:
@@ -178,7 +175,7 @@ def validate_csv_annotations(annotations: pa.Table, path: ArtifactFile) -> None:
             continue
         matches = pc.call_function("match_substring", [annotations[field.name]], options=options)
         if pc.call_function("any", [matches]).as_py():
-            raise schema_error(
+            raise CELL_TABLE.error(
                 path, found=f"NUL character in {field.name!r}", expected="text fields without NUL characters"
             )
 
@@ -187,7 +184,7 @@ def validate_fcs_metadata(frame: pd.DataFrame, path: ArtifactFile) -> None:
     """Require real numeric types without converting native FCS annotations."""
     for dtype in frame.dtypes:
         if dtype.kind not in "iuf":
-            raise schema_error(path, found=f"FCS parameter dtype {dtype}", expected="real numeric event parameters")
+            raise CELL_TABLE.error(path, found=f"FCS parameter dtype {dtype}", expected="real numeric event parameters")
 
 
 def expression_dtype(frame: pd.DataFrame, features: list[str], path: ArtifactFile) -> np.dtype:
@@ -199,24 +196,24 @@ def expression_dtype(frame: pd.DataFrame, features: list[str], path: ArtifactFil
             dtype = np.dtype(dtype.pyarrow_dtype.to_pandas_dtype())
 
         if not isinstance(dtype, np.dtype) or dtype.kind not in "iuf":
-            raise schema_error(
+            raise CELL_TABLE.error(
                 path, found="nonnumeric cycle values or x/y coordinates", expected="finite real numeric values"
             )
         dtypes.append(dtype)
 
     if len(set(dtypes)) != 1:
-        raise schema_error(path, found=f"mixed numeric widths {dtypes}", expected="one native event dtype")
+        raise CELL_TABLE.error(path, found=f"mixed numeric widths {dtypes}", expected="one native event dtype")
     return dtypes[0]
 
 
 def validate_observations(observations: pd.DataFrame, path: ArtifactFile) -> npt.NDArray[np.number]:
     """Validate normalized uint64 cell identity and finite region-pixel coordinates."""
     if not observations["cell_id"].is_unique:
-        raise schema_error(path, found="duplicate cell_id values", expected=_CELL_ID_EXPECTED)
+        raise CELL_TABLE.error(path, found="duplicate cell_id values", expected=_CELL_ID_EXPECTED)
 
     coordinates = observations[["x", "y"]].to_numpy(dtype=expression_dtype(observations, ["x", "y"], path))
     if not np.isfinite(coordinates).all():
-        raise schema_error(path, found="invalid x/y coordinates", expected="finite real region pixel coordinates")
+        raise CELL_TABLE.error(path, found="invalid x/y coordinates", expected="finite real region pixel coordinates")
 
     return coordinates
 
@@ -227,11 +224,11 @@ def fcs_columns(
     """Check original FCS declarations before using the decoder's normalized channel index."""
     rows, width = shape
     if meta.get("mode", "").upper() != "L" or not re.fullmatch("0+", meta.get("nextdata", "")):
-        raise schema_error(path, found="invalid MODE or NEXTDATA", expected="one list-mode FCS dataset")
+        raise CELL_TABLE.error(path, found="invalid MODE or NEXTDATA", expected="one list-mode FCS dataset")
     if not rows:
-        raise schema_error(path, found="no cells", expected="a nonempty cell population")
+        raise CELL_TABLE.error(path, found="no cells", expected="a nonempty cell population")
     if meta.get("tot", "").lstrip("0") != str(rows) or meta.get("par", "").lstrip("0") != str(width):
-        raise schema_error(
+        raise CELL_TABLE.error(
             path, found=f"decoded shape {shape}", expected=f"$TOT={meta.get('tot')} and $PAR={meta.get('par')}"
         )
 
@@ -241,7 +238,7 @@ def fcs_columns(
     # readfcs drops orphan PnS entries from channels and inserts empty missing labels.
     declared = {k for k in meta if re.fullmatch(r"p[0-9]+[ns]", k)}
     if not names <= declared <= names | labels or channels.index.tolist() != list(ordinals):
-        raise schema_error(
+        raise CELL_TABLE.error(
             path,
             found=f"parameter declarations {sorted(declared)}",
             expected=f"PnN and optional PnS ordinals 1 through {width}",
@@ -249,5 +246,5 @@ def fcs_columns(
 
     columns = [meta[f"p{i}n"] for i in ordinals]
     if "PnN" not in channels or columns != channels["PnN"].tolist():
-        raise schema_error(path, found="inconsistent FCS parameters", expected="one ordered PnN per event channel")
+        raise CELL_TABLE.error(path, found="inconsistent FCS parameters", expected="one ordered PnN per event channel")
     return columns

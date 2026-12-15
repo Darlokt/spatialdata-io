@@ -9,7 +9,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.codex._schemas import (
     cell_columns,
@@ -78,8 +78,14 @@ class TestFcsCellIds:
         ],
     )
     def test_invalid_native_ids(self, tmp_path: Path, values: pd.Series) -> None:
-        with pytest.raises(ReaderFormatError, match="cell_id"):
-            fcs_cell_ids(values, ArtifactFile(tmp_path / "cells.fcs"))
+        path = ArtifactFile(tmp_path / "cells.fcs")
+        with pytest.raises(ReaderFormatError, match="cell_id") as caught:
+            fcs_cell_ids(values, path)
+        assert caught.value.context == ReaderErrorContext("codex", "cell table")
+        assert caught.value.path == path
+        assert "uint64" in caught.value.expected
+        if not values.isna().any():
+            assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
 
 
 class TestValidateObservations:

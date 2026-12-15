@@ -12,7 +12,7 @@ from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.experimental.iss._schemas import label_ids, validate_table
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
@@ -28,6 +28,7 @@ def test_name_grammar(tmp_path: Path, name: str) -> None:
     path = ArtifactFile(tmp_path / "table.h5ad")
     with pytest.raises(ReaderFormatError, match="observation name") as caught:
         label_ids(pd.DataFrame(index=[name]), column=None, label_dtype=np.dtype("int8"), path=path)
+    assert caught.value.context == ReaderErrorContext("iss", "table")
     assert caught.value.path == path
 
 

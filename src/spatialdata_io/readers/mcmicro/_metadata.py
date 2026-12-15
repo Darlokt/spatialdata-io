@@ -29,7 +29,7 @@ import yaml
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.mcmicro._schemas import (
     MARKERS_CONTEXT,
@@ -59,11 +59,6 @@ class Workflow:
     revision: str | None = None
 
 
-def _error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
-    """Describe a malformed or inconsistent workflow declaration."""
-    return _CONTEXT.error(path, found=found, expected=expected)
-
-
 def _yaml(path: ArtifactFile) -> yaml.Node:
     """Parse one parameter document as inert YAML nodes without constructing tagged objects."""
     try:
@@ -73,11 +68,11 @@ def _yaml(path: ArtifactFile) -> yaml.Node:
         add_reader_context(error, context=_CONTEXT, path=path)
         raise
     except UnicodeDecodeError as error:
-        raise _error(path, "invalid UTF-8", "UTF-8 YAML") from error
+        raise _CONTEXT.error(path, found="invalid UTF-8", expected="UTF-8 YAML") from error
     except (yaml.YAMLError, RecursionError) as error:
-        raise _error(path, f"malformed YAML: {error}", "one YAML document") from error
+        raise _CONTEXT.error(path, found=f"malformed YAML: {error}", expected="one YAML document") from error
     if node is None:
-        raise _error(path, "an empty document", "a mapping")
+        raise _CONTEXT.error(path, found="an empty document", expected="a mapping")
     return node
 
 
@@ -86,10 +81,10 @@ def _member(node: yaml.Node | None, key: str, path: ArtifactFile, *, required: b
     if node is None and not required:
         return None
     if not isinstance(node, yaml.MappingNode):
-        raise _error(path, f"non-mapping for {key!r}", "a mapping")
+        raise _CONTEXT.error(path, found=f"non-mapping for {key!r}", expected="a mapping")
     values = [v for k, v in node.value if isinstance(k, yaml.ScalarNode) and k.value == key]
     if len(values) > 1 or (required and not values):
-        raise _error(path, f"{len(values)} {key!r} entries", f"exactly one {key!r} entry")
+        raise _CONTEXT.error(path, found=f"{len(values)} {key!r} entries", expected=f"exactly one {key!r} entry")
     return values[0] if values else None
 
 
@@ -102,7 +97,7 @@ def _flag(node: yaml.Node | None, key: str, path: ArtifactFile) -> bool:
         value = yaml.SafeLoader.bool_values.get(flag.value.lower())
         if value is not None:
             return value
-    raise _error(path, f"workflow.{key} tagged {flag.tag}", f"a boolean workflow.{key}")
+    raise _CONTEXT.error(path, found=f"workflow.{key} tagged {flag.tag}", expected=f"a boolean workflow.{key}")
 
 
 def _text(node: yaml.Node | None, key: str, path: ArtifactFile) -> str:
@@ -111,7 +106,7 @@ def _text(node: yaml.Node | None, key: str, path: ArtifactFile) -> str:
     if value is None:
         return ""
     if not isinstance(value, yaml.ScalarNode):
-        raise _error(path, f"{key} tagged {value.tag}", "a literal option string")
+        raise _CONTEXT.error(path, found=f"{key} tagged {value.tag}", expected="a literal option string")
     return value.value
 
 
@@ -137,7 +132,7 @@ def read_workflow(
     )
     options = _member(root, "options", path) if masks or table or (tma and cores) else None
     if tma and cores and "--outputChan" in _text(options, "coreograph", path):
-        raise _error(path, "Coreograph --outputChan", "an all-channel core")
+        raise _CONTEXT.error(path, found="Coreograph --outputChan", expected="an all-channel core")
 
     mode = None
     if masks:
@@ -175,16 +170,18 @@ def read_nfcore(path: ArtifactFile, *, masks: bool) -> Workflow:
     report = read_json_object(path, context=_CONTEXT)
     tma, backsub = report.get("tma_dearray"), report.get("backsub")
     if not isinstance(tma, bool) or not isinstance(backsub, bool):
-        raise _error(path, f"tma_dearray={tma!r}, backsub={backsub!r}", "two JSON booleans")
+        raise _CONTEXT.error(path, found=f"tma_dearray={tma!r}, backsub={backsub!r}", expected="two JSON booleans")
 
     methods = ()
     if masks:
         raw = report.get("segmentation")
         if not isinstance(raw, str):
-            raise _error(path, f"segmentation={raw!r}", "comma-separated segmenters")
+            raise _CONTEXT.error(path, found=f"segmentation={raw!r}", expected="comma-separated segmenters")
         methods = tuple(raw.split(",")) if raw else ()
         if len(set(methods)) != len(methods) or set(methods) - {"cellpose", "mesmer", "mccellpose"}:
-            raise _error(path, f"segmentation={raw!r}", "unique cellpose, mesmer or mccellpose methods")
+            raise _CONTEXT.error(
+                path, found=f"segmentation={raw!r}", expected="unique cellpose, mesmer or mccellpose methods"
+            )
     return Workflow("nf_core", tma, "backsub" if backsub else None, methods)
 
 

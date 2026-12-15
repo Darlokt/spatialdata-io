@@ -33,7 +33,7 @@ from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 from spatialdata_io.readers.steinbock._schemas import (
-    CELL_TABLE_CONTEXT,
+    CELL_TABLE,
     CENTROIDS,
     EMBEDDED_DIMENSIONS,
     EMBEDDED_EXTENTS,
@@ -43,7 +43,6 @@ from spatialdata_io.readers.steinbock._schemas import (
     embedded_metadata,
     instance_identifiers,
     measured_channels,
-    table_error,
     validate_table,
 )
 
@@ -65,7 +64,7 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
     Prepare the imported annotations and positions in place, deferring final
     linkage until every raster target exists.
     """
-    table = read_owned_h5ad(path, context=CELL_TABLE_CONTEXT)
+    table = read_owned_h5ad(path, context=CELL_TABLE)
     obs, var = validate_table(table, path)
     # pandas-stubs also covers non-string group keys and non-DataFrame groupers.
     groups = cast("dict[str, NDArray[np.intp]]", obs.groupby("Image", observed=True, sort=False).indices)
@@ -89,9 +88,9 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
     obs["cell_id"] = pd.Series(ids, index=obs.index, dtype=pd.ArrowDtype(dtype))
     obs["region"] = pd.Categorical(obs["Image"].map(regions))
 
-    palettes.validate(table, context=CELL_TABLE_CONTEXT, path=path)
-    prepare_anndata_dataframe(obs, context=CELL_TABLE_CONTEXT)
-    prepare_anndata_dataframe(var, context=CELL_TABLE_CONTEXT)
+    palettes.validate(table, context=CELL_TABLE, path=path)
+    prepare_anndata_dataframe(obs, context=CELL_TABLE)
+    prepare_anndata_dataframe(var, context=CELL_TABLE)
     return table
 
 
@@ -104,11 +103,11 @@ def _reconcile_acquisitions(
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Match owners, grids and channels before deriving label limits and region names."""
     if groups.keys() != rasters.keys():
-        raise table_error(
+        raise CELL_TABLE.error(
             path,
-            f"missing {sorted(rasters.keys() - groups.keys())[:5]}, "
+            found=f"missing {sorted(rasters.keys() - groups.keys())[:5]}, "
             f"unexpected {sorted(groups.keys() - rasters.keys())[:5]}",
-            "at least one observation for each selected mask and no other owners",
+            expected="at least one observation for each selected mask and no other owners",
         )
 
     metadata = embedded_metadata(obs, groups, path)
@@ -120,10 +119,10 @@ def _reconcile_acquisitions(
             item.grid.add_metadata(metadata[name], source="H5AD", path=path)
         image = item.image
         if panel is not None and image is not None and image.named and (missing := panel.difference(image.channels)):
-            raise table_error(
+            raise CELL_TABLE.error(
                 path,
-                f"{name} missing {sorted(missing)[:5]} in {image.source.file}",
-                "every measured channel_name in the named OME image",
+                found=f"{name} missing {sorted(missing)[:5]} in {image.source.file}",
+                expected="every measured channel_name in the named OME image",
             )
         if item.labels is None:
             message = "A linked table requires mask targets."
@@ -143,7 +142,9 @@ def _prepare_names(
     """
     occupied = set(generated).intersection(obs.columns)
     if occupied:
-        raise table_error(path, f"occupied obs columns {sorted(occupied)}", "free generated observation columns")
+        raise CELL_TABLE.error(
+            path, found=f"occupied obs columns {sorted(occupied)}", expected="free generated observation columns"
+        )
 
     columns = [name for name in obs.columns if name != "image"]
     obs_names = sanitize_column_names(
@@ -156,13 +157,15 @@ def _prepare_names(
     for axis, frame, original, final in (("obs", obs, columns, obs_names), ("var", var, features, var_names)):
         index = frame.index.name
         if index in final and index not in original:
-            raise table_error(
+            raise CELL_TABLE.error(
                 path,
-                f"{axis} column {original[final.index(index)]!r} becomes index name {index!r}",
-                "distinct index and sanitized names",
+                found=f"{axis} column {original[final.index(index)]!r} becomes index name {index!r}",
+                expected="distinct index and sanitized names",
             )
     if obs.index.name in generated:
-        raise table_error(path, f"obs index {obs.index.name!r} matches a generated column", "a distinct index name")
+        raise CELL_TABLE.error(
+            path, found=f"obs index {obs.index.name!r} matches a generated column", expected="a distinct index name"
+        )
 
     if "image" in obs:
         del obs["image"]
@@ -198,7 +201,9 @@ def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row grou
         grid = rasters[name].grid
         xy = native[rows]
         if (xy < 0).any() or (xy[:, 0] > grid.shape[1] - 1).any() or (xy[:, 1] > grid.shape[0] - 1).any():
-            raise table_error(path, f"centroids outside {name!r}", f"zero-based pixel centres within YX {grid.shape}")
+            raise CELL_TABLE.error(
+                path, found=f"centroids outside {name!r}", expected=f"zero-based pixel centres within YX {grid.shape}"
+            )
         pixels[name] = f"regionprops_{grid.acquisition.token}"
         if physical is not None and grid.calibration is not None:
             calibration = grid.calibration
@@ -248,7 +253,7 @@ def link_table(table: ad.AnnData, path: ArtifactFile) -> ad.AnnData:
     duplicates: list[SparseDuplicateSummary] = []
     normalize_owned_anndata(
         table,
-        context=CELL_TABLE_CONTEXT,
+        context=CELL_TABLE,
         path=path,
         duplicate_sums=duplicates,
         expression_layers=("counts",) if "counts" in table.layers else (),
@@ -257,7 +262,7 @@ def link_table(table: ad.AnnData, path: ArtifactFile) -> ad.AnnData:
     result = parse_linked_table(
         table,
         TableLinkage(tuple(table.obs["region"].unique()), "region", "cell_id"),
-        context=CELL_TABLE_CONTEXT,
+        context=CELL_TABLE,
         path=path,
     )
     if duplicates:

@@ -25,7 +25,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
-from spatialdata_io.readers.steinbock._schemas import CELL_TABLE_CONTEXT, IMAGE_METADATA_CONTEXT
+from spatialdata_io.readers.steinbock._schemas import CELL_TABLE, IMAGE_METADATA_CONTEXT
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -209,9 +209,9 @@ def discover_layout(
     table = None
     if "table" in selected:
         table = (
-            root.file("cells.h5ad", context=CELL_TABLE_CONTEXT)
+            root.file("cells.h5ad", context=CELL_TABLE)
             if table_file is None
-            else root.caller_file(table_file, context=CELL_TABLE_CONTEXT)
+            else root.caller_file(table_file, context=CELL_TABLE)
         )
     return MaskLayout(
         tuple(mask_sources), metadata, table, (directory.name or root.path.name) if directory is not None else "masks"

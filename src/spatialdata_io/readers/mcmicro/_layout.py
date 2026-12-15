@@ -36,6 +36,7 @@ from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetR
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.mcmicro._metadata import Workflow, read_nfcore, read_workflow
 from spatialdata_io.readers.mcmicro._nfcore import nfcore_pairs
+from spatialdata_io.readers.mcmicro._schemas import MARKERS_CONTEXT
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -48,7 +49,6 @@ Element = Literal[
 ]
 _TIFF = (".tif", ".tiff", ".btf")
 _CONTEXT = ReaderErrorContext("mcmicro", "layout")
-_PANEL = ReaderErrorContext("mcmicro", "markers")
 _PRODUCTS = {
     "cell": "cell",
     "nuclei": "nucleus",
@@ -473,14 +473,16 @@ def discover_layout(
         image = root.file(f"{prefix}/{sample}_backsub.ome.tif", context=_CONTEXT)
         reduced = None
         if panels:
-            reduced = root.file(f"backsub/{sample}_backsub.csv" if nf else "background/markers_bs.csv", context=_PANEL)
+            reduced = root.file(
+                f"backsub/{sample}_backsub.csv" if nf else "background/markers_bs.csv", context=MARKERS_CONTEXT
+            )
         corrected = ImageSource(image, reduced, "nf_core_backsub" if nf else "markers")
 
     if markers_file is not None:
-        original = root.caller_file(markers_file, context=_PANEL)
+        original = root.caller_file(markers_file, context=MARKERS_CONTEXT)
     elif "registered_image" in selected or (panels and not corrected):
         panel_format = "prelude" if nf else "markers"
-        original = root.file("prelude/markers_markersheet_mqc.tsv" if nf else "markers.csv", context=_PANEL)
+        original = root.file("prelude/markers_markersheet_mqc.tsv" if nf else "markers.csv", context=MARKERS_CONTEXT)
 
     parent = (
         ImageSource(root.file(registration.path, context=_CONTEXT), original, panel_format)

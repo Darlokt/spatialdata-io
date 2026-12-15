@@ -50,6 +50,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
 from spatialdata_io.readers.codex._images import Montage, TiffImage, inspect_cim, inspect_image
+from spatialdata_io.readers.codex._schemas import CELL_TABLE
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -71,7 +72,6 @@ _MASK = re.compile(r"(?:^|[_-])(?:mask|labels)(?:\.ome|\.er)?\.(?:tiff?|btf|qpti
 _PROCESSING_RUN = re.compile(r"processed_.+", re.IGNORECASE)
 _SEGMENTATION_RUN = re.compile(r"segm-.+", re.IGNORECASE)
 _LAYOUT_CONTEXT = ReaderErrorContext("codex", "dataset layout")
-_CELL_CONTEXT = ReaderErrorContext("codex", "cell table")
 _IMAGE_CONTEXT = ReaderErrorContext("codex", "stitched image")
 _EXPERIMENT_CONTEXT = ReaderErrorContext("codex", "experiment calibration")
 _CHANNEL_CONTEXT = ReaderErrorContext("codex", "montage channel names")
@@ -242,7 +242,7 @@ def _table(
     """Prefer one equivalent CSV after requiring the selected signal for this region."""
     matches = [p for p in paths if signal is None or _compensation(p) == signal]
     if not matches:
-        raise _CELL_CONTEXT.error(
+        raise CELL_TABLE.error(
             paths[0].parent,
             found=f"table candidates {paths}",
             expected=f"a table with the {signal!r} suffix for {region} in the selected export or {signal}/",
@@ -257,15 +257,13 @@ def _table(
         ):
             matches = [p for p in matches if p.suffix.lower() == ".csv"]
 
-    logical = require_unique_path(matches, context=_CELL_CONTEXT, search_path=root.path)
+    logical = require_unique_path(matches, context=CELL_TABLE, search_path=root.path)
     file = (
-        root.file(logical, context=_CELL_CONTEXT)
-        if override is None
-        else root.caller_file(override, context=_CELL_CONTEXT)
+        root.file(logical, context=CELL_TABLE) if override is None else root.caller_file(override, context=CELL_TABLE)
     )
     kind = _CELL_FORMATS.get(logical.suffix.lower())
     if kind is None:
-        raise _CELL_CONTEXT.error(logical, found=logical.suffix, expected="a .csv or .fcs cell table")
+        raise CELL_TABLE.error(logical, found=logical.suffix, expected="a .csv or .fcs cell table")
     native = region != "flat" or logical.parent.name.lower() in {"compensated", "uncompensated"}
     return CellTableSource(file, kind, _compensation(logical), region, native), logical
 
@@ -292,7 +290,7 @@ def _selected_tables(
         )
         result[name] = table, logical
     if len(runs) > 1:
-        raise _CELL_CONTEXT.error(root.path, found=str(sorted(runs)), expected="one segmentation run")
+        raise CELL_TABLE.error(root.path, found=str(sorted(runs)), expected="one segmentation run")
     return result
 
 
@@ -744,7 +742,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
 
     _check_references(root, order, image_ids, images, masks)
     if cell_table_file is not None or (elements is not None and cells):
-        _require_family(order, table_ids, root, _CELL_CONTEXT, "a cell table")
+        _require_family(order, table_ids, root, CELL_TABLE, "a cell table")
     if fullres_image_file is not None or (elements is not None and emit):
         _require_family(order, image_ids, root, _IMAGE_CONTEXT, "an image")
 

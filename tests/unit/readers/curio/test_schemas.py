@@ -12,7 +12,7 @@ import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, MORAN
+from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, METRICS, MORAN
 from spatialdata_io.readers.curio._schemas import cluster_feature_types, metric_types, moran_types, validate_h5ad
 
 if TYPE_CHECKING:
@@ -73,5 +73,10 @@ class TestReportTypes:
         assert error.value.context == CLUSTER_FEATURES
 
     def test_no_positional_metric_fallback(self, tmp_path: Path) -> None:
-        with pytest.raises(ReaderFormatError, match="Value"):
-            metric_types(("Metric", "Description", "Category"), ArtifactFile(tmp_path / "metrics"))
+        path = ArtifactFile(tmp_path / "metrics")
+        with pytest.raises(ReaderFormatError) as caught:
+            metric_types(("Metric", "Description", "Category"), path)
+        assert caught.value.context == METRICS
+        assert caught.value.path == path
+        assert "Description" in caught.value.found
+        assert "Value" in caught.value.expected

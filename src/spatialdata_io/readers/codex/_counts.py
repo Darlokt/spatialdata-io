@@ -42,7 +42,7 @@ from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.codex._schemas import (
-    CELL_TABLE_CONTEXT,
+    CELL_TABLE,
     REQUIRED_COLUMNS,
     STRING_DTYPE,
     cell_columns,
@@ -52,7 +52,6 @@ from spatialdata_io.readers.codex._schemas import (
     fcs_cell_ids,
     fcs_columns,
     region_name,
-    schema_error,
     validate_csv_annotations,
     validate_fcs_metadata,
     validate_observations,
@@ -100,7 +99,7 @@ def _csr_expression(values: npt.NDArray[np.number], path: ArtifactFile) -> spars
         # shared construction checks their finiteness on the stored values.
         return as_csr_array(values)
     except ValueError as error:
-        raise schema_error(
+        raise CELL_TABLE.error(
             path, found="nonfinite cycle intensities", expected="finite real cycle intensities"
         ) from error
 
@@ -113,7 +112,7 @@ def _csv_expression(batch: pa.RecordBatch, features: list[str], path: ArtifactFi
 
 def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataFrame, Expression | None]:
     """Read typed CSV batches, retaining expression sparsely and annotations in Arrow."""
-    columns, labels = csv_column_names(list(csv_header(path, context=CELL_TABLE_CONTEXT)), path)
+    columns, labels = csv_column_names(list(csv_header(path, context=CELL_TABLE)), path)
     features, metadata = cell_columns(columns, path, native=native or labels is not None)
     if not full:
         metadata = ["cell_id", "region", "x", "y"]
@@ -122,7 +121,7 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
     with (
-        open_csv_stream(path, context=CELL_TABLE_CONTEXT) as source,
+        open_csv_stream(path, context=CELL_TABLE) as source,
         pacsv.open_csv(
             source,
             read_options=pacsv.ReadOptions(
@@ -142,7 +141,7 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
                 blocks.append(_csv_expression(batch, features, path))
             annotations.append(batch.select(metadata))
     if not annotations:
-        raise schema_error(path, found="no cells", expected="a nonempty cell population")
+        raise CELL_TABLE.error(path, found="no cells", expected="a nonempty cell population")
 
     fields = pa.Table.from_batches(annotations)
     validate_csv_annotations(fields, path)
@@ -167,10 +166,10 @@ def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expressi
             source = read_fcs(handle)
     except ValueError as error:
         # FlowIO can fail while advancing to a second advertised dataset.
-        raise schema_error(path, found=str(error), expected="one readable list-mode FCS dataset") from error
+        raise CELL_TABLE.error(path, found=str(error), expected="one readable list-mode FCS dataset") from error
     except Exception as error:
         # The third-party decoder raises arbitrary exception types for malformed bytes.
-        add_reader_context(error, context=CELL_TABLE_CONTEXT, path=path)
+        add_reader_context(error, context=CELL_TABLE, path=path)
         raise
 
     frame = source.data

@@ -7,11 +7,12 @@ from pathlib import Path
 import anndata as ad
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.steinbock._schemas import (
     centroid_xy,
@@ -116,8 +117,12 @@ def test_occupied_destinations_without_centroids(key: str) -> None:
 @pytest.mark.parametrize("value", [True, "1", float("inf"), None, 2**53 + 1])
 def test_centroid_type_and_precision(value: float | str | None) -> None:
     obs = pd.DataFrame({"centroid-0": [0], "centroid-1": [value]})
-    with pytest.raises(ReaderFormatError, match=r"centroid"):
+    with pytest.raises(ReaderFormatError, match=r"centroid") as caught:
         centroid_xy(obs, _TABLE)
+    assert caught.value.context == ReaderErrorContext("steinbock", "cell table")
+    assert caught.value.path == _TABLE
+    if value == 2**53 + 1:
+        assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
 
 
 def test_nullable_numeric_xy() -> None:

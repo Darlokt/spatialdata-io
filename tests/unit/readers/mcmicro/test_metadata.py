@@ -80,8 +80,9 @@ class TestReadWorkflow:
     def test_invalid_utf8(self, tmp_path: Path) -> None:
         path = tmp_path / "params.yml"
         path.write_bytes(b"workflow:\n  tma: \xff\n")
-        with pytest.raises(ReaderFormatError, match="invalid UTF-8"):
+        with pytest.raises(ReaderFormatError, match="invalid UTF-8") as caught:
             read_workflow(ArtifactFile(path))
+        assert isinstance(caught.value.__cause__, UnicodeDecodeError)
 
 
 class TestReadMarkers:

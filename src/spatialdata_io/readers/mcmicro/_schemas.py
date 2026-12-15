@@ -42,7 +42,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -110,17 +110,12 @@ def canonical_markers(names: Sequence[str]) -> tuple[str, ...]:
     return tuple(features)
 
 
-def _panel_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
-    """Report the offending marker declaration in its source file."""
-    return MARKERS_CONTEXT.error(path, found=found, expected=expected)
-
-
 def report_panel(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
     """Reconstruct only channel identity and removal fields in input row order."""
     keys = ["marker_name", "cycle_number", "channel_number", "remove"]
     rows = frame.loc[frame["variable_name"].isin(keys)]
     if rows.duplicated(["row_id", "variable_name"]).any():
-        raise _panel_error(path, "duplicate row and variable", "one value per marker field")
+        raise MARKERS_CONTEXT.error(path, found="duplicate row and variable", expected="one value per marker field")
     wide = rows.pivot(  # noqa: PD010, RUF100 - No aggregation of literal fields.
         index="row_id", columns="variable_name", values="value"
     ).sort_index()
@@ -129,11 +124,15 @@ def report_panel(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
         or not set(keys[:3]).issubset(wide.columns)
         or wide[keys[:3]].isna().any().any()
     ):
-        raise _panel_error(
-            path, "incomplete marker report", "contiguous row_id from 1 with marker, cycle and channel or markers_file"
+        raise MARKERS_CONTEXT.error(
+            path,
+            found="incomplete marker report",
+            expected="contiguous row_id from 1 with marker, cycle and channel or markers_file",
         )
     if wide[MARKER_NAME].isin(["nan", "NaT", "None", "<NA>"]).any():
-        raise _panel_error(path, "ambiguous report marker", "explicit original names via markers_file")
+        raise MARKERS_CONTEXT.error(
+            path, found="ambiguous report marker", expected="explicit original names via markers_file"
+        )
     wide.columns.name = None
     return wide.loc[:, [k for k in keys if k in wide]]
 
@@ -141,7 +140,9 @@ def report_panel(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
 def _numbers(frame: pd.DataFrame, key: str, path: ArtifactFile) -> list[int]:
     """Parse positive decimal panel identifiers without accepting leading zeros."""
     if key not in frame or not frame[key].str.fullmatch("[1-9][0-9]{0,18}").all():
-        raise _panel_error(path, f"missing or invalid {key}", "positive decimal channel and cycle identifiers")
+        raise MARKERS_CONTEXT.error(
+            path, found=f"missing or invalid {key}", expected="positive decimal channel and cycle identifiers"
+        )
     return [int(value) for value in frame[key]]
 
 
@@ -156,7 +157,9 @@ def validate_reduction(
     """
     numbers = _numbers(reduced.var, "channel_number", path)
     if not nf_core and numbers != list(range(1, len(numbers) + 1)):
-        raise _panel_error(path, f"channel numbers {numbers}", "renumbered Backsub channels 1 through N")
+        raise MARKERS_CONTEXT.error(
+            path, found=f"channel numbers {numbers}", expected="renumbered Backsub channels 1 through N"
+        )
     if original is None:
         return
 
@@ -164,18 +167,22 @@ def validate_reduction(
     if "remove" in frame:
         flags = frame["remove"].fillna("").str.lower()
         if not flags.isin(["true", "false", "1", "0", "nan", ""]).all():
-            raise _panel_error(path, "invalid remove value", "boolean remove flags")
+            raise MARKERS_CONTEXT.error(path, found="invalid remove value", expected="boolean remove flags")
         frame = frame.loc[~flags.isin(["true", "1"])]
     elif frame[MARKER_NAME].is_unique:
         frame = frame.loc[frame[MARKER_NAME].isin(reduced.var[MARKER_NAME])]
 
     if frame[MARKER_NAME].tolist() != reduced.var[MARKER_NAME].tolist():
-        raise _panel_error(path, "inconsistent reduced markers", "the original surviving markers in plane order")
+        raise MARKERS_CONTEXT.error(
+            path, found="inconsistent reduced markers", expected="the original surviving markers in plane order"
+        )
     if nf_core and (
         _numbers(frame, "channel_number", path) != numbers
         or frame["cycle_number"].tolist() != reduced.var["cycle_number"].tolist()
     ):
-        raise _panel_error(path, "renumbered nf-core channels", "original surviving cycle and channel numbers")
+        raise MARKERS_CONTEXT.error(
+            path, found="renumbered nf-core channels", expected="original surviving cycle and channel numbers"
+        )
 
 
 def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: PanelFormat = "markers") -> MarkerPanel:
@@ -200,11 +207,15 @@ def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: 
         if panel_format != "nf_core_backsub" and (
             channels[0] != 1 or any(b - a not in {0, 1} for values in (channels, cycles) for a, b in pairwise(values))
         ):
-            raise _panel_error(
-                path, "out-of-order nf-core markers", "channels starting at one and consecutive channels and cycles"
+            raise MARKERS_CONTEXT.error(
+                path,
+                found="out-of-order nf-core markers",
+                expected="channels starting at one and consecutive channels and cycles",
             )
         if not names.is_unique or len(set(zip(cycles, channels, strict=True))) != len(frame):
-            raise _panel_error(path, "duplicate nf-core marker or cycle/channel", "unique markers and plane identities")
+            raise MARKERS_CONTEXT.error(
+                path, found="duplicate nf-core marker or cycle/channel", expected="unique markers and plane identities"
+            )
 
     features = canonical_markers(names.tolist())
     if len(set(features)) != len(features):

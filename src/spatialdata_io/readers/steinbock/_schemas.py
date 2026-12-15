@@ -25,7 +25,7 @@ import pyarrow as pa
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-CELL_TABLE_CONTEXT = ReaderErrorContext("steinbock", "cell table")
+CELL_TABLE = ReaderErrorContext("steinbock", "cell table")
 IMAGE_METADATA_CONTEXT = ReaderErrorContext("steinbock", "images.csv")
 POSITIONS_CONTEXT = ReaderErrorContext("steinbock", "positions")
 _DIMENSIONS = ("width_px", "height_px", "num_channels")
@@ -132,16 +132,11 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
     return result
 
 
-def table_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
-    """Describe a malformed exported table."""
-    return CELL_TABLE_CONTEXT.error(path, found=found, expected=expected)
-
-
 def _complete(frame: pd.DataFrame, fields: tuple[str, ...], path: ArtifactFile) -> bool:
     """Require a related set of columns to be either complete or absent."""
     present = set(fields).intersection(frame.columns)
     if present and len(present) != len(fields):
-        raise table_error(path, f"partial fields {sorted(present)}", f"all of {fields} or none")
+        raise CELL_TABLE.error(path, found=f"partial fields {sorted(present)}", expected=f"all of {fields} or none")
     return bool(present)
 
 
@@ -155,19 +150,19 @@ def _embedded_fields(obs: pd.DataFrame, path: ArtifactFile) -> list[str]:
     extents = _complete(obs, EMBEDDED_EXTENTS, path)
     if not _complete(obs, EMBEDDED_DIMENSIONS, path):
         if extents:
-            raise table_error(path, "embedded extents without dimensions", str(EMBEDDED_DIMENSIONS))
+            raise CELL_TABLE.error(path, found="embedded extents without dimensions", expected=str(EMBEDDED_DIMENSIONS))
         return []
 
     for field in EMBEDDED_DIMENSIONS:
         values = obs[field]
         if not pd.api.types.is_integer_dtype(values.dtype) or values.isna().any() or values.le(0).any():
-            raise table_error(path, f"invalid {field}", "positive non-null integers")
+            raise CELL_TABLE.error(path, found=f"invalid {field}", expected="positive non-null integers")
     fields = list(EMBEDDED_DIMENSIONS)
     if extents:
         fields.extend(EMBEDDED_EXTENTS)
         for field in EMBEDDED_EXTENTS:
             if not _real(obs[field]):
-                raise table_error(path, f"invalid {field}", "numeric acquisition extents")
+                raise CELL_TABLE.error(path, found=f"invalid {field}", expected="numeric acquisition extents")
     return fields
 
 
@@ -186,20 +181,22 @@ def embedded_metadata(
         subset = data.iloc[rows]
         inconsistent = subset.nunique(dropna=False).gt(1)
         if inconsistent.any():
-            raise table_error(
+            raise CELL_TABLE.error(
                 path,
-                f"{name} varies in {inconsistent.index[inconsistent].tolist()}",
-                "constant metadata per acquisition",
+                found=f"{name} varies in {inconsistent.index[inconsistent].tolist()}",
+                expected="constant metadata per acquisition",
             )
         width, height, count = (int(subset[field].iloc[0]) for field in EMBEDDED_DIMENSIONS)
         sizes = None
         if extents:
             x, y = (subset[field].iloc[0] for field in EMBEDDED_EXTENTS)
             if pd.isna(x) != pd.isna(y):
-                raise table_error(path, f"partial extents for {name}", "both extents present or both missing")
+                raise CELL_TABLE.error(
+                    path, found=f"partial extents for {name}", expected="both extents present or both missing"
+                )
             if not pd.isna(x):
                 sizes = (float(x), float(y))
-        result[name] = _declaration(name, (width, height, count), sizes, CELL_TABLE_CONTEXT, path)
+        result[name] = _declaration(name, (width, height, count), sizes, CELL_TABLE, path)
     return result
 
 
@@ -214,7 +211,9 @@ def _text(values: pd.Series | pd.Index) -> bool:
 def validate_table(table: ad.AnnData, path: ArtifactFile) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Check the eager export, its axes and the literal acquisition labels."""
     if table.X is None or not table.n_vars:
-        raise table_error(path, "missing X or zero features", "expression X with at least one feature")
+        raise CELL_TABLE.error(
+            path, found="missing X or zero features", expected="expression X with at least one feature"
+        )
     obs, var = table.obs, table.var
     if not isinstance(obs, pd.DataFrame) or not isinstance(var, pd.DataFrame):
         message = "Steinbock requires eager H5AD data frames."
@@ -226,12 +225,18 @@ def validate_table(table: ad.AnnData, path: ArtifactFile) -> tuple[pd.DataFrame,
             or not frame.index.is_unique
             or not _text(frame.index)
         ):
-            raise table_error(path, f"invalid {axis} identifiers or columns", "unique nonempty text names")
+            raise CELL_TABLE.error(
+                path, found=f"invalid {axis} identifiers or columns", expected="unique nonempty text names"
+            )
 
     if "Image" not in obs or not _text(obs["Image"]):
-        raise table_error(path, "missing or invalid Image", "literal TIFF filenames in obs['Image']")
+        raise CELL_TABLE.error(
+            path, found="missing or invalid Image", expected="literal TIFF filenames in obs['Image']"
+        )
     if "image" in obs and (not _text(obs["image"]) or obs["Image"].tolist() != obs["image"].tolist()):
-        raise table_error(path, "conflicting Image and image columns", "identical filenames per row")
+        raise CELL_TABLE.error(
+            path, found="conflicting Image and image columns", expected="identical filenames per row"
+        )
     _check_destinations(table, path)
     return obs, var
 
@@ -244,10 +249,14 @@ def _check_destinations(table: ad.AnnData, path: ArtifactFile) -> None:
             or (key.lower() == "spatial" and key != "spatial")
             or ("spatial" in table.obsm and key.lower() == "spatial_source")
         ):
-            raise table_error(path, f"occupied obsm[{key!r}]", "unambiguous free position destinations")
+            raise CELL_TABLE.error(
+                path, found=f"occupied obsm[{key!r}]", expected="unambiguous free position destinations"
+            )
     for key in (POSITIONS_KEY, TableModel.ATTRS_KEY):
         if key in table.uns:
-            raise table_error(path, f"existing uns[{key!r}]", "an unlinked export without position declarations")
+            raise CELL_TABLE.error(
+                path, found=f"existing uns[{key!r}]", expected="an unlinked export without position declarations"
+            )
 
 
 def measured_channels(var: pd.DataFrame, path: ArtifactFile) -> set[str] | None:
@@ -256,12 +265,14 @@ def measured_channels(var: pd.DataFrame, path: ArtifactFile) -> set[str] | None:
         return None
     for field in PANEL:
         if not _text(var[field]) or not var[field].is_unique:
-            raise table_error(path, f"invalid panel {field}", "unique nonempty text")
+            raise CELL_TABLE.error(path, found=f"invalid panel {field}", expected="unique nonempty text")
     if var["name"].tolist() != var.index.tolist():
-        raise table_error(path, "panel names differ from feature IDs", "names in feature order")
+        raise CELL_TABLE.error(path, found="panel names differ from feature IDs", expected="names in feature order")
     channels = {f"{c}_{n}" for c, n in zip(var["channel"], var["name"], strict=True)}
     if len(channels) != len(var):
-        raise table_error(path, "ambiguous channel_name combinations", "unique composite OME channel names")
+        raise CELL_TABLE.error(
+            path, found="ambiguous channel_name combinations", expected="unique composite OME channel names"
+        )
     return channels
 
 
@@ -275,16 +286,18 @@ def instance_identifiers(obs: pd.DataFrame, maxima: Mapping[str, int], path: Art
     for observation, name in zip(obs.index, obs["Image"], strict=True):
         match = _OBJECT_NAME.fullmatch(observation)
         if match is None or match[2] != name:
-            raise table_error(
+            raise CELL_TABLE.error(
                 path,
-                f"observation {observation[:120]!r} for {name!r}",
-                "Object <positive integer> in <Image>. "
+                found=f"observation {observation[:120]!r} for {name!r}",
+                expected="Object <positive integer> in <Image>. "
                 "Re-export with --data regionprops from the measured segmentation",
             )
         digits = match[1].lstrip("0")
         identifier = int(digits) if 0 < len(digits) <= _MAX_DIGITS else 0
         if not 0 < identifier <= maxima[name]:
-            raise table_error(path, f"label {digits[:21] or '0'} in {name}", f"a positive ID up to {maxima[name]}")
+            raise CELL_TABLE.error(
+                path, found=f"label {digits[:21] or '0'} in {name}", expected=f"a positive ID up to {maxima[name]}"
+            )
         result.append(identifier)
     return result
 
@@ -297,11 +310,13 @@ def centroid_xy(obs: pd.DataFrame, path: ArtifactFile) -> NDArray[np.float64] | 
     for axis, field in enumerate(CENTROIDS):
         values = obs[field]
         if not _real(values) or values.isna().any():
-            raise table_error(path, f"invalid {field}", "non-null real numeric centroids")
+            raise CELL_TABLE.error(path, found=f"invalid {field}", expected="non-null real numeric centroids")
         try:
             coordinates[:, axis] = pa.array(values).cast(pa.float64(), safe=True).to_numpy()
         except pa.ArrowInvalid as error:
-            raise table_error(path, f"inexact {field}", "centroids representable in float64") from error
+            raise CELL_TABLE.error(
+                path, found=f"inexact {field}", expected="centroids representable in float64"
+            ) from error
     if not np.isfinite(coordinates).all():
-        raise table_error(path, "nonfinite centroids", "finite XY pixel indices")
+        raise CELL_TABLE.error(path, found="nonfinite centroids", expected="finite XY pixel indices")
     return coordinates
