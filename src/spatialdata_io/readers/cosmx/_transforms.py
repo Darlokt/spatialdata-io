@@ -42,7 +42,6 @@ import pandas as pd
 import pyarrow.csv as pacsv
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.cosmx._schemas import (
@@ -284,10 +283,7 @@ def read_fov_positions(source: ProjectedCsv) -> dict[int, FovPosition]:
     context = ReaderErrorContext("cosmx", POSITIONS)
     types = source.types
     fov_name, x_name, y_name = types.names
-    with (
-        open_csv_stream(path, context=context, compressed=source.compressed) as stream,
-        csv_errors(context=context, path=path),
-    ):
+    with open_csv_stream(path, context=context, compressed=source.compressed) as stream:
         records = pacsv.read_csv(
             stream,
             parse_options=pacsv.ParseOptions(newlines_in_values=True),

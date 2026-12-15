@@ -8,11 +8,13 @@ import io
 import zlib
 from typing import TYPE_CHECKING
 
+import pyarrow as pa
+import pyarrow.csv as pacsv
 import pytest
 
 from spatialdata_io.readers._utils.csv import streams
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.csv.streams import csv_errors, open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
@@ -45,6 +47,42 @@ class TestOpenCsvStream:
             assert csv_header(path, context=_CONTEXT, source=stream) == ("id", "value")
             assert stream.read() == _ROWS
 
+        assert stream.closed
+
+    def test_plain_by_default_even_with_gzip_suffix(self, tmp_path: Path) -> None:
+        path = tmp_path / "payload.gz"
+        path.write_bytes(_HEADER + _ROWS)
+        with open_csv_stream(path, context=_CONTEXT) as stream:
+            assert pacsv.read_csv(stream).to_pydict() == {"id": [1, 3], "value": [2, 4]}
+
+    def test_late_batch_failure_closes_gzip_stream(self, tmp_path: Path) -> None:
+        path = tmp_path / "payload.csv"
+        path.write_bytes(gzip.compress(_HEADER + _ROWS * 16 + b"5,bad\n", mtime=0))
+        seen: list[int] = []
+        with (
+            pytest.raises(ReaderFormatError, match="invalid value 'bad'") as caught,
+            open_csv_stream(path, context=_CONTEXT, compressed=True) as stream,
+            pacsv.open_csv(
+                stream,
+                read_options=pacsv.ReadOptions(block_size=32, use_threads=False),
+                convert_options=pacsv.ConvertOptions(column_types={"value": pa.int64()}),
+            ) as batches,
+        ):
+            seen.extend(batch.num_rows for batch in batches)
+
+        assert seen
+        assert caught.value.context == _CONTEXT
+        assert caught.value.path == path
+        assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
+        assert stream.closed
+
+    def test_unrelated_failure_closes_stream_and_propagates(self, tmp_path: Path) -> None:
+        path = tmp_path / "cells.csv"
+        path.write_bytes(_HEADER + _ROWS)
+        failure = ValueError("unrelated")
+        with pytest.raises(ValueError, match="unrelated") as caught, open_csv_stream(path, context=_CONTEXT) as stream:
+            raise failure
+        assert caught.value is failure
         assert stream.closed
 
     def test_padded_members_and_headers_can_cross_input_blocks(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -121,7 +159,7 @@ class TestOpenCsvStream:
         failed = EOFError("injected read failure")
         mocker.patch.object(type(path), "open", return_value=source)
         mocker.patch.object(source, "read", side_effect=failed)
-        with pytest.raises(EOFError) as caught, open_csv_stream(path, context=_CONTEXT, compressed=False) as stream:
+        with pytest.raises(EOFError) as caught, open_csv_stream(path, context=_CONTEXT) as stream:
             stream.read()
 
         assert caught.value is failed
@@ -136,10 +174,42 @@ class TestOpenCsvStream:
 
         with (
             pytest.raises(OSError, match="injected read failure") as caught,
-            open_csv_stream(path, context=_CONTEXT, compressed=False) as stream,
+            open_csv_stream(path, context=_CONTEXT) as stream,
         ):
             csv_header(path, context=_CONTEXT, source=stream)
 
         assert caught.value is failed
         assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
         assert stream.closed
+
+    @pytest.mark.parametrize(
+        ("payload", "found"),
+        [
+            (b"a,b\n1\n", "Expected 2 columns, got 1"),
+            (b"a,b\n1,-1\n", "CSV conversion error to uint64: invalid value '-1'"),
+            (b"a,b\n\xff,1\n", "invalid UTF8 data"),
+        ],
+    )
+    def test_reports_arrow_failures_as_reader_errors(self, tmp_path: Path, payload: bytes, found: str) -> None:
+        path = tmp_path / "cells.csv"
+        path.write_bytes(payload)
+        options = pacsv.ConvertOptions(column_types={"a": pa.string(), "b": pa.uint64()}, null_values=[])
+        with pytest.raises(ReaderFormatError, match=found) as raised, open_csv_stream(path, context=_CONTEXT) as stream:
+            pacsv.read_csv(stream, convert_options=options)
+
+        assert stream.closed
+        assert raised.value.context == _CONTEXT
+        assert raised.value.path == path
+        assert isinstance(raised.value.__cause__, pa.ArrowInvalid)
+
+
+class TestCsvErrors:
+    def test_passes_other_errors_and_results_through(self, tmp_path: Path) -> None:
+        path = tmp_path / "cells.csv"
+        with csv_errors(context=_CONTEXT, path=path):
+            table = pacsv.read_csv(io.BytesIO(b"a\n1\n"))
+        assert table.column("a").to_pylist() == [1]
+        unrelated = KeyError("a")
+        with pytest.raises(KeyError) as raised, csv_errors(context=_CONTEXT, path=path):
+            raise unrelated
+        assert raised.value is unrelated

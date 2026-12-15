@@ -39,7 +39,6 @@ from spatialdata_io.experimental.pyxa._schemas import (
     UMAP_COLUMNS,
     cell_annotations,
 )
-from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
@@ -60,10 +59,7 @@ _MAX_LABEL_ID = np.iinfo(np.uint32).max
 def _read_annotations(source: TabularSource) -> pd.DataFrame:
     """Read primary metadata or Studio with the selected schema."""
     context = source.context
-    with (
-        open_csv_stream(source.path, context=context, compressed=False) as handle,
-        csv_errors(context=context, path=source.path),
-    ):
+    with open_csv_stream(source.path, context=context) as handle:
         table = pacsv.read_csv(
             handle,
             read_options=pacsv.ReadOptions(column_names=list(source.header), skip_rows=1),

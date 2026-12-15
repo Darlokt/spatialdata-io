@@ -27,7 +27,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
@@ -102,10 +102,7 @@ def read_cells(source: TabularSource, *, context: ReaderErrorContext, circles_on
         header = csv_header(path, context=context, compressed=source.kind == "csv_gz")
         validate_header(header, required, path=path, context=context)
         columns = required if circles_only else header
-        with (
-            open_csv_stream(path, context=context, compressed=source.kind == "csv_gz") as stream,
-            csv_errors(context=context, path=path),
-        ):
+        with open_csv_stream(path, context=context, compressed=source.kind == "csv_gz") as stream:
             table = pacsv.read_csv(
                 stream,
                 convert_options=pacsv.ConvertOptions(

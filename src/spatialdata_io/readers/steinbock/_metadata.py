@@ -22,8 +22,9 @@ from typing import TYPE_CHECKING, Literal
 
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.csv.header import csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.ome import require_matching_pixel_sizes
 from spatialdata_io.readers.steinbock._schemas import (
     IMAGE_METADATA_CONTEXT,
@@ -42,22 +43,18 @@ _GRID = ReaderErrorContext("steinbock", "acquisition grid")
 
 def read_image_metadata(path: ArtifactFile, selected: set[str]) -> dict[str, ImageMetadata]:
     """Return the normalized ``images.csv`` records of the ``selected`` image names."""
-    try:
-        with path.open("rb") as source, csv_errors(context=IMAGE_METADATA_CONTEXT, path=path):
-            types = image_metadata_types(csv_header(path, source=source, context=IMAGE_METADATA_CONTEXT), path)
-            source.seek(0)
-            table = pacsv.read_csv(
-                source,
-                read_options=pacsv.ReadOptions(use_threads=False),
-                parse_options=pacsv.ParseOptions(newlines_in_values=True),
-                # Only an empty extent is missing; an empty image name stays an empty string.
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types, include_columns=types.names, null_values=[""], strings_can_be_null=False
-                ),
-            )
-    except OSError as error:
-        add_reader_context(error, context=IMAGE_METADATA_CONTEXT, path=path)
-        raise
+    with open_csv_stream(path, context=IMAGE_METADATA_CONTEXT) as source:
+        types = image_metadata_types(csv_header(path, source=source, context=IMAGE_METADATA_CONTEXT), path)
+        source.seek(0)
+        table = pacsv.read_csv(
+            source,
+            read_options=pacsv.ReadOptions(use_threads=False),
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+            # Only an empty extent is missing; an empty image name stays an empty string.
+            convert_options=pacsv.ConvertOptions(
+                column_types=types, include_columns=types.names, null_values=[""], strings_can_be_null=False
+            ),
+        )
     return normalize_image_metadata(table, selected, path)
 
 

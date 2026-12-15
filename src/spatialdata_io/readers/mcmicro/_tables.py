@@ -41,7 +41,7 @@ from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_column_names
@@ -119,10 +119,7 @@ def _read_measurements(
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
 
-    with (
-        open_csv_stream(path, context=QUANTIFICATION_CONTEXT, compressed=False) as handle,
-        csv_errors(context=QUANTIFICATION_CONTEXT, path=path),
-    ):
+    with open_csv_stream(path, context=QUANTIFICATION_CONTEXT) as handle:
         header = csv_header(path, context=QUANTIFICATION_CONTEXT, source=handle)
         if columns is None:
             columns = quantification_columns(header, features, path, options)

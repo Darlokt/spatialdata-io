@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import pandas as pd
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
@@ -64,7 +64,7 @@ def _read_report(
     nullable: bool = False,
 ) -> pa.Table:
     """Decode and validate every supplied field before any projection."""
-    with open_csv_stream(path, context=context, compressed=False) as source, csv_errors(context=context, path=path):
+    with open_csv_stream(path, context=context) as source:
         data = pacsv.read_csv(
             source,
             read_options=pacsv.ReadOptions(

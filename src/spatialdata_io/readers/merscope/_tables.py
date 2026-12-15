@@ -32,7 +32,7 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_column_names
@@ -77,10 +77,7 @@ class Cells:
 
 def _read_metadata(path: ArtifactFile, types: dict[str, pa.DataType]) -> pd.DataFrame:
     """Read typed eager annotations, preserving additional source fields literally."""
-    with (
-        open_csv_stream(path, context=_METADATA_CONTEXT, compressed=False) as handle,
-        csv_errors(context=_METADATA_CONTEXT, path=path),
-    ):
+    with open_csv_stream(path, context=_METADATA_CONTEXT) as handle:
         source = pacsv.read_csv(
             handle,
             parse_options=pacsv.ParseOptions(newlines_in_values=True),

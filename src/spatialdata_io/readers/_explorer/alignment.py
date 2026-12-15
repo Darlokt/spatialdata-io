@@ -28,7 +28,7 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._explorer._schemas import ALIGNMENT_TYPES, KEYPOINT_TYPES, validate_keypoint_header
 from spatialdata_io.readers._explorer.transforms import fit_keypoints, invertible_xy, physical_transform
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
 
@@ -93,8 +93,7 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
     rows = 0
 
     with (
-        open_csv_stream(path, context=context, compressed=False) as source,
-        csv_errors(context=context, path=path),
+        open_csv_stream(path, context=context) as source,
         pacsv.open_csv(
             source,
             read_options=pacsv.ReadOptions(
@@ -127,12 +126,12 @@ def _read_keypoints(
     path: ArtifactFile, *, context: ReaderErrorContext
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Read finite XY pairs in fixed morphology and moving image pixel coordinates."""
-    names = csv_header(path, context=context)
-    validate_keypoint_header(names, path=path, context=context)
-
-    with csv_errors(context=context, path=path):
+    with open_csv_stream(path, context=context) as source:
+        names = csv_header(path, context=context, source=source)
+        validate_keypoint_header(names, path=path, context=context)
+        source.seek(0)
         table = pacsv.read_csv(
-            path,
+            source,
             read_options=pacsv.ReadOptions(use_threads=False),
             convert_options=pacsv.ConvertOptions(
                 column_types=KEYPOINT_TYPES,

@@ -23,7 +23,6 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 from scipy import sparse
 
-from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
@@ -69,7 +68,6 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
 
     with (
         open_csv_stream(path, context=context, compressed=source.compressed) as stream,
-        csv_errors(context=context, path=path),
         pacsv.open_csv(
             stream,
             read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),

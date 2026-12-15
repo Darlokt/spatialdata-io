@@ -28,7 +28,8 @@ from typing import TYPE_CHECKING, TypeGuard, cast
 
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.xenium._schemas import METRIC_TYPES, header_types
@@ -241,17 +242,18 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
     """
     if path.stat().st_size > _MAX_METRICS_BYTES:
         raise context.error(path, found="oversized metrics file", expected="at most 1 MiB")
-    header = csv_header(path, context=context)
-    if "" in header:
-        raise context.error(path, found="empty column name", expected="one nonempty header and one record")
-    options = pacsv.ConvertOptions(
-        column_types=header_types(header, METRIC_TYPES),
-        include_columns=list(header),
-        null_values=[""],
-        strings_can_be_null=True,
-    )
-    with csv_errors(context=context, path=path):
-        table = pacsv.read_csv(path, parse_options=_PARSE, convert_options=options)
+    with open_csv_stream(path, context=context) as source:
+        header = csv_header(path, context=context, source=source)
+        if "" in header:
+            raise context.error(path, found="empty column name", expected="one nonempty header and one record")
+        options = pacsv.ConvertOptions(
+            column_types=header_types(header, METRIC_TYPES),
+            include_columns=list(header),
+            null_values=[""],
+            strings_can_be_null=True,
+        )
+        source.seek(0)
+        table = pacsv.read_csv(source, parse_options=_PARSE, convert_options=options)
     if table.num_rows != 1:
         raise context.error(
             path,

@@ -234,6 +234,24 @@ class TestAlignedImages:
             atol=1e-14,
         )
 
+    @pytest.mark.parametrize("filename", ["metrics_summary.csv", "synthetic_he_imagealignment.csv"])
+    def test_plain_csv_with_gzip_named_target(self, tmp_path: Path, filename: str) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
+        (tmp_path / "synthetic_he_imagealignment.csv").write_text(fx.HE_KEYPOINTS)
+        logical = tmp_path / filename
+        payload = logical.rename(tmp_path / "payload.gz")
+        logical.symlink_to(payload)
+
+        for policy in ("strict", "relaxed"):
+            result = xenium(bundle.root, elements=("he_image",), he_alignment="affine", path_policy=policy)
+            metrics = json_object(result.attrs, "xenium", "metrics_summary")
+            assert metrics["num_cells_detected"] == 4
+            np.testing.assert_allclose(
+                global_transform(result.images["he_image"]).to_affine_matrix(("x", "y"), ("x", "y")),
+                np.diag([fx.PIXEL_SIZE, fx.PIXEL_SIZE, 1]) @ [[2, 0, 10], [0, 4, 20], [0, 0, 1]],
+                atol=1e-14,
+            )
+
     def test_he_preview_matrix_spelling_takes_precedence_over_keypoints(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he",)))
         matrix = tmp_path / "synthetic_he_imagealignment.csv"

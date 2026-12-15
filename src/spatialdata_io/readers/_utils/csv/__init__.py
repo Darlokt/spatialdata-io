@@ -1,11 +1,11 @@
 """Sequential CSV streams, Arrow header and error handling, and lazy CSV blocks.
 
-Readers declare Arrow types for their columns and call :mod:`pyarrow.csv`
-directly; Arrow's typed CSV grammar is their contract. :func:`csv_header` reads
-the header with Arrow and rejects duplicate names, :func:`csv_errors` reports
-malformed content with reader context, and :func:`read_csv_blocks` partitions
-an uncompressed CSV lazily into typed Arrow-backed Dask partitions.
-:func:`open_csv_stream` owns a plain or gzip stream for sequential reads.
+Readers declare types and call :mod:`pyarrow.csv` directly. :func:`csv_header`
+rejects duplicate names. :func:`open_csv_stream` owns a plain or gzip stream
+and reports parse errors with reader context. :func:`csv_errors` supplies the
+same diagnostics for borrowed streams and buffers.
+
+:func:`read_csv_blocks` builds lazy Arrow-backed Dask partitions from plain CSV.
 :func:`parse_csv_records` decodes a partition of physical CSV lines identically
 from plain bytes or decompressed records.
 """

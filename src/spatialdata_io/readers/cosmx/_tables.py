@@ -26,7 +26,6 @@ import pandas as pd
 import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
@@ -88,10 +87,7 @@ def read_metadata(source: ProjectedCsv) -> CellMetadata:
     path = source.path
     context = ReaderErrorContext("cosmx", METADATA)
     types = source.types
-    with (
-        open_csv_stream(path, context=context, compressed=source.compressed) as stream,
-        csv_errors(context=context, path=path),
-    ):
+    with open_csv_stream(path, context=context, compressed=source.compressed) as stream:
         records = pacsv.read_csv(
             stream,
             parse_options=pacsv.ParseOptions(newlines_in_values=True),

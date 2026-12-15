@@ -39,7 +39,7 @@ import shapely
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity, Translation
 
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.xenium._parquet import open_parquet
@@ -120,10 +120,7 @@ def _read_vertices(source: TabularSource, context: ReaderErrorContext) -> _Verti
     else:
         header = csv_header(path, context=context, compressed=source.kind == "csv_gz")
         columns = boundary_columns(header, path=path, context=context)
-        with (
-            open_csv_stream(path, context=context, compressed=source.kind == "csv_gz") as stream,
-            csv_errors(context=context, path=path),
-        ):
+        with open_csv_stream(path, context=context, compressed=source.kind == "csv_gz") as stream:
             table = pacsv.read_csv(
                 stream,
                 convert_options=pacsv.ConvertOptions(

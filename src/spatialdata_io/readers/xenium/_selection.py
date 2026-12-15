@@ -24,7 +24,8 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Affine, BaseTransformation, Identity
 
 from spatialdata_io.readers._explorer.transforms import invertible_xy
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
 from spatialdata_io.readers._utils.geometry.policy import (
@@ -90,7 +91,7 @@ def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
     depending on the header. Each selection needs at least three distinct
     vertices in morphology micrometres and a single contiguous run.
     """
-    with path.open("rb") as handle, csv_errors(context=_CONTEXT, path=path):
+    with open_csv_stream(path, context=_CONTEXT) as handle:
         comments = [handle.readline().decode("utf-8-sig").rstrip("\r\n") for _ in range(_COMMENT_LINES)]
         if not all(comment.startswith("#") for comment in comments):
             raise _csv_error(path, found="records without two leading comment lines")

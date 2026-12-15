@@ -12,8 +12,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 from scipy import sparse
 
-from spatialdata_io.readers._utils.csv.header import csv_errors
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.csv.streams import open_binary_stream, open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
@@ -56,10 +55,7 @@ def read_10x_mtx_fields(
     path = member.file
     types = {f"f{i}": pa.large_string() for i in fields.values()}
     try:
-        with (
-            open_csv_stream(path, context=context, compressed=member.compressed) as stream,
-            csv_errors(context=context, path=path),
-        ):
+        with open_csv_stream(path, context=context, compressed=member.compressed) as stream:
             if not stream.peek(1):
                 return (
                     pa.schema({name: pa.large_string() for name in fields})
@@ -189,7 +185,7 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
     choosing the output floating-point dtype.
     """
     path = member.file
-    with open_csv_stream(path, context=context, compressed=member.compressed) as stream:
+    with open_binary_stream(path, context=context, compressed=member.compressed) as stream:
         banner = stream.readline(_BLOCK_BYTES)
         header = banner.lower().split()
         if (

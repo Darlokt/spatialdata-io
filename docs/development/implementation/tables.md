@@ -20,13 +20,21 @@ Keep meaningful negatives and signed sentinels explicit.
 
 | Source | Storage and parsing |
 | --- | --- |
-| Eager CSV annotations | Read headers through `csv.header.csv_header()` with duplicate-name rejection. Use `pyarrow.csv.read_csv()` with explicit projection, types and null options. Wrap the read in `csv.header.csv_errors()`. |
-| Wide CSV expression | Use `pyarrow.csv.open_csv()` with an explicit source block size and the same conversion options. Wrap iteration in `csv.header.csv_errors()`. Convert each typed batch to sparse storage before reading the next batch. |
-| Lazy point CSV | Use `csv.blocks.read_csv_blocks()` with the full validated header and projected schema for uncompressed sources. The physical-record decoder `csv.records.parse_csv_records()` also accepts independent decompressed partitions. `csv.streams.open_csv_stream()` owns sequential plain or gzip streams. |
+| Eager CSV annotations | Read headers through `csv.header.csv_header()` with duplicate-name rejection. Use `pyarrow.csv.read_csv()` with explicit projection, types and null options. |
+| Wide CSV expression | Use `pyarrow.csv.open_csv()` with an explicit source block size and the same conversion options. Convert each typed batch to sparse storage before reading the next batch. |
+| Lazy point CSV | Use `csv.blocks.read_csv_blocks()` with the full validated header and projected schema for uncompressed sources. The physical-record decoder `csv.records.parse_csv_records()` also accepts independent decompressed partitions. |
 | Parquet | Inspect the footer and physical types with Arrow, project supported columns and use checked casts or projected batches. |
 | Native numerical inputs | Keep HDF5 numeric data, FCS buffers and expression batches in Arrow or native numerical arrays until numerical or sparse construction. |
 
 ### Parse CSV values
+
+For sequential reads, pass the stream from `csv.streams.open_csv_stream(path, context=context)`
+to Arrow. Keep batch iteration inside the block so even a late parse failure
+identifies the artifact and closes the stream. Plain input is the default.
+Set `compressed=True` on both `csv_header()` and `open_csv_stream()` when the
+logical artifact declares gzip. A resolved symlink target can have any suffix.
+When parsing a borrowed archive member or an in-memory buffer, wrap the Arrow
+read or iteration in `csv.streams.csv_errors(context=context, path=path)`.
 
 For a working example, Curio's `_schemas.py` defines each analysis report's
 types. In `_tables.py`, the reader checks the named header with `csv_header()`

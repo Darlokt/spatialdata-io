@@ -27,7 +27,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 import yaml
 
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.metadata.json import read_json_object
@@ -192,10 +192,7 @@ def read_markers(path: ArtifactFile, *, panel_format: PanelFormat = "markers") -
     """Read a wide CSV or project the nf-core report into one row per plane."""
     report = panel_format == "prelude"
     delimiter = "\t" if report else ","
-    with (
-        open_csv_stream(path, context=MARKERS_CONTEXT, compressed=False) as source,
-        csv_errors(context=MARKERS_CONTEXT, path=path),
-    ):
+    with open_csv_stream(path, context=MARKERS_CONTEXT) as source:
         columns = csv_header(path, context=MARKERS_CONTEXT, source=source, delimiter=delimiter)
         types = (
             pa.schema([("row_id", pa.uint64()), ("variable_name", pa.string()), ("value", pa.string())])

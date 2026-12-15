@@ -39,7 +39,7 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
@@ -87,7 +87,7 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
     """
     ids: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
-    with open_csv_stream(path, context=COUNTS_CONTEXT, compressed=False) as stream:
+    with open_csv_stream(path, context=COUNTS_CONTEXT) as stream:
         raw = stream.readline(_BATCH_BYTES + 1)
         if len(raw) > _BATCH_BYTES:
             raise COUNTS_CONTEXT.error(
@@ -102,21 +102,18 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
 
         # Rewind so Arrow only treats a BOM at the start of the file as metadata.
         stream.seek(0)
-        with (
-            csv_errors(context=COUNTS_CONTEXT, path=path),
-            pacsv.open_csv(
-                stream,
-                read_options=pacsv.ReadOptions(
-                    column_names=types.names, skip_rows=1, block_size=_BATCH_BYTES, use_threads=False
-                ),
-                convert_options=pacsv.ConvertOptions(
-                    column_types=types,
-                    include_columns=types.names if projection == "matrix" else types.names[:1],
-                    null_values=[],
-                    strings_can_be_null=False,
-                ),
-            ) as reader,
-        ):
+        with pacsv.open_csv(
+            stream,
+            read_options=pacsv.ReadOptions(
+                column_names=types.names, skip_rows=1, block_size=_BATCH_BYTES, use_threads=False
+            ),
+            convert_options=pacsv.ConvertOptions(
+                column_types=types,
+                include_columns=types.names if projection == "matrix" else types.names[:1],
+                null_values=[],
+                strings_can_be_null=False,
+            ),
+        ) as reader:
             for batch in reader:
                 ids.append(batch.column(0))
                 if projection == "matrix":
@@ -133,19 +130,18 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
 
 def read_cells(path: ArtifactFile, *, ids: pd.Index | None, align: bool) -> pd.DataFrame:
     """Check all coordinates against any count IDs. Only a table dictates row order."""
-    with open_csv_stream(path, context=CELLS_CONTEXT, compressed=False) as stream:
+    with open_csv_stream(path, context=CELLS_CONTEXT) as stream:
         header = csv_header(path, context=CELLS_CONTEXT, source=stream)
         validate_cell_columns(header, path)
         stream.seek(0)
-        with csv_errors(context=CELLS_CONTEXT, path=path):
-            source = pacsv.read_csv(
-                stream,
-                read_options=pacsv.ReadOptions(column_names=list(header), skip_rows=1),
-                parse_options=pacsv.ParseOptions(newlines_in_values=True),
-                convert_options=pacsv.ConvertOptions(
-                    column_types=CELL_TYPES, include_columns=list(CELL_TYPES), null_values=[], strings_can_be_null=False
-                ),
-            )
+        source = pacsv.read_csv(
+            stream,
+            read_options=pacsv.ReadOptions(column_names=list(header), skip_rows=1),
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+            convert_options=pacsv.ConvertOptions(
+                column_types=CELL_TYPES, include_columns=list(CELL_TYPES), null_values=[], strings_can_be_null=False
+            ),
+        )
 
     validate_cell_values(source, path)
     index = validate_cell_ids(source["label"], context=CELLS_CONTEXT, path=path)

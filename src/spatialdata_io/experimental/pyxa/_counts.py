@@ -19,7 +19,6 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io.experimental.pyxa._schemas import CELL_ID, cell_index
-from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
 
@@ -42,8 +41,7 @@ def read_counts(source: TabularSource, *, expression: bool) -> tuple[sparse.csr_
     blocks: list[sparse.csr_array] = []
 
     with (
-        open_csv_stream(source.path, context=source.context, compressed=False) as handle,
-        csv_errors(context=source.context, path=source.path),
+        open_csv_stream(source.path, context=source.context) as handle,
         pacsv.open_csv(
             handle,
             read_options=pacsv.ReadOptions(

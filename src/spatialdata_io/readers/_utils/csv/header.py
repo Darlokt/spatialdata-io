@@ -1,31 +1,18 @@
-"""Read a CSV header with Arrow and report Arrow's CSV failures with reader context.
-
-Readers call :mod:`pyarrow.csv` themselves with explicit Arrow types and
-options; Arrow's typed CSV grammar is their contract. Two steps repeat across
-readers and are not done by Arrow:
-
-- :func:`csv_header` reads the header before the typed read, because column
-  types and projections depend on it (dynamic feature columns, optional
-  fields), and rejects duplicate names, which Arrow keeps and pandas renames.
-- :func:`csv_errors` turns the errors Arrow raises for malformed content into
-  :class:`ReaderFormatError` naming the reader, artifact and path.
-"""
+"""Read the first physical CSV line with Arrow and reject duplicate names."""
 
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, overload
 
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.csv import streams
 from spatialdata_io.readers._utils.errors import add_reader_context
 
 if TYPE_CHECKING:
     import io
-    from collections.abc import Generator
     from pathlib import Path
     from typing import IO
 
@@ -133,15 +120,17 @@ def csv_header(
     parser block. The stream is read in smaller increments so a bare carriage
     return is detected promptly.
     """
-    try:
-        owner = open_csv_stream(path, context=context, compressed=compressed) if source is None else nullcontext(source)
-        with owner as stream:
+    if source is None:
+        with streams.open_binary_stream(path, context=context, compressed=compressed) as stream:
             line = _header_line(stream, path, context)
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
+    else:
+        try:
+            line = _header_line(source, path, context)
+        except OSError as error:
+            add_reader_context(error, context=context, path=path)
+            raise
 
-    with csv_errors(context=context, path=path):
+    with streams.csv_errors(context=context, path=path):
         names = pacsv.read_csv(
             pa.py_buffer(line),
             read_options=pacsv.ReadOptions(block_size=max(1, len(line)), use_threads=False),
@@ -152,40 +141,3 @@ def csv_header(
     if repeated:
         raise context.error(path, found=f"repeated column names {repeated!r}", expected="unique column names")
     return tuple(names)
-
-
-@contextmanager
-def csv_errors(*, context: ReaderErrorContext, path: Path) -> Generator[None]:
-    """Raise malformed CSV content found by Arrow inside the block as ``ReaderFormatError``.
-
-    Use it around eager :func:`pyarrow.csv.read_csv` calls and around the
-    iteration of :func:`pyarrow.csv.open_csv` batches.
-
-    Parameters
-    ----------
-    context
-        Reader and artifact identity of the CSV.
-    path
-        The CSV artifact.
-
-    Yields
-    ------
-    None
-        Control to the block that parses the CSV.
-
-    Raises
-    ------
-    ReaderFormatError
-        Instead of :class:`pyarrow.ArrowInvalid` (a record of the wrong width,
-        a field that does not parse as its column's type, invalid UTF-8) or
-        the :class:`UnicodeDecodeError` Arrow raises for a non-UTF-8 header.
-        Arrow's message, which names the column and row, is kept in ``found``.
-    """
-    try:
-        yield
-    except (pa.ArrowInvalid, UnicodeDecodeError) as error:
-        raise context.error(
-            path,
-            found=f"malformed CSV ({error})",
-            expected="UTF-8 records of the header's width whose fields parse as their declared types",
-        ) from error

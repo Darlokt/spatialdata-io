@@ -1,4 +1,4 @@
-"""Own sequential CSV streams and report gzip corruption with reader context."""
+"""Own sequential plain and gzip streams and report CSV failures with reader context."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import io
 import zlib
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, override
+
+import pyarrow as pa
 
 from spatialdata_io.readers._utils.errors import add_reader_context
 
@@ -76,14 +78,14 @@ class _GzipStream(io.RawIOBase):
 
 
 @contextmanager
-def open_csv_stream(
+def open_binary_stream(
     path: Path, /, *, context: ReaderErrorContext, compressed: bool
 ) -> Generator[io.BufferedReader | io.BufferedReader[_GzipStream]]:
-    """Open a binary CSV stream that closes on success or failure.
+    """Open a plain or gzip stream for raw bytes, including Matrix Market records.
 
     The reader selects compression during artifact interpretation. Gzip input
     may contain concatenated members and zero padding. The decoder verifies
-    each member as it reads; a caller reading just the CSV header need not
+    each member as it reads. A caller reading just the CSV header need not
     reach the end of the first member.
 
     Raises
@@ -107,3 +109,45 @@ def open_csv_stream(
     except OSError as error:
         add_reader_context(error, context=context, path=path)
         raise
+
+
+@contextmanager
+def csv_errors(*, context: ReaderErrorContext, path: Path) -> Generator[None]:
+    """Report malformed CSV in a borrowed stream or buffer with artifact context.
+
+    For files, :func:`open_csv_stream` already applies this handler.
+
+    Raises
+    ------
+    ReaderFormatError
+        If Arrow raises :class:`pyarrow.ArrowInvalid` or :class:`UnicodeDecodeError`.
+        Preserve the parser message, including any column and row, in ``found``.
+    """
+    try:
+        yield
+    except (pa.ArrowInvalid, UnicodeDecodeError) as error:
+        raise context.error(
+            path,
+            found=f"malformed CSV ({error})",
+            expected="UTF-8 records of the header's width whose fields parse as their declared types",
+        ) from error
+
+
+@contextmanager
+def open_csv_stream(
+    path: Path, /, *, context: ReaderErrorContext, compressed: bool = False
+) -> Generator[io.BufferedReader | io.BufferedReader[_GzipStream]]:
+    """Open a CSV for eager reads or batch iteration with contextual parse errors.
+
+    Pass the stream to Arrow and consume all requested batches inside the
+    block. Plain input is the default even when the resolved path ends in
+    ``.gz``. Set ``compressed=True`` for gzip based on the logical artifact.
+
+    The stream closes on success or failure. :func:`csv_errors` translates
+    Arrow parse failures and :func:`open_binary_stream` handles I/O errors.
+    """
+    with (
+        open_binary_stream(path, context=context, compressed=compressed) as stream,
+        csv_errors(context=context, path=path),
+    ):
+        yield stream

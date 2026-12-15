@@ -47,8 +47,8 @@ from anndata.utils import make_index_unique
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
 from spatialdata_io.readers._utils.counts.mtx import read_10x_mtx
-from spatialdata_io.readers._utils.csv.header import csv_errors
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -86,7 +86,7 @@ def read_positions(layout: SpotSource) -> pd.DataFrame:
     context = ReaderErrorContext("visium", "tissue positions", layout.version)
 
     try:
-        with layout.positions.open("rb") as source, csv_errors(context=context, path=layout.positions):
+        with open_csv_stream(layout.positions, context=context) as source:
             table = pacsv.read_csv(
                 source,
                 read_options=pacsv.ReadOptions(
@@ -108,9 +108,6 @@ def read_positions(layout: SpotSource) -> pd.DataFrame:
     except ReaderFormatError as error:
         if layout.position_format == "headerless":
             error.add_note(f"Headerless positions require the six fields in this order {POSITION_COLUMNS!r}.")
-        raise
-    except OSError as error:
-        add_reader_context(error, context=context, path=layout.positions)
         raise
 
     return normalize_positions(table.to_pandas(types_mapper=pd.ArrowDtype), path=layout.positions, context=context)

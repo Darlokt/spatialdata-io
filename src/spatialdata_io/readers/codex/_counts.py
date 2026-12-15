@@ -36,7 +36,7 @@ import pyarrow.csv as pacsv
 import readfcs
 from scipy import sparse
 
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names
@@ -122,8 +122,7 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
     with (
-        open_csv_stream(path, context=CELL_TABLE_CONTEXT, compressed=False) as source,
-        csv_errors(context=CELL_TABLE_CONTEXT, path=path),
+        open_csv_stream(path, context=CELL_TABLE_CONTEXT) as source,
         pacsv.open_csv(
             source,
             read_options=pacsv.ReadOptions(

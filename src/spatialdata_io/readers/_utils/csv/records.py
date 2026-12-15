@@ -26,7 +26,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
-from spatialdata_io.readers._utils.csv.header import csv_errors
+from spatialdata_io.readers._utils.csv.streams import csv_errors
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

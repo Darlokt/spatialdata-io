@@ -109,17 +109,19 @@ class TestRead10xMtx:
         assert tuple(var["gene_ids"]) == FEATURE_IDS
         assert tuple(var["feature_types"]) == FEATURE_TYPES
 
-    def test_invalid_matrix_error_identifies_the_artifact(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("record", ["1 1 1.25", "1 1 7 0"])
+    def test_invalid_matrix_error_identifies_the_artifact(self, tmp_path: Path, record: str) -> None:
         files = _write_mex(tmp_path)
         _write_lines(
             files.matrix.file,
-            ("%%MatrixMarket matrix coordinate integer general", "4 4 1", "1 1 1.25"),
+            ("%%MatrixMarket matrix coordinate integer general", "4 4 1", record),
             compressed=False,
         )
         with pytest.raises(ReaderFormatError) as caught:
             read_10x_mtx(files, context=CONTEXT)
         assert caught.value.context == CONTEXT
         assert caught.value.path == files.matrix.file
+        assert "10x integer coordinate matrix" in caught.value.expected
 
     @pytest.mark.parametrize("symmetric", [False, True])
     def test_duplicates_symmetry_and_exact_sum(self, tmp_path: Path, *, symmetric: bool) -> None:

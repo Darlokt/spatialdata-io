@@ -15,7 +15,6 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
@@ -58,8 +57,7 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
     axis limit, before constructing the sequence lookups.
     """
     with (
-        open_csv_stream(path, compressed=False, context=BARCODE_CONTEXT) as stream,
-        csv_errors(context=BARCODE_CONTEXT, path=path),
+        open_csv_stream(path, context=BARCODE_CONTEXT) as stream,
         pacsv.open_csv(
             stream,
             read_options=pacsv.ReadOptions(column_names=BARCODE_TYPES.names, use_threads=False, block_size=4096),

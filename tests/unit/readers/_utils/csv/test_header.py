@@ -1,4 +1,4 @@
-"""Arrow header parsing and Arrow CSV errors with reader context."""
+"""Arrow header parsing with reader context."""
 
 from __future__ import annotations
 
@@ -6,12 +6,10 @@ import gzip
 import io
 from typing import TYPE_CHECKING
 
-import pyarrow as pa
-import pyarrow.csv as pacsv
 import pytest
 
 from spatialdata_io.readers._utils.csv import header as header_module
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -135,33 +133,3 @@ class TestCsvHeader:
 
             assert not source.closed
             assert raised.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
-
-
-class TestCsvErrors:
-    @pytest.mark.parametrize(
-        ("payload", "found"),
-        [
-            (b"a,b\n1\n", "Expected 2 columns, got 1"),
-            (b"a,b\n1,-1\n", "CSV conversion error to uint64: invalid value '-1'"),
-            (b"a,b\n\xff,1\n", "invalid UTF8 data"),
-        ],
-    )
-    def test_reports_arrow_failures_as_reader_errors(self, tmp_path: Path, payload: bytes, found: str) -> None:
-        path = _file(tmp_path, payload)
-        options = pacsv.ConvertOptions(column_types={"a": pa.string(), "b": pa.uint64()}, null_values=[])
-        with pytest.raises(ReaderFormatError, match=found) as raised, csv_errors(context=_CONTEXT, path=path):
-            pacsv.read_csv(path, convert_options=options)
-
-        assert raised.value.context == _CONTEXT
-        assert raised.value.path == path
-        assert isinstance(raised.value.__cause__, pa.ArrowInvalid)
-
-    def test_passes_other_errors_and_results_through(self, tmp_path: Path) -> None:
-        path = _file(tmp_path, b"a\n1\n")
-        with csv_errors(context=_CONTEXT, path=path):
-            table = pacsv.read_csv(io.BytesIO(path.read_bytes()))
-        assert table.column("a").to_pylist() == [1]
-        unrelated = KeyError("a")
-        with pytest.raises(KeyError) as raised, csv_errors(context=_CONTEXT, path=path):
-            raise unrelated
-        assert raised.value is unrelated

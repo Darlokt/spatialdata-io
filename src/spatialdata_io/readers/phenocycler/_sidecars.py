@@ -29,8 +29,8 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._akoya._metadata import fusion_protocol, marker_name
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
-from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.csv.header import csv_header
+from spatialdata_io.readers._utils.csv.streams import csv_errors, open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context, warn_user
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers.phenocycler._schemas import channel_schema, hubmap_annotations
@@ -86,7 +86,7 @@ def _channels_csv(
     A marker list instead describes a set of names for comparison with the
     scan, so repeated names count only once.
     """
-    with open_csv_stream(path, context=context, compressed=False) as source:
+    with open_csv_stream(path, context=context) as source:
         data = source.read(_SIDECAR_BYTES + 1)
     _check_size(data, path, context)
 

@@ -286,7 +286,7 @@ def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: st
 
 def _is_he_keypoints(path: ArtifactFile, *, context: ReaderErrorContext) -> bool:
     """Detect the named landmark header in an Explorer sidecar ordinarily used for a matrix."""
-    with open_csv_stream(path, context=context, compressed=False) as source:
+    with open_csv_stream(path, context=context) as source:
         first_record = source.readline(_HE_HEADER_PROBE_BYTES)
     return is_keypoint_header(first_record, path=path, context=context)
 

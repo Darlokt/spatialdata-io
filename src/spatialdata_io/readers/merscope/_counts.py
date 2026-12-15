@@ -18,7 +18,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 from scipy import sparse
 
-from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
+from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
@@ -47,8 +47,7 @@ def read_counts(path: ArtifactFile, types: pa.Schema) -> tuple[sparse.csr_array,
     blocks: list[sparse.csr_array] = []
 
     with (
-        open_csv_stream(path, context=_COUNTS_CONTEXT, compressed=False) as handle,
-        csv_errors(context=_COUNTS_CONTEXT, path=path),
+        open_csv_stream(path, context=_COUNTS_CONTEXT) as handle,
         pacsv.open_csv(
             handle,
             read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
