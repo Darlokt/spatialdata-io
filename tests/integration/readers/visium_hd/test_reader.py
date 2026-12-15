@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 import tifffile
 from anndata.tests.helpers import assert_equal
+from dask.callbacks import Callback
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy.sparse import csr_array, csr_matrix, spmatrix
 from spatialdata import read_zarr
@@ -73,7 +74,13 @@ class TestSourcePoints:
 
         explicit = visium_hd(tmp_path, bin_geometry="source_points")
         assert explicit.coordinate_systems == ["fullres_pixels"]
-        assert set(explicit.points) == set(result.labels)
+        assert list(explicit.points) == list(result.labels)
+        assert list(explicit.tables) == list(result.tables)
+        for name, points in explicit.points.items():
+            table = explicit.tables[name + "_table"]
+            assert get_table_keys(table) == (name, "region", "instance_id")
+            assert table.obs_names.equals(result.tables[name + "_table"].obs_names)
+            assert_array_equal(points.compute().index, table.obs["instance_id"], strict=True)
         assert not any("no native" in str(w.message) for w in recwarn)
 
         with pytest.warns(UserWarning, match="16 µm grid"):
@@ -115,13 +122,17 @@ class TestSourcePoints:
             visium_hd(tmp_path, elements=elements, bin_geometry="labels")
 
     @pytest.mark.parametrize("problem", ["shift", "extent"])
-    def test_cross_resolution_validation(self, tmp_path: Path, problem: str) -> None:
-        write_bundle(tmp_path, sizes=(6, 16), segmented=False)
-        path = tmp_path / "binned_outputs/square_016um/spatial/tissue_positions.parquet"
+    def test_cross_resolution_validation(self, tmp_path: Path, problem: str, recwarn: pytest.WarningsRecorder) -> None:
+        bundle = write_bundle(tmp_path, sizes=(6, 16), segmented=False)
+        directory = tmp_path / "binned_outputs/square_016um"
+        path = directory / "spatial/tissue_positions.parquet"
         source = pq.read_table(path)
 
         if problem == "extent":
             source = source.take([0])
+            write_counts(
+                directory / "filtered_feature_bc_matrix.h5", bundle.raw[16][[0]], source["barcode"].to_pylist(), "4.1.0"
+            )
         else:
             field = "pxl_col_in_fullres"
             source = source.set_column(
@@ -131,6 +142,13 @@ class TestSourcePoints:
         pq.write_table(source, path)
         with pytest.raises(ReaderFormatError, match="common native extent" if problem == "extent" else "cross-bin"):
             visium_hd(tmp_path)
+        assert not any("Fitted registration" in str(w.message) for w in recwarn)
+
+        # Both grids are internally valid and can report their measured pixels independently.
+        pixels = visium_hd(tmp_path, bin_geometry="source_points")
+        assert list(pixels.points) == ["square_006um", "square_016um"]
+        rows = [0] if problem == "extent" else bundle.filtered_rows[16]
+        assert_array_equal(pixels.points["square_016um"].compute()["x"], source["pxl_col_in_fullres"].take(rows))
 
     def test_auto_requires_consistent_scales(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(8, 16), segmented=False)
@@ -800,7 +818,10 @@ class TestImagesAndLabels:
     def test_labels_encode_table_order_bins(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, sizes=(2, 8), segmented=False)
         squares = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="squares")
-        result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="labels", chunks=(1, 2, 3))
+        tasks: list[object] = []
+        with Callback(pretask=lambda key, _dsk, _state: tasks.append(key)):
+            result = visium_hd(bundle.root, bin_sizes=(8,), bin_geometry="labels", chunks=(1, 2, 3))
+        assert not tasks
         labels = result.labels["square_008um"]
         assert isinstance(labels, DataArray)
         assert labels.dtype == np.uint32

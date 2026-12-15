@@ -66,8 +66,13 @@ class TestVisiumHDCommand:
         assert result.exit_code == 0, result.output
         reopened = read_zarr(target)
         assert json_object(reopened.attrs, "visium_hd")["bin_geometry"] == "source_points"
+        assert reopened.attrs["spatialdata_io_reader"] == "visium_hd"
         table = reopened.tables["square_008um_table"]
-        assert table.uns["spatialdata_attrs"]["region"] == "square_008um"
+        assert get_table_keys(table) == ("square_008um", "region", "instance_id")
+        coordinates = table.uns["spatialdata_io_positions"]["coordinates"]
+        assert list(coordinates) == ["spatial_pixels"]
+        assert coordinates["spatial_pixels"]["frame"] == "fullres_pixels"
+        assert "calibration" not in coordinates["spatial_pixels"]
         points = reopened.points["square_008um"].compute()
         assert_array_equal(points.index, np.arange(1, 5, dtype=np.uint32), strict=True)
         assert_array_equal(points[["x", "y"]], table.obsm["spatial_pixels"])

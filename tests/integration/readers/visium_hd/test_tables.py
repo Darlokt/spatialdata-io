@@ -36,6 +36,25 @@ if TYPE_CHECKING:
 class TestBinTables:
     """Calibrated sparse bin matrices without densification."""
 
+    def test_raw_native_counts_shared_with_nuclei(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path, sizes=(2, 8))
+        result = visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_counts="raw")
+        assert list(result.tables) == ["cell_table", "nucleus_table", "square_002um_table", "square_008um_table"]
+        bins = result.tables["square_002um_table"]
+        nuclei = result.tables["nucleus_table"]
+        assert isinstance(bins.X, csr_array)
+        assert isinstance(nuclei.X, csr_array)
+        assert_array_equal(bins.X.toarray(), bundle.raw[2])
+        assert_array_equal(nuclei.X.toarray(), bundle.nuclei[[1, 0]])
+        assert bins.var_names.tolist() == nuclei.var_names.tolist() == ["Gene", "Gene-1", "Other"]
+        assert bins.uns["spatialdata_io_positions"]["coordinates"]["spatial"] == {
+            "axes": ["x", "y"],
+            "units": "micrometer",
+            "frame": "global",
+            "position": "nominal bin centre",
+            "calibration": {"global": "Space Ranger manufactured bin grid and validated slide fit"},
+        }
+
     @pytest.mark.parametrize(
         ("kind", "unique", "with_probes"),
         [("raw", True, False), ("filtered", False, False), ("raw", True, True), ("filtered", True, True)],

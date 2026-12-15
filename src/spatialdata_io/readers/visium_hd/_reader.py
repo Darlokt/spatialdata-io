@@ -9,8 +9,10 @@ counts before any joint bin output takes ownership of that matrix.
 The reader checks option combinations before opening the dataset.
 Discovery resolves file-dependent choices and reconciles identities
 before calibration. The source readers close their files after reading
-metadata, positions and counts. Keep raster inputs available for lazy
-pixel reads after this function returns.
+metadata, positions and counts. Each selected grid supplies one linked
+table and one spatial target. Record provenance and report registration
+fallbacks after assembling the complete result. Keep raster inputs
+available for lazy pixel reads after this function returns.
 
 References
 ----------
@@ -25,6 +27,7 @@ References
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
@@ -35,7 +38,7 @@ from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
-from spatialdata_io.readers.visium_hd._bins import aligned_bins, bin_products, read_deposited_bins
+from spatialdata_io.readers.visium_hd._bins import AlignedBin, bin_products, deposited_bins, native_bins, read_bin
 from spatialdata_io.readers.visium_hd._cells import read_segmentations
 from spatialdata_io.readers.visium_hd._counts import read_counts, validate_population
 from spatialdata_io.readers.visium_hd._images import CytAssistImage, make_image_options, read_images
@@ -50,6 +53,7 @@ from spatialdata_io.readers.visium_hd._layout import (
 )
 from spatialdata_io.readers.visium_hd._metadata import (
     dataset_metadata,
+    deposited_metadata,
     read_bin_scale_factors,
     read_source_metadata,
 )
@@ -59,10 +63,15 @@ from spatialdata_io.readers.visium_hd._schemas import parse_bin_barcodes
 if TYPE_CHECKING:
     import geopandas as gpd
     from anndata import AnnData
+    from xarray import DataArray, DataTree
 
+    from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.visium_hd._counts import Counts
+    from spatialdata_io.readers.visium_hd._images import ImageOptions
     from spatialdata_io.readers.visium_hd._layout import VisiumHDLayout
     from spatialdata_io.readers.visium_hd._metadata import ScaleFactors, SourceMetadata
+    from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 
 def _bin_sizes(values: object) -> tuple[int, ...] | Literal["all"]:
@@ -106,40 +115,6 @@ def _choice(value: object, *, parameter: str, choices: tuple[str, ...]) -> None:
         raise ValueError(message)
 
 
-def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFactors, CytAssistImage | None]:
-    """Check selected calibrations and registration prerequisites before a grid scan."""
-    version = layout.identity.spaceranger_version
-    metadata = None if layout.feature_slice is None else read_source_metadata(layout.feature_slice, version=version)
-    cytassist = None
-    if layout.images is not None and layout.images.cytassist is not None:
-        if metadata is None or metadata.cytassist is None:
-            raise ReaderErrorContext("visium_hd", "CytAssist registration", version).error(
-                layout.feature_slice,
-                found="null CytAssist transform matrices",
-                expected="a non-null CytAssist matrix pair for requested image placement",
-            )
-        cytassist = CytAssistImage(layout.images.cytassist, metadata.cytassist)
-
-    scales = read_bin_scale_factors(layout.base_scale_factors, 2, version=version)
-    for source in layout.coarse:
-        read_bin_scale_factors(source.scale_factors, source.size_um, version=version)
-
-    return metadata, scales, cytassist
-
-
-def _raw_for_nuclei(layout: VisiumHDLayout, native: Counts | None, shape: tuple[int, int]) -> Counts | None:
-    """Reuse the calibrated raw population, or validate the aggregation-only matrix."""
-    nuclei = counted_nuclei(layout.segmentation)
-    if nuclei is None:
-        return None
-    if layout.native is not None and layout.native.role == "raw":
-        return native
-    version = layout.identity.spaceranger_version
-    raw = read_counts(nuclei.raw, role="raw", version=version)
-    parse_bin_barcodes(raw.obs.index, 2, shape, raw.path, version=version)
-    return raw
-
-
 def _selection(  # noqa: PLR0913 - Public product choices.
     elements: Sequence[Element] | Literal["all"] | None,
     bin_sizes: Sequence[int] | Literal["all"],
@@ -180,6 +155,193 @@ def _selection(  # noqa: PLR0913 - Public product choices.
         raise ValueError(message)
 
     return selection
+
+
+def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFactors, CytAssistImage | None]:
+    """Check selected calibrations and registration prerequisites before a grid scan."""
+    version = layout.identity.spaceranger_version
+    metadata = None if layout.feature_slice is None else read_source_metadata(layout.feature_slice, version=version)
+    cytassist = None
+    if layout.images is not None and layout.images.cytassist is not None:
+        if metadata is None or metadata.cytassist is None:
+            raise ReaderErrorContext("visium_hd", "CytAssist registration", version).error(
+                layout.feature_slice,
+                found="null CytAssist transform matrices",
+                expected="a non-null CytAssist matrix pair for requested image placement",
+            )
+        cytassist = CytAssistImage(layout.images.cytassist, metadata.cytassist)
+
+    scales = read_bin_scale_factors(layout.base_scale_factors, 2, version=version)
+    for source in layout.coarse:
+        read_bin_scale_factors(source.scale_factors, source.size_um, version=version)
+
+    return metadata, scales, cytassist
+
+
+def _raw_for_nuclei(layout: VisiumHDLayout, native: AlignedBin | None, shape: tuple[int, int]) -> Counts | None:
+    """Reuse the calibrated raw population, or validate the aggregation-only matrix."""
+    nuclei = counted_nuclei(layout.segmentation)
+    if nuclei is None:
+        return None
+    if native is not None and layout.native is not None and layout.native.role == "raw":
+        return native.counts
+    version = layout.identity.spaceranger_version
+    raw = read_counts(nuclei.raw, role="raw", version=version)
+    parse_bin_barcodes(raw.obs.index, 2, shape, raw.path, version=version)
+    return raw
+
+
+def _native_reference(
+    layout: VisiumHDLayout, metadata: SourceMetadata | None
+) -> tuple[SlideFrame, tuple[int, int], AlignedBin | None]:
+    """Fit the native grid, collecting rows only when a native matrix was selected."""
+    version = layout.identity.spaceranger_version
+    shape = metadata.shape if metadata is not None else read_grid_shape(layout.base_positions, version=version)
+    source = layout.native
+    counts = read_counts(source.path, role=source.role, version=version) if source else None
+    frame, positions = fit_slide_frame(
+        layout.base_positions,
+        shape,
+        version=version,
+        microscope=None if metadata is None else metadata.microscope,
+        registration_path=layout.feature_slice,
+        matrix=counts,
+    )
+    if source is None:
+        return frame, shape, None
+    if counts is None or positions is None:
+        message = "Missing selected native rows."
+        raise RuntimeError(message)
+    validate_population(positions, source, layout.base_positions, version=version)
+    return frame, shape, AlignedBin(2, shape, counts, positions)
+
+
+def _deposit_reference(
+    layout: DepositedBins, geometry: BinGeometry, attrs: dict[str, JsonValue]
+) -> tuple[SlideFrame | None, AlignedBin, str | None]:
+    """Align the finest grid and record the registration choice for a bins-only deposit.
+
+    Use the reference shape once, including when a small grid requires
+    automatic fallback to stored pixels. Delay the warning until all
+    selected grids have been verified and the result assembled.
+    """
+    attrs.update(deposited_metadata(layout))
+    reference = layout.bins[0]
+    version = layout.identity.spaceranger_version
+    size = reference.size_um
+    shape = read_grid_shape(reference.positions, version=version)
+
+    # Four points can determine a homography without testing its predictions.
+    if geometry == "source_points" or min(shape) == 1 or shape == (2, 2):
+        if geometry in ("labels", "squares"):
+            raise ReaderErrorContext("visium_hd", "coarse registration", version).error(
+                reference.positions, found=f"grid {shape}", expected="a two-dimensional grid with more than four sites"
+            )
+        attrs.update(
+            bin_geometry="source_points",
+            registration_source="unregistered",
+            coordinate_units="pixels",
+            coordinate_system="fullres_pixels",
+        )
+        warning = None
+        if geometry == "auto":
+            warning = (
+                f"visium_hd: no native 2 µm grid and too few independent sites in {shape} for registration. "
+                "Returning only bin points and linked tables in fullres_pixels without global calibration."
+            )
+        return None, read_bin(reference, shape, None, version=version), warning
+
+    counts = read_counts(reference.matrix.path, role=reference.matrix.role, version=version)
+    frame, positions = fit_slide_frame(reference.positions, shape, version=version, matrix=counts, size_um=size)
+    if positions is None:
+        message = "Missing selected reference positions."
+        raise RuntimeError(message)
+    validate_population(positions, reference.matrix, reference.positions, version=version)
+    attrs.update(
+        bin_geometry="squares" if geometry == "squares" else "labels",
+        coordinate_units="micrometres",
+        coordinate_system="global",
+        registration_source="coarse_positions",
+        registration_bin_size_um=size,
+    )
+    warning = (
+        f"visium_hd: no native 2 µm grid (square_002um). Fitted registration from the {size} µm grid. "
+        "Only bins and linked tables are returned in global micrometres. The exact native extent is unknown, "
+        "so origin and orientation may differ from a full import. Use bin_geometry='source_points' for stored pixels."
+    )
+    return frame, AlignedBin(size, shape, counts, positions), warning
+
+
+def _read_products(
+    layout: VisiumHDLayout | DepositedBins,
+    options: ImageOptions,
+    policy: InvalidGeometryPolicy,
+    *,
+    bin_geometry: BinGeometry,
+    make_var_names_unique: bool,
+) -> SpatialData:
+    """Calibrate once, consume shared counts and assemble the selected products in order."""
+    version = layout.identity.spaceranger_version
+    attrs = dataset_metadata(layout.identity)
+    build_bins = partial(
+        bin_products,
+        version=version,
+        squares=bin_geometry == "squares",
+        raster=options.raster,
+        make_var_names_unique=make_var_names_unique,
+    )
+
+    images: dict[str, DataArray | DataTree] = {}
+    shapes: dict[str, gpd.GeoDataFrame] = {}
+    tables: dict[str, AnnData] = {}
+
+    if isinstance(layout, DepositedBins):
+        frame, first, warning = _deposit_reference(layout, bin_geometry, attrs)
+        products = build_bins(deposited_bins(layout, first, frame), frame)
+    else:
+        metadata, scales, cytassist = _metadata(layout)
+        frame, shape, native = _native_reference(layout, metadata)
+        fitted = metadata is None or metadata.microscope is None
+        attrs.update(
+            microns_per_pixel=scales.microns_per_pixel,
+            coordinate_units="micrometres",
+            registration_source="positions" if fitted else "feature_slice",
+        )
+        warning = None
+        if fitted:
+            reason = "missing feature slice" if metadata is None else "null microscope transforms in the feature slice"
+            warning = (
+                f"visium_hd: {reason}. Fitted microscope registration from native 2 µm positions "
+                "and checked it against the grid. See image_affine_max_residual_um in attrs['visium_hd']."
+            )
+
+        # Nucleus aggregation needs the original feature axis before bin linkage makes names unique.
+        if layout.segmentation is not None:
+            shapes, tables = read_segmentations(
+                layout.segmentation,
+                frame,
+                _raw_for_nuclei(layout, native, shape),
+                policy=policy,
+                make_var_names_unique=make_var_names_unique,
+                version=version,
+            )
+        products = build_bins(native_bins(layout, shape, frame, native), frame)
+        if layout.images is not None:
+            images = read_images(layout.images, frame, scales, cytassist, options, version=version)
+
+    shapes.update(products.shapes)
+    tables.update(products.tables)
+    result = SpatialData(images=images, shapes=shapes, labels=products.labels, points=products.points, tables=tables)
+    if frame is not None:
+        attrs.update(
+            image_affine_max_residual_um=frame.max_residual_um,
+            image_affine_rms_residual_um=frame.rms_residual_um,
+        )
+    result.attrs["visium_hd"] = attrs
+    set_reader_provenance(result.attrs, reader="visium_hd")
+    if warning is not None:
+        warn_user(warning)
+    return result
 
 
 def visium_hd(  # noqa: PLR0913 - Explicit format choices.
@@ -358,71 +520,6 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
         raise ValueError(message)
 
     layout = discover_layout(path, selection, path_policy=path_policy)
-    if isinstance(layout, DepositedBins):
-        return read_deposited_bins(
-            layout, bin_geometry=bin_geometry, raster=options.raster, make_var_names_unique=make_var_names_unique
-        )
-
-    version = layout.identity.spaceranger_version
-    metadata, scales, cytassist = _metadata(layout)
-    shape = metadata.shape if metadata is not None else read_grid_shape(layout.base_positions, version=version)
-
-    native = read_counts(layout.native.path, role=layout.native.role, version=version) if layout.native else None
-    frame, positions = fit_slide_frame(
-        layout.base_positions,
-        shape,
-        version=version,
-        microscope=None if metadata is None else metadata.microscope,
-        registration_path=layout.feature_slice,
-        matrix=native,
+    return _read_products(
+        layout, options, policy, bin_geometry=bin_geometry, make_var_names_unique=make_var_names_unique
     )
-    if layout.native and positions is not None:
-        validate_population(positions, layout.native, layout.base_positions, version=version)
-
-    shapes: dict[str, gpd.GeoDataFrame] = {}
-    tables: dict[str, AnnData] = {}
-    if layout.segmentation is not None:
-        shapes, tables = read_segmentations(
-            layout.segmentation,
-            frame,
-            _raw_for_nuclei(layout, native, shape),
-            policy=policy,
-            make_var_names_unique=make_var_names_unique,
-            version=version,
-        )
-
-    labels, bin_shapes, bin_tables = bin_products(
-        aligned_bins(layout, shape, frame, native, positions),
-        frame,
-        version=version,
-        bin_geometry=bin_geometry,
-        raster=options.raster,
-        make_var_names_unique=make_var_names_unique,
-    )
-    shapes.update(bin_shapes)
-    tables.update(bin_tables)
-
-    images = (
-        {} if layout.images is None else read_images(layout.images, frame, scales, cytassist, options, version=version)
-    )
-
-    result = SpatialData(images=images, shapes=shapes, labels=labels, tables=tables)
-
-    fitted = metadata is None or metadata.microscope is None
-    if fitted:
-        reason = "missing feature slice" if metadata is None else "null microscope transforms in the feature slice"
-        warn_user(
-            f"visium_hd: {reason}. Fitted microscope registration from native 2 µm positions "
-            "and checked it against the grid. See image_affine_max_residual_um in attrs['visium_hd']."
-        )
-
-    result.attrs["visium_hd"] = {
-        **dataset_metadata(layout.identity),
-        "microns_per_pixel": scales.microns_per_pixel,
-        "coordinate_units": "micrometres",
-        "registration_source": "positions" if fitted else "feature_slice",
-        "image_affine_max_residual_um": frame.max_residual_um,
-        "image_affine_rms_residual_um": frame.rms_residual_um,
-    }
-    set_reader_provenance(result.attrs, reader="visium_hd")
-    return result

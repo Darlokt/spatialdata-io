@@ -82,6 +82,7 @@ import numpy as np
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
+from spatialdata_io.readers.visium_hd._bins import bin_name
 from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 
 if TYPE_CHECKING:
@@ -380,7 +381,7 @@ def deposited_metadata(layout: DepositedBins) -> dict[str, JsonValue]:
         )
         if pixel_size is None:
             pixel_size = scales.microns_per_pixel
-        bins[f"square_{source.size_um:03d}um"] = {
+        bins[bin_name(source.size_um)] = {
             "bin_size_um": source.size_um,
             "tissue_hires_scalef": scales.hires,
             "tissue_lowres_scalef": scales.lowres,

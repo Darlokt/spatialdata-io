@@ -37,5 +37,7 @@ class TestLinkTable:
                 version="4.1.0",
             )
             assert result.uns["spatialdata_attrs"]["region"] == "boundaries"
+            assert not result.obsm
+            assert "spatialdata_io_positions" not in result.uns
             assert result.obs["region"].cat.categories.tolist() == ["boundaries"]
             result.write_h5ad(tmp_path / "roundtrip.h5ad")
