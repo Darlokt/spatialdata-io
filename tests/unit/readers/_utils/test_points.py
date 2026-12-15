@@ -40,20 +40,39 @@ def test_known_categories_check_only_reads_metadata(tmp_path: Path) -> None:
 
 
 class TestCategorizeFeatures:
+    context = ReaderErrorContext("example", "transcripts", "1.0")
+
     @pytest.mark.parametrize("values", [[], ["001", "é", "001", "z", "é"]])
-    def test_matches_direct_lookup_and_keeps_unused_categories(self, values: list[str]) -> None:
+    def test_matches_direct_lookup_and_keeps_unused_categories(self, tmp_path: Path, values: list[str]) -> None:
         series = pd.Series(values, dtype=pd.ArrowDtype(pa.string()))
         features = pd.Index(["z", "unused", "é", "001"])
         expected = pd.Categorical.from_codes(features.get_indexer(pd.Index(series.array)), categories=features)
-        actual = categorize_features(series, features)
-        assert actual is not None
+        actual = categorize_features(series, features, context=self.context, path=tmp_path / "events.csv")
         pd.testing.assert_index_equal(actual.categories, features)
         assert actual.equals(expected)
 
-    @pytest.mark.parametrize("bad", [None, "", "unknown"])
-    def test_unknown_or_missing_values_fail(self, bad: str | None) -> None:
-        series = pd.Series(["001", bad, "001"], dtype=pd.ArrowDtype(pa.string()))
-        assert categorize_features(series, pd.Index(["001"])) is None
+    @pytest.mark.parametrize(("bad", "sample"), [(None, "<NA>"), ("", "''"), ("unknown", "'unknown'")])
+    def test_unknown_or_missing_values_fail(self, tmp_path: Path, bad: str | None, sample: str) -> None:
+        path = tmp_path / "events.csv"
+        series = pd.Series(["001", bad, "001"], dtype=pd.ArrowDtype(pa.string()), name="gene")
+        with pytest.raises(ReaderFormatError) as caught:
+            categorize_features(series, pd.Index(["001"]), context=self.context, path=path)
+        assert caught.value.context == self.context
+        assert caught.value.path == path
+        assert caught.value.found == f"unknown gene values [{sample}]"
+        assert caught.value.expected == "gene values from the count matrix"
+
+    def test_reports_first_five_distinct_unknowns_in_source_order(self, tmp_path: Path) -> None:
+        series = pd.Series(["z", "A", "z", "é", "001", "A", "b", "2", "extra"], dtype=pd.ArrowDtype(pa.string()))
+        with pytest.raises(ReaderFormatError) as caught:
+            categorize_features(series, pd.Index(["A"]), context=self.context, path=tmp_path / "events.csv")
+        assert caught.value.found == "unknown feature values ['z', 'é', '001', 'b', '2']"
+
+    def test_limits_long_feature_names_in_errors(self, tmp_path: Path) -> None:
+        series = pd.Series(["start" + "x" * 10000 + "end"], dtype=pd.ArrowDtype(pa.string()))
+        with pytest.raises(ReaderFormatError, match=r"start.*\.\.\..*end") as caught:
+            categorize_features(series, pd.Index(["A"]), context=self.context, path=tmp_path / "events.csv")
+        assert len(caught.value.found) < 120
 
 
 class TestSuppressPointsIndexWarning:

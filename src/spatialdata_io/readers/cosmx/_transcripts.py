@@ -132,12 +132,7 @@ def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> 
                 expected="the literal vendor cell from metadata",
             )
 
-    categories = categorize_features(frame["target"], owners.features)
-    if categories is None:
-        raise schema_error(
-            path, TRANSCRIPTS, found="missing or unknown targets", expected="targets from the count vocabulary"
-        )
-    frame["target"] = categories
+    frame["target"] = categorize_features(frame["target"], owners.features, context=_CONTEXT, path=path)
 
     # PointsModel needs native NumPy XY. Keep local positions as Arrow annotations.
     for name in ("x_global_px", "y_global_px"):

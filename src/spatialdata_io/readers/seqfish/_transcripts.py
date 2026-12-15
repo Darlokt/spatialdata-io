@@ -69,12 +69,7 @@ def normalize_transcript_partition(
     ``y`` become NumPy float64, as :class:`~spatialdata.models.PointsModel`
     requires; ``cell`` keeps its Arrow type and ``z`` becomes ``z_raw``.
     """
-    categories = categorize_features(frame["name"], features)
-    if categories is None:
-        raise TRANSCRIPTS_CONTEXT.error(
-            path, found="unknown transcript names", expected="names in the expression vocabulary"
-        )
-    frame["name"] = categories
+    frame["name"] = categorize_features(frame["name"], features, context=TRANSCRIPTS_CONTEXT, path=path)
 
     for axis in ("x", "y"):
         values = frame[axis].to_numpy(dtype=np.float64)

@@ -72,12 +72,7 @@ def normalize_transcript_partition(
     assigned events must belong to it. ``None`` skips the check.
     """
     validate_transcript_fields(frame, path)
-    categories = categorize_features(frame["gene"], features)
-    if categories is None:
-        raise schema_error(
-            path, TRANSCRIPTS, found="unknown gene names", expected="the complete source feature vocabulary"
-        )
-    frame["gene"] = categories
+    frame["gene"] = categorize_features(frame["gene"], features, context=_CONTEXT, path=path)
     for column, axis in (("global_x", "x"), ("global_y", "y")):
         # PointsModel requires native NumPy coordinate columns.
         frame[axis] = frame.pop(column).to_numpy(dtype=np.float64)

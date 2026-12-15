@@ -115,13 +115,8 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
         if name == _FEATURE:
             # Decode XOA 1.0 binary names before matching them to the shared feature vocabulary.
             names = arrow_series(normalize_text(column, name, path=path, context=spec.context))
-            categories = categorize_features(names, spec.features)
-            if categories is None:
-                unknown = pd.Index(names.unique()).difference(spec.features, sort=False)[:5].tolist()
-                raise spec.context.error(
-                    path, found=f"unknown {name} values {unknown!r}", expected=f"{name} values from the count matrix"
-                )
-            columns[name] = categories
+            names.name = name
+            columns[name] = categorize_features(names, spec.features, context=spec.context, path=path)
 
         elif name == CELL_ID:
             if spec.source.kind != "parquet" and pa.types.is_integer(kind):

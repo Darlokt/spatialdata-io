@@ -151,7 +151,8 @@ class TestReadTranscripts:
         assert_array_equal(result[["x", "y"]], [[1.5, 2.5], [3.5, 4.5]])
 
     @pytest.mark.parametrize(
-        ("gene", "cell", "message"), [("Unknown", "-1", "unknown gene"), ("GeneB", "9002", "unknown assigned")]
+        ("gene", "cell", "message"),
+        [("Unknown", "-1", r"unknown gene values \['Unknown'\]"), ("GeneB", "9002", "unknown assigned")],
     )
     def test_invalid_later_partition_does_not_execute_with_first_partition(
         self, tmp_path: Path, mocker: MockerFixture, gene: str, cell: str, message: str

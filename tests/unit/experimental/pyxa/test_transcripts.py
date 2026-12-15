@@ -95,7 +95,7 @@ class TestReadTranscripts:
     @pytest.mark.parametrize(
         ("last_record", "message"),
         [
-            ("Unknown,001,Region_-1,000,-2,-1,3,2,7,-4,ignore\n", "unknown transcript features"),
+            ("Unknown,001,Region_-1,000,-2,-1,3,2,7,-4,ignore\n", r"unknown Gene values \['Unknown'\]"),
             ("GeneB,001,7,000,-2,-1,3,2,7,-4,ignore\n", "unknown assigned cell IDs"),
             ("GeneB,001,,000,-2,-1,3,2,7,-4,ignore\n", "nonempty text.*cell_id"),
             ("GeneB,001,007,000,-2,-1,3,2,inf,-4,ignore\n", "finite numbers.*X_um"),

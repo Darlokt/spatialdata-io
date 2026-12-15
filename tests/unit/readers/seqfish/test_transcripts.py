@@ -88,7 +88,7 @@ class TestNormalizeTranscriptPartition:
     @pytest.mark.parametrize(
         ("columns", "found"),
         [
-            ({"name": ["unknown"], "x": [1.0], "y": [1.0]}, "unknown transcript names"),
+            ({"name": ["unknown"], "x": [1.0], "y": [1.0]}, "unknown name values ['unknown']"),
             ({"name": ["A"], "x": [float("nan")], "y": [1.0]}, "nonfinite 'x' values"),
             ({"name": ["A"], "x": [1.0], "y": [float("-inf")]}, "nonfinite 'y' values"),
         ],
@@ -202,7 +202,7 @@ class TestReadTranscripts:
     @pytest.mark.parametrize(
         ("last_name", "last_x", "message"),
         [
-            ("Unknown", "1.5", "unknown transcript"),
+            ("Unknown", "1.5", r"unknown name values \['Unknown'\]"),
             ('"Gene,A"', "nan", "nonfinite 'x'"),
             ('"Gene,A"', "-inf", "nonfinite 'x'"),
         ],

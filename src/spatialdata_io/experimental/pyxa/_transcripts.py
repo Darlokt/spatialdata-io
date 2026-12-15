@@ -61,14 +61,7 @@ def _normalize_partition(
 ) -> pd.DataFrame:
     """Check each gene and assigned cell ID while preserving all coincident transcript rows."""
     validate_transcript_rows(frame, source.path, source.context)
-    genes = categorize_features(frame["Gene"], features)
-
-    if genes is None:
-        raise source.context.error(
-            source.path,
-            found="unknown transcript features",
-            expected="gene names from the complete count feature vocabulary",
-        )
+    genes = categorize_features(frame["Gene"], features, context=source.context, path=source.path)
 
     assigned = ~frame[CELL_ID].str.endswith(UNASSIGNED_SUFFIX)
     # Look up only the distinct assigned identities, reusing the cell index

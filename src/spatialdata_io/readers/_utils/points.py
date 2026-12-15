@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import reprlib
 import warnings
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -27,8 +28,10 @@ def require_known_categories(features: Series, *, context: ReaderErrorContext, p
         )
 
 
-def categorize_features(values: pd.Series, vocabulary: pd.Index, /) -> pd.Categorical | None:
-    """Return known categories in vocabulary order, or ``None`` for unknown or missing values.
+def categorize_features(
+    values: pd.Series, vocabulary: pd.Index, /, *, context: ReaderErrorContext, path: Path
+) -> pd.Categorical:
+    """Encode a partition in vocabulary order, rejecting unknown or missing features.
 
     ``vocabulary`` contains unique source feature names. Point partitions can
     repeat those names millions of times, so factorize on the source dtype first
@@ -36,8 +39,15 @@ def categorize_features(values: pd.Series, vocabulary: pd.Index, /) -> pd.Catego
     """
     inverse, distinct = pd.factorize(values, use_na_sentinel=False)
     codes = vocabulary.get_indexer(distinct)
-    if (codes < 0).any():
-        return None
+    unknown = codes < 0
+    if unknown.any():
+        field = values.name or "feature"
+        examples = distinct.take(unknown.nonzero()[0][:5]).tolist()
+        raise context.error(
+            path,
+            found=f"unknown {field} values {reprlib.Repr(maxstring=80).repr(examples)}",
+            expected=f"{field} values from the count matrix",
+        )
     return pd.Categorical.from_codes(codes[inverse], categories=vocabulary)
 
 

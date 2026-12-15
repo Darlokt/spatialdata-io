@@ -211,7 +211,7 @@ class TestReadTranscripts:
         rows = [*_ROWS[:-1], _ROWS[-1].replace(",B,", ",Z,")]
         points = _points(_plain(tmp_path, rows), features=_FEATURES, placements=_PLACEMENTS)
         assert len(points.partitions[: points.npartitions - 1].compute()) > 0
-        with pytest.raises(ReaderFormatError, match="unknown targets") as caught:
+        with pytest.raises(ReaderFormatError, match=r"unknown target values \['Z'\]") as caught:
             points.compute()
         assert caught.value.context == ReaderErrorContext("cosmx", "transcripts")
 
@@ -415,7 +415,7 @@ class TestGzipLayout:
         points = _points(CsvFile(ArtifactFile(path), compressed=True), features=_FEATURES, placements=_PLACEMENTS)
         if defect == "target":
             assert points.partitions[1].compute()["target"].tolist() == ["B"]
-            with pytest.raises(ReaderFormatError, match="unknown targets"):
+            with pytest.raises(ReaderFormatError, match=r"unknown target values \['bad'\]"):
                 points.compute()
         else:
             with pytest.raises(ReaderFormatError, match=r"corrupt gzip member|malformed CSV"):
