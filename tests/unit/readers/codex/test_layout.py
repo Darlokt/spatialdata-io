@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -55,8 +56,10 @@ class TestDiscoverLayout:
         assert region.raster is None
 
     def test_missing_table(self, tmp_path: Path) -> None:
-        with pytest.raises(FileNotFoundError, match="cell table"):
+        with pytest.raises(FileNotFoundError, match=r"cell table or stitched image.*no matching regions") as error:
             discover_layout(tmp_path)
+        assert error.value.errno == errno.ENOENT
+        assert error.value.filename == str(tmp_path)
 
     def test_wrong_kind(self, tmp_path: Path) -> None:
         (tmp_path / "cells.csv").mkdir()

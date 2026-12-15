@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import shutil
 from typing import TYPE_CHECKING, Literal
@@ -138,8 +139,10 @@ class TestSourcePoints:
     def test_auto_preserves_required_products(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(16,), segmented=False)
 
-        with pytest.raises(FileNotFoundError, match="square_002um"):
+        with pytest.raises(FileNotFoundError, match=r"bin layout.*native 2 µm grid") as missing:
             visium_hd(tmp_path, elements=("bins", "hires_image"))
+        assert missing.value.errno == errno.ENOENT
+        assert missing.value.filename == str(tmp_path / "binned_outputs/square_002um")
         with pytest.raises(ReaderFormatError, match="missing sizes"):
             visium_hd(tmp_path, bin_sizes=(2, 16))
 

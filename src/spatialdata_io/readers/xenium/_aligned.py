@@ -18,7 +18,6 @@ References
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata.transformations import Scale
@@ -33,6 +32,7 @@ from spatialdata_io.readers._utils.paths.artifacts import require_file
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
@@ -179,17 +179,17 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         message = "An explicit keypoint_model requires keypoints_file."
         raise ValueError(message)
 
-    image = require_file(Path(image_file).expanduser(), context=_CONTEXT)
+    image = require_file(image_file, context=_CONTEXT)
     alignment: ArtifactFile | AlignmentKeypoints | None = None
     if keypoints_file is not None:
-        keypoints = require_file(Path(keypoints_file).expanduser(), context=_CONTEXT)
+        keypoints = require_file(keypoints_file, context=_CONTEXT)
         alignment = (
             AlignmentKeypoints(keypoints)
             if keypoint_model is None
             else AlignmentKeypoints(keypoints, model=keypoint_model)
         )
     elif alignment_file is not None:
-        alignment = require_file(Path(alignment_file).expanduser(), context=_CONTEXT)
+        alignment = require_file(alignment_file, context=_CONTEXT)
 
     transformation: BaseTransformation = (
         Scale([pixel_size, pixel_size], axes=("y", "x"))

@@ -11,7 +11,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers._utils.paths.artifacts import (
     DatasetRoot,
 )
-from spatialdata_io.readers._utils.paths.discovery import require_unique_path
+from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
@@ -59,13 +59,43 @@ class TestPathWorkflow:
         counts.touch()
         root = DatasetRoot.open(tmp_path, context=_CONTEXT, path_policy="strict")
 
-        selected = require_unique_path(
-            (path for path in root.path.iterdir() if path.suffix == ".csv"),
-            context=_CONTEXT,
-            search_path=root.path,
-        )
+        entries = list_directory(root.path, context=_CONTEXT)
+        selected = root.unique_file((p for p in entries if p.suffix == ".csv"), context=_CONTEXT)
+        assert selected == counts.resolve()
+        with pytest.raises(FileNotFoundError) as missing:
+            root.unique_file([], context=_CONTEXT)
+        assert missing.value.filename == str(root.path)
+        with pytest.raises(ReaderFormatError, match="2 candidates") as ambiguous:
+            root.unique_file(entries, context=_CONTEXT)
+        assert ambiguous.value.path == root.path
 
-        assert root.file(selected, context=_CONTEXT) == counts.resolve()
+    def test_relative_project_allows_sibling_but_independent_root_does_not(self, tmp_path: Path) -> None:
+        project = DatasetRoot.open(tmp_path, context=_CONTEXT, path_policy="strict")
+        folder = tmp_path / "data"
+        folder.mkdir()
+        sibling = tmp_path / "shared.csv"
+        sibling.touch()
+        (folder / "counts.csv").symlink_to(sibling)
+        owner, directory = project.caller_directory("data", context=_CONTEXT)
+        (entry,) = list_directory(directory, context=_CONTEXT)
+        assert owner.file(entry, context=_CONTEXT) == sibling.resolve()
+        absolute, _ = project.caller_directory(folder, context=_CONTEXT)
+        assert absolute == project.caller_root("data", context=_CONTEXT)
+        with pytest.raises(ReaderFormatError, match="resolving outside"):
+            absolute.file(entry, context=_CONTEXT)
+
+    def test_list_under_staged_ancestor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (tmp_path / "cache/mex").mkdir(parents=True)
+        (tmp_path / "cache/mex/counts.csv").touch()
+        (project / "staged").symlink_to(tmp_path / "cache", target_is_directory=True)
+        monkeypatch.chdir(tmp_path)
+        root = DatasetRoot.open(project, context=_CONTEXT, path_policy="relaxed")
+        owner, folder = root.caller_directory("staged/mex", context=_CONTEXT)
+        (entry,) = list_directory(folder, context=_CONTEXT)
+        assert owner is root
+        assert owner.file(entry, context=_CONTEXT) == project.resolve() / "staged/mex/counts.csv"
 
     def test_discovers_and_validates_one_directory(self, tmp_path: Path) -> None:
         context = ReaderErrorContext(reader="example", artifact="analysis outputs")

@@ -142,8 +142,8 @@ slide/
 
 Set `vpt_directory` for replacement cells or transcripts. Resolve relative
 paths against the instrument region. Absolute overrides may be elsewhere.
-Discovered artifacts must stay within their respective instrument or analysis
-roots under the default `path_policy="strict"`. Use `"relaxed"` for staged
+Under the default `path_policy="strict"`, files in a VPT directory must stay
+inside it, even when the directory sits within the instrument region. Use `"relaxed"` for staged
 links to external files. [Dataset paths and symlinks](../user-guide/spatialdata/paths.md)
 
 ```text

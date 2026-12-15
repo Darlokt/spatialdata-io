@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pickle
@@ -63,6 +64,16 @@ class TestReaderErrorContext:
         assert error.found == "duplicate ID"
         assert error.expected == "unique IDs"
         assert str(error) == context.describe_failure(path=path, found=error.found, expected=error.expected)
+
+    def test_missing_path(self, tmp_path: Path) -> None:
+        context = ReaderErrorContext("visium_hd", "bin", "3")
+        path = tmp_path / "square_002um"
+        error = context.missing(path, found="no grid", expected="a native grid")
+
+        assert isinstance(error, FileNotFoundError)
+        assert error.errno == errno.ENOENT
+        assert error.filename == str(path)
+        assert error.strerror == context.describe_failure(path=path, found="no grid", expected="a native grid")
 
     def test_is_frozen_and_slotted(self) -> None:
         context = ReaderErrorContext(reader="reader", artifact="artifact")

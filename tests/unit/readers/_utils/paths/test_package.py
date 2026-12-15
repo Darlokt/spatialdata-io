@@ -33,9 +33,10 @@ class TestPathsPackage:
         with pytest.raises(FrozenInstanceError):
             root.path_policy = "strict"  # pyrefly: ignore[read-only] - Frozen runtime contract.
 
-    def test_only_artifacts_module_mints_validated_path_markers(self) -> None:
+    @pytest.mark.parametrize("package", ["readers", "experimental"])
+    def test_only_artifacts_module_mints_validated_path_markers(self, package: str) -> None:
         repository_root = Path(__file__).resolve().parents[5]
-        readers = repository_root / "src" / "spatialdata_io" / "readers"
+        readers = repository_root / "src" / "spatialdata_io" / package
         assert readers.is_dir(), f"reader source directory does not exist: {readers}"
         constructors = {"ArtifactDirectory", "ArtifactFile", "DatasetRoot"}
 
@@ -57,10 +58,11 @@ class TestPathsPackage:
                     calls.add(name)
             assert not calls, f"{path} constructs validated path markers directly: {sorted(calls)}"
 
-    def test_only_discovery_module_lists_directories(self) -> None:
+    @pytest.mark.parametrize("package", ["readers", "experimental"])
+    def test_only_discovery_module_lists_directories(self, package: str) -> None:
         """Readers list through list_directory, which adds context and skips AppleDouble files."""
         repository_root = Path(__file__).resolve().parents[5]
-        readers = repository_root / "src" / "spatialdata_io" / "readers"
+        readers = repository_root / "src" / "spatialdata_io" / package
         listing = {"iterdir", "glob", "rglob", "walk", "scandir", "listdir"}
 
         for path in readers.rglob("*.py"):

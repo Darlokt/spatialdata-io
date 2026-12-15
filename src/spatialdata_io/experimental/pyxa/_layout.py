@@ -12,7 +12,6 @@ https://huggingface.co/datasets/Stellaromics/demo
 
 from __future__ import annotations
 
-import errno
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -159,8 +158,7 @@ def _rna_files(
         roles = {name: roles[name] for name in roles if name in required}
 
     if not versions:
-        reason = _LAYOUT.describe_failure(found="no selected RNA artifacts", expected="cell_metadata_v<digits>.csv")
-        raise FileNotFoundError(errno.ENOENT, reason, str(tables))
+        raise _LAYOUT.missing(tables, found="no selected RNA artifacts", expected="cell_metadata_v<digits>.csv")
     if len(set(versions.values())) != 1:
         names = [f"{role}_{revision}{roles[role]}" for role, revision in versions.items()]
         raise _LAYOUT.error(
@@ -191,36 +189,33 @@ def _mosaic_store(
     """
     if override is not None:
         try:
-            directory = root.caller_directory(override, context=_MOSAIC)
+            return root.caller_root(override, context=_MOSAIC)
         except NotADirectoryError:
             return root.caller_file(override, context=_MOSAIC)
-    else:
-        candidates = [] if location == "instrument" else list(entries)
-        nested = root.path / "Region" / "mosaic"
-        mosaic_directory = None
-        if location == "instrument" and not optional:
-            mosaic_directory = root.directory(nested, context=_MOSAIC)
-        elif location != "flat" and nested.parent in entries:
-            mosaic_directory = root.optional_directory(nested, context=_MOSAIC)
-        if mosaic_directory is not None:
-            # Keep the logical member name when a staged parent is a symlink.
-            candidates.extend(nested / entry.name for entry in list_directory(mosaic_directory, context=_MOSAIC))
 
-        matches = [entry for entry in candidates if entry.name in {_MOSAIC_NAME, _MOSAIC_NAME + ".zip"}]
-        if len(matches) > 1:
-            raise _MOSAIC.error(
-                root.path, found=f"competing mosaics {matches}", expected="one mosaic or an explicit mosaic_source"
-            )
+    candidates = [] if location == "instrument" else list(entries)
+    nested = root.path / "Region" / "mosaic"
+    mosaic_directory = None
+    if location == "instrument" and not optional:
+        mosaic_directory = root.directory(nested, context=_MOSAIC)
+    elif location != "flat" and nested.parent in entries:
+        mosaic_directory = root.optional_directory(nested, context=_MOSAIC)
+    if mosaic_directory is not None:
+        candidates.extend(list_directory(mosaic_directory, context=_MOSAIC))
 
-        if optional and not matches:
-            return None
-        default_root = nested if location == "instrument" else root.path
-        path = matches[0] if matches else default_root / _MOSAIC_NAME
-        if path.name.endswith(".zip"):
-            return root.file(path, context=_MOSAIC)
-        directory = root.directory(path, context=_MOSAIC)
+    matches = [entry for entry in candidates if entry.name in {_MOSAIC_NAME, _MOSAIC_NAME + ".zip"}]
+    if len(matches) > 1:
+        raise _MOSAIC.error(
+            root.path, found=f"competing mosaics {matches}", expected="one mosaic or an explicit mosaic_source"
+        )
 
-    return DatasetRoot.open(directory, context=_MOSAIC, path_policy=root.path_policy)
+    if optional and not matches:
+        return None
+    default_root = nested if location == "instrument" else root.path
+    path = matches[0] if matches else default_root / _MOSAIC_NAME
+    if path.name.endswith(".zip"):
+        return root.file(path, context=_MOSAIC)
+    return root.subroot(path, context=_MOSAIC)
 
 
 def _roles(elements: frozenset[Element], *, analysis: bool) -> dict[str, str]:

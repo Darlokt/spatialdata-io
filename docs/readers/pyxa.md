@@ -160,7 +160,9 @@ The RNA revision and the mosaic's OME-NGFF version are independent.
 
 Image-only discovery checks both mosaic locations. A mixed request uses the
 location associated with the selected RNA layout. Competing stores require
-an explicit override. The default `path_policy="strict"` checks containment.
+an explicit override. With the default `path_policy="strict"`, metadata and
+chunks in an unpacked mosaic must resolve inside that store, even when
+its directory is selected with a relative override.
 Use `"relaxed"` for staged symlinks to external files. Result attributes
 record the reader and package version. Only RNA selections record an export
 revision.

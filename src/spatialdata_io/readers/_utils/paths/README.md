@@ -66,7 +66,7 @@ imports them for annotations and stores returned values; it must not call the
 Dataset validators of a strict root and the root-free validators return the
 canonical resolved target. This gives path-backed delayed tasks one stable
 source spelling and prevents a validated symlink alias from later being
-redirected elsewhere. Caller validators and relaxed dataset validators preserve
+redirected elsewhere. Caller file validators and relaxed dataset validators preserve
 the given final name, using the resolved parent where the origin rules below
 allow it. Readers that derive
 scientific identifiers from a candidate's lexical filename must record that
@@ -85,10 +85,11 @@ after the reader selects and validates one candidate.
 ## Path policy
 
 A public reader exposes `path_policy: Literal["strict", "relaxed"] = "strict"`
-and passes it once to `DatasetRoot.open()`, which validates it before any
+and passes it once to `DatasetRoot.open()` or `DatasetRoot.open_input()`.
+Each validates the policy before any
 filesystem access (`TypeError` for a non-string, `ValueError` for another
-value) and stores it in the returned `DatasetRoot`. Every artifact that a reader
-resolves from, or discovers under, that root obeys it:
+value) and stores it in the returned `DatasetRoot`. The two policies apply
+to every artifact discovered under that root.
 
 - `"strict"`: the artifact must resolve, symlinks followed, to a target inside
   the dataset root; otherwise `ReaderFormatError` is raised and its message
@@ -124,41 +125,62 @@ root: DatasetRoot = DatasetRoot.open("dataset", context=context, path_policy="st
 counts: ArtifactFile = root.file("counts.h5", context=context)
 ```
 
-`require_file()` and `require_directory()` remain for paths without a dataset
-root: a single caller-selected file of a root-free reader, or a reader-created
-directory such as an archive extraction target. They never apply a policy.
+Use `require_file(path, context=context)` for a standalone input. It expands
+`~` and returns the canonical file. Choose any suffix-dependent parser
+before validation. Use `require_directory()` for a standalone directory
+such as an archive extraction target. Neither operation applies containment.
 
-Paths have three origins:
+For a reader that accepts a dataset or one direct file, use
+`root, override = DatasetRoot.open_input(path, context=context, path_policy=path_policy)`.
+A directory returns `None` for the override. A direct file makes its parent
+the root. Assign its role in the reader, then pass the override to
+`root.caller_file()`. A relative file stays relative to its parent.
 
-| Origin | Lexical check | Target, strict root | Target, relaxed root | Returned path |
-| --- | --- | --- | --- | --- |
-| Dataset (reader-owned name, discovered entry, metadata value; no `~` expansion) | inside the root | inside the root | anywhere | strict: canonical target; relaxed: resolved parent + own name if the parent is inside the root, original path under the root otherwise |
-| Relative caller path (`~` expanded) | inside the root | inside the root | anywhere | resolved parent + given name |
-| Absolute caller path (`~` expanded) | none | anywhere | anywhere | resolved parent + given name |
+### Files
 
-Preserving the final name keeps suffixes available when git-annex or DVC use
-content hashes as target names. For relaxed dataset paths beneath an external
-directory symlink, preserving the parent spelling under the root also lets
-readers look up children and siblings. A strict rejection names the relaxed
-policy in its message.
+| Origin | Lexical check | Target in strict mode | Returned path |
+| --- | --- | --- | --- |
+| Dataset entry or metadata, including absolute references | Inside root | Inside root | Canonical in strict mode, staged name in relaxed mode |
+| Relative caller file | Inside root | Inside root | Resolved parent and supplied filename |
+| Absolute caller file | Unrestricted | Anywhere | Resolved parent and supplied filename |
 
-Paths that require containment are checked lexically before filesystem access,
-then checked again after strict resolution to reject symlink escapes. Explicit
-traversal and external metadata paths therefore fail consistently even when the
-outside target is missing or inaccessible.
+Only caller paths expand `~`. Relaxed mode permits external symlink targets
+while retaining lexical checks. For dataset entries beneath an external
+symlink, keeping the parent spelling under the root lets readers look up
+siblings. Otherwise relaxed mode resolves the parent and keeps the filename.
 
-Origin and kind validation are atomic:
+### Directories
+
+For a project folder such as a mask directory, list the returned folder
+and validate each selected entry with its owner.
 
 ```python
-microscopy = root.caller_file(image_override, context=image_context)
-analysis = root.caller_directory(output_override, context=output_context)
-counts = root.file(manifest.counts, context=counts_context)
-store = root.directory(manifest.store, context=store_context)
+owner, folder = root.caller_directory(mask_directory, context=masks)
+files = {
+    entry.name: owner.file(entry, context=masks)
+    for entry in list_directory(folder, context=masks)
+    if entry.name.endswith(".tiff")
+}
 ```
 
-These methods resolve, contain, and kind-check once. Downstream private
-parsers receive a canonical `ArtifactFile` or `ArtifactDirectory` and do not
-repeat origin or kind validation.
+A relative folder keeps the project as owner. An absolute folder establishes
+its own root at the resolved target. A listed entry is always a dataset
+path, even when the listing returns an absolute path.
+
+For an independent analysis or store, every child belongs to the selected
+directory. Choose the root operation by origin. Both inherit the policy and
+reuse the validated target.
+
+```python
+analysis = root.caller_root(vpt_directory, context=vpt)
+counts = analysis.file("cell_by_gene.csv", context=matrix)
+store = root.subroot(manifest.store, context=mosaic)
+header = store.file("zarr.json", context=mosaic)
+```
+
+The relative VPT override must first satisfy the original dataset policy.
+An absolute override may live elsewhere. A discovered or metadata-named
+store always goes through dataset containment.
 
 ## Reader layouts and downstream consumers
 
@@ -250,9 +272,11 @@ hidden paths passes `enter_hidden_directories=False`: subdirectories whose
 name starts with `.` are then listed but not entered, so an unreadable cache or
 `.git` directory cannot fail its read. Hidden files are listed either way.
 
-Unique selectors consume their reader-filtered iterable once, do not resolve
-or filter candidates, and avoid sorting successful zero- or one-candidate
-cases. Ambiguities report every candidate in deterministic lexical order.
+Use `root.unique_file(candidates, context=context)` to select and validate
+one required file when the dataset root is the search location. Use
+`require_unique_path()` or `optional_unique_path()` to retain the logical name
+or report a more specific search location. These selectors consume the
+filtered iterable once and leave kind checks to the caller. Ambiguities report every candidate in deterministic lexical order.
 
 ## Errors
 
@@ -264,6 +288,8 @@ diagnostic contract.
 
 Missing and wrong-kind paths use `FileNotFoundError`, `NotADirectoryError`, or
 `IsADirectoryError` with meaningful `errno` and `filename` attributes.
+For a missing source established by the layout, use
+`raise context.missing(path, found=..., expected=...)`.
 Ambiguity, containment escape, unsupported filesystem entries, and declared
 format violations use `ReaderFormatError`. Preserved exceptions receive a note;
 converted exceptions retain their original cause.
@@ -276,9 +302,11 @@ reader-layout exception.
 
 ## Performance and resources
 
-Successful validation performs one strict canonical resolution and one explicit
-kind inspection; a relaxed root adds one resolution of the artifact's parent. Additional `lstat` work is limited to optional-leaf handling or
-failure diagnosis. Directory validators never scan directory contents.
+Opening an independent root resolves and checks the directory once.
+Caller files and relaxed dataset paths also resolve the parent to retain the
+selected spelling. Optional paths use `lstat` to distinguish a missing leaf
+from a dangling link. Direct input classification uses one preliminary
+`stat`. Directory validators never scan directory contents.
 
 Creating an artifact marker is an identity call with no wrapper allocation.
 The type follow-up adds no filesystem access, file opening, content loading, or

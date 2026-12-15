@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactDirectory,
     ArtifactFile,
@@ -87,6 +87,7 @@ _IMAGE_ENCODINGS: dict[str, RasterEncoding] = {
 }
 _IMAGE_SUFFIXES = frozenset(_IMAGE_ENCODINGS)
 _LABEL_SUFFIXES = frozenset({"tif", "tiff"})
+_METADATA_CONTEXT = ReaderErrorContext("cosmx", METADATA)
 _ROOT_CONTEXT = ReaderErrorContext("cosmx", "dataset root")
 
 
@@ -159,11 +160,6 @@ class CosmxLayout:
     labels: CellLabels | None
 
 
-def _error(path: Path, artifact: str, *, found: str, expected: str) -> ReaderFormatError:
-    """Describe a layout conflict with its reader-owned artifact role."""
-    return ReaderErrorContext("cosmx", artifact).error(path, found=found, expected=expected)
-
-
 def validate_file_prefix(file_prefix: object) -> None:
     """Reject a caller prefix that cannot name files directly inside the export, before any I/O."""
     if file_prefix is None:
@@ -218,30 +214,28 @@ def _fov_files(
             continue
         match = _FOV_FILE.fullmatch(entry.name)
         if match is None or match["suffix"].lower() not in suffixes:
-            raise _error(
+            raise context.error(
                 entry,
-                artifact,
                 found=f"file {entry.name!r}",
                 expected=f"<prefix>_F<positive FOV>.<{'|'.join(sorted(suffixes))}>",
             )
 
         fov = int(match["fov"])
         if not 1 <= fov <= 2**64 - 1:
-            raise _error(
+            raise context.error(
                 entry,
-                artifact,
                 found=f"FOV {fov}",
                 expected="a positive FOV within uint64 (1 through 18446744073709551615)",
             )
         if fov in files:
-            raise _error(entry, artifact, found=f"two files for FOV {fov}", expected="one raster per FOV")
+            raise context.error(entry, found=f"two files for FOV {fov}", expected="one raster per FOV")
 
-        path = root.file(f"{name}/{entry.name}", context=context)
+        path = root.file(entry, context=context)
         product = "cell_labels" if artifact == LABELS else "composite_image"
         files[fov] = FovFile(fov, path, _IMAGE_ENCODINGS[match["suffix"].lower()], f"fov_{fov}_{product}")
 
     if not files and (required or artifact == LABELS):
-        raise _error(directory, artifact, found=f"no {artifact} rasters", expected=f"a nonempty {name} directory")
+        raise context.error(directory, found=f"no {artifact} rasters", expected=f"a nonempty {name} directory")
     return directory, tuple(files[fov] for fov in sorted(files))
 
 
@@ -250,9 +244,8 @@ def _prefix(root: DatasetRoot, file_prefix: str | None, files: dict[tuple[str, s
     if file_prefix is None:
         candidates = [prefix for prefix, suffix in files if suffix == _SUFFIXES[METADATA]]
         if len(candidates) != 1:
-            raise _error(
+            raise _METADATA_CONTEXT.error(
                 root.path,
-                METADATA,
                 found=f"metadata prefixes {candidates!r}",
                 expected="one <prefix>_metadata_file.csv[.gz] or an explicit file_prefix",
             )
@@ -285,12 +278,13 @@ def discover_layout(
 
     def csv(artifact: CsvRole) -> CsvFile:
         """Resolve the selected role using its logical filename for gzip detection."""
+        context = ReaderErrorContext("cosmx", artifact)
         suffix = _SUFFIXES[artifact]
         matches = files.get((prefix, suffix), [])
         if len(matches) > 1:
-            raise _error(root.path, artifact, found=f"files {matches!r}", expected="one plain or compressed file")
+            raise context.error(root.path, found=f"files {matches!r}", expected="one plain or compressed file")
         name = matches[0] if matches else f"{prefix}_{suffix}.csv"
-        return CsvFile(root.file(name, context=ReaderErrorContext("cosmx", artifact)), name.endswith(".gz"))
+        return CsvFile(root.file(name, context=context), name.endswith(".gz"))
 
     cells = csv(METADATA)
     images, labels = _rasters(root, {key[0] for key in files}, names, None if elements == "all" else elements)
@@ -298,7 +292,9 @@ def discover_layout(
         points = (prefix, _SUFFIXES[TRANSCRIPTS]) in files
         table = (prefix, _SUFFIXES[COUNTS]) in files
         if not (points or table or images or labels):
-            raise _error(root.path, METADATA, found="no available elements", expected="counts, transcripts or rasters")
+            raise _METADATA_CONTEXT.error(
+                root.path, found="no available elements", expected="counts, transcripts or rasters"
+            )
     else:
         points = elements is None or "transcripts" in elements
         table = elements is None or "table" in elements

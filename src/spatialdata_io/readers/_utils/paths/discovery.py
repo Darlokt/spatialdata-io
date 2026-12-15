@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
-from spatialdata_io.readers._utils.paths.artifacts import _missing_error
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -101,12 +100,7 @@ def require_unique_path(
     """
     candidate = _unique_candidate(paths, context=context, search_path=search_path, expected="exactly one candidate")
     if candidate is None:
-        raise _missing_error(
-            context=context,
-            path=search_path,
-            found="no candidates",
-            expected="exactly one candidate",
-        )
+        raise context.missing(search_path, found="no candidates", expected="exactly one candidate")
     return candidate
 
 

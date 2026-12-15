@@ -171,8 +171,9 @@ them uses its default name. A selection without a table accepts
 mask pixels. You can [check a mask against the measurements](#check-a-mask-against-the-measurements) after reading.
 
 Relative overrides resolve under the project independently of the working
-directory. Absolute overrides may point elsewhere. Strict containment applies
-to children of an absolute mask directory at its canonical root. For staged
+directory. Absolute overrides may point elsewhere. In strict mode, masks
+in a relative directory must resolve inside the project. Masks in an absolute
+directory must resolve inside that directory’s canonical root. For staged
 links to external files use `path_policy="relaxed"`. See [dataset paths](../user-guide/spatialdata/paths.md).
 
 ### Check a mask against the measurements

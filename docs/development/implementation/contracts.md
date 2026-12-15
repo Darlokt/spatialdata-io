@@ -24,6 +24,8 @@ under `spatialdata_io.readers._utils`, including for experimental readers.
 
 Open the root once in `discover_layout()` with
 `DatasetRoot.open(path, context=context, path_policy=path_policy)`.
+If the input can also be a direct scan or table, use `DatasetRoot.open_input()`.
+It returns the root and an optional filename for `root.caller_file()`.
 Pass its validated `ArtifactFile` and `ArtifactDirectory` results directly
 to builders. [See a working layout](rasters.md#resolve-the-input).
 
@@ -31,7 +33,15 @@ to builders. [See a working layout](rasters.md#resolve-the-input).
 | --- | --- |
 | A required filename, discovered entry or manifest reference | `file()` or `directory()` |
 | A genuinely optional companion | `optional_file()` or `optional_directory()` |
-| An explicit caller override | `caller_file()` or `caller_directory()`, even with `elements="all"` |
+| An explicit file override, including with `elements="all"` | `caller_file()` |
+| A caller-selected project folder | `owner, folder = root.caller_directory(...)` |
+| A caller-selected independent analysis or store | `caller_root()` |
+| An independent store discovered in the dataset | `subroot()` |
+
+List a project folder with `list_directory(folder, context=context)`.
+Validate its entries with `owner.file(entry, context=context)`. A relative
+override keeps the project as owner. An absolute override makes the selected
+directory the owner. An independent store always owns its children.
 
 Only a missing final component is optional. Check an optional parent
 directory first. A dangling link, wrong kind or broken required reference
@@ -41,9 +51,11 @@ lexical escapes. `"relaxed"` permits external symlink targets.
 [Path rules](../../user-guide/spatialdata/paths.md)
 
 For patterns, call `paths.discovery.list_directory()`, filter the sorted
-names for the requested sample and role, then call `require_unique_path()`
-or `optional_unique_path()`. Both reject ambiguity. Validate the selected
-kind with the root. Preserve any sample, channel or encoding inferred from
+names for the requested sample and role, then use `root.unique_file()` for
+a required file from a dataset-wide search. Use `require_unique_path()` or
+`optional_unique_path()` when the logical path matters or the search needs
+a different location for diagnostics. Both reject ambiguity. Validate the
+selected kind with the root. Preserve any sample, channel or encoding inferred from
 the logical name before resolution. A staged link may point to a hash
 without a suffix. See `readers/curio/_layout.py`.
 
@@ -56,6 +68,10 @@ artifact role. Omit the version when unknown. Report the path, the observed valu
 and the specific requirement. Keep examples of offending rows bounded.
 Use `raise context.error(path, found=..., expected=...)` to construct and
 raise a `ReaderFormatError`. Omit the path when no file is involved.
+When the reader determines that a required artifact is missing, use
+`raise context.missing(path, found=..., expected=...)`. It supplies
+`FileNotFoundError` with `errno.ENOENT` and the filename. Chain any
+underlying failure with `from error`.
 
 | Situation | Action |
 | --- | --- |

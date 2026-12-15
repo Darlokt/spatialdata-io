@@ -24,7 +24,6 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._akoya._images import QpiChannel, QpiScan, inspect_scan
@@ -38,6 +37,7 @@ from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
+    from pathlib import Path
 
     from spatialdata.transformations import Affine
 
@@ -282,10 +282,10 @@ def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root
 
 
 def _inventory(
-    source: Path, root: DatasetRoot, *, direct: bool, companion: bool
+    source: Path | None, root: DatasetRoot, *, companion: bool
 ) -> tuple[tuple[Path, ...], tuple[ScanGroup, ...]]:
     """Group directory scans or restrict a direct input to its explicitly requested pair."""
-    if not direct:
+    if source is None:
         entries = _visible_entries(root)
         return entries, group_scans(path for path in entries if is_qptiff(path))
 
@@ -329,15 +329,12 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
     labels-only requests. Reject aliases between mask and intensity files.
     Labels alone require neither protocol summaries nor channel sidecars.
     """
-    source = Path(path).expanduser()
-    direct = not source.is_dir()
-    root = DatasetRoot.open(source.parent if direct else source, context=_LAYOUT, path_policy=path_policy)
-    explicit = root.caller_file(source if source.is_absolute() else source.name, context=_IMAGE) if direct else None
-
+    root, source = DatasetRoot.open_input(path, context=_LAYOUT, path_policy=path_policy)
+    explicit = root.caller_file(source, context=_IMAGE) if source is not None else None
     pair = "companion_image" in elements and (
-        not optional_companion or not direct or source.name.lower().endswith(".er.qptiff")
+        not optional_companion or source is None or source.name.lower().endswith(".er.qptiff")
     )
-    entries, groups = _inventory(source, root, direct=direct, companion=pair)
+    entries, groups = _inventory(source, root, companion=pair)
     selected = _select(groups, regions, root)
     if missing := label_files.keys() - {g.stem for g in selected}:
         message = f"label_files must name selected regions. Unknown regions: {sorted(missing)}."
@@ -372,7 +369,7 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
         role: Literal["extended", "ordinary", "component"]
         if group.extended:
             role = "extended"
-        elif direct and not is_qptiff(source):
+        elif source is not None and not is_qptiff(source):
             role = "component"
         else:
             role = "ordinary"

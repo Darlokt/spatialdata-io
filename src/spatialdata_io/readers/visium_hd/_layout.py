@@ -52,7 +52,6 @@ References
 
 from __future__ import annotations
 
-import errno
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -613,10 +612,10 @@ def discover_layout(
         _require_bins_only(root, directories.get(_BASE_BIN_SIZE), selection, spatial, wanted)
 
     if not directories or (not deposited and _BASE_BIN_SIZE not in directories):
-        raise FileNotFoundError(
-            errno.ENOENT,
-            "Visium HD needs a native 2 µm grid for images or segmentation, or a stored grid for bins",
-            str(parent / "square_002um"),
+        raise _context("bin layout").missing(
+            parent / "square_002um",
+            found="no usable grid for the selected elements",
+            expected="a native 2 µm grid for images or segmentation, or a stored grid for bins",
         )
 
     native, coarse, sources = _selected_bins(root, selection, directories, sizes, deposited=deposited)

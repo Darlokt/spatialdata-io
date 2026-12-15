@@ -114,6 +114,8 @@ class TestXeniumExplorerSelection:
             ),
             _feature("ROI 1"),
         )
+        target = file.rename(tmp_path / "payload")
+        file.symlink_to(target)
         shapes = xenium_explorer_selection(file, image_to_global=Scale([0.5, 0.5], axes=("x", "y")))
 
         assert shapes.index.tolist() == ["ROI 2", "ROI 1"]

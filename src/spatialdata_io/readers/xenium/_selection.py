@@ -341,13 +341,12 @@ def xenium_explorer_selection(
     ['Selection 1']
     """
     policy = validate_invalid_geometry_policy(invalid_geometries)
-    source = Path(path).expanduser()
-    geojson = source.suffix.lower() == ".geojson"
+    geojson = Path(path).suffix.lower() == ".geojson"
     if not geojson and image_to_global is not None:
         message = "image_to_global is only supported for GeoJSON. Explorer CSV coordinates are already in micrometres."
         raise ValueError(message)
 
-    file = require_file(source, context=_CONTEXT)
+    file = require_file(path, context=_CONTEXT)
     transformation = _image_registration(image_to_global) if geojson else Identity()
     frame = _read_geojson(file) if geojson else _read_csv(file)
 

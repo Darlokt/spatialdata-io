@@ -724,19 +724,63 @@ class TestPathPolicy:
 
         _assert_table_contract(visium(tmp_path, dataset_id="sample"))
 
-    def test_relative_mex_member_follows_the_path_policy(
-        self, tmp_path: Path, link_outside_root: Callable[[Path], Path]
+    @pytest.mark.cli
+    def test_staged_mex_ancestor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        root = tmp_path / "outs"
+        cache = tmp_path / "cache"
+        root.mkdir()
+        cache.mkdir()
+        _write_mex(cache / "mex", compressed=False)
+        _write_spatial(root, version="v2")
+        (root / "staged").symlink_to(cache, target_is_directory=True)
+        (root / "direct").symlink_to(cache / "mex", target_is_directory=True)
+        monkeypatch.chdir(tmp_path)
+
+        expected = visium(root, elements=("spots",), dataset_id="sample", counts_source="direct", path_policy="relaxed")
+        actual = visium(
+            root, elements=("spots",), dataset_id="sample", counts_source="staged/mex", path_policy="relaxed"
+        )
+        assert_spatial_data_objects_are_identical(actual, expected)
+        _assert_table_contract(actual)
+
+        args = [
+            "-i",
+            "outs",
+            "-o",
+            "out.zarr",
+            "--elements",
+            "spots",
+            "--dataset-id",
+            "sample",
+            "--counts-source",
+            "staged/mex",
+        ]
+        failed = CliRunner().invoke(visium_command, args)
+        assert failed.exit_code != 0
+        assert isinstance(failed.exception, ReaderFormatError)
+        assert "path_policy='relaxed'" in str(failed.exception)
+        assert not (tmp_path / "out.zarr").exists()
+        result = CliRunner().invoke(visium_command, [*args, "--path-policy", "relaxed"])
+        assert result.exit_code == 0, result.exception
+        restored = SpatialData.read(tmp_path / "out.zarr")
+        assert_equal(restored.tables["table"], expected.tables["table"], exact=True)
+        assert restored.shapes["spot_circles"].index.tolist() == expected.tables["table"].obs_names.tolist()
+
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_mex_member_follows_the_path_policy(
+        self, tmp_path: Path, link_outside_root: Callable[[Path], Path], *, absolute: bool
     ) -> None:
         mex = tmp_path / "selected"
         _write_mex(mex, compressed=False)
         _gzip(mex / "features.tsv")
         _write_spatial(tmp_path, version="v2")
         link_outside_root(mex / "features.tsv.gz")
+        source = mex if absolute else mex.name
 
         with pytest.raises(ReaderFormatError, match="resolving outside the dataset root"):
-            visium(tmp_path, dataset_id="sample", counts_source="selected")
+            visium(tmp_path, dataset_id="sample", counts_source=source)
 
-        _assert_table_contract(visium(tmp_path, dataset_id="sample", counts_source="selected", path_policy="relaxed"))
+        _assert_table_contract(visium(tmp_path, dataset_id="sample", counts_source=source, path_policy="relaxed"))
 
     def test_relative_overrides_follow_the_path_policy(
         self, tmp_path: Path, link_outside_root: Callable[[Path], Path]

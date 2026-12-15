@@ -63,10 +63,7 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_element_name
-from spatialdata_io.readers._utils.paths.artifacts import (
-    DatasetRoot,
-    require_file,
-)
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
 from spatialdata_io.readers.visium._metadata import read_count_metadata
 from spatialdata_io.readers.visium._schemas import classify_position_row
@@ -152,21 +149,17 @@ class SpatialLayout:
 
 type VisiumLayout = SpatialLayout | OriginalOnly
 
-
-def _context(artifact: str, version: str | None = None) -> ReaderErrorContext:
-    """Identify a Visium layout artifact for contextual errors."""
-    return ReaderErrorContext("visium", artifact, version)
+_COUNTS = ReaderErrorContext("visium", "count matrix")
 
 
-def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None) -> MtxFiles:
+def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot) -> MtxFiles:
     """Resolve one complete MEX triplet with unambiguous member spellings.
 
     The matrix, barcode and feature files must share a prefix. Each can
     be compressed independently. Reject multiple complete prefixes or
     both compressed and plain copies of the same selected member.
     """
-    context = _context("count matrix")
-    names = frozenset(entry.name for entry in list_directory(path, context=context))
+    names = frozenset(entry.name for entry in list_directory(path, context=_COUNTS))
 
     # Find candidate families independently of each member's compression.
     stems = {name.removesuffix(".gz") for name in names}
@@ -181,7 +174,7 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
         found = (
             "no complete MEX triplet" if not prefixes else f"multiple MEX triplets with prefixes {sorted(prefixes)!r}"
         )
-        raise context.error(
+        raise _COUNTS.error(
             path, found=found, expected="exactly one matrix/barcodes/features triplet with a common prefix"
         )
 
@@ -190,7 +183,7 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
     legacy_path = path / legacy_name
     # A competing legacy feature table makes the feature annotation source ambiguous.
     if legacy_name in names and legacy_path.is_file():
-        raise context.error(
+        raise _COUNTS.error(
             legacy_path,
             found=f"competing legacy feature selector {legacy_name!r}",
             expected=f"the selected modern {prefix}features.tsv family only",
@@ -201,7 +194,7 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
         plain = f"{prefix}{kind}"
         gzip_name = f"{plain}.gz"
         if plain in names and gzip_name in names:
-            raise context.error(
+            raise _COUNTS.error(
                 path,
                 found=f"ambiguous MEX member spellings {plain!r} and {gzip_name!r}",
                 expected="one plain or gzip-compressed file per MEX member",
@@ -209,8 +202,7 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
 
         compressed = gzip_name in names
         candidate = path / (gzip_name if compressed else plain)
-        file = require_file(candidate, context=context) if root is None else root.file(candidate, context=context)
-        return MtxMember(file, compressed=compressed)
+        return MtxMember(root.file(candidate, context=_COUNTS), compressed=compressed)
 
     return MtxFiles(member("matrix.mtx"), member("barcodes.tsv"), member("features.tsv"))
 
@@ -224,27 +216,25 @@ def _count_source(
     unique prefixed source. Keep its logical stem for library identification
     even when the file is staged as a symlink.
     """
-    context = _context("count matrix")
     if source is not None:
         path = Path(source).expanduser()
         if path.suffix.lower() not in _H5_SUFFIXES:
-            # An absolute directory override may point outside the bundle.
-            directory = root.caller_directory(path, context=context)
-            return path.name, _inspect_mtx_directory(directory, root=None if path.is_absolute() else root)
-        file = root.caller_file(path, context=context)
+            owner, directory = root.caller_directory(path, context=_COUNTS)
+            return path.name, _inspect_mtx_directory(directory, root=owner)
+        file = root.caller_file(path, context=_COUNTS)
         stem = path.stem
-    elif (file := root.optional_file(FILTERED_H5, context=context)) is not None:
+    elif (file := root.optional_file(FILTERED_H5, context=_COUNTS)) is not None:
         stem = FILTERED_MTX
-    elif (directory := root.optional_directory(FILTERED_MTX, context=context)) is not None:
+    elif (directory := root.optional_directory(FILTERED_MTX, context=_COUNTS)) is not None:
         return FILTERED_MTX, _inspect_mtx_directory(directory, root=root)
     else:
         candidate = optional_unique_path(
             (
                 entry
-                for entry in list_directory(root.path, context=context)
+                for entry in list_directory(root.path, context=_COUNTS)
                 if entry.name.endswith((f"_{FILTERED_H5}", f"_{FILTERED_MTX}"))
             ),
-            context=context,
+            context=_COUNTS,
             search_path=root.path,
         )
 
@@ -253,8 +243,8 @@ def _count_source(
         # Preserve the precise missing-file diagnostic for the standard path.
         path = candidate or root.path / FILTERED_H5
         if path.name.endswith(FILTERED_MTX):
-            return path.name, _inspect_mtx_directory(root.directory(path, context=context), root=root)
-        file = root.file(path, context=context)
+            return path.name, _inspect_mtx_directory(root.directory(path, context=_COUNTS), root=root)
+        file = root.file(path, context=_COUNTS)
         stem = path.stem
 
     return stem, H5Counts(file, read_count_metadata(file))
@@ -306,7 +296,7 @@ def _discover_spots(
             reserved=("_",),
         )
 
-    context = _context("tissue positions", version)
+    context = ReaderErrorContext("visium", "tissue positions", version)
     positions = root.optional_file(f"spatial/{POSITIONS_V2}", context=context)
     if positions is None:
         positions = root.file(f"spatial/{POSITIONS_V1}", context=context)
@@ -323,7 +313,7 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     path_policy: PathPolicy = "strict",
 ) -> VisiumLayout:
     """Resolve spot and preview dependencies, or the original alone without a scale file."""
-    root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
+    root = DatasetRoot.open(path, context=ReaderErrorContext("visium", "dataset root"), path_policy=path_policy)
     spots = None
     if elements is None or elements == "all" or "spots" in elements:
         matrix = _count_source(root, counts_source, optional=elements == "all")
@@ -334,20 +324,21 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     fullres = None
     if original is not None:
         fullres = Original(
-            root.caller_file(original[0], context=_context("full-resolution image", version)), original[1]
+            root.caller_file(original[0], context=ReaderErrorContext("visium", "full-resolution image", version)),
+            original[1],
         )
 
     skip_previews = (
         elements == "all"
         and spots is None
-        and root.optional_directory("spatial", context=_context("spatial directory")) is None
+        and root.optional_directory("spatial", context=ReaderErrorContext("visium", "spatial directory")) is None
     )
 
     def preview(name: Element, filename: str) -> ArtifactFile | None:
         """Require an explicitly selected preview and allow absent previews in the default read."""
         if skip_previews:
             return None
-        context = _context(name.replace("_", " "), version)
+        context = ReaderErrorContext("visium", name.replace("_", " "), version)
         if elements is None or elements == "all":
             return root.optional_file(f"spatial/{filename}", context=context)
         return root.file(f"spatial/{filename}", context=context) if name in elements else None
@@ -357,7 +348,7 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
 
     if spots is None and hires is None and lowres is None:
         if fullres is None:
-            raise _context("elements").error(
+            raise ReaderErrorContext("visium", "elements").error(
                 root.path, found="no available elements", expected="a count matrix, a preview or a supplied original"
             )
         return OriginalOnly(root, dataset_id, fullres)
@@ -366,7 +357,7 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
         root,
         dataset_id,
         fullres,
-        root.file(f"spatial/{SCALE_FACTORS}", context=_context("scale factors", version)),
+        root.file(f"spatial/{SCALE_FACTORS}", context=ReaderErrorContext("visium", "scale factors", version)),
         hires,
         lowres,
         spots,

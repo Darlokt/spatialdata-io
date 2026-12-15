@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
@@ -74,10 +74,10 @@ class Selection:
         observed = {(core if self.cores else None, method if self.methods else None) for core, method in groups}
         missing = [(c, m) for c in self.cores or (None,) for m in self.methods or (None,) if (c, m) not in observed]
         if missing:
-            raise _error(
+            raise _CONTEXT.error(
                 path,
-                f"missing or empty {product} for core/method {missing}",
-                f"nonempty {product} for every requested group",
+                found=f"missing or empty {product} for core/method {missing}",
+                expected=f"nonempty {product} for every requested group",
             )
 
 
@@ -149,11 +149,6 @@ class Layout:
     sources: WholeSlide | Microarray
 
 
-def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
-    """Describe a layout conflict at the affected MCMICRO artifact."""
-    return _CONTEXT.error(path, found=found, expected=expected)
-
-
 def _entries(root: DatasetRoot, name: str, *, required: bool = False) -> list[str]:
     """List visible published names, treating an absent optional directory as empty."""
     directory = root.directory(name, context=_CONTEXT) if required else root.optional_directory(name, context=_CONTEXT)
@@ -188,10 +183,10 @@ def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -
         )
     if not labs and len(reports) == 1:
         return read_nfcore(root.file(Path("pipeline_info") / reports[0], context=_CONTEXT), masks=masks)
-    raise _error(
+    raise _CONTEXT.error(
         root.path,
-        f"qc/params.yml present={bool(labs)}, nf-core reports {reports}",
-        "one qc/params.yml or pipeline_info/params_*.json for the selected pipeline",
+        found=f"qc/params.yml present={bool(labs)}, nf-core reports {reports}",
+        expected="one qc/params.yml or pipeline_info/params_*.json for the selected pipeline",
     )
 
 
@@ -205,10 +200,10 @@ def _sample(root: DatasetRoot, workflow: Workflow, dataset_id: str | None, *, co
     ]
     matches = [(sample, name) for sample, name in images if sample and (dataset_id is None or sample == dataset_id)]
     if len(matches) != 1 or (workflow.tma and cores and len(images) > 1):
-        raise _error(
+        raise _CONTEXT.error(
             root.path / directory,
-            f"registered IDs {[sample for sample, _ in images]} for dataset_id={dataset_id!r}",
-            "one exact dataset_id and unambiguous ownership of numbered cores",
+            found=f"registered IDs {[sample for sample, _ in images]} for dataset_id={dataset_id!r}",
+            expected="one exact dataset_id and unambiguous ownership of numbered cores",
         )
     sample, name = matches[0]
     return Registration(sample, Path(directory) / name, tuple(other for other, _ in images if other != sample))
@@ -222,10 +217,14 @@ def _numbered(root: DatasetRoot, directory: str, pattern: str, requested: Sequen
             continue
         match = re.fullmatch(pattern, name)
         if not match:
-            raise _error(root.path / directory, name, f"numbered Coreograph files matching {pattern}")
+            raise _CONTEXT.error(
+                root.path / directory, found=name, expected=f"numbered Coreograph files matching {pattern}"
+            )
         ids.add(int(match[1]))
     if not ids or (requested and set(requested) - ids):
-        raise _error(root.path / directory, f"cores {sorted(ids)}", f"nonempty cores including {requested}")
+        raise _CONTEXT.error(
+            root.path / directory, found=f"cores {sorted(ids)}", expected=f"nonempty cores including {requested}"
+        )
     return tuple(sorted(requested or ids))
 
 
@@ -252,9 +251,11 @@ def _labs_pairs(
     for directory in _entries(root, "segmentation"):
         method, sep, owner = directory.partition("-")
         if not sep or not method:
-            raise _error(root.path / "segmentation" / directory, directory, "<method>-<image>")
+            raise _CONTEXT.error(root.path / "segmentation" / directory, found=directory, expected="<method>-<image>")
         if owner not in owners and not filtered:
-            raise _error(root.path / "segmentation" / directory, owner, "a registered image or numbered core")
+            raise _CONTEXT.error(
+                root.path / "segmentation" / directory, found=owner, expected="a registered image or numbered core"
+            )
         if owner not in owners or (methods and method not in methods):
             continue
 
@@ -265,14 +266,20 @@ def _labs_pairs(
             filename = f"{owner}--{method}_{token}.csv"
             csv = Path("quantification") / filename if filename in csvs else None
             if csv and filename in paired:
-                raise _error(root.path / csv, "multiple matching masks", "an unambiguous MCQuant mask token")
+                raise _CONTEXT.error(
+                    root.path / csv, found="multiple matching masks", expected="an unambiguous MCQuant mask token"
+                )
             paired.add(filename)
             yield owners[owner], method, Path("segmentation") / directory / name, csv
 
     for name in sorted(csvs - paired):
         owner, _, rest = name.rpartition("--")
         if (owner in owners or not filtered) and (not methods or any(rest.startswith(f"{m}_") for m in methods)):
-            raise _error(root.path / "quantification" / name, "orphan MCQuant CSV", "one matching segmentation mask")
+            raise _CONTEXT.error(
+                root.path / "quantification" / name,
+                found="orphan MCQuant CSV",
+                expected="one matching segmentation mask",
+            )
 
 
 def _product(workflow: Workflow, method: str, path: Path) -> tuple[str, str]:
@@ -285,7 +292,7 @@ def _product(workflow: Workflow, method: str, path: Path) -> tuple[str, str]:
 
     name = path.stem.removesuffix(".ome")
     if name not in _PRODUCTS or (name == "nucleus" and method != "mccellpose"):
-        raise _error(path, path.name, "a recognized instance mask product")
+        raise _CONTEXT.error(path, found=path.name, expected="a recognized instance mask product")
     product = _PRODUCTS[name]
     # S3segmenter can write a nuclei-only segmentation under the cell filename.
     if product == "cell" and method not in {"mccellpose", "mesmer"}:
@@ -353,7 +360,9 @@ def _masks(
         )
 
     if duplicates := colliding_element_names(keys):
-        raise _error(root.path, f"colliding keys {duplicates}", "distinct mask products ignoring case")
+        raise _CONTEXT.error(
+            root.path, found=f"colliding keys {duplicates}", expected="distinct mask products ignoring case"
+        )
     for group in grouped.values():
         group.sort(key=lambda mask: (mask.method, mask.product))
     return grouped
@@ -383,7 +392,9 @@ def _sources(
         else ()
     )
     if cores and tissue and cores != tissue and (defaults or "core_images" in selected):
-        raise _error(root.path / directory, f"cores {cores}, masks {tissue}", "matching core and tissue mask IDs")
+        raise _CONTEXT.error(
+            root.path / directory, found=f"cores {cores}, masks {tissue}", expected="matching core and tissue mask IDs"
+        )
 
     grouped = _masks(root, workflow, registration, cores or (None,), selection)
     if wants_masks and ((defaults and selection.methods) or (not defaults and "segmentations" in selected)):
@@ -435,11 +446,13 @@ def discover_layout(
             selected.add("background_subtracted_image")
 
     if not workflow.tma and (selection.cores or selected & {"core_images", "tissue_masks"}):
-        raise _error(root.path, "whole-slide workflow", "TMA for core selection")
+        raise _CONTEXT.error(root.path, found="whole-slide workflow", expected="TMA for core selection")
     downstream = bool(selected & {"core_images", "table", "segmentations", "background_subtracted_image"})
     needs_correction = "background_subtracted_image" in selected or (downstream and bool(workflow.correction))
     if needs_correction and workflow.correction != "backsub":
-        raise _error(root.path, f"correction {workflow.correction!r}", "Backsub enabled for corrected products")
+        raise _CONTEXT.error(
+            root.path, found=f"correction {workflow.correction!r}", expected="Backsub enabled for corrected products"
+        )
 
     registration = _sample(
         root,

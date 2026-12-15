@@ -8,7 +8,8 @@ the path keeps its original spelling so sibling discovery stays rooted.
 
 Explicit caller options expand ``~`` first. Relative options follow the same
 containment checks as dataset paths. Absolute options may point anywhere.
-Both return the supplied filename under its resolved parent.
+File overrides retain the supplied filename under its resolved parent.
+Directory overrides return the owner for validating discovered children.
 
 A missing required path or dangling symlink raises ``FileNotFoundError``.
 A directory in place of a file raises ``IsADirectoryError``, and a regular
@@ -24,9 +25,13 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NewType
+from typing import TYPE_CHECKING, Literal, NewType
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.paths.discovery import require_unique_path
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 ArtifactDirectory = NewType("ArtifactDirectory", Path)
 ArtifactFile = NewType("ArtifactFile", Path)
@@ -40,8 +45,8 @@ _EXPECTED_KIND: dict[_PathKind, str] = {"file": "an existing regular file", "dir
 class DatasetRoot:
     """A validated dataset directory and its symlink policy.
 
-    Use :meth:`open` to resolve the root once. Use ``caller_file`` and
-    ``caller_directory`` only for explicit overrides. Paths from metadata
+    Use :meth:`open` to resolve the root once. Use ``caller_file``,
+    ``caller_directory`` and ``caller_root`` only for explicit overrides. Paths from metadata
     always go through the dataset methods, even when they are absolute.
     """
 
@@ -49,52 +54,47 @@ class DatasetRoot:
     path_policy: PathPolicy
 
     @classmethod
-    def open(
-        cls,
-        path: str | Path,
-        /,
-        *,
-        context: ReaderErrorContext,
-        path_policy: PathPolicy,
-    ) -> DatasetRoot:
+    def open(cls, path: str | Path, /, *, context: ReaderErrorContext, path_policy: PathPolicy) -> DatasetRoot:
         """Expand ``~`` and resolve a dataset directory to its canonical target.
 
         Validate ``path_policy`` before accessing the filesystem. Only the strings
         ``"strict"`` and ``"relaxed"`` are accepted.
         """
         policy = _validate_path_policy(path_policy, context=context)
-        directory = _require_kind(Path(path).expanduser(), context=context, kind="directory")
-        return cls(ArtifactDirectory(directory), policy)
+        return cls(require_directory(Path(path).expanduser(), context=context), policy)
 
-    def file(
-        self,
-        path: str | Path,
-        /,
-        *,
-        context: ReaderErrorContext,
-    ) -> ArtifactFile:
+    @classmethod
+    def open_input(
+        cls, path: str | Path, /, *, context: ReaderErrorContext, path_policy: PathPolicy
+    ) -> tuple[DatasetRoot, Path | None]:
+        """Open a directory or a direct file's parent and return its caller override.
+
+        The reader assigns the file's role and validates it with caller_file.
+        A relative filename stays relative to the newly opened parent.
+        """
+        policy = _validate_path_policy(path_policy, context=context)
+        source = Path(path).expanduser()
+        try:
+            mode = source.stat().st_mode
+        except OSError as error:
+            add_reader_context(error, context=context, path=source)
+            raise
+        if stat.S_ISREG(mode):
+            parent = require_directory(source.parent, context=context)
+            return cls(parent, policy), source if source.is_absolute() else Path(source.name)
+        return cls(require_directory(source, context=context), policy), None
+
+    def file(self, path: str | Path, /, *, context: ReaderErrorContext) -> ArtifactFile:
         """Resolve a required file named by the reader or dataset under this root."""
         lexical = self._lexical(path, context=context)
         return ArtifactFile(self._artifact(lexical, context=context, kind="file"))
 
-    def directory(
-        self,
-        path: str | Path,
-        /,
-        *,
-        context: ReaderErrorContext,
-    ) -> ArtifactDirectory:
+    def directory(self, path: str | Path, /, *, context: ReaderErrorContext) -> ArtifactDirectory:
         """Resolve a required directory named by the reader or dataset under this root."""
         lexical = self._lexical(path, context=context)
         return ArtifactDirectory(self._artifact(lexical, context=context, kind="directory"))
 
-    def optional_file(
-        self,
-        path: str | Path,
-        /,
-        *,
-        context: ReaderErrorContext,
-    ) -> ArtifactFile | None:
+    def optional_file(self, path: str | Path, /, *, context: ReaderErrorContext) -> ArtifactFile | None:
         """Resolve a dataset file or return ``None`` for a missing final entry.
 
         The parent must exist and satisfy the root policy. A dangling symlink
@@ -103,13 +103,7 @@ class DatasetRoot:
         result = self._optional(path, context=context, kind="file")
         return None if result is None else ArtifactFile(result)
 
-    def optional_directory(
-        self,
-        path: str | Path,
-        /,
-        *,
-        context: ReaderErrorContext,
-    ) -> ArtifactDirectory | None:
+    def optional_directory(self, path: str | Path, /, *, context: ReaderErrorContext) -> ArtifactDirectory | None:
         """Resolve a dataset directory or return ``None`` for a missing final entry.
 
         The same parent, symlink and entry checks apply as in :meth:`optional_file`.
@@ -117,31 +111,51 @@ class DatasetRoot:
         result = self._optional(path, context=context, kind="directory")
         return None if result is None else ArtifactDirectory(result)
 
-    def caller_file(
-        self,
-        path: str | Path,
-        /,
-        *,
-        context: ReaderErrorContext,
-    ) -> ArtifactFile:
+    def caller_file(self, path: str | Path, /, *, context: ReaderErrorContext) -> ArtifactFile:
         """Validate a file override, preserving the caller's filename and suffix.
 
         Only absolute overrides may bypass the dataset root's containment checks.
         """
-        return ArtifactFile(self._caller(path, context=context, kind="file"))
+        supplied = Path(path).expanduser()
+        if supplied.is_absolute():
+            _require_kind(supplied, context=context, kind="file")
+            lexical = supplied
+        else:
+            lexical = self._lexical(supplied, context=context)
+            self._target(lexical, context=context, kind="file")
+        parent = _resolve_existing(lexical.parent, context=context, expected="an existing parent directory")
+        return ArtifactFile(parent / lexical.name)
 
     def caller_directory(
-        self,
-        path: str | Path,
-        /,
-        *,
-        context: ReaderErrorContext,
-    ) -> ArtifactDirectory:
-        """Validate a directory override, preserving the caller's final path component.
+        self, path: str | Path, /, *, context: ReaderErrorContext
+    ) -> tuple[DatasetRoot, ArtifactDirectory]:
+        """Return the root for validating children and the directory to list.
 
-        Only absolute overrides may bypass the dataset root's containment checks.
+        Relative overrides remain in this project. An absolute override
+        establishes its own boundary at the selected directory's target.
         """
-        return ArtifactDirectory(self._caller(path, context=context, kind="directory"))
+        supplied = Path(path).expanduser()
+        if supplied.is_absolute():
+            owner = self.caller_root(supplied, context=context)
+            return owner, owner.path
+        return self, self.directory(supplied, context=context)
+
+    def caller_root(self, path: str | Path, /, *, context: ReaderErrorContext) -> DatasetRoot:
+        """Open an independent caller-selected root, checking relative paths against this dataset."""
+        supplied = Path(path).expanduser()
+        if supplied.is_absolute():
+            return DatasetRoot(require_directory(supplied, context=context), self.path_policy)
+        return self.subroot(supplied, context=context)
+
+    def subroot(self, path: str | Path, /, *, context: ReaderErrorContext) -> DatasetRoot:
+        """Open an independent root named by the dataset, inheriting its symlink policy."""
+        lexical = self._lexical(path, context=context)
+        target = self._target(lexical, context=context, kind="directory")
+        return DatasetRoot(ArtifactDirectory(target), self.path_policy)
+
+    def unique_file(self, paths: Iterable[Path], /, *, context: ReaderErrorContext) -> ArtifactFile:
+        """Require one file from a dataset-wide search and validate it under this root."""
+        return self.file(require_unique_path(paths, context=context, search_path=self.path), context=context)
 
     def _lexical(self, supplied: str | Path, *, context: ReaderErrorContext) -> Path:
         """Join ``supplied`` to ``root`` and reject a spelling that leaves it, without filesystem access."""
@@ -183,25 +197,7 @@ class DatasetRoot:
         parent = _resolve_existing(lexical.parent, context=context, expected="an existing parent directory")
         return parent / lexical.name if parent.is_relative_to(self.path) else lexical
 
-    def _caller(self, path: str | Path, *, context: ReaderErrorContext, kind: _PathKind) -> Path:
-        """Allow absolute overrides anywhere and preserve the caller's final name."""
-        supplied = Path(path).expanduser()
-        if supplied.is_absolute():
-            _require_kind(supplied, context=context, kind=kind)
-            lexical = supplied
-        else:
-            lexical = self._lexical(supplied, context=context)
-            self._target(lexical, context=context, kind=kind)
-        parent = _resolve_existing(lexical.parent, context=context, expected="an existing parent directory")
-        return parent / lexical.name
-
-    def _optional(
-        self,
-        path: str | Path,
-        *,
-        context: ReaderErrorContext,
-        kind: _PathKind,
-    ) -> Path | None:
+    def _optional(self, path: str | Path, *, context: ReaderErrorContext, kind: _PathKind) -> Path | None:
         """Return a validated metadata path, or ``None`` when only its final component is absent.
 
         The parent directory must exist and satisfy the path policy. A dangling
@@ -227,9 +223,9 @@ class DatasetRoot:
         return self._artifact(lexical, context=context, kind=kind)
 
 
-def require_file(path: Path, /, *, context: ReaderErrorContext) -> ArtifactFile:
-    """Resolve a standalone regular file to its canonical target without dataset containment."""
-    return ArtifactFile(_require_kind(path, context=context, kind="file"))
+def require_file(path: str | Path, /, *, context: ReaderErrorContext) -> ArtifactFile:
+    """Expand ``~`` and resolve a standalone regular file to its canonical target."""
+    return ArtifactFile(_require_kind(Path(path).expanduser(), context=context, kind="file"))
 
 
 def require_directory(path: Path, /, *, context: ReaderErrorContext) -> ArtifactDirectory:
@@ -237,29 +233,12 @@ def require_directory(path: Path, /, *, context: ReaderErrorContext) -> Artifact
     return ArtifactDirectory(_require_kind(path, context=context, kind="directory"))
 
 
-def _missing_error(
-    *,
-    context: ReaderErrorContext,
-    path: Path,
-    found: str,
-    expected: str,
-) -> FileNotFoundError:
-    """Build a ``FileNotFoundError`` with ``ENOENT``, ``filename`` and the contextual message."""
-    message = context.describe_failure(found=found, expected=expected, path=path)
-    return FileNotFoundError(errno.ENOENT, message, str(path))
-
-
 def _resolve_existing(path: Path, *, context: ReaderErrorContext, expected: str) -> Path:
     """Resolve ``path`` strictly, reporting a missing component as a contextual error."""
     try:
         return path.resolve(strict=True)
     except FileNotFoundError as error:
-        raise _missing_error(
-            context=context,
-            path=path,
-            found="a missing path component or dangling symlink",
-            expected=expected,
-        ) from error
+        raise context.missing(path, found="a missing path component or dangling symlink", expected=expected) from error
     # Python 3.12 reports symlink loops as RuntimeError, later versions as OSError.
     except (OSError, RuntimeError) as error:
         add_reader_context(error, context=context, path=path)
@@ -277,9 +256,8 @@ def _require_resolved_kind(
     try:
         mode = target.stat().st_mode
     except FileNotFoundError as error:
-        raise _missing_error(
-            context=context,
-            path=lexical,
+        raise context.missing(
+            lexical,
             found="a target that disappeared during validation",
             expected="an existing filesystem entry",
         ) from error

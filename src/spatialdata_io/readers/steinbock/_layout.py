@@ -121,17 +121,11 @@ def _files(
         (_IMAGES, ".ome.tiff", "ome") if product == "fullres_image" else (_MASKS, ".tiff", "masks")
     )
     if override is None:
-        directory = Path(default)
-        folder = root.directory(directory, context=context)
+        folder = root.directory(default, context=context)
     else:
-        directory = override
-        folder = root.caller_directory(directory, context=context)
-        if directory.is_absolute():
-            root = DatasetRoot.open(folder, context=context, path_policy=root.path_policy)
-            folder = directory = root.path
-    # Retain the lexical parent for staged ancestors pointing outside the project.
+        root, folder = root.caller_directory(override, context=context)
     files = {
-        entry.name.removesuffix(suffix) + ".tiff": root.file(directory / entry.name, context=context)
+        entry.name.removesuffix(suffix) + ".tiff": root.file(entry, context=context)
         for entry in list_directory(folder, context=context)
         if not entry.name.startswith(".") and entry.name.endswith(suffix)
     }

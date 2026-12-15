@@ -95,3 +95,12 @@ def test_staged_ancestor_and_absolute_directory(tmp_path: Path) -> None:
         assert json_object(result.attrs, "steinbock", "acquisitions", "cell_labels")["image"] == "a.tiff"
     with pytest.raises(ReaderFormatError):
         steinbock(root, elements=["cell_labels"], mask_directory="../files/masks", path_policy="relaxed")
+
+    local = root / "local"
+    local.mkdir()
+    content.rename(root / "payload")
+    (local / "a.tiff").symlink_to(root / "payload")
+    labels = steinbock(root, elements=["cell_labels"], mask_directory="local").labels["cell_labels"]
+    np.testing.assert_array_equal(labels.data.compute(), values)
+    with pytest.raises(ReaderFormatError, match="outside"):
+        steinbock(root, elements=["cell_labels"], mask_directory=local)

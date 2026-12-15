@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
-from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
@@ -94,13 +94,11 @@ def _table(root: DatasetRoot, table_file: str | Path | None, *, optional: bool) 
         candidates = [p for p in list_directory(root.path, context=_LAYOUT_CONTEXT) if p.suffix.lower() == ".h5ad"]
         if optional and not candidates:
             return None
-        candidate = require_unique_path(candidates, context=TABLE_CONTEXT, search_path=root.path)
-        table = root.file(candidate, context=TABLE_CONTEXT)
-    else:
-        table = root.caller_file(table_file, context=TABLE_CONTEXT)
-        if Path(table_file).suffix.lower() != ".h5ad":
-            raise TABLE_CONTEXT.error(table, found=str(table_file), expected="an .h5ad expression table")
+        return root.unique_file(candidates, context=TABLE_CONTEXT)
 
+    table = root.caller_file(table_file, context=TABLE_CONTEXT)
+    if table.suffix.lower() != ".h5ad":
+        raise TABLE_CONTEXT.error(table, found=str(table_file), expected="an .h5ad expression table")
     return table
 
 

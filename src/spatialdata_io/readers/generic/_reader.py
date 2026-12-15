@@ -22,8 +22,6 @@ if TYPE_CHECKING:
     from geopandas import GeoDataFrame
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-
 
 # Explicit public options keep format and model contracts inspectable.
 def generic(  # noqa: PLR0913, RUF100
@@ -136,7 +134,7 @@ def generic(  # noqa: PLR0913, RUF100
         scale_factors=scale_factors,
         chunks=chunks,
     )
-    return source.read(source_file(path, source))
+    return source.read(require_file(path, context=source.context))
 
 
 def image(  # noqa: PLR0913, RUF100
@@ -248,7 +246,7 @@ def image(  # noqa: PLR0913, RUF100
         scale_factors=scale_factors,
         chunks=chunks,
     )
-    return source.read(source_file(path, source))
+    return source.read(require_file(path, context=source.context))
 
 
 def geojson(
@@ -334,7 +332,7 @@ def geojson(
     """
     _validate_frame(coordinate_system)
     source = _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)
-    return source.read(source_file(path, source))
+    return source.read(require_file(path, context=source.context))
 
 
 def _validate_frame(coordinate_system: str) -> None:
@@ -355,11 +353,6 @@ def _polygons(
         message = "use_feature_ids must be a boolean."
         raise TypeError(message)
     return PolygonInput(coordinate_system, use_feature_ids, validate_invalid_geometry_policy(invalid_geometries))
-
-
-def source_file(path: str | Path, source: ImageInput | PolygonInput) -> ArtifactFile:
-    """Resolve staged links only after choosing the parser from the logical path."""
-    return require_file(Path(path).expanduser(), context=source.context)
 
 
 def prepare_input(  # noqa: PLR0913

@@ -117,6 +117,18 @@ class TestDiscoverLayout:
         assert transcripts.path.parent == (analysis if current else tmp_path)
         assert transcripts.vocabulary.parent == transcripts.path.parent
 
+    def test_relative_vpt_has_its_own_boundary(self, tmp_path: Path) -> None:
+        _files(tmp_path, "cell_by_gene.csv", "vpt/cell_metadata.csv")
+        counts = tmp_path / "vpt/cell_by_gene.csv"
+        counts.symlink_to(tmp_path / "cell_by_gene.csv")
+        elements: frozenset[Element] = frozenset({"table"})
+        with pytest.raises(ReaderFormatError, match="outside the dataset root") as error:
+            discover_layout(tmp_path, elements=elements, vpt_directory="vpt")
+        assert error.value.path == counts
+        result = discover_layout(tmp_path, elements=elements, vpt_directory="vpt", path_policy="relaxed")
+        assert result.tables is not None
+        assert result.tables.counts == counts
+
     def test_absolute_external_vpt_override(self, tmp_path: Path) -> None:
         root, analysis = tmp_path / "region", tmp_path / "analysis"
         _standard(root)

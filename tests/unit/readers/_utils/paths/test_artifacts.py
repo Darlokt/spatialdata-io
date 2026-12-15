@@ -61,7 +61,10 @@ def _static_return_contract(path: Path, root: DatasetRoot) -> None:
     assert_type(require_file(path, context=_CONTEXT), ArtifactFile)
     assert_type(require_directory(path, context=_CONTEXT), ArtifactDirectory)
     assert_type(root.caller_file(path, context=_CONTEXT), ArtifactFile)
-    assert_type(root.caller_directory(path, context=_CONTEXT), ArtifactDirectory)
+    assert_type(root.caller_directory(path, context=_CONTEXT), tuple[DatasetRoot, ArtifactDirectory])
+    assert_type(root.caller_root(path, context=_CONTEXT), DatasetRoot)
+    assert_type(root.subroot(path, context=_CONTEXT), DatasetRoot)
+    assert_type(root.unique_file([path], context=_CONTEXT), ArtifactFile)
     assert_type(root.file(path, context=_CONTEXT), ArtifactFile)
     assert_type(root.optional_file(path, context=_CONTEXT), ArtifactFile | None)
     assert_type(root.directory(path, context=_CONTEXT), ArtifactDirectory)
@@ -139,7 +142,40 @@ class TestDatasetRootOpen:
             DatasetRoot.open(fifo, context=_CONTEXT, path_policy="strict")
 
 
+class TestOpenInput:
+    def test_directory_with_scan_suffix_and_relative_scan(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        directory = tmp_path / "run.qptiff"
+        directory.mkdir()
+        (directory / "scan.qptiff").touch()
+        monkeypatch.chdir(tmp_path)
+        root, override = DatasetRoot.open_input("run.qptiff", context=_CONTEXT, path_policy="strict")
+        assert root == _root(directory)
+        assert override is None
+        assert DatasetRoot.open_input("run.qptiff/scan.qptiff", context=_CONTEXT, path_policy="strict") == (
+            root,
+            Path("scan.qptiff"),
+        )
+        scan = directory / "scan.qptiff"
+        assert DatasetRoot.open_input(scan, context=_CONTEXT, path_policy="strict") == (root, scan)
+
+    def test_policy_precedes_missing_input(self, tmp_path: Path) -> None:
+        path = tmp_path / "missing"
+        with pytest.raises(ValueError, match="path_policy"):
+            DatasetRoot.open_input(path, context=_CONTEXT, path_policy="other")  # pyrefly: ignore[bad-argument-type] - Invalid policy.
+        with pytest.raises(FileNotFoundError) as raised:
+            DatasetRoot.open_input(path, context=_CONTEXT, path_policy="strict")
+        assert raised.value.filename == str(path)
+        assert _CONTEXT.describe(path=path) in raised.value.__notes__[0]
+
+
 class TestRequireFile:
+    def test_expands_standalone_filename(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (tmp_path / "scan").touch()
+        assert require_file("~/scan", context=_CONTEXT) == tmp_path.resolve() / "scan"
+
     def test_returns_canonical_target(self, tmp_path: Path) -> None:
         target = tmp_path / "target.data"
         target.touch()
@@ -339,8 +375,30 @@ class TestDatasetRootCallerDirectory:
         external.mkdir()
         root = _root(root_path)
 
-        assert root.caller_directory("internal", context=_CONTEXT) == internal.resolve()
-        assert root.caller_directory(external, context=_CONTEXT) == external.resolve()
+        assert root.caller_directory("internal", context=_CONTEXT) == (root, internal.resolve())
+        assert root.caller_directory(external, context=_CONTEXT) == (_root(external), external.resolve())
+
+    def test_independent_roots_respect_origin(self, external_directory_link: Path) -> None:
+        link = external_directory_link
+        root = _root(link.parent)
+        with pytest.raises(ReaderFormatError, match="resolving outside"):
+            root.caller_root(link.name, context=_CONTEXT)
+        with pytest.raises(ReaderFormatError, match="lexically outside"):
+            root.subroot(link.resolve(), context=_CONTEXT)
+        assert root.caller_root(link, context=_CONTEXT) == _root(link.resolve())
+        relaxed = _root(link.parent, "relaxed")
+        assert relaxed.caller_root(link.name, context=_CONTEXT) == _root(link.resolve(), "relaxed")
+        assert relaxed.subroot(link, context=_CONTEXT) == _root(link.resolve(), "relaxed")
+
+    def test_home_override_and_literal_metadata(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (tmp_path / "project/~/store").mkdir(parents=True)
+        (tmp_path / "store").mkdir()
+        root = _root(tmp_path / "project")
+        home = _root(tmp_path / "store")
+        assert root.caller_directory("~/store", context=_CONTEXT) == (home, home.path)
+        assert root.caller_root("~/store", context=_CONTEXT) == home
+        assert root.subroot("~/store", context=_CONTEXT) == _root(root.path / "~/store")
 
     def test_rejects_file_and_relative_escape(self, tmp_path: Path) -> None:
         root_path = tmp_path / "root"

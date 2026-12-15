@@ -64,10 +64,10 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
-from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
+from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.stereoseq._metadata import image_pitch, inspect_cells, inspect_square, reconcile_counts
 
 if TYPE_CHECKING:
@@ -92,6 +92,7 @@ type Family = Literal["compact_numbered", "numbered", "outs", "flat"]
 type CountRole = Literal["bins", "cells", "adjusted_cells"]
 type Population = int | Literal["cells", "adjusted_cells"]
 
+_LAYOUT = ReaderErrorContext("stereoseq", "dataset layout")
 _COUNT_ROLES: tuple[CountRole, ...] = ("bins", "cells", "adjusted_cells")
 _UNNAMED = {"expression_image", "expression_tissue_mask"}
 _SQUARE_DIRS: dict[Family, tuple[str, ...]] = {
@@ -190,16 +191,11 @@ class StereoseqLayout:
     version: str | None
 
 
-def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
-    """Describe a layout violation at the responsible path."""
-    return ReaderErrorContext("stereoseq", "dataset layout").error(path, found=found, expected=expected)
-
-
 def _analysis_source(root: DatasetRoot, logical: Path) -> AnalysisSource:
     """Parse exact documented filename forms, retaining unknown historical facts."""
     name = logical.name
     if re.search(r"\.protein\.(?:bin\d+_|cellbin_|(?:adjusted\.)?(?:cell|spatial)\.cluster\.)", name):
-        raise _error(logical, "protein analysis", "a transcriptomic H5AD")
+        raise _LAYOUT.error(logical, found="protein analysis", expected="a transcriptomic H5AD")
     file = root.caller_file(logical, context=ReaderErrorContext("stereoseq", "analysis"))
 
     match = _BIN_ANALYSIS.fullmatch(name)
@@ -220,7 +216,9 @@ def _analysis_source(root: DatasetRoot, logical: Path) -> AnalysisSource:
         if name.endswith(suffix) and name != suffix:
             return AnalysisSource(file, historical_population, None, name.removesuffix(suffix))
 
-    raise _error(file, f"analysis filename {name!r}", "a documented square/cell clustering H5AD filename")
+    raise _LAYOUT.error(
+        file, found=f"analysis filename {name!r}", expected="a documented square/cell clustering H5AD filename"
+    )
 
 
 def _resolution_name(value: str) -> str:
@@ -239,7 +237,7 @@ def _count_name(path: Path, *, dataset_id: str | None = None, explicit: bool = F
         if explicit and suffix == ".gef" and dataset_id and serial.startswith(dataset_id + "."):
             qualifier = serial[len(dataset_id) + 1 :]
             if not re.fullmatch(r"[^.]+(?:\.raw)?\.label|[^.]+", qualifier):
-                raise _error(path, qualifier, "a stain or region[.raw].label qualifier")
+                raise _LAYOUT.error(path, found=qualifier, expected="a stain or region[.raw].label qualifier")
             return CountName(path, dataset_id, role, qualified=True)
         return CountName(path, serial, role)
     return None
@@ -292,26 +290,26 @@ def _inventory(
     if not counts and not images:
         return [], []
 
-    context = ReaderErrorContext("stereoseq", "dataset layout")
-    entries = {p.name: p for p in list_directory(root.path, context=context)}
+    entries = {p.name: p for p in list_directory(root.path, context=_LAYOUT)}
 
     families: tuple[Family, ...] = ("compact_numbered", "numbered", "outs")
     relevant = [f for f in families if entries.keys() & _directories(f, counts, images)]
     if "outs" in entries:
         relevant.append("outs")
     if len(relevant) > 1:
-        raise _error(root.path, f"conflicting families {relevant}", "one SAW layout family")
+        raise _LAYOUT.error(root.path, found=f"conflicting families {relevant}", expected="one SAW layout family")
     family: Family = relevant[0] if relevant else "flat"
     if "outs" in entries:
-        base = root.directory("outs", context=context)
-        entries = {p.name: p for p in list_directory(base, context=context)}
+        base = root.directory("outs", context=_LAYOUT)
+        entries = {p.name: p for p in list_directory(base, context=_LAYOUT)}
 
     files: list[Path] = []
     if family == "flat":
         files.extend(entries.values())
     for name in sorted(entries.keys() & _directories(family, counts, images)):
-        directory = root.directory(entries[name], context=context)
-        files.extend(entries[name] / p.name for p in list_directory(directory, context=context))
+        directory = root.directory(entries[name], context=_LAYOUT)
+        # The producer directory name identifies the population even through an alias.
+        files.extend(entries[name] / p.name for p in list_directory(directory, context=_LAYOUT))
     return _candidates(files, family)
 
 
@@ -343,17 +341,23 @@ def _images(
         if name.role not in roles or (name.serial is not None and name.serial != serial):
             continue
         if name.role == "distance_masks" and name.key.startswith("distance_mask_"):
-            raise _error(name.path, "distance mask without stain", "a stain and positive distance")
+            raise _LAYOUT.error(
+                name.path, found="distance mask without stain", expected="a stain and positive distance"
+            )
         key = sanitize_element_name(name.key, source="stereoseq: the image name from its file name", parameter=None)
         if key.lower() in selected:
-            raise _error(name.path, f"duplicate image {key!r}", "one image per stain/role/distance")
+            raise _LAYOUT.error(
+                name.path, found=f"duplicate image {key!r}", expected="one image per stain/role/distance"
+            )
         file = root.file(name.path, context=ReaderErrorContext("stereoseq", name.role))
         selected[key.lower()] = ImageSource(
             file, key, "image" if name.role in ("registered_images", "expression_image") else "labels"
         )
         found.add(name.role)
     if missing := roles - found:
-        raise _error(root.path, f"missing image products {sorted(missing)}", "every selected raster product")
+        raise _LAYOUT.error(
+            root.path, found=f"missing image products {sorted(missing)}", expected="every selected raster product"
+        )
     return tuple(sorted(selected.values(), key=lambda item: item.name))
 
 
@@ -364,7 +368,7 @@ def _distinct(files: tuple[ArtifactFile, ...]) -> None:
         info = path.stat()
         key = (info.st_dev, info.st_ino)
         if key in seen:
-            raise _error(path, f"duplicate source {seen[key]}", "distinct physical artifacts")
+            raise _LAYOUT.error(path, found=f"duplicate source {seen[key]}", expected="distinct physical artifacts")
         seen[key] = path
 
 
@@ -374,7 +378,9 @@ def _overrides(files: dict[CountRole, Path], dataset_id: str | None) -> dict[Cou
     for role, path in files.items():
         name = _count_name(path, dataset_id=dataset_id, explicit=True)
         if name is None or name.role != role:
-            raise _error(path, path.name, f"a transcriptomic {role} GEF with matching population suffix")
+            raise _LAYOUT.error(
+                path, found=path.name, expected=f"a transcriptomic {role} GEF with matching population suffix"
+            )
         result[role] = name
     return result
 
@@ -389,10 +395,10 @@ def _companion_pitch(root: DatasetRoot, names: list[CountName], serial: str) -> 
         ]
         if not paths:
             continue
-        file = root.file(require_unique_path(paths, context=context, search_path=root.path), context=context)
+        file = root.unique_file(paths, context=context)
         value = image_pitch(file, dataset_id=serial, cell=role != "bins")
         if pitch is not None and value != pitch:
-            raise _error(file, f"conflicting pitch {value} nm", f"common grid pitch {pitch} nm")
+            raise _LAYOUT.error(file, found=f"conflicting pitch {value} nm", expected=f"common grid pitch {pitch} nm")
         pitch = value
     return pitch
 
@@ -442,7 +448,9 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
         roles = set(supplied) | {c.role for c in candidates if c.serial == serial}
         images.intersection_update(r.role for r in rasters if r.serial is None or r.serial == serial)
         if not (roles or images or analyses):
-            raise _error(root.path, "no available elements", "a supported chip product or an explicit source")
+            raise _LAYOUT.error(
+                root.path, found="no available elements", expected="a supported chip product or an explicit source"
+            )
         calibrate = bool(images) and not roles and not analyses
 
     targets = _count_files(root, roles, supplied, counts, serial)
@@ -484,7 +492,9 @@ def _owner(  # noqa: PLR0913 - Explicit and discovered chip evidence.
     serial. It may remain anonymous in a raster-only export.
     """
     if len(ids) > 1:
-        raise _error(root.path, f"serial disagreement {sorted(ids)}", "one chip for all selected inputs")
+        raise _LAYOUT.error(
+            root.path, found=f"serial disagreement {sorted(ids)}", expected="one chip for all selected inputs"
+        )
     if not ids:
         ids = {c.serial for c in counts if c.role in missing and not c.path.name.endswith(".raw.gef")}
     if not ids:
@@ -493,14 +503,16 @@ def _owner(  # noqa: PLR0913 - Explicit and discovered chip evidence.
     if images & _UNNAMED:
         local = {c.serial for c in counts} | {r.serial for r in rasters if r.serial is not None}
         if len(local) > 1 or (ids and local != ids):
-            raise _error(
+            raise _LAYOUT.error(
                 root.path,
-                f"unnamed expression raster with local chips {sorted(local)}",
-                "one independently established local chip",
+                found=f"unnamed expression raster with local chips {sorted(local)}",
+                expected="one independently established local chip",
             )
         ids = local
     if len(ids) > 1:
-        raise _error(root.path, f"samples {sorted(ids)}", "dataset_id when more than one sample is present")
+        raise _LAYOUT.error(
+            root.path, found=f"samples {sorted(ids)}", expected="dataset_id when more than one sample is present"
+        )
     return next(iter(ids), None)
 
 
@@ -528,7 +540,5 @@ def _count_files(
                 and c.path.parent != root.path
                 and not c.path.name.endswith(".raw.gef")
             ]
-            targets[role] = root.file(
-                require_unique_path(paths, context=context, search_path=root.path), context=context
-            )
+            targets[role] = root.unique_file(paths, context=context)
     return targets

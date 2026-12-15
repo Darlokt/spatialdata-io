@@ -58,6 +58,22 @@ class TestDiscoverLayout:
             direct = _discover(first)
             assert (direct.regions[0].xpd, direct.regions[0].channels_csv) == (None, None)
 
+    def test_direct_relative_scan_keeps_its_name_and_parent_policy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "scans"
+        root.mkdir()
+        target = tmp_path / "payload"
+        write_qptiff(target)
+        scan = root / "sample.qptiff"
+        scan.symlink_to(target)
+        monkeypatch.chdir(tmp_path)
+        relative = scan.relative_to(tmp_path)
+        with pytest.raises(ReaderFormatError, match="outside"):
+            _discover(relative)
+        assert _discover(relative, path_policy="relaxed").regions[0].name == "sample"
+        assert _discover(scan).regions[0].name == "sample"
+
     def test_invalid_mask_owner(self, tmp_path: Path) -> None:
         (tmp_path / "A.qptiff").touch()
         with pytest.raises(ValueError, match="Unknown regions"):

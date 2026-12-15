@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 from typing import TYPE_CHECKING
 
 import pytest
 
 from spatialdata_io.experimental.pyxa._layout import Element, FullCounts, ImageOnly, RnaRegion, discover_layout
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from tests.integration.experimental.pyxa._fixtures import write_export
 
@@ -141,6 +142,8 @@ class TestDiscoverLayout:
         with pytest.raises(FileNotFoundError, match="cell_metadata_v<digits>") as error:
             _rna(tmp_path)
         assert error.value.filename == str(tmp_path)
+        assert error.value.errno == errno.ENOENT
+        assert "region layout" in str(error.value)
 
     def test_split_selected_roles(self, tmp_path: Path) -> None:
         root = write_export(tmp_path)
@@ -163,6 +166,11 @@ class TestDiscoverLayout:
         selected = _image(root, directory.name).mosaic
         assert isinstance(selected.store, DatasetRoot)
         assert selected.path == directory
+        sibling = root / "zarr.json"
+        sibling.touch()
+        (directory / "zarr.json").symlink_to(sibling)
+        with pytest.raises(ReaderFormatError, match="outside"):
+            selected.store.file("zarr.json", context=ReaderErrorContext("pyxa", "mosaic"))
         target = link_outside_root(archive)
         with pytest.raises(ReaderFormatError, match="outside"):
             _image(root, archive.name)

@@ -70,6 +70,15 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="families"):
             _discover(tmp_path, "cells")
 
+    def test_aliased_producer_directory_retains_its_role(self, tmp_path: Path) -> None:
+        fixture = write_dataset(tmp_path, family="numbered", products=("square",))
+        directory = fixture.square.parent
+        target = directory.rename(tmp_path / "payload")
+        directory.symlink_to(target, target_is_directory=True)
+        layout = _discover(tmp_path, "bins")
+        assert layout.square is not None
+        assert layout.square.file == target / fixture.square.name
+
     def test_chip_and_count_ambiguity(self, tmp_path: Path) -> None:
         f = write_dataset(tmp_path, family="numbered", products=("square",))
         write_square_gef(f.square.with_name("second.tissue.gef"))

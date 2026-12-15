@@ -496,7 +496,7 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
             raise ValueError(msg)
         scan = choices.scans[0]
         stem = scan.stem
-        paths = [root.path / Path(override).expanduser() if override is not None else scan.preferred(_IMAGE_CONTEXT)]
+        paths = [scan.preferred(_IMAGE_CONTEXT)] if override is None else []
     elif choices.markers:
         paths, markers = _marker_planes(root, choices)
     else:
@@ -572,17 +572,16 @@ def _inputs(  # noqa: PLR0913 - Keep the two direct roles and their conflicts ex
 ) -> tuple[tuple[Path, ...], str | Path | None, str | Path | None]:
     """Assign the direct input role or list one processing run within a directory."""
     if supplied is not None:
-        selected = supplied if supplied.is_absolute() else Path(supplied.name)
         if supplied.suffix.lower() in _CELL_FORMATS:
             if not cells or cell_table_file is not None or compensation:
                 msg = "A direct cell table requires a cell product and no cell_table_file or compensation."
                 raise ValueError(msg)
-            cell_table_file = selected
+            cell_table_file = supplied
         else:
             if fullres_image_file is not None or not images:
                 msg = "A direct image requires a raster product and no fullres_image_file."
                 raise ValueError(msg)
-            fullres_image_file = selected
+            fullres_image_file = supplied
         return (), cell_table_file, fullres_image_file
     entries = list_directory(root.path, context=_LAYOUT_CONTEXT)
     if (cells and cell_table_file is None) or (images and fullres_image_file is None):
@@ -605,9 +604,7 @@ def _order(
     """Require the requested population in caller order or use all declared regions."""
     order = regions or tuple(sorted(available))
     if not order:
-        require_unique_path(
-            (), context=ReaderErrorContext("codex", "cell table or stitched image"), search_path=root.path
-        )
+        raise _LAYOUT_CONTEXT.missing(root.path, found="no matching regions", expected="a cell table or stitched image")
     if set(order) - available:
         raise _LAYOUT_CONTEXT.error(
             root.path, found=f"requested regions {order}", expected=f"available regions {sorted(available)}"
@@ -717,12 +714,10 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
     """
     cells = elements is None or bool(elements & {"cell_circles", "table"})
     emit = elements is None or "fullres_image" in elements
-    supplied = Path(path).expanduser()
-    direct = supplied.is_file()
-    root = DatasetRoot.open(supplied.parent if direct else path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
+    root, supplied = DatasetRoot.open_input(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
     entries, cell_table_file, fullres_image_file = _inputs(
         root,
-        supplied if direct else None,
+        supplied,
         cell_table_file,
         fullres_image_file,
         cells=cells,
@@ -794,7 +789,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
             logical,
             raster,
             automatic=not (cell_table_file or fullres_image_file),
-            explicit=bool(cell_table_file and (regions or direct)),
+            explicit=bool(cell_table_file and (regions or supplied is not None)),
         )
         sources.append(CellRegion(name, table, expected, target, circles, raster))
 

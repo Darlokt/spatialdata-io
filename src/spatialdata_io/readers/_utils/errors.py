@@ -7,6 +7,7 @@ and re-raise it. Attribute warnings to the first caller outside the package.
 
 from __future__ import annotations
 
+import errno
 import os
 import warnings
 from dataclasses import dataclass
@@ -41,6 +42,11 @@ class ReaderErrorContext:
     def error(self, path: Path | None = None, /, *, found: str, expected: str) -> ReaderFormatError:
         """Build a structured error for a malformed artifact."""
         return ReaderFormatError(context=self, path=path, found=found, expected=expected)
+
+    def missing(self, path: Path, /, *, found: str, expected: str) -> FileNotFoundError:
+        """Build a missing-path error with the original filename and reader context."""
+        message = self.describe_failure(path=path, found=found, expected=expected)
+        return FileNotFoundError(errno.ENOENT, message, str(path))
 
     def describe_failure(self, *, found: str, expected: str, path: Path | None = None) -> str:
         """Describe the expected and observed input with the same context as filesystem errors."""

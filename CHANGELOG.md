@@ -282,6 +282,12 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- [Visium](docs/readers/visium.md) now reads relative MEX paths through a
+  symlinked parent such as `staged/mex` with `path_policy="relaxed"`.
+- With the default strict policy, Visium now requires members of an absolute
+  MEX directory to resolve inside that directory. The directory itself may
+  still be outside the dataset. See [dataset paths](docs/user-guide/spatialdata/paths.md).
+
 - TIFF reads now raise `TiffFileError` when a selected byte-aligned,
   uncompressed strip is too short to hold its rows. This prevents newer
   tifffile versions from filling missing pixels in those strips. Explicitly

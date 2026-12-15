@@ -11,7 +11,8 @@ metadata cannot use `..` to escape the dataset directory.
 
 For readers that also accept a single scan, such as [CODEX](../../readers/codex.md)
 and [PhenoCycler](../../readers/phenocycler.md), the scan's parent directory
-serves as the input directory.
+serves as the input directory. A relative scan follows that directory’s
+symlink policy. You can also supply an absolute scan path.
 
 ## Choose a path policy
 
@@ -40,6 +41,22 @@ With relaxed paths, sample names and file types come from the names in the datas
 including when a cache target has no suffix. Missing required files, dangling
 links and unreadable input directories still raise errors. Readers skip macOS
 AppleDouble companion files (`._*`).
+
+## Choose the boundary for a directory override
+
+In strict mode, a relative Visium `counts_source="staged/mex"` or Steinbock
+`mask_directory="selected/masks"` can contain links to other files in the
+same project. An absolute directory override, including a path starting
+with `~/`, sets the boundary at the selected directory’s resolved location.
+This lets you select a directory elsewhere while keeping its members together.
+
+A MERSCOPE `vpt_directory` or unpacked Pyxa mosaic always has its own
+boundary, even when selected with a relative path. For example, strict
+mode rejects a link from a VPT count file back to the instrument counts.
+
+With relaxed paths, a link can occur anywhere along a staged path, including
+the `staged/` parent in `staged/mex`. Relative overrides still cannot use
+`..` to leave the project.
 
 ## Keep multi-file OME-TIFF images together
 

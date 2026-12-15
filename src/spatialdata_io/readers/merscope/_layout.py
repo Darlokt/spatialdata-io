@@ -40,6 +40,10 @@ _TRANSFORM_FILE = "images/micron_to_mosaic_pixel_transform.csv"
 _SEGMENTATIONS = ("cellpose", "cellpose2", "watershed")
 _ROOT_CONTEXT = ReaderErrorContext("merscope", "region root")
 _VPT_CONTEXT = ReaderErrorContext("merscope", "VPT directory")
+_CHANNEL_CONTEXT = ReaderErrorContext("merscope", "mosaic channel")
+_COUNTS_CONTEXT = ReaderErrorContext("merscope", COUNTS)
+_TRANSCRIPT_CONTEXT = ReaderErrorContext("merscope", TRANSCRIPTS)
+_BOUNDARY_CONTEXT = ReaderErrorContext("merscope", BOUNDARIES)
 _MOSAIC_CONTEXT = ReaderErrorContext("merscope", "mosaic image grid")
 
 
@@ -140,20 +144,14 @@ class MerscopeLayout:
         return fields
 
 
-def _file(root: DatasetRoot, name: str, artifact: str) -> ArtifactFile:
-    """Resolve one required vendor artifact inside its region or VPT root."""
-    return root.file(name, context=ReaderErrorContext("merscope", artifact))
-
-
 def _vpt_boundaries(analysis: DatasetRoot) -> tuple[ArtifactFile, str]:
     """Preserve the logical segmentation method even for staged files."""
-    context = ReaderErrorContext("merscope", BOUNDARIES)
     candidates = [
         (candidate, kind)
         for kind in _SEGMENTATIONS
-        if (candidate := analysis.optional_file(f"{kind}_micron_space.parquet", context=context)) is not None
+        if (candidate := analysis.optional_file(f"{kind}_micron_space.parquet", context=_BOUNDARY_CONTEXT)) is not None
     ]
-    require_unique_path([path for path, _ in candidates], context=context, search_path=analysis.path)
+    require_unique_path([path for path, _ in candidates], context=_BOUNDARY_CONTEXT, search_path=analysis.path)
     return candidates[0]
 
 
@@ -184,7 +182,7 @@ def _mosaics(
             raise _MOSAIC_CONTEXT.error(
                 directory, found=f"multiple files for stain/z {key!r}", expected="one file per stain/z pair"
             )
-        files[key] = _file(root, f"images/{entry.name}", "mosaic channel")
+        files[key] = root.file(entry, context=_CHANNEL_CONTEXT)
 
     if not available_layers:
         if optional:
@@ -270,22 +268,22 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
     root = DatasetRoot.open(path, context=_ROOT_CONTEXT, path_policy=path_policy)
     acquisition = Acquisition(slide_id or root.path.parent.name or None, region_id or root.path.name or None)
 
-    analysis = root
-    if vpt_directory is not None:
-        directory = root.caller_directory(vpt_directory, context=_VPT_CONTEXT)
-        analysis = DatasetRoot.open(directory, context=_VPT_CONTEXT, path_policy=root.path_policy)
+    analysis = root if vpt_directory is None else root.caller_root(vpt_directory, context=_VPT_CONTEXT)
 
     if discover_all:
         elements = _available(root, analysis, require_planes=bool(boundary_z_layers))
 
     tables = None
     if "table" in elements:
-        tables = TableFiles(_file(analysis, "cell_by_gene.csv", COUNTS), _file(analysis, "cell_metadata.csv", METADATA))
+        tables = TableFiles(
+            analysis.file("cell_by_gene.csv", context=_COUNTS_CONTEXT),
+            analysis.file("cell_metadata.csv", context=ReaderErrorContext("merscope", METADATA)),
+        )
 
     boundaries = None
     if "cell_boundaries" in elements or boundary_z_layers:
         file, method = (
-            (_file(root, "cell_boundaries.parquet", BOUNDARIES), "instrument")
+            (root.file("cell_boundaries.parquet", context=_BOUNDARY_CONTEXT), "instrument")
             if vpt_directory is None
             else _vpt_boundaries(analysis)
         )
@@ -300,16 +298,20 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
     if "transcripts" in elements:
         name = "detected_transcripts.csv"
         current = (
-            _file(root, name, TRANSCRIPTS)
+            root.file(name, context=_TRANSCRIPT_CONTEXT)
             if vpt_directory is None
-            else analysis.optional_file(name, context=ReaderErrorContext("merscope", TRANSCRIPTS))
+            else analysis.optional_file(name, context=_TRANSCRIPT_CONTEXT)
         )
         if current is None:
             transcripts = TranscriptSource(
-                _file(root, name, TRANSCRIPTS), _file(root, "cell_by_gene.csv", COUNTS), "original"
+                root.file(name, context=_TRANSCRIPT_CONTEXT),
+                root.file("cell_by_gene.csv", context=_COUNTS_CONTEXT),
+                "original",
             )
         else:
-            vocabulary = tables.counts if tables is not None else _file(analysis, "cell_by_gene.csv", COUNTS)
+            vocabulary = (
+                tables.counts if tables is not None else analysis.file("cell_by_gene.csv", context=_COUNTS_CONTEXT)
+            )
             transcripts = TranscriptSource(current, vocabulary, "current")
 
     images = _mosaics(root, mosaic_z_layers, stains, optional=discover_all) if "mosaics" in elements else None

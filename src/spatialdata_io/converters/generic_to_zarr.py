@@ -17,10 +17,10 @@ from zarr.storage import LocalStore
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, validate_element_name
-from spatialdata_io.readers._utils.paths.artifacts import require_directory
+from spatialdata_io.readers._utils.paths.artifacts import require_directory, require_file
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.generic._images import ImageInput
-from spatialdata_io.readers.generic._reader import prepare_input, source_file
+from spatialdata_io.readers.generic._reader import prepare_input
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -167,7 +167,7 @@ def generic_to_zarr(  # noqa: PLR0913
     key = default_name if name is None else validate_element_name(name, parameter="name")
     _validate_write_options(raster_compressor, shapes_geometry_encoding, is_image=is_image)
     destination = Path(output).expanduser()
-    file = source_file(path, source)
+    file = require_file(path, context=source.context)
     if append:
         _check_destination(destination, key)
     elif destination.exists() or destination.is_symlink():

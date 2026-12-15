@@ -141,8 +141,11 @@ Discovery looks only at the dataset root and `spatial/`.
   For example, `counts_source="raw_feature_bc_matrix.h5"` retains spots outside tissue.
 - Pass the original image used by Space Ranger as `fullres_image_file`.
   Both overrides resolve relative to the dataset root. Absolute paths can
-  point elsewhere. [Path and symlink rules](../user-guide/spatialdata/paths.md) apply to the
-  MEX members too.
+  point elsewhere. In strict mode, members of a relative MEX directory
+  must resolve inside the dataset. For an absolute MEX path, they must
+  resolve inside that directory. Use [relaxed paths](../user-guide/spatialdata/paths.md)
+  for trusted external links, including a linked parent such as `staged/`
+  in `counts_source="staged/mex"`.
 
 ## Selecting elements
 
