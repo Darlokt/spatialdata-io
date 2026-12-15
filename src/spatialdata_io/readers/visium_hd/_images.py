@@ -116,7 +116,6 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
     if (metadata := inspect_tiff_if_recognized(path, context=context)) is not None:
         selection = select_level(metadata, options.tiff_series, 0, context=context, option="tiff_series")
         raster = read_tiff(selection, context=context)
-        pixels, channels = normalize_cyx_image(raster, options.data_axes, context=context)
     else:
         if options.data_axes is not None or options.tiff_series is not None:
             message = "data_axes and tiff_series apply only to TIFF-family full-resolution images."
@@ -133,8 +132,8 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
                 found=f"no TIFF signature and suffix {suffix!r}",
                 expected="TIFF-family content, or a .png, .jpg or .jpeg file",
             )
-        pixels, channels = normalize_cyx_image(raster, None, context=context)
 
+    pixels, channels = normalize_cyx_image(raster, options.data_axes, context=context)
     factors = options.raster.image_scale_factors(pixels, element="the full-resolution image")
     return _Image(pixels, channels, factors)
 
@@ -188,8 +187,8 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
         height, width = (int(size) for size in image.pixels.shape[1:])
         shape = (width, height)
         validate_preview_grid(shape, scale, reference=reference, context=context, path=path)
-        if reference is None and name == "hires":
-            reference = PreviewReference(shape, "hires image", scale)
+        if reference is None:
+            reference = PreviewReference(shape, f"{name} image", scale)
 
         # Affine extrema occur at the four outer pixel corners.
         corners = np.array([[0, 0, 1], [width, 0, 1], [width, height, 1], [0, height, 1]], dtype=np.float64)

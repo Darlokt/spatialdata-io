@@ -97,17 +97,18 @@ class TestSourcePoints:
         assert isinstance(matrix, csr_array)
         assert_array_equal(matrix.toarray(), bundle.raw[16])
 
-    @pytest.mark.parametrize("elements", [None, "all"])
+    @pytest.mark.parametrize(("elements", "rows"), [(None, [0, 1, 6, 7]), ("all", [0, 1, 2, 3, 4, 5])])
     def test_insufficient_landmarks(
-        self, tmp_path: Path, elements: Literal["all"] | None, mocker: MockerFixture
+        self, tmp_path: Path, elements: Literal["all"] | None, rows: list[int], mocker: MockerFixture
     ) -> None:
-        bundle = write_bundle(tmp_path, sizes=(16,), segmented=False)
-        path = tmp_path / "binned_outputs/square_016um"
+        # A 2 x 2 grid has no spare landmark. A 1 x 6 grid has no second dimension.
+        bundle = write_bundle(tmp_path, sizes=(6,), segmented=False)
+        path = tmp_path / "binned_outputs/square_006um"
         positions = path / "spatial/tissue_positions.parquet"
-        subset = pq.read_table(positions).take([0, 1, 3, 4])
+        subset = pq.read_table(positions).take(rows)
         pq.write_table(subset, positions, write_statistics=False)
         write_counts(
-            path / "filtered_feature_bc_matrix.h5", bundle.raw[16][[0]], subset["barcode"][:1].to_pylist(), "4.1.0"
+            path / "filtered_feature_bc_matrix.h5", bundle.raw[6][[0]], subset["barcode"][:1].to_pylist(), "4.1.0"
         )
 
         reads = mocker.spy(pq.ParquetFile, "iter_batches")
@@ -117,7 +118,7 @@ class TestSourcePoints:
             ["array_row", "array_col"],
             ["barcode", "in_tissue", "array_row", "array_col", "pxl_row_in_fullres", "pxl_col_in_fullres"],
         ]
-        assert list(result.points) == ["square_016um"]
+        assert list(result.points) == ["square_006um"]
         assert json_object(result.attrs, "visium_hd")["registration_source"] == "unregistered"
 
         with pytest.raises(ReaderFormatError, match="more than four sites"):

@@ -274,8 +274,8 @@ def validate_position_batch(batch: pa.RecordBatch, path: Path, *, context: Reade
             raise context.error(path, found=f"nonfinite {name}", expected="finite pixel coordinates")
 
 
-def validate_mappings(batch: pa.RecordBatch, path: Path, *, context: ReaderErrorContext) -> None:
-    """Check mapping nullability and nucleus/cell membership relationships."""
+def validate_mappings(batch: pa.RecordBatch, path: Path, *, context: ReaderErrorContext) -> NDArray[np.bool_]:
+    """Check nullability and cell membership, returning the validated nucleus membership mask."""
     for field in MAPPINGS_SCHEMA:
         if not field.nullable and batch.column(field.name).null_count:
             raise context.error(path, found=f"null {field.name}", expected="nonnull bin and membership fields")
@@ -288,3 +288,4 @@ def validate_mappings(batch: pa.RecordBatch, path: Path, *, context: ReaderError
         )
     if np.any(in_nucleus & ~in_cell):
         raise context.error(path, found="nucleus bin outside a cell", expected="in_nucleus implies in_cell")
+    return in_nucleus

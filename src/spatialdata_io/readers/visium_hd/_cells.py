@@ -162,12 +162,11 @@ def aggregate_nuclei(
         mapping_file, MAPPINGS_SCHEMA, context=mapping_context, expected="a readable barcode mappings Parquet file"
     ) as source:
         for batch in source.iter_batches(batch_size=_BATCH_SIZE, columns=MAPPINGS_SCHEMA.names):
-            validate_mappings(batch, mapping_file, context=mapping_context)
+            members = validate_mappings(batch, mapping_file, context=mapping_context)
             barcodes = pd.Index(batch.column("square_002um"), dtype=raw_names.dtype)
             indices = _mapping_rows(barcodes, raw_names, offset, seen, path=mapping_file, context=context)
             offset += len(barcodes)
 
-            members = batch.column("in_nucleus").to_numpy(zero_copy_only=False)
             assigned: pd.Index[str] = pd.Index(batch.column("cell_id"), dtype=population_names.dtype)
             nonnull = assigned.dropna().unique()
             if not pd.Index(parse_cell_barcodes(nonnull, mapping_file, version=version)).isin(known_cell_ids).all():

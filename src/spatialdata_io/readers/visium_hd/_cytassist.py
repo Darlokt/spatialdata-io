@@ -24,7 +24,7 @@ from dask import delayed
 from scipy.ndimage import map_coordinates
 from shapely.geometry import MultiPoint, Polygon, box
 
-from spatialdata_io.readers.visium_hd._transforms import apply_projective, check_footprint
+from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM, apply_projective, check_footprint
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -192,7 +192,8 @@ def warp_cytassist(
     pixel corners and SciPy array indices at pixel centres. Interpolation
     preserves the source dtype, including rounding for integer images.
     """
-    spot_to_grid_um = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=np.float64)
+    spot_to_grid_um = np.diag([SPOT_PITCH_UM, SPOT_PITCH_UM, 1.0])
+    spot_to_grid_um[:2, 2] = SPOT_PITCH_UM / 2
     source_to_global = frame.grid_um_to_global @ spot_to_grid_um @ np.linalg.inv(spot_to_cytassist)
     source_shape = (int(pixels.shape[1]), int(pixels.shape[2]))
     shape, matrix, footprint = _warp_grid(source_shape, source_to_global, context=context)

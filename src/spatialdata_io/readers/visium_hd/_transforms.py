@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-SPOT_PITCH_UM = 2.0
+SPOT_PITCH_UM = 2
 _PROJECTIVE_COEFFICIENTS = 8
 
 

@@ -69,13 +69,13 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
 from spatialdata_io.readers.visium_hd._metadata import reconcile_identities
+from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
     from spatialdata_io.readers.visium_hd._metadata import Identity
 
 _BIN_DIRECTORY = re.compile(r"square_(\d{3,})um")
-_BASE_BIN_SIZE = 2
 
 
 Element = Literal[
@@ -330,7 +330,7 @@ def _bin_directories(
     sizes = selection.bin_sizes if required is None or "bins" in required else ()
     needed = None if sizes == "all" else set(sizes)
     if needed is not None and (selection.elements == "all" or selection.bin_geometry != "source_points"):
-        needed.add(_BASE_BIN_SIZE)
+        needed.add(SPOT_PITCH_UM)
     candidates: dict[int, Path] = {}
     available: set[int] = set()
 
@@ -340,11 +340,12 @@ def _bin_directories(
             continue
 
         size = int(match[1])
-        if size > 0 and not size % 2:
+        valid_size = size > 0 and size % SPOT_PITCH_UM == 0
+        if valid_size:
             available.add(size)
         if needed is not None and size not in needed:
             continue
-        if size <= 0 or size % 2 or size in candidates:
+        if not valid_size or size in candidates:
             raise context.error(parent, found=entry.name, expected="unique positive even bin sizes")
         candidates[size] = entry
 
@@ -354,7 +355,7 @@ def _bin_directories(
         )
     directories = {size: root.directory(entry, context=context) for size, entry in candidates.items()}
     selected = directories if sizes == "all" else {size: directories[size] for size in sizes}
-    return directories.get(_BASE_BIN_SIZE), selected
+    return directories.get(SPOT_PITCH_UM), selected
 
 
 def _mappings(root: DatasetRoot, segmented: ArtifactDirectory, entries: tuple[Path, ...]) -> ArtifactFile | None:
@@ -405,20 +406,6 @@ def _polygon_paths(directory: ArtifactDirectory) -> tuple[Path, Path]:
     return directory / "cell_segmentations.geojson", directory / "nucleus_segmentations.geojson"
 
 
-def _polygons(
-    root: DatasetRoot, directory: ArtifactDirectory, items: frozenset[Element] | None
-) -> tuple[ArtifactFile | None, ArtifactFile | None]:
-    """Resolve paired or independent polygon sources, requiring explicitly named products."""
-    cell_path, nucleus_path = _polygon_paths(directory)
-    resolve = root.optional_file if items is None else root.file
-    cell = nucleus = None
-    if items is None or "cell_table" in items:
-        cell = resolve(cell_path, context=_context("cell boundaries"))
-    if items is None or items.intersection(("nucleus_table", "nucleus_boundaries")):
-        nucleus = resolve(nucleus_path, context=_context("nucleus boundaries"))
-    return cell, nucleus
-
-
 def _segmentation(
     root: DatasetRoot,
     selection: Selection,
@@ -428,37 +415,42 @@ def _segmentation(
 ) -> Segmentation | None:
     """Resolve segmentation without requiring cell polygons for a nucleus table.
 
-    Default discovery pairs cell shapes with counts and includes any
-    nucleus shapes. Derived nucleus expression is opt-in. It needs the
-    cell population, nucleus polygons, mappings and raw 2 µm counts.
+    Explicit products require their polygon files, including nucleus
+    boundaries for a nucleus table. Default discovery pairs cell shapes
+    with counts and includes any nucleus shapes. Derived nucleus
+    expression is opt-in. It needs the cell population, nucleus
+    polygons, mappings and raw 2 µm counts.
     """
     items = selection.explicit_elements
-    context = _context("segmented outputs")
-    if items is not None and items.isdisjoint({"cell_table", "nucleus_boundaries", "nucleus_table"}):
+    require_table = items is not None and "nucleus_table" in items
+    want_cells = items is None or "cell_table" in items
+    want_nuclei = items is None or require_table or "nucleus_boundaries" in items
+    if not (want_cells or want_nuclei):
         return None
-    resolve = root.optional_directory if items is None else root.directory
-    directory = resolve("segmented_outputs", context=context)
+
+    resolve_directory = root.optional_directory if items is None else root.directory
+    directory = resolve_directory("segmented_outputs", context=_context("segmented outputs"))
     if directory is None:
         return None
 
-    cell, nucleus = _polygons(root, directory, items)
-    counts_path = directory / f"{selection.cell_counts}_feature_cell_matrix.h5"
-
-    # Cell boundaries always come with a table. Nucleus boundaries can stand alone.
+    cell_path, nucleus_path = _polygon_paths(directory)
+    resolve = root.optional_file if items is None else root.file
+    cell = resolve(cell_path, context=_context("cell boundaries")) if want_cells else None
+    nucleus = resolve(nucleus_path, context=_context("nucleus boundaries")) if want_nuclei else None
     boundaries = NucleusBoundaries(nucleus) if nucleus is not None else None
-    require_table = items is not None and "nucleus_table" in items
-    counts = None
-    if cell is not None or require_table:
-        counts = root.file(counts_path, context=_context("cell counts"))
-    elif selection.elements == "all" and nucleus is not None:
-        counts = root.optional_file(counts_path, context=_context("cell counts"))
+
+    # Only a cell table or a derived nucleus table consumes the cell population.
+    derive = require_table or selection.elements == "all"
+    if cell is None and (nucleus is None or not derive):
+        return boundaries
+    find_counts = root.file if cell is not None or require_table else root.optional_file
+    counts = find_counts(directory / f"{selection.cell_counts}_feature_cell_matrix.h5", context=_context("cell counts"))
     if counts is None:
         return boundaries
 
     derived = None
-    if nucleus is not None and (selection.elements == "all" or require_table):
+    if nucleus is not None and derive:
         derived = _resolve_nuclei(root, nucleus, directory, entries, base=base, native=native, required=require_table)
-
     if cell is not None:
         return Cells(counts, cell, derived or boundaries)
     return NucleusTable(counts, derived) if derived is not None else boundaries
@@ -541,7 +533,7 @@ def _selected_bins(
     bins = []
     context = _context("bin counts")
     for size, directory in sorted(directories.items()):
-        calibration = size == _BASE_BIN_SIZE and not deposited
+        calibration = size == SPOT_PITCH_UM and not deposited
         resolve = root.optional_file if calibration and optional_native else root.file
         path = resolve(directory / filename, context=context)
         if path is None:

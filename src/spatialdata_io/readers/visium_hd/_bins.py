@@ -40,7 +40,7 @@ from spatialdata_io.readers.visium_hd._labels import make_bin_labels
 from spatialdata_io.readers.visium_hd._positions import read_grid_shape, read_positions
 from spatialdata_io.readers.visium_hd._schemas import bin_instance_ids
 from spatialdata_io.readers.visium_hd._tables import link_table
-from spatialdata_io.readers.visium_hd._transforms import bin_centers
+from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM, bin_centers
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -103,7 +103,7 @@ def native_bins(
         yield native
 
     for source in layout.coarse:
-        factor = source.size_um // 2
+        factor = source.size_um // SPOT_PITCH_UM
         grid = ((shape[0] + factor - 1) // factor, (shape[1] + factor - 1) // factor)
         yield read_bin(source, grid, frame, version=layout.identity.spaceranger_version)
 
@@ -118,14 +118,14 @@ def deposited_bins(layout: DepositedBins, first: AlignedBin, frame: SlideFrame |
     version = layout.identity.spaceranger_version
     # For n bins of k sites the native count is in ((n-1)k, nk].
     # Intersect the intervals, never assume that the last bin was full.
-    factor = first.size_um // 2
+    factor = first.size_um // SPOT_PITCH_UM
     lower = [(n - 1) * factor + 1 for n in first.shape]
     upper = [n * factor for n in first.shape]
 
     for source in layout.bins[1:]:
         grid = read_grid_shape(source.positions, version=version)
         if frame is not None:
-            factor = source.size_um // 2
+            factor = source.size_um // SPOT_PITCH_UM
             for axis, n in enumerate(grid):
                 lower[axis] = max(lower[axis], (n - 1) * factor + 1)
                 upper[axis] = min(upper[axis], n * factor)

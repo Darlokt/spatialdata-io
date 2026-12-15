@@ -55,6 +55,7 @@ from spatialdata_io.readers.visium_hd._schemas import (
     validate_position_batch,
 )
 from spatialdata_io.readers.visium_hd._transforms import (
+    SPOT_PITCH_UM,
     SlideFrame,
     apply_projective,
     check_footprint,
@@ -265,7 +266,7 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     """
     selected = _PositionSelection(matrix_path, shape, names, size_um, version=version)
     registration = ReaderErrorContext("visium_hd", f"{size_um} micrometre positions", version)
-    factor = size_um // 2
+    factor = size_um // SPOT_PITCH_UM
     offset = None
     if frame is not None:
         # Space Ranger offsets coarse centres by half the image span of the first block of native sites.
@@ -324,7 +325,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
     version: str | None,
     microscope: NDArray[np.float64] | None = None,
     matrix: Counts | None = None,
-    size_um: int = 2,
+    size_um: int = SPOT_PITCH_UM,
     registration_path: ArtifactFile | None = None,
 ) -> tuple[SlideFrame, pd.DataFrame | None]:
     """Fit the physical image frame in two bounded scans of the reference grid.
@@ -389,7 +390,6 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     microscope images. A second scan measures its maximum and RMS errors
     in micrometres and checks any inferred homography against every site.
     """
-    version = registration.detected_version
     height, width = shape
     sample_rows = (0, height // 2, height - 1)
     sample_cols = (0, width // 2, width - 1)
@@ -400,7 +400,9 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     covariance = np.zeros((4, 4), dtype=np.float64)
     count = 0
 
-    for batch, indices in _verified_batches(source, positions, shape, size_um=size_um, version=version):
+    for batch, indices in _verified_batches(
+        source, positions, shape, size_um=size_um, version=registration.detected_version
+    ):
         if selected is not None:
             selected.add(batch, indices)
         grid, pixels = _grid(batch), _pixels(batch)
@@ -452,6 +454,5 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
 
     if not np.isfinite(squared_sum):
         raise registration.error(positions, found="nonfinite residual", expected="finite affine residuals")
-    return SlideFrame(
-        native_map(homography, size_um // 2, registration), rigid, affine, maximum, float(np.sqrt(squared_sum / count))
-    )
+    native = native_map(homography, size_um // SPOT_PITCH_UM, registration)
+    return SlideFrame(native, rigid, affine, maximum, float(np.sqrt(squared_sum / count)))

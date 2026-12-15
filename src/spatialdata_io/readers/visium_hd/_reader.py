@@ -59,6 +59,7 @@ from spatialdata_io.readers.visium_hd._metadata import (
 )
 from spatialdata_io.readers.visium_hd._positions import fit_slide_frame, read_grid_shape
 from spatialdata_io.readers.visium_hd._schemas import validate_bin_barcodes
+from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -72,6 +73,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.visium_hd._layout import VisiumHDLayout
     from spatialdata_io.readers.visium_hd._metadata import ScaleFactors, SourceMetadata
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
+
+_MIN_VERIFIABLE_SITES = 5
 
 
 def _bin_sizes(values: object) -> tuple[int, ...] | Literal["all"]:
@@ -90,7 +93,7 @@ def _bin_sizes(values: object) -> tuple[int, ...] | Literal["all"]:
         if isinstance(size, bool) or not isinstance(size, int):
             message = f"bin_sizes must contain integers; found {type(size).__name__}."
             raise TypeError(message)
-        if size <= 0 or size % 2:
+        if size <= 0 or size % SPOT_PITCH_UM:
             message = f"bin_sizes must contain positive even micrometre sizes; found {size}."
             raise ValueError(message)
         sizes.append(size)
@@ -150,7 +153,7 @@ def _selection(  # noqa: PLR0913 - Public product choices.
             message = "Select fullres_image and supply fullres_image_file together."
             raise ValueError(message)
 
-    if bin_counts == "raw_probe" and sizes != (2,):
+    if bin_counts == "raw_probe" and sizes != (SPOT_PITCH_UM,):
         message = "bin_counts='raw_probe' requires bin_sizes=(2,)."
         raise ValueError(message)
 
@@ -171,7 +174,7 @@ def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFacto
             )
         cytassist = CytAssistImage(layout.images.cytassist, metadata.cytassist)
 
-    scales = read_bin_scale_factors(layout.base_scale_factors, 2, version=version)
+    scales = read_bin_scale_factors(layout.base_scale_factors, SPOT_PITCH_UM, version=version)
     for source in layout.coarse:
         read_bin_scale_factors(
             source.scale_factors, source.size_um, version=version, reference_pixel_size=scales.microns_per_pixel
@@ -189,7 +192,7 @@ def _raw_for_nuclei(layout: VisiumHDLayout, native: AlignedBin | None, shape: tu
         return native.counts
     version = layout.identity.spaceranger_version
     raw = read_counts(nuclei.raw, role="raw", version=version)
-    validate_bin_barcodes(raw.obs.index, 2, shape, raw.path, version=version)
+    validate_bin_barcodes(raw.obs.index, SPOT_PITCH_UM, shape, raw.path, version=version)
     return raw
 
 
@@ -215,7 +218,7 @@ def _native_reference(
         message = "Missing selected native rows."
         raise RuntimeError(message)
     validate_population(positions, source, layout.base_positions, version=version)
-    return frame, shape, AlignedBin(2, shape, counts, positions)
+    return frame, shape, AlignedBin(SPOT_PITCH_UM, shape, counts, positions)
 
 
 def _deposit_reference(
@@ -234,7 +237,8 @@ def _deposit_reference(
     shape = read_grid_shape(reference.positions, version=version)
 
     # Four points can determine a homography without testing its predictions.
-    if geometry == "source_points" or min(shape) == 1 or shape == (2, 2):
+    can_verify = min(shape) > 1 and shape[0] * shape[1] >= _MIN_VERIFIABLE_SITES
+    if geometry == "source_points" or not can_verify:
         if geometry in ("labels", "squares"):
             raise ReaderErrorContext("visium_hd", "coarse registration", version).error(
                 reference.positions, found=f"grid {shape}", expected="a two-dimensional grid with more than four sites"

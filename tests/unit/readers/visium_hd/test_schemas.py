@@ -235,18 +235,19 @@ class TestValidateMappings:
     """Mapping nullability and membership relationships."""
 
     def test_valid_nullable_cell(self, tmp_path: Path) -> None:
-        validate_mappings(
+        members = validate_mappings(
             pa.RecordBatch.from_pydict(
                 {
-                    "square_002um": ["a", "b"],
-                    "cell_id": [None, "cell"],
-                    "in_cell": [False, True],
-                    "in_nucleus": [False, True],
+                    "square_002um": ["a", "b", "c"],
+                    "cell_id": [None, "cell", "cell"],
+                    "in_cell": [False, True, True],
+                    "in_nucleus": [False, True, False],
                 }
             ),
             tmp_path,
             context=_CONTEXT,
         )
+        assert_array_equal(members, np.array([False, True, False]), strict=True)
 
     @pytest.mark.parametrize(
         ("column", "values"),
