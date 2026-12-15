@@ -185,7 +185,10 @@ metadata occupying generated fields raise an error. Analysis fields are
 reserved only when selected. Moran names must avoid both the original and
 repaired feature columns and the feature index name. Invalid SpatialData
 names and case-only collisions in annotations or top-level `uns` keys
-are repaired with a warning.
+are repaired with a warning. Curio rejects changes that detach an imported
+`uns["<column>_colors"]` palette or assign it to another categorical column.
+For example, an unused `cluster_colors` key conflicts with the generated
+`cluster` column when `analysis=True`.
 
 Direct annotation and index names, top-level mapping keys and stored
 report columns cannot be `zarr.json`. Defining-feature headers also exclude

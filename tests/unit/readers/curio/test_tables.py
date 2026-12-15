@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
+from anndata._io.specs.registry import IORegistryError
 from scipy import sparse
 
 from spatialdata_io import curio
@@ -214,14 +215,18 @@ class TestBuildBeads:
         with warning, pytest.raises(ReaderFormatError, match=name):
             curio(tmp_path, analysis=True)
 
-    def test_hdf5_index_failure_names_input(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("error", [KeyError, IORegistryError])
+    def test_hdf5_failure_names_input(self, tmp_path: Path, error: type[Exception]) -> None:
         write_curio(tmp_path)
         path = tmp_path / "sample_anndata.h5ad"
         with h5py.File(path, "a") as source:
-            del source["obs/bead_id"]
-        with pytest.raises(KeyError) as error:
+            if error is KeyError:
+                del source["obs/bead_id"]
+            else:
+                source["X"].attrs["encoding-type"] = "unknown"
+        with pytest.raises(error) as caught:
             curio(tmp_path)
-        assert any("curio" in note and str(path) in note for note in error.value.__notes__)
+        assert any("curio" in note and str(path) in note for note in caught.value.__notes__)
 
     def test_materialized_target_must_match(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_curio(tmp_path)

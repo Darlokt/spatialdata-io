@@ -16,7 +16,6 @@ from __future__ import annotations
 import warnings
 from typing import TYPE_CHECKING, cast
 
-import anndata as ad
 import pandas as pd
 
 from spatialdata_io.experimental.iss._schemas import (
@@ -28,14 +27,15 @@ from spatialdata_io.experimental.iss._schemas import (
     validate_storage_key,
     validate_table,
 )
-from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe, validate_categorical_palettes
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes, read_owned_h5ad
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 
 if TYPE_CHECKING:
+    import anndata as ad
     import numpy as np
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -63,23 +63,19 @@ def read_table(
                 message=r"Variable names are not unique\. To make them unique, call `\.var_names_make_unique`\.\Z",
                 category=UserWarning,
             )
-        try:
-            table = ad.read_h5ad(path)
-        except Exception as error:
-            add_reader_context(error, context=TABLE_CONTEXT, path=path)
-            raise
+        table = read_owned_h5ad(path, context=TABLE_CONTEXT)
 
     validate_table(table, path=path, label_id_column=label_id_column)
     # Unbacked read_h5ad returns eager DataFrames. AnnData also types backed Dataset2D.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
     ids = label_ids(obs, column=label_id_column, label_dtype=label_dtype, path=path)
 
-    obs_names, var_names, keys = list(obs.columns), list(var.columns), list(table.uns)
-    obs.columns = sanitize_column_names(obs_names, source="iss: the H5AD obs", reserved=(REGION_KEY, LABEL_KEY))
-    var.columns = sanitize_column_names(var_names, source="iss: the H5AD var")
+    palettes = CategoricalPalettes.capture(table)
+    obs.columns = sanitize_column_names(list(obs.columns), source="iss: the H5AD obs", reserved=(REGION_KEY, LABEL_KEY))
+    var.columns = sanitize_column_names(list(var.columns), source="iss: the H5AD var")
     sanitize_uns_keys(table, source="iss: the H5AD uns", reserved=RESERVED_UNS)
     obs[LABEL_KEY] = ids
-    obs[REGION_KEY] = pd.Categorical([region] * len(obs))
+    obs[REGION_KEY] = constant_categorical(region, len(obs))
     if "spatial" in table.obsm:
         table.obsm["spatial_source"] = table.obsm.pop("spatial")
 
@@ -93,10 +89,8 @@ def read_table(
             if isinstance(annotation, pd.DataFrame):
                 validate_storage_key(annotation, slot=f"varm[{key!r}]", path=path)
 
-    # Palette validation needs both the original and the sanitized annotation names.
-    palette_keys = keys, list(table.uns)
-    for slot, frame, names in (("obs", obs, obs_names), ("var", var, var_names)):
-        validate_categorical_palettes(frame, names, palette_keys, context=TABLE_CONTEXT, path=path)
+    palettes.validate(table, context=TABLE_CONTEXT, path=path)
+    for slot, frame in (("obs", obs), ("var", var)):
         prepare_anndata_dataframe(frame, context=TABLE_CONTEXT)
         validate_storage_key(frame, slot=slot, path=path)
 

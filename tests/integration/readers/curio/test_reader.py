@@ -163,11 +163,35 @@ def test_named_index_and_reports_persist(tmp_path: Path, storage: str) -> None:
     assert_equal(ad.read_h5ad(path), original, exact=True)
 
 
+def test_cluster_palette_only_conflicts_with_selected_analysis(tmp_path: Path) -> None:
+    write_curio(tmp_path, analysis=True)
+    path = tmp_path / "sample_anndata.h5ad"
+    table = ad.read_h5ad(path)
+    table.uns["cluster_colors"] = ["red", "blue"]
+    table.write_h5ad(path)
+    assert "cluster" not in curio(tmp_path).tables["table"].obs
+    with pytest.raises(ReaderFormatError, match=r"sample_anndata.h5ad.*cluster_colors"):
+        curio(tmp_path, analysis=True)
+
+
+def test_imported_palette_cannot_change_owners(tmp_path: Path) -> None:
+    write_curio(tmp_path)
+    path = tmp_path / "sample_anndata.h5ad"
+    table = ad.read_h5ad(path)
+    table.obs["cell type"] = pd.Categorical(["B", "T", "B"])
+    table.obs["cell_type"] = pd.Categorical(["a", "b", "b"])
+    table.uns["cell type_colors"] = ["red", "blue"]
+    table.write_h5ad(path)
+    with pytest.warns(UserWarning, match="cell type"), pytest.raises(ReaderFormatError, match="cell_type_colors"):
+        curio(tmp_path)
+
+
 def test_annotation_names_stable_across_modes(tmp_path: Path) -> None:
     write_curio(tmp_path, analysis=True)
     path = tmp_path / "sample_anndata.h5ad"
     source = ad.read_h5ad(path)
-    source.obs["my note"] = ["x", "y", "z"]
+    source.obs["my note"] = pd.Categorical(["x", "y", "z"])
+    source.uns["my note_colors"] = ["red", "blue", "green"]
     source.var["Moran score"] = [9, 8, 7, 6]
     source.uns["my key"] = {"nested key": "kept"}
     source.write_h5ad(path)
@@ -183,6 +207,7 @@ def test_annotation_names_stable_across_modes(tmp_path: Path) -> None:
     result.write(tmp_path / "out.zarr")
     restored = SpatialData.read(tmp_path / "out.zarr").tables["table"]
     assert restored.obs["my_note"].tolist() == ["x", "y", "z"]
+    np.testing.assert_array_equal(restored.uns["my_note_colors"], ["red", "blue", "green"])
     assert restored.uns["my_key"] == {"nested key": "kept"}
     assert restored.var["Moran_score"].tolist() == default.var["Moran_score"].tolist() == [9, 8, 7, 6]
     np.testing.assert_array_equal(restored.var["MORAN_SCORE_1"], [np.nan, np.nan, 1, np.nan])

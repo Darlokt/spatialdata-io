@@ -40,7 +40,7 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.visium_hd._geometry import bin_squares
@@ -164,7 +164,7 @@ def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and
     context = ReaderErrorContext("visium_hd", "count matrix", version)
     if make_var_names_unique:
         var.index = make_index_unique(var.index)
-    obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([target]))
+    obs["region"] = constant_categorical(target, len(obs))
     prepare_anndata_dataframe(obs, context=context)
     prepare_anndata_dataframe(var, context=context)
     table = AnnData(counts, obs=obs, var=var)

@@ -50,7 +50,7 @@ from spatialdata_io.readers._utils.counts.mtx import read_10x_mtx
 from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.visium._geometry import CIRCLES, make_circles, pixel_frame
@@ -230,7 +230,7 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     for column in OBS_POSITION_COLUMNS:
         obs[column] = aligned[column].array
     obs[INSTANCE_KEY] = pd.Series(obs.index, dtype=SPOT_ID_DTYPE).array
-    obs[REGION_KEY] = pd.Categorical(np.repeat(CIRCLES, len(obs)), categories=[CIRCLES])
+    obs[REGION_KEY] = constant_categorical(CIRCLES, len(obs))
 
     pixel_centres = aligned[list(XY_COLUMNS)].to_numpy(dtype=np.float64)
     circles = make_circles(aligned.index, pixel_centres, grid)

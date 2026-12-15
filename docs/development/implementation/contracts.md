@@ -15,7 +15,7 @@ under `spatialdata_io.readers._utils`, including for experimental readers.
 | [Build polygons](rasters.md#polygonal-outputs) | `geometry.geojson`, `geometry.policy` | Ownership and consequences of dropping invalid shapes |
 | [Read text or points](tables.md#tabular-sources-and-execution) | `csv.header`, `csv.streams`, `csv.blocks`, `csv.records`, `points` | Arrow types, projection, nulls and feature vocabulary |
 | [Decode counts](tables.md#expression-annotation-storage-and-linkage) | `counts.h5`, `counts.mtx`, `table.counts`, `table.sparse` | Identities, feature selection, aggregation and scaling |
-| [Finish a table](tables.md#choose-the-table-target) | `table.owned`, `table.annotations`, `table.membership`, `table.linkage` | Row order, target, region and instance IDs |
+| [Finish a table](tables.md#choose-the-table-target) | `table.h5ad`, `table.owned`, `table.annotations`, `table.membership`, `table.linkage` | Row order, target, region and instance IDs |
 | [Handle names](#element-and-annotation-names) | `names` | Reserved keys and which imported names may change |
 | [Report a problem](#errors-and-warnings) | `errors` | Whether the promised result is still valid |
 

@@ -36,7 +36,7 @@ from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_column_names
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -182,7 +182,7 @@ def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
 
     spatial = observations[["center_x", "center_y"]].to_numpy(dtype=np.float64)
     for name, value in cells.annotations.items():
-        observations[name] = pd.Series(value, index=observations.index, dtype="category")
+        observations[name] = constant_categorical(value, len(observations))
     observations["EntityID"] = pd.Series(observations.index, index=observations.index, dtype=STRING_DTYPE)
 
     table = ad.AnnData(

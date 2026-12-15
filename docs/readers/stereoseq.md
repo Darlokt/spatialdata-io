@@ -362,7 +362,9 @@ For example, `my note` becomes `my_note` and `Region` beside `region`
 becomes `Region_1`. Reader fields (`x`, `y`, `id`, `region`, `instance_id`)
 and metadata keys (`bin_type`, `bin_size`, `resolution`, `sn`,
 `spatialdata_io_positions`, `spatialdata_attrs`) keep their spelling.
-Values, order and nested keys remain unchanged.
+Values, order and nested keys remain unchanged. The reader rejects changes
+that detach a categorical `uns["<column>_colors"]` palette or assign it to
+another column, including a generated `region`.
 
 The analysis base name is `cell_analysis`, `adjusted_cell_analysis` or `bin_<N>_analysis`. A filename clustering resolution appends its filename spelling as the suffix `_r<resolution>`, with `.` replaced by `_`, `+` dropped and the exponent marker lowercased. For example, `0.5` gives `_r0_5`, `0.50` gives `_r0_50`, `10.0` gives `_r10_0` and `1E+3` gives `_r1e3`. Two selected files of one population whose suffixes coincide (`1e3` and `1E+3`) fail. Historical filenames without clustering resolution omit that suffix. This clustering value is separate from the physical pitch in `uns["resolution"]`.
 

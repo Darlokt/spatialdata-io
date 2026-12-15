@@ -21,7 +21,6 @@ import pyarrow as pa
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.table.annotations import validate_categorical_palettes
 from spatialdata_io.readers.dbit._layout import BARCODE_CONTEXT, TABLE_CONTEXT
 
 if TYPE_CHECKING:
@@ -161,18 +160,11 @@ def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd
     return table.obs, table.var
 
 
-def validate_annotations(
-    frame: pd.DataFrame,
-    label: str,
-    original: list[str],
-    palette_keys: tuple[list[str], list[str]],
-    path: ArtifactFile,
-) -> None:
-    """Reject ambiguous index names and changes to categorical palette ownership."""
+def validate_index_name(frame: pd.DataFrame, label: str, path: ArtifactFile) -> None:
+    """Reject ambiguous index names after adding generated columns."""
     if frame.index.name in frame.columns:
         raise TABLE_CONTEXT.error(
             path,
             found=f"{label} index name {frame.index.name!r} also names a column",
             expected="distinct names, rename the source index",
         )
-    validate_categorical_palettes(frame, original, palette_keys, context=TABLE_CONTEXT, path=path)

@@ -42,7 +42,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
 from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 
@@ -163,7 +163,7 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
 
     cell_ids = observations.index
     observations[CELL_ID] = pd.Series(cell_ids, index=cell_ids, dtype=STRING_DTYPE)
-    observations["region"] = pd.Series(CENTROIDS, index=cell_ids, dtype="category")
+    observations["region"] = constant_categorical(CENTROIDS, len(cell_ids))
     if ranks is not None:
         observations["label_id"] = ranks if order is None else ranks[order]
     obsm = {"spatial": xy}

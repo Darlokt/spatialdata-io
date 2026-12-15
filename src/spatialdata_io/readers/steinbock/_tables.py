@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, cast
 
-import anndata as ad
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -26,9 +25,10 @@ from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
-from spatialdata_io.readers._utils.errors import add_reader_context, warn_user
+from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe, validate_categorical_palettes
+from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes, read_owned_h5ad
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -50,6 +50,7 @@ from spatialdata_io.readers.steinbock._schemas import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    import anndata as ad
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -64,13 +65,7 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
     Prepare the imported annotations and positions in place, deferring final
     linkage until every raster target exists.
     """
-    try:
-        table = ad.read_h5ad(path)
-    except Exception as error:
-        # AnnData also raises registry and missing-key errors for malformed H5AD groups.
-        add_reader_context(error, context=CELL_TABLE_CONTEXT, path=path)
-        raise
-
+    table = read_owned_h5ad(path, context=CELL_TABLE_CONTEXT)
     obs, var = validate_table(table, path)
     # pandas-stubs also covers non-string group keys and non-DataFrame groupers.
     groups = cast("dict[str, NDArray[np.intp]]", obs.groupby("Image", observed=True, sort=False).indices)
@@ -84,9 +79,7 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
         generated.append("spatial_pixel_frame")
         if calibrated:
             generated.append("spatial_frame")
-    keys = list(table.uns)
-    obs_names, var_names = _prepare_names(table, obs, var, path, generated)
-    palette_keys = keys, list(table.uns)
+    palettes = _prepare_names(table, obs, var, path, generated)
 
     if native is not None:
         _positions(table, native, groups, rasters, path, calibrated=calibrated)
@@ -96,9 +89,9 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
     obs["cell_id"] = pd.Series(ids, index=obs.index, dtype=pd.ArrowDtype(dtype))
     obs["region"] = pd.Categorical(obs["Image"].map(regions))
 
-    for frame, names in ((obs, obs_names), (var, var_names)):
-        validate_categorical_palettes(frame, names, palette_keys, context=CELL_TABLE_CONTEXT, path=path)
-        prepare_anndata_dataframe(frame, context=CELL_TABLE_CONTEXT)
+    palettes.validate(table, context=CELL_TABLE_CONTEXT, path=path)
+    prepare_anndata_dataframe(obs, context=CELL_TABLE_CONTEXT)
+    prepare_anndata_dataframe(var, context=CELL_TABLE_CONTEXT)
     return table
 
 
@@ -142,10 +135,10 @@ def _reconcile_acquisitions(
 
 def _prepare_names(
     table: ad.AnnData, obs: pd.DataFrame, var: pd.DataFrame, path: ArtifactFile, generated: list[str]
-) -> tuple[list[str], list[str]]:
+) -> CategoricalPalettes:
     """Check storage destinations before renaming the owned annotations.
 
-    Keep the original retained names for palette validation. Preserve the
+    Capture palettes after dropping the redundant image column. Preserve the
     imported spatial embedding separately from the computed centroids.
     """
     occupied = set(generated).intersection(obs.columns)
@@ -173,12 +166,13 @@ def _prepare_names(
 
     if "image" in obs:
         del obs["image"]
+    palettes = CategoricalPalettes.capture(table)
     obs.columns = obs_names
     var.columns = var_names
     sanitize_uns_keys(table, source="Steinbock uns", reserved=(POSITIONS_KEY, TableModel.ATTRS_KEY))
     if "spatial" in table.obsm:
         table.obsm["spatial_source"] = table.obsm.pop("spatial")
-    return columns, features
+    return palettes
 
 
 def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row groups, grids and error context.

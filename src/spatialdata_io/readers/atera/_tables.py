@@ -38,7 +38,7 @@ from anndata import AnnData
 
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, sanitize_column_names
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.atera._archive import array, group_at, matrix_error
@@ -274,7 +274,7 @@ def read_table(counts: Counts, cells: Cells | None) -> AnnData:
             positions = cells.positions if rows is None else cells.positions[rows]
             obs["label_id"] = (positions + 1).astype(np.uint32)
             instance = "label_id"
-        obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([str(target)]))
+        obs["region"] = constant_categorical(target, len(obs))
 
     prepare_anndata_dataframe(obs, context=counts.context)
     prepare_anndata_dataframe(var, context=counts.context)

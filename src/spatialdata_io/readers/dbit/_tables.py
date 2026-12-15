@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import anndata as ad
 import pandas as pd
 import pyarrow as pa
 import pyarrow.csv as pacsv
@@ -18,9 +17,9 @@ import pyarrow.csv as pacsv
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes, read_owned_h5ad
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -34,11 +33,12 @@ from spatialdata_io.readers.dbit._schemas import (
     UNS_KEYS,
     decode_barcodes,
     spot_ordinals,
-    validate_annotations,
+    validate_index_name,
     validate_table,
 )
 
 if TYPE_CHECKING:
+    import anndata as ad
     import geopandas as gpd
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -86,15 +86,6 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
     return decode_barcodes(pa.Table.from_batches(batches, schema=BARCODE_TYPES), path)
 
 
-def _read_h5ad(path: ArtifactFile) -> ad.AnnData:
-    """Read an owned table and annotate AnnData decoding errors with the source path."""
-    try:
-        return ad.read_h5ad(path)
-    except Exception as error:
-        add_reader_context(error, context=TABLE_CONTEXT, path=path)
-        raise
-
-
 def read_spots(
     layout: SpotsLayout,
     *,
@@ -111,22 +102,22 @@ def read_spots(
     side = len(barcodes.a)
 
     path = layout.table
-    table = _read_h5ad(path)
+    table = read_owned_h5ad(path, context=TABLE_CONTEXT)
     obs, var = validate_table(table, path, side)
 
-    obs_names, var_names, keys = list(obs.columns), list(var.columns), list(table.uns)
-    obs.columns = sanitize_column_names(obs_names, source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
-    var.columns = sanitize_column_names(var_names, source="dbit: the H5AD var")
+    palettes = CategoricalPalettes.capture(table)
+    obs.columns = sanitize_column_names(list(obs.columns), source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
+    var.columns = sanitize_column_names(list(var.columns), source="dbit: the H5AD var")
     sanitize_uns_keys(table, source="dbit: the H5AD uns", reserved=UNS_KEYS)
 
     ordinals = spot_ordinals(obs.index, barcodes, path, layout.barcode_positions)
     obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
     obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))
-    obs["region"] = pd.Categorical([SQUARES] * len(obs))
+    obs["region"] = constant_categorical(SQUARES, len(obs))
 
-    palette_keys = keys, list(table.uns)
-    validate_annotations(obs, "obs", obs_names, palette_keys, path)
-    validate_annotations(var, "var", var_names, palette_keys, path)
+    validate_index_name(obs, "obs", path)
+    validate_index_name(var, "var", path)
+    palettes.validate(table, context=TABLE_CONTEXT, path=path)
 
     frame = f"dbit_{layout.dataset_id}_grid"
     squares, centres = make_grid(

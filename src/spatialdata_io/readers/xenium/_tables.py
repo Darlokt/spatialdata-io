@@ -30,7 +30,7 @@ from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.names import sanitize_column_names
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.xenium._analysis import read_analysis
@@ -320,8 +320,7 @@ def link_table(
     """Prepare annotations in place and link by mask label or shape cell ID when requested."""
     obs = cast("pd.DataFrame", table.obs)
     if target is not None:
-        region: str = target
-        obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([region]))
+        obs["region"] = constant_categorical(target, len(obs))
 
     prepare_anndata_dataframe(obs, context=context)
     prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=context)

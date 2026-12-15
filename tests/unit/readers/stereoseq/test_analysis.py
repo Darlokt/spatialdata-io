@@ -272,7 +272,7 @@ class TestReadAnalysis:
     def test_reader_owns_loaded_table_without_copying_caller_state(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "sample.cellbin_1.h5ad"
         loaded = _analysis(path)
-        mocker.patch("spatialdata_io.readers.stereoseq._analysis.ad.read_h5ad", return_value=loaded)
+        mocker.patch.object(ad, "read_h5ad", return_value=loaded)
         assert read_analysis(_source(path), counts={}).table is loaded
 
     def test_uns_keys_are_sanitized_with_one_warning(self, tmp_path: Path) -> None:

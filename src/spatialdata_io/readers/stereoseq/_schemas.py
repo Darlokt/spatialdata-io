@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 EXPRESSION_BUFFER_BYTES = 8 * 1024 * 1024
+ANALYSIS_CONTEXT = ReaderErrorContext("stereoseq", "analysis table")
 EXPRESSION_LAYERS = ("exon", "counts", "log1p")
 
 

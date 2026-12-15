@@ -282,6 +282,10 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Fixed
 
+- Curio and Stereo-seq now reject H5AD name changes that detach a categorical
+  color palette or give it to another annotation. H5AD decoding errors include
+  the reader and file path while preserving the original exception.
+
 - [Visium](docs/readers/visium.md) now reads relative MEX paths through a
   symlinked parent such as `staged/mex` with `path_policy="relaxed"`.
 - With the default strict policy, Visium now requires members of an absolute

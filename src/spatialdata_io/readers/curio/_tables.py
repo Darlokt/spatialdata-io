@@ -14,16 +14,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, cast
 
-import anndata as ad
-import numpy as np
 import pandas as pd
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes, read_owned_h5ad
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary, normalize_owned_anndata
@@ -48,9 +46,11 @@ from spatialdata_io.readers.curio._schemas import (
 )
 
 if TYPE_CHECKING:
+    import anndata as ad
     import pyarrow as pa
     from geopandas import GeoDataFrame
 
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.curio._layout import CurioLayout
 
@@ -165,12 +165,7 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
     and constructing the complete circle index.
     """
     path = layout.h5ad
-    try:
-        table = ad.read_h5ad(path)
-    except (OSError, ValueError, KeyError) as error:
-        add_reader_context(error, context=H5AD, path=path)
-        raise
-
+    table = read_owned_h5ad(path, context=H5AD)
     validate_h5ad(table, path)
     reports = layout.analysis
     obs_keys = (*LINK_COLUMNS, "cluster") if reports else LINK_COLUMNS
@@ -179,6 +174,7 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
 
     # Eager read_h5ad excludes the backed Dataset2D alternative in AnnData's annotations.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
+    palettes = CategoricalPalettes.capture(table)
     original_columns = var.columns
     for slot, frame, reserved in (("obs", obs, obs_keys), ("var", var, ())):
         names = sanitize_column_names(list(frame.columns), source=f"curio: H5AD {slot}", reserved=reserved)
@@ -196,10 +192,11 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
         _add_moran(var, original_columns, reports.moran)
 
     circles = make_circles(xy, table.obs_names)
-    obs["region"] = pd.Categorical.from_codes(np.zeros(table.n_obs, dtype=np.int8), categories=pd.Index([CIRCLES]))
+    obs["region"] = constant_categorical(CIRCLES, table.n_obs)
     # AnnData requires dtype-sensitive equality when the index is itself named bead_id.
     obs["bead_id"] = table.obs_names
 
+    palettes.validate(table, context=H5AD, path=path)
     prepare_anndata_dataframe(obs, context=H5AD)
     prepare_anndata_dataframe(var, context=H5AD, allow_float_nulls=reports is not None)
 

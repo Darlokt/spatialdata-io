@@ -23,28 +23,29 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import anndata as ad
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
-from spatialdata_io.readers.stereoseq._schemas import EXPRESSION_LAYERS, decode_strings, schema_error
+from spatialdata_io.readers.stereoseq._schemas import ANALYSIS_CONTEXT, EXPRESSION_LAYERS, decode_strings, schema_error
 from spatialdata_io.readers.stereoseq._transforms import physical_positions
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import numpy as np
     import numpy.typing as npt
     from scipy.sparse import csr_array
 
     from spatialdata_io._positions import FixedFrame, PositionsMetadata
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+    from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
     from spatialdata_io.readers.stereoseq._analysis import AnalysisResult
     from spatialdata_io.readers.stereoseq._metadata import Grid
@@ -147,13 +148,14 @@ def finalize_positions(  # noqa: PLR0913 - position meaning and error context ar
     table.uns[POSITIONS_KEY] = metadata
 
 
-def link_table(
+def link_table(  # noqa: PLR0913 - Target, IDs and source context are shared, only H5ADs carry palettes.
     table: ad.AnnData,
     target: str,
     index: pd.Index,
     *,
     context: ReaderErrorContext,
     path: Path,
+    palettes: CategoricalPalettes | None = None,
 ) -> ad.AnnData:
     """Add the linkage columns once, then validate exact target membership."""
     obs = cast("pd.DataFrame", table.obs)
@@ -167,8 +169,10 @@ def link_table(
                 path, found=f"conflicting reserved column {column!r}", expected="absent or matching linkage metadata"
             )
 
-    obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([target]))
+    obs["region"] = constant_categorical(target, len(obs))
     obs["instance_id"] = instances
+    if palettes is not None:
+        palettes.validate(table, context=context, path=path)
 
     # Convert owned annotations only after their final mutation, immediately
     # before the shared AnnData/SpatialData compatibility and linkage boundary.
@@ -193,7 +197,6 @@ def analysis_table(
     to the caller for one warning per analysis file.
     """
     source = analysis.source
-    context = ReaderErrorContext("stereoseq", "analysis table")
     population = analysis.population
     finalize_positions(
         analysis.table,
@@ -204,7 +207,7 @@ def analysis_table(
             if from_gef
             else f"H5AD uns/resolution = {analysis.resolution} nm per grid unit"
         ),
-        context=context,
+        context=ANALYSIS_CONTEXT,
         path=source.file,
     )
 
@@ -212,7 +215,7 @@ def analysis_table(
         analysis.table,
         expression_layers=tuple(name for name in EXPRESSION_LAYERS if name in analysis.table.layers),
         duplicate_sums=duplicate_sums,
-        context=context,
+        context=ANALYSIS_CONTEXT,
         path=source.file,
     )
 
@@ -220,6 +223,7 @@ def analysis_table(
         analysis.table,
         target,
         analysis.table.obs_names,
-        context=context,
+        palettes=analysis.palettes,
+        context=ANALYSIS_CONTEXT,
         path=source.file,
     )

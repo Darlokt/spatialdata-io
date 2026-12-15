@@ -35,14 +35,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
-import anndata as ad
 import numpy as np
 import pandas as pd
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
+from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes, read_owned_h5ad
 from spatialdata_io.readers.stereoseq import _schemas
 
 if TYPE_CHECKING:
@@ -65,6 +64,7 @@ class AnalysisResult:
     """Keep the owned analysis table separate from its independent point target."""
 
     table: AnnData
+    palettes: CategoricalPalettes
     coordinates: npt.NDArray[np.int64]
     source: AnalysisSource
     name: str
@@ -115,14 +115,10 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
     which features and sites can occur. The filename resolution contributes
     only to the analysis name, independently of physical pitch in nanometres.
     """
-    try:
-        table = ad.read_h5ad(source.file)
-    except OSError as error:
-        add_reader_context(error, context=ReaderErrorContext("stereoseq", "analysis table"), path=source.file)
-        raise
-
+    table = read_owned_h5ad(source.file, context=_schemas.ANALYSIS_CONTEXT)
     schema = _schemas.validate_analysis_table(table, source.file, cell=isinstance(source.population, str))
 
+    palettes = CategoricalPalettes.capture(table)
     # The default read_h5ad mode materializes annotations; AnnData also types backed frames.
     obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
     obs.columns = sanitize_column_names(
@@ -166,6 +162,7 @@ def read_analysis(source: AnalysisSource, *, counts: Mapping[Population, SquareC
 
     return AnalysisResult(
         table=table,
+        palettes=palettes,
         coordinates=schema.coordinates,
         source=source,
         name=analysis_name,

@@ -40,6 +40,8 @@ A vendor reader owns:
 - `sparse.py` constructs canonical CSR sparse arrays with checked duplicate
   reduction in `_duplicates.py`.
 - `counts.py` selects exact count storage and constructs sparse count batches.
+- `h5ad.py` reads an owned table and checks categorical palette ownership
+  across annotation renames.
 - `owned.py` normalizes expression in explicitly reader-owned, in-memory
   `AnnData` objects and summarizes duplicate reductions.
 - `annotations.py` prepares explicitly selected owned annotation frames for
@@ -115,10 +117,11 @@ see [imported sparse duplicates](#imported-sparse-duplicates).
 
 ## Owned AnnData normalization
 
-A third-party reader such as `read_h5ad()` can return an in-memory
-`AnnData` containing dense values or legacy sparse matrices. Once the reader
-owns that table, normalize its primary expression and any explicitly documented
-count layers in place:
+Use `read_owned_h5ad(path, context=context)` from `table.h5ad` to read an
+in-memory table. AnnData decoding errors retain their type and gain a note
+with the reader, artifact and path. The table may contain dense values or
+legacy sparse matrices. After the reader's final mutations, normalize its
+primary expression and any explicitly documented count layers in place.
 
 ```python
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -140,6 +143,12 @@ normalized named layer where practical rather than forcing an expensive rebuild
 of `raw` here. `X=None` remains valid for metadata-only tables.
 
 ## Owned annotation frames
+
+For imported H5ADs, call `palettes = CategoricalPalettes.capture(table)`
+from `table.h5ad` after dropping unwanted source columns. Repair names in
+order and append generated columns and top-level metadata. Then call
+`palettes.validate(table, context=context, path=path)` to check both axes.
+Each categorical column must retain its original palette association.
 
 Reader schemas own column semantics, nullability, ordering, and validation.
 After final annotation mutations and semantic validation, call
@@ -212,9 +221,11 @@ then call `parse_linked_table()` once:
 
 ```python
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.table.annotations import constant_categorical
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 
+table.obs["region"] = constant_categorical("cell_shapes", table.n_obs)
 table = parse_linked_table(
     table,
     TableLinkage(("cell_shapes",), "region", "cell_id"),

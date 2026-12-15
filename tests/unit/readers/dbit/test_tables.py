@@ -10,13 +10,12 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
-from anndata._io.specs.registry import IORegistryError
 from scipy import sparse
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers.dbit._layout import TABLE_CONTEXT, SpotsLayout
-from spatialdata_io.readers.dbit._tables import _read_h5ad, read_barcodes, read_spots
+from spatialdata_io.readers.dbit._tables import read_barcodes, read_spots
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
@@ -58,26 +57,6 @@ def test_excess_records_are_rejected_before_collection(tmp_path: Path, rows: int
     assert stream.closed
     if rows > 101:
         assert offsets[0] < path.stat().st_size
-
-
-@pytest.mark.parametrize("error", [IORegistryError, KeyError])
-def test_h5ad_decode_error_preserves_context_and_closes(
-    tmp_path: Path, mocker: MockerFixture, error: type[Exception]
-) -> None:
-    path = ArtifactFile(tmp_path / "sample.h5ad")
-    table = ad.AnnData(np.eye(2))
-    table.obs["column"] = 1
-    table.write_h5ad(path)
-    with h5py.File(path, "a") as handle:
-        if error is IORegistryError:
-            handle["X"].attrs["encoding-type"] = "invalid"
-        else:
-            del handle["obs/column"]
-    opened = mocker.spy(h5py, "File")
-    with pytest.raises(error) as caught:
-        _read_h5ad(path)
-    assert not opened.spy_return.id.valid
-    assert any("dbit" in note and str(path) in note for note in caught.value.__notes__)
 
 
 def _layout(root: Path, table: ad.AnnData) -> SpotsLayout:

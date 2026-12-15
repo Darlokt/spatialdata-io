@@ -42,7 +42,7 @@ from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr, finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -190,11 +190,10 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
         rows = rows[keep]
         (expression,) = finalize_count_arrays((expression[keep],), context=COUNTS_CONTEXT, path=path)
 
-    observations = pd.DataFrame(
-        {"area": cells["area"].array, "instance_id": cells.index.array}, index=pd.Index(rows.astype(str))
-    )
+    observations = pd.DataFrame({"area": cells["area"].array}, index=pd.Index(rows.astype(str)))
     if region is not None:
-        observations.insert(1, "region", pd.Series(region, index=observations.index, dtype="category"))
+        observations["region"] = constant_categorical(region, len(observations))
+    observations["instance_id"] = cells.index.array
     variables = pd.DataFrame(index=pd.Index(counts.features))
     positions: PositionsMetadata = {
         "schema_version": 1,

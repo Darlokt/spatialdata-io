@@ -98,7 +98,7 @@ order. Never densify sparse inputs.
 | 10x HDF5 or Matrix Market | `counts.h5.read_10x_h5()` and `counts.mtx.read_10x_mtx()` return CSR, observation frame and feature frame. HDF5 rejects duplicate coordinates. Matrix Market sums them exactly. Keep feature names, library metadata and scaling in the reader. |
 | Other expression encodings | Use `table.sparse.as_csr_array()` for canonical storage. Where duplicates are allowed, sum deterministically and test overflow. |
 | Nonnegative integer aggregation | Pass a proven upper bound on partial sums to `table.counts.count_accumulation_dtype()`. It returns float32 through 2²⁴, float64 through 2⁵³ and `None` above. Choose an exact fallback or fail. Call `finalize_count_arrays()` on related arrays together after aggregation and filtering. |
-| Imported H5AD | Finish mutations on a freshly read, owned, in-memory table. Use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
+| Imported H5AD | Read an owned, in-memory table with `table.h5ad.read_owned_h5ad(path, context=context)`. After the final mutations, use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
 
 ## Check identities before filtering
 
@@ -130,11 +130,18 @@ so [Pyxa](../../readers/pyxa.md) links counts to one centroid per cell.
 
 1. Complete row and feature selection, scaling, geometry drops and target
    construction. Reserve the linkage columns and check for stale imported
-   `uns["spatialdata_attrs"]`. For renamed annotations, preserve palette
-   associations with `table.annotations.validate_categorical_palettes()`.
+   `uns["spatialdata_attrs"]`. For H5AD inputs, import `CategoricalPalettes`
+   from `table.h5ad`. After removing unwanted source columns and before
+   repairing names, call `palettes = CategoricalPalettes.capture(table)`.
+   Preserve the order of retained columns and top-level `uns` keys.
 2. Add categorical regions with the exact emitted keys and the final
    instance IDs. Each declared region must occur. Region and instance
-   pairs must be unique and non-null.
+   pairs must be unique and non-null. For a single target, use
+   `table.annotations.constant_categorical(target, len(obs))`.
+   Append generated fields, then call
+   `palettes.validate(table, context=context, path=path)` on imported H5ADs.
+   A column and its palette can be renamed together. A generated column
+   cannot claim a previously unused palette.
 3. Call `table.annotations.prepare_anndata_dataframe()` once per owned
    `obs` and `var` after the last mutation. Allow floating nulls to become
    NaN only when the schema equates them. Normalize imported expression.

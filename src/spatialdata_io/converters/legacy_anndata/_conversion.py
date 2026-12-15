@@ -39,6 +39,7 @@ from spatialdata_io.converters.legacy_anndata._schemas import (
     validate_in_memory,
 )
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.table.annotations import constant_categorical
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 
@@ -165,7 +166,7 @@ def from_legacy_anndata(
     points = pd.DataFrame({"x": coordinates[:, 0], "y": coordinates[:, 1]}, index=ids)
     locations = PointsModel.parse(points, transformations={frame: Identity()})
 
-    table.obs[LOCATIONS.region_key] = pd.Categorical(["locations"] * table.n_obs)
+    table.obs[LOCATIONS.region_key] = constant_categorical("locations", table.n_obs)
     table.obs[LOCATIONS.instance_key] = ids
     normalize_owned_anndata(table, context=context)
     table = parse_linked_table(table, LOCATIONS, context=context, expected_instance_ids={"locations": points.index})

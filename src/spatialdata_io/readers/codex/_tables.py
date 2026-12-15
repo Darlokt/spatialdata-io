@@ -22,7 +22,7 @@ from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
+from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.codex._counts import read_cells
@@ -123,7 +123,7 @@ def read_population(
         raise ValueError(msg)
 
     obs = cells.obs
-    obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([link]))
+    obs["region"] = constant_categorical(link, len(obs))
     prepare_anndata_dataframe(obs, context=ReaderErrorContext("codex", "cell observations"), allow_float_nulls=True)
     prepare_anndata_dataframe(expression.var, context=ReaderErrorContext("codex", "cycle features"))
     table = ad.AnnData(X=expression.X, obs=obs, var=expression.var)

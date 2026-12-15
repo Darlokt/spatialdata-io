@@ -9,6 +9,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from anndata._io.specs.registry import IORegistryError
 from anndata.tests.helpers import assert_equal
 from scipy import sparse
 from spatialdata import read_zarr
@@ -21,6 +22,35 @@ from tests.integration.readers.stereoseq._fixtures import write_analysis, write_
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_analysis_decode_error_names_input(tmp_path: Path) -> None:
+    path = write_analysis(tmp_path / "sample.cellbin_0.5.h5ad")
+    with h5py.File(path, "a") as source:
+        source["X"].attrs["encoding-type"] = "unknown"
+    with pytest.raises(IORegistryError) as caught:
+        stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
+    assert any("stereoseq" in note and str(path) in note for note in caught.value.__notes__)
+
+
+def test_generated_region_cannot_claim_imported_palette(tmp_path: Path) -> None:
+    path = write_analysis(tmp_path / "sample.cellbin_0.5.h5ad")
+    table = ad.read_h5ad(path)
+    table.uns["region_colors"] = ["red"]
+    table.write_h5ad(path)
+    with pytest.raises(ReaderFormatError, match=r"sample.cellbin_0.5.h5ad.*region_colors"):
+        stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
+
+
+def test_analysis_palette_cannot_change_owners(tmp_path: Path) -> None:
+    path = write_analysis(tmp_path / "sample.cellbin_0.5.h5ad")
+    table = ad.read_h5ad(path)
+    table.obs["cell type"] = pd.Categorical(["B", "T"])
+    table.obs["cell_type"] = pd.Categorical(["b", "a"])
+    table.uns["cell type_colors"] = ["red", "blue"]
+    table.write_h5ad(path)
+    with pytest.warns(UserWarning, match="cell type"), pytest.raises(ReaderFormatError, match="cell_type_colors"):
+        stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
 
 class TestStereoseqAnalysisResolution:
