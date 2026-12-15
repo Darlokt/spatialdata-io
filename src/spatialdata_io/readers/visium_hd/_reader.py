@@ -58,7 +58,7 @@ from spatialdata_io.readers.visium_hd._metadata import (
     read_source_metadata,
 )
 from spatialdata_io.readers.visium_hd._positions import fit_slide_frame, read_grid_shape
-from spatialdata_io.readers.visium_hd._schemas import parse_bin_barcodes
+from spatialdata_io.readers.visium_hd._schemas import validate_bin_barcodes
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -187,7 +187,7 @@ def _raw_for_nuclei(layout: VisiumHDLayout, native: AlignedBin | None, shape: tu
         return native.counts
     version = layout.identity.spaceranger_version
     raw = read_counts(nuclei.raw, role="raw", version=version)
-    parse_bin_barcodes(raw.obs.index, 2, shape, raw.path, version=version)
+    validate_bin_barcodes(raw.obs.index, 2, shape, raw.path, version=version)
     return raw
 
 

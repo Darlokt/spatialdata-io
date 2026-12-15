@@ -16,11 +16,11 @@ from spatialdata_io.readers.visium_hd._schemas import (
     MAPPINGS_SCHEMA,
     POSITIONS_SCHEMA,
     bin_instance_ids,
-    parse_bin_barcodes,
     parse_cell_barcodes,
+    validate_bin_barcodes,
+    validate_features,
     validate_mappings,
     validate_position_batch,
-    validate_probe_annotations,
     validate_schema,
 )
 from tests.integration.readers.visium_hd._fixtures import VERSION
@@ -46,7 +46,8 @@ class TestValidateProbeAnnotations:
             ("filtered_probes", [0, 1], "filtered_probes flags"),
             ("filtered_probes", pd.array([True, None], dtype="boolean"), "filtered_probes flags"),
             ("probe_ids", None, "separate probe IDs and gene IDs"),
-            ("gene_ids", None, "separate probe IDs and gene IDs"),
+            ("gene_ids", None, "missing gene_ids"),
+            ("feature_types", None, "missing feature_types"),
             ("probe_ids", ["probe", "probe"], "nonempty unique probe IDs"),
             ("probe_ids", ["probe", ""], "nonempty unique probe IDs"),
             ("probe_ids", ["probe", None], "nonempty unique probe IDs"),
@@ -58,7 +59,13 @@ class TestValidateProbeAnnotations:
     ) -> None:
         obs = pd.DataFrame({"filtered_barcodes": [True, False]})
         var = pd.DataFrame(
-            {"probe_ids": ["probe-a", "probe-b"], "gene_ids": ["gene-a", "gene-a"], "filtered_probes": [False, True]}
+            {
+                "probe_ids": ["probe-a", "probe-b"],
+                "gene_ids": ["gene-a", "gene-a"],
+                "filtered_probes": [False, True],
+                "feature_types": ["Gene Expression"] * 2,
+            },
+            index=["Gene", "Gene"],
         )
         frame = obs if column == "filtered_barcodes" else var
         if values is None:
@@ -67,7 +74,7 @@ class TestValidateProbeAnnotations:
             frame[column] = values
 
         with pytest.raises(ReaderFormatError, match=expected):
-            validate_probe_annotations(obs, var, tmp_path, context=_CONTEXT)
+            validate_features(obs, var, tmp_path, context=_CONTEXT, probes=True)
 
 
 class TestValidateSchema:
@@ -100,20 +107,34 @@ class TestValidateSchema:
         assert error.value.context == _CONTEXT
 
 
-class TestParseBinBarcodes:
+class TestValidateBinBarcodes:
     """Canonical square identifiers and source observation order."""
 
     def test_preserves_order(self, tmp_path: Path) -> None:
-        rows, cols = parse_bin_barcodes(
-            pd.Index(["s_008um_00002_00001-1", "s_008um_00000_00003-1"]), 8, (4, 4), tmp_path, version=VERSION
+        rows = np.empty(2, dtype=np.uint32)
+        cols = np.empty_like(rows)
+        validate_bin_barcodes(
+            pd.Index(["s_008um_00002_00001-1", "s_008um_00000_00003-1"]),
+            8,
+            (4, 4),
+            tmp_path,
+            version=VERSION,
+            out=(rows, cols),
         )
         assert_array_equal(rows, [2, 0])
         assert_array_equal(cols, [1, 3])
 
+    def test_validation_without_position_buffers_checks_the_last_batch(self, tmp_path: Path) -> None:
+        outside = "s_002um_00017_00000-1"
+        names = pd.Index(["s_002um_00000_00000-1"] * 131_072 + [outside])
+        with pytest.raises(ReaderFormatError, match=outside) as error:
+            validate_bin_barcodes(names, 2, (17, 17), tmp_path, version=VERSION)
+        assert error.value.path == tmp_path
+
     @pytest.mark.parametrize("names", [["x"], ["s_008um_00004_00000-1"], ["s_008um_00000_00004-1"]])
     def test_invalid(self, tmp_path: Path, names: list[str]) -> None:
         with pytest.raises(ReaderFormatError):
-            parse_bin_barcodes(pd.Index(names), 8, (4, 4), tmp_path, version=VERSION)
+            validate_bin_barcodes(pd.Index(names), 8, (4, 4), tmp_path, version=VERSION)
 
 
 class TestParseCellBarcodes:

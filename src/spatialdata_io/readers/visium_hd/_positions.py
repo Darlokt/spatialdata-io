@@ -40,21 +40,19 @@ References
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-import pyarrow.parquet as pq
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.visium_hd._schemas import (
     POSITIONS_SCHEMA,
-    parse_bin_barcodes,
+    open_parquet,
+    validate_bin_barcodes,
     validate_position_barcodes,
     validate_position_batch,
-    validate_schema,
 )
 from spatialdata_io.readers.visium_hd._transforms import (
     SlideFrame,
@@ -66,8 +64,10 @@ from spatialdata_io.readers.visium_hd._transforms import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterator
+    from collections.abc import Iterator
+    from contextlib import AbstractContextManager
 
+    import pyarrow.parquet as pq
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -83,20 +83,11 @@ def _context(version: str | None) -> ReaderErrorContext:
     return ReaderErrorContext("visium_hd", "tissue positions", version)
 
 
-@contextmanager
-def _open(positions: ArtifactFile, *, version: str | None) -> Generator[pq.ParquetFile]:
+def _open(positions: ArtifactFile, *, version: str | None) -> AbstractContextManager[pq.ParquetFile]:
     """Open one positions file, validate its schema and close it on exit."""
-    try:
-        with pq.ParquetFile(positions) as source:
-            validate_schema(source.schema_arrow, POSITIONS_SCHEMA, positions, context=_context(version))
-            yield source
-    except pa.ArrowInvalid as error:
-        raise _context(version).error(
-            positions, found=str(error), expected="a readable positions Parquet artifact"
-        ) from error
-    except OSError as error:
-        add_reader_context(error, context=_context(version), path=positions)
-        raise
+    return open_parquet(
+        positions, POSITIONS_SCHEMA, context=_context(version), expected="a readable positions Parquet artifact"
+    )
 
 
 def read_grid_shape(positions: ArtifactFile, *, version: str | None) -> tuple[int, int]:
@@ -216,7 +207,9 @@ class _PositionSelection:
     ) -> None:
         """Allocate selected-row buffers and index matrix barcodes by flattened grid position."""
         self._names = names
-        self._rows, self._cols = parse_bin_barcodes(names, size_um, shape, positions, version=version)
+        self._rows = np.empty(len(names), dtype=np.uint32)
+        self._cols = np.empty(len(names), dtype=np.uint32)
+        validate_bin_barcodes(names, size_um, shape, positions, version=version, out=(self._rows, self._cols))
         indices = self._rows.astype(np.int64) * shape[1] + self._cols
 
         # Search spatially sorted IDs, then scatter values back into matrix order.

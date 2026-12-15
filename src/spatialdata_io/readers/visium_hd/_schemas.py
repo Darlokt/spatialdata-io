@@ -26,6 +26,11 @@ duplicate column names are rejected. Values must be nonnull (``cell_id``
 exactly where ``in_cell`` holds), pixel positions finite, and a nucleus square
 must lie in a cell.
 
+Open each Parquet source within its schema check and leave projection and
+batch sizes to the consuming reader. Validate matrix barcodes in bounded
+slices. Only matrix-to-position alignment needs to keep the decoded sites.
+Nucleus aggregation matches the original barcodes directly.
+
 References
 ----------
 - `10x Genomics, Space Ranger spatial outputs
@@ -38,19 +43,24 @@ References
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from pathlib import Path
 
     from numpy.typing import NDArray
+
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 POSITIONS_SCHEMA = pa.schema(
     [
@@ -74,14 +84,7 @@ NUCLEUS_FEATURE_COLUMNS = ("gene_ids", "genome", "feature_types")
 MAX_CELL_ID = 999_999_999
 
 
-def validate_nucleus_feature_columns(frame: pd.DataFrame, path: Path, *, context: ReaderErrorContext) -> None:
-    """Require the ordered feature identity annotations used across nucleus count sources."""
-    missing = tuple(name for name in NUCLEUS_FEATURE_COLUMNS if name not in frame)
-    if missing:
-        raise context.error(path, found=f"missing feature columns {missing!r}", expected=repr(NUCLEUS_FEATURE_COLUMNS))
-
-
-def validate_probe_annotations(
+def _validate_probe_annotations(
     obs: pd.DataFrame, var: pd.DataFrame, path: Path, *, context: ReaderErrorContext
 ) -> None:
     """Require aligned boolean flags and an unambiguous identity for every probe."""
@@ -91,7 +94,7 @@ def validate_probe_annotations(
                 path, found=f"missing, null or non-boolean {field}", expected=f"nonnull boolean {field} flags"
             )
 
-    if "probe_ids" not in var or "gene_ids" not in var:
+    if "probe_ids" not in var:
         raise context.error(path, found="missing probe or gene IDs", expected="separate probe IDs and gene IDs")
     probes = var["probe_ids"]
     if probes.isna().any() or probes.eq("").any() or probes.duplicated().any():
@@ -154,6 +157,22 @@ def boundary_centroids(
     return centroids
 
 
+@contextmanager
+def open_parquet(
+    path: ArtifactFile, schema: pa.Schema, *, context: ReaderErrorContext, expected: str
+) -> Generator[pq.ParquetFile]:
+    """Own a schema-checked source through footer inspection and projected batch reads."""
+    try:
+        with pq.ParquetFile(path) as source:
+            validate_schema(source.schema_arrow, schema, path, context=context)
+            yield source
+    except pa.ArrowInvalid as error:
+        raise context.error(path, found=str(error), expected=expected) from error
+    except OSError as error:
+        add_reader_context(error, context=context, path=path)
+        raise
+
+
 def validate_schema(schema: pa.Schema, required: pa.Schema, path: Path, *, context: ReaderErrorContext) -> None:
     """Require exact types for named fields and reject duplicate names even among extra fields."""
     if len(set(schema.names)) != len(schema.names):
@@ -183,18 +202,17 @@ def _barcode_coordinates(
     return rows.to_numpy(), cols.to_numpy()
 
 
-def parse_bin_barcodes(
+def validate_bin_barcodes(  # noqa: PLR0913 - Grid, matrix barcodes, diagnostics and optional output buffers.
     names: pd.Index[str],
     size_um: int,
     shape: tuple[int, int],
     path: Path,
     *,
     version: str | None,
-) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:
-    """Decode matrix-order sites in batches, including raw inputs used only by nuclei."""
+    out: tuple[NDArray[np.uint32], NDArray[np.uint32]] | None = None,
+) -> None:
+    """Check all sites, optionally filling the caller's matrix-order row and column buffers."""
     context = ReaderErrorContext("visium_hd", "matrix barcodes", version)
-    rows = np.empty(len(names), dtype=np.uint32)
-    cols = np.empty(len(names), dtype=np.uint32)
     batch_size = 131_072
     for start in range(0, len(names), batch_size):
         window = slice(start, start + batch_size)
@@ -205,8 +223,8 @@ def parse_bin_barcodes(
             raise context.error(
                 path, found=repr(values[int(outside.argmax())].as_py()), expected=f"indices within grid {shape}"
             )
-        rows[window], cols[window] = r, c
-    return rows, cols
+        if out is not None:
+            out[0][window], out[1][window] = r, c
 
 
 def validate_position_barcodes(batch: pa.RecordBatch, size_um: int, path: Path, *, context: ReaderErrorContext) -> None:
@@ -222,7 +240,9 @@ def validate_position_barcodes(batch: pa.RecordBatch, size_um: int, path: Path, 
         )
 
 
-def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorContext, probes: bool) -> None:
+def validate_features(
+    obs: pd.DataFrame, var: pd.DataFrame, path: Path, *, context: ReaderErrorContext, probes: bool
+) -> None:
     """Check decoded matrix identity before assigning feature or probe semantics."""
     if not probes and "probe_ids" in var:
         raise context.error(path, found="probe identifiers", expected="feature counts, not a probe matrix")
@@ -236,6 +256,8 @@ def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorCont
     ):
         if values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any():
             raise context.error(path, found=f"invalid {field}", expected="nonempty feature identifiers without NUL")
+    if probes:
+        _validate_probe_annotations(obs, var, path, context=context)
 
 
 def validate_position_batch(batch: pa.RecordBatch, path: Path, *, context: ReaderErrorContext) -> None:

@@ -19,12 +19,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+import numpy as np
 import pandas as pd
 
 from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_column_names
-from spatialdata_io.readers.visium_hd._schemas import validate_features, validate_probe_annotations
+from spatialdata_io.readers.visium_hd._schemas import NUCLEUS_FEATURE_COLUMNS, validate_features
 
 if TYPE_CHECKING:
     from scipy.sparse import csr_array
@@ -58,9 +59,8 @@ def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Li
     if not (names[1:] > names[:-1]).all() and not names.is_unique:
         raise context.error(path, found="duplicate barcodes", expected="unique barcodes")
 
-    validate_features(var, path, context=context, probes=probe_counts)
+    validate_features(obs, var, path, context=context, probes=probe_counts)
     if probe_counts:
-        validate_probe_annotations(obs, var, path, context=context)
         var["probe_name"] = var.index
         var.index = pd.Index(var["probe_ids"].array)
 
@@ -78,3 +78,21 @@ def validate_population(positions: pd.DataFrame, source: BinMatrix, path: Artifa
                 found=f"off-tissue barcodes {positions.index[outside][:5].tolist()} in {path}",
                 expected="in_tissue=1 for every filtered feature barcode",
             )
+
+
+def validate_nucleus_features(population: Counts, raw: Counts, *, version: str | None) -> None:
+    """Compare ordered feature identities before geometry selection or table annotation."""
+    context = ReaderErrorContext("visium_hd", "nucleus aggregation", version)
+    # All count matrices already have gene IDs and feature types. Only aggregation needs a genome.
+    for source in (population, raw):
+        if "genome" not in source.var:
+            raise context.error(
+                source.path, found="missing feature columns ('genome',)", expected=repr(NUCLEUS_FEATURE_COLUMNS)
+            )
+    if any(
+        not np.array_equal(raw.var[name].to_numpy(), population.var[name].to_numpy())
+        for name in NUCLEUS_FEATURE_COLUMNS
+    ):
+        raise context.error(
+            raw.path, found="different feature IDs/order", expected="the same features in raw bins and cell counts"
+        )

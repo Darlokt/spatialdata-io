@@ -484,6 +484,17 @@ class TestNucleusCounts:
 
         assert caught.value.path == path
 
+    @pytest.mark.parametrize("field", ["id", "genome", "feature_type"])
+    def test_feature_mismatch_before_geometry_drops(self, tmp_path: Path, field: str) -> None:
+        write_bundle(tmp_path, sizes=(2,))
+        raw = tmp_path / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
+        with h5py.File(raw, "r+") as handle:
+            handle[f"matrix/features/{field}"][0] = b"wrong"
+        invalidate_polygons(tmp_path, "cell", (1, 2, 3))
+        with pytest.raises(ReaderFormatError, match="feature IDs") as error:
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_table"), invalid_geometries="drop")
+        assert error.value.path == raw
+
     def test_outside_grid_despite_matching_mapping(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,))
         raw = tmp_path / "binned_outputs/square_002um/raw_feature_bc_matrix.h5"
@@ -501,12 +512,55 @@ class TestNucleusCounts:
 
 
 class TestSegmentation:
+    def test_unlinked_nuclei_follow_file_order_and_source_owners(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,))
+        path = tmp_path / "segmented_outputs/nucleus_segmentations.geojson"
+        document = json.loads(path.read_text())
+        document["features"].reverse()
+        path.write_text(json.dumps(document))
+        invalidate_polygons(tmp_path, "cell", (2,))
+
+        result = visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"), invalid_geometries="drop")
+
+        assert result.tables["cell_table"].obs_names.tolist() == [CELL_IDS[0]]
+        # Cell 3 has a valid polygon but no filtered expression row.
+        assert result.shapes["nucleus_boundaries"].index.name == "cell_id"
+        assert result.shapes["nucleus_boundaries"].index.tolist() == [3, 1]
+
+    def test_distinct_drops_keep_reordered_centroids_and_counts_aligned(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path, sizes=(2,))
+        original = visium_hd(tmp_path, elements=("cell_table", "nucleus_table"), cell_counts="raw")
+        for kind, order in (("cell", (2, 0, 1)), ("nucleus", (1, 2, 0))):
+            path = tmp_path / f"segmented_outputs/{kind}_segmentations.geojson"
+            document = json.loads(path.read_text())
+            document["features"] = [document["features"][i] for i in order]
+            path.write_text(json.dumps(document))
+        invalidate_polygons(tmp_path, "cell", (1,))
+        invalidate_polygons(tmp_path, "nucleus", (3,))
+
+        result = visium_hd(
+            tmp_path, elements=("cell_table", "nucleus_table"), cell_counts="raw", invalid_geometries="drop"
+        )
+
+        for kind, rows, counts in (("cell", [1, 2], bundle.cells), ("nucleus", [1], bundle.nuclei)):
+            table = result.tables[f"{kind}_table"]
+            shapes = result.shapes[f"{kind}_boundaries"]
+            assert table.obs_names.tolist() == [CELL_IDS[i] for i in rows]
+            assert shapes.index.name == "instance_id"
+            assert_array_equal(shapes.index, np.array(rows) + 1)
+            assert_array_equal(table.obs["instance_id"], shapes.index)
+            assert isinstance(table.X, csr_array)
+            assert_array_equal(table.X.toarray(), counts[rows])
+            expected = numeric_array(original.tables[f"{kind}_table"].obsm["spatial"])
+            assert_allclose(numeric_array(table.obsm["spatial"]), expected[rows])
+
     def test_unknown_nucleus_owner_before_drop(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,))
         path = tmp_path / "segmented_outputs/nucleus_segmentations.geojson"
         data = json.loads(path.read_text())
         data["features"][-1]["properties"]["cell_id"] = 999
         path.write_text(json.dumps(data))
+        invalidate_polygons(tmp_path, "nucleus", (999,))
         with pytest.raises(ReaderFormatError, match=r"nucleus owner.*999") as error:
             visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"), invalid_geometries="drop")
         assert error.value.path == path
@@ -547,6 +601,14 @@ class TestSegmentation:
         invalidate_polygons(tmp_path, "cell", (1, 2))
         with pytest.raises(ReaderFormatError, match="empty selected population"):
             visium_hd(tmp_path, elements=("cell_table",), invalid_geometries="drop")
+
+    def test_drop_rejects_disjoint_retained_cells_and_nuclei(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,))
+        invalidate_polygons(tmp_path, "cell", (1,))
+        invalidate_polygons(tmp_path, "nucleus", (2,))
+        with pytest.raises(ReaderFormatError, match="empty selected population") as error:
+            visium_hd(tmp_path, elements=("cell_table", "nucleus_table"), invalid_geometries="drop")
+        assert error.value.path == tmp_path / "segmented_outputs/nucleus_segmentations.geojson"
 
     def test_default_keep_and_raise(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)

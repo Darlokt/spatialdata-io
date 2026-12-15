@@ -53,7 +53,6 @@ def _aggregate(raw: ArtifactFile, mapping: ArtifactFile, population: Counts) -> 
     return aggregate_nuclei(
         read_counts(raw, role="raw", version=VERSION),
         mapping,
-        population,
         population.obs.index,
         pd.Index([1]),
         version=VERSION,
@@ -86,7 +85,6 @@ class TestAggregateNuclei:
         result = aggregate_nuclei(
             read_counts(raw, role="raw", version=VERSION),
             mapping,
-            population,
             population.obs.index,
             pd.Index([1, 2, 999999999]),
             version=VERSION,
@@ -120,7 +118,7 @@ class TestAggregateNuclei:
     def test_mapping_source_closes(self, tmp_path: Path, mocker: MockerFixture, *, fail: bool) -> None:
         raw, _, mapping, population = _sources(tmp_path)
         source = pq.ParquetFile(mapping)
-        mocker.patch("spatialdata_io.readers.visium_hd._cells.pq.ParquetFile", return_value=source)
+        mocker.patch.object(pq, "ParquetFile", return_value=source)
         if fail:
             mocker.patch(
                 "spatialdata_io.readers.visium_hd._cells.validate_mappings", side_effect=OSError("mapping read failed")
@@ -242,11 +240,3 @@ class TestAggregateNuclei:
             _aggregate(raw, mapping, population)
         assert str(mapping) in str(error.value)
         assert VERSION in str(error.value)
-
-    @pytest.mark.parametrize("field", ["id", "genome", "feature_type"])
-    def test_feature_mismatch(self, tmp_path: Path, field: str) -> None:
-        raw, _, mapping, population = _sources(tmp_path)
-        with h5py.File(raw, "a") as handle:
-            handle[f"matrix/features/{field}"][0] = b"wrong"
-        with pytest.raises(ReaderFormatError, match="feature IDs"):
-            _aggregate(raw, mapping, population)

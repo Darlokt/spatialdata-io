@@ -151,9 +151,10 @@ class TestVerifiedBatches:
         pq.write_table(table.take(pa.array(indices)), path)
         source = pq.ParquetFile(path)
         mocker.patch("spatialdata_io.readers.visium_hd._positions.POSITION_BATCH_SIZE", 37)
-        mocker.patch("spatialdata_io.readers.visium_hd._positions.pq.ParquetFile", return_value=source)
-        mocker.patch(
-            "spatialdata_io.readers.visium_hd._positions.pq.read_table",
+        mocker.patch.object(pq, "ParquetFile", return_value=source)
+        mocker.patch.object(
+            pq,
+            "read_table",
             side_effect=AssertionError("unbounded positions read"),
         )
         with pytest.raises(ReaderFormatError, match="duplicate grid"):
@@ -243,7 +244,7 @@ class TestReadPositions:
         write_bundle(tmp_path, segmented=False)
         path = ArtifactFile(tmp_path / "binned_outputs/square_008um/spatial/tissue_positions.parquet")
         source = pq.ParquetFile(path)
-        mocker.patch("spatialdata_io.readers.visium_hd._positions.pq.ParquetFile", return_value=source)
+        mocker.patch.object(pq, "ParquetFile", return_value=source)
         frame = SlideFrame(np.eye(3), np.eye(3), np.eye(3), 0, 0)
         with pytest.raises(ReaderFormatError, match="cross-bin registration"):
             read_positions(
