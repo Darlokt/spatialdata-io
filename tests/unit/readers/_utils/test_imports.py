@@ -52,6 +52,7 @@ if unexpected:
         ("metadata.json", (*_MODELS, "h5py", "numpy")),
         ("metadata.hdf5", (*_MODELS, "h5py")),
         ("geometry.policy", (*_MODELS, "geopandas")),
+        ("points", _MODELS),
         ("provenance", (*_MODELS, "numpy", "pandas")),
         ("table.sparse", (*_MODELS, "pandas", "dask", "h5py", "zarr")),
         ("table.counts", (*_MODELS, "pandas", "dask")),

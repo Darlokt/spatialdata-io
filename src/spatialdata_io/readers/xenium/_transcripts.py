@@ -39,18 +39,13 @@ import dask.dataframe as dd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.points import (
-    categorize_features,
-    require_known_categories,
-    suppress_points_index_warning,
-)
+from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
     CELL_ID,
@@ -215,18 +210,16 @@ def read_transcripts(  # noqa: PLR0913 - Each vocabulary has its own source and 
         Reader and artifact identity for header and partition failures.
     """
     frame = _partitions(source, family, features=features, cells=cells, context=context)
-    require_known_categories(
-        frame[_FEATURE], context=replace(context, artifact="cell-feature matrix"), path=feature_path
+    return parse_transcript_points(
+        frame,
+        axes="xyz",
+        feature_key=_FEATURE,
+        instance_key=CELL_ID,
+        transformations={"global": Identity()},
+        sort=frame.known_divisions,
+        context=replace(context, artifact="cell-feature matrix"),
+        path=feature_path,
     )
-    with suppress_points_index_warning():
-        return PointsModel.parse(
-            frame,
-            coordinates={"x": "x", "y": "y", "z": "z"},
-            feature_key=_FEATURE,
-            instance_key=CELL_ID,
-            transformations={"global": Identity()},
-            sort=frame.known_divisions,
-        )
 
 
 def _partitions(

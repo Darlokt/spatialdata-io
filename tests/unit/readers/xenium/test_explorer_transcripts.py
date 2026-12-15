@@ -49,7 +49,7 @@ def test_declared_order_and_native_precision(tmp_path: Path, version: str) -> No
         "spatial_units": "micron",
         "number_rnas": 4,
     }
-    assert points.npartitions == 1
+    assert points.divisions == (0, 3)
     frame = pickle.loads(pickle.dumps(points)).compute()  # noqa: S301 - Own in-memory graph.
     assert frame.index.tolist() == [0, 1, 2, 3]
     assert frame.feature_name.cat.categories.tolist() == ["GeneC", "GeneA"]

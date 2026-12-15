@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pickle
-import warnings
 from functools import partial
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -63,15 +62,14 @@ class TestReadTranscripts:
         source = _write_source(tmp_path / "transcripts.csv")
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=256))
         tasks = mocker.Mock()
-        initial_filters = list(warnings.filters)
         with Callback(posttask=tasks):
             points = build_transcripts(
                 source, project_transcripts(source.path), features=_FEATURES, cell_population=_POPULATION
             )
 
         tasks.assert_not_called()
-        assert warnings.filters == initial_filters
         assert points.npartitions > 1
+        assert not points.known_divisions
         assert points["gene"].cat.known
         assert points["gene"].cat.categories.tolist() == list(_FEATURES)
         assert points.dtypes["x"] == np.dtype(np.float64)
@@ -187,16 +185,6 @@ class TestReadTranscripts:
         assert not points.partitions[0].compute().empty
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
             points.partitions[-1].compute()
-
-    def test_model_failure_restores_warning_filters(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        source = _write_source(tmp_path / "transcripts.csv")
-        parser = mocker.patch.object(transcript_module.PointsModel, "parse", side_effect=RuntimeError("injected"))
-        initial = list(warnings.filters)
-        with pytest.raises(RuntimeError, match="injected"):
-            _ = build_transcripts(source, project_transcripts(source.path), features=_FEATURES, cell_population=None)
-        assert warnings.filters == initial
-        parser.assert_called_once()
-        assert parser.call_args.kwargs["sort"] is False
 
     def test_never_samples_data_records_at_construction(self, tmp_path: Path, mocker: MockerFixture) -> None:
         source = _write_source(tmp_path / "transcripts.csv")

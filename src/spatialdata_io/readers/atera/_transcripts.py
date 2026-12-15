@@ -44,11 +44,10 @@ import dask.dataframe as dd
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.points import require_known_categories, suppress_points_index_warning
+from spatialdata_io.readers._utils.points import parse_transcript_points
 from spatialdata_io.readers.atera._archive import array, group_at, open_group
 from spatialdata_io.readers.atera._schemas import (
     TRANSCRIPT_ARRAYS,
@@ -66,7 +65,6 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_AXES = ("x", "y", "z")
 _FEATURE_NAME = "feature_name"
 _CELL_ID = "cell_id"
 _MAX_ORDINAL = np.iinfo(np.int64).max
@@ -614,18 +612,15 @@ def read_transcripts(
     else:
         frame = dd.from_pandas(meta, npartitions=1)
 
-    require_known_categories(
-        frame[_FEATURE_NAME], context=ReaderErrorContext("atera", "transcripts", version), path=artifact
+    return parse_transcript_points(
+        frame,
+        axes="xyz",
+        feature_key=_FEATURE_NAME,
+        instance_key=_CELL_ID,
+        transformations={"global": Identity()},
+        context=ReaderErrorContext("atera", "transcripts", version),
+        path=artifact,
     )
-    with suppress_points_index_warning():
-        return PointsModel.parse(
-            frame,
-            coordinates={axis: axis for axis in _AXES},
-            feature_key=_FEATURE_NAME,
-            instance_key=_CELL_ID,
-            transformations={"global": Identity()},
-            sort=False,
-        )
 
 
 def transcript_batches(artifact: ArtifactFile) -> Generator[tuple[str, pd.DataFrame]]:

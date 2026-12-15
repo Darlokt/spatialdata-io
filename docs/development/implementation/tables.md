@@ -95,13 +95,21 @@ delimit records, so quoted multiline values fail on computation. A long
 record can exceed a block target. Use source IDs for stable identity
 because generated row labels depend on partitioning.
 
-Keep the Dask frame lazy through `PointsModel.parse()`. Convert coordinates
-to NumPy numbers within each partition. For a categorical feature key, call
+Convert coordinates to NumPy numbers within each partition. For feature
+names drawn from a count matrix, call
 `points.categorize_features(values, vocabulary, context=context, path=path)`
 with the named feature column and the complete count vocabulary. It keeps
 unused categories in source order. Missing or unknown features raise a
 `ReaderFormatError` when the partition runs, with up to five distinct examples.
 Preserve distinct records even at coincident coordinates.
+
+Pass the normalized Dask frame to `points.parse_transcript_points()` with
+`axes="xy"` or `axes="xyz"`, the feature key, any instance key and the
+reader's transformations. Supply the context and path of the artifact that
+declares the vocabulary. The helper checks Dask's categorical metadata before
+`PointsModel.parse()` can scan the events. It passes `sort=False` for
+independent partitions and suppresses only the corresponding index warning.
+Use `sort=True` when the source guarantees ordered divisions.
 
 ## Expression, annotation storage and linkage
 

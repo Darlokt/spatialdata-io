@@ -46,17 +46,12 @@ import dask.dataframe as dd
 import numpy as np
 import pandas as pd
 from dask import delayed
-from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
-from spatialdata_io.readers._utils.points import (
-    categorize_features,
-    require_known_categories,
-    suppress_points_index_warning,
-)
+from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.cosmx._schemas import (
     CELL,
     CELL_ID,
@@ -248,7 +243,6 @@ def read_transcripts(
     raw = source.types.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
     meta = _events(raw.copy(), owners=owners, path=path)
     frame = _frame(source, raw).map_partitions(_events, owners=owners, path=path, meta=meta)
-    require_known_categories(frame["target"], context=ReaderErrorContext("cosmx", COUNTS), path=count_path)
 
     transformations: dict[str, BaseTransformation] = {
         global_frame(pixel_size_um): (
@@ -256,9 +250,11 @@ def read_transcripts(
         )
     }
     transformations.update({fov_frame(fov): placement.global_to_local() for fov, placement in placements.items()})
-    # Partitions are deliberately unsorted. Known target categories and
-    # sort=False avoid the public model's eager category and index scans.
-    with suppress_points_index_warning():
-        return PointsModel.parse(
-            frame, coordinates={"x": "x", "y": "y"}, feature_key="target", transformations=transformations, sort=False
-        )
+    return parse_transcript_points(
+        frame,
+        axes="xy",
+        feature_key="target",
+        transformations=transformations,
+        context=ReaderErrorContext("cosmx", COUNTS),
+        path=count_path,
+    )

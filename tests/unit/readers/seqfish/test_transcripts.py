@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pickle
-import warnings
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -171,11 +170,9 @@ class TestReadTranscripts:
         path = _write_transcripts(tmp_path / "transcripts.csv")
         mocker.patch.object(transcript_module, "read_csv_blocks", partial(read_csv_blocks, block_bytes=128))
         tasks = mocker.Mock()
-        filters = list(warnings.filters)
         with Callback(posttask=tasks):
             points = _points(path)
         tasks.assert_not_called()
-        assert warnings.filters == filters
         assert points.npartitions > 1
         assert not points.known_divisions
         assert set(points.columns) == {"x", "y", "name", "cell", "z_raw"}
@@ -236,15 +233,3 @@ class TestReadTranscripts:
         with pytest.raises(ReaderFormatError, match=message):
             inspect_transcripts(path)
         parser.assert_not_called()
-
-    def test_warning_filters_restore_when_public_model_parser_fails(
-        self, tmp_path: Path, mocker: MockerFixture
-    ) -> None:
-        path = _write_transcripts(tmp_path / "transcripts.csv")
-        parser = mocker.patch.object(transcript_module.PointsModel, "parse", side_effect=RuntimeError("injected"))
-        initial = list(warnings.filters)
-        with pytest.raises(RuntimeError, match="injected"):
-            _ = _points(path)
-        assert warnings.filters == initial
-        parser.assert_called_once()
-        assert parser.call_args.kwargs["sort"] is False

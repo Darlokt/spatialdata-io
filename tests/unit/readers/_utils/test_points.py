@@ -10,33 +10,16 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from dask.callbacks import Callback
+from spatialdata.models import PointsModel
+from spatialdata.transformations import Identity, get_transformation
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.points import (
-    categorize_features,
-    require_known_categories,
-    suppress_points_index_warning,
-)
+from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-
-def test_known_categories_check_only_reads_metadata(tmp_path: Path) -> None:
-    context = ReaderErrorContext("example", "counts")
-    path = tmp_path / "panel.csv"
-    tasks: list[object] = []
-    with Callback(pretask=lambda key, *_: tasks.append(key)):
-        for feature in ("unused", "__UNKNOWN_CATEGORIES__"):
-            values = pd.Series(pd.Categorical(["A"], categories=["A", feature]))
-            genes = dd.from_pandas(values, npartitions=1)
-            if feature == "unused":
-                require_known_categories(genes, context=context, path=path)
-            else:
-                with pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as caught:
-                    require_known_categories(genes, context=context, path=path)
-                assert caught.value.path == path
-    assert tasks == []
+    from pytest_mock import MockerFixture
 
 
 class TestCategorizeFeatures:
@@ -75,13 +58,84 @@ class TestCategorizeFeatures:
         assert len(caught.value.found) < 120
 
 
-class TestSuppressPointsIndexWarning:
-    def test_scope_and_unrelated_warnings(self) -> None:
+class TestParseTranscriptPoints:
+    context = ReaderErrorContext("example", "counts", "1.0")
+
+    @staticmethod
+    def _frame(unused: str = "unused") -> dd.DataFrame:
+        names = pd.Categorical(["B", "A"], categories=["B", unused, "A"])
+        return dd.from_pandas(pd.DataFrame({"x": [2.0, 1.0], "y": [3.0, 4.0], "gene": names}), npartitions=2)
+
+    @pytest.mark.parametrize("sort", [False, True])
+    def test_preserves_vocabulary_and_divisions_without_tasks(self, tmp_path: Path, *, sort: bool) -> None:
+        frame = self._frame()
+        if not sort:
+            frame = frame.clear_divisions()
+        tasks: list[object] = []
+        filters = list(warnings.filters)
+        with Callback(pretask=lambda key, *_: tasks.append(key)):
+            points = parse_transcript_points(
+                frame,
+                axes="xy",
+                feature_key="gene",
+                transformations={"roi": Identity()},
+                context=self.context,
+                path=tmp_path / "panel.csv",
+                sort=sort,
+            )
+        assert warnings.filters == filters
+        assert tasks == []
+        assert points.divisions == frame.divisions
+        assert points["gene"].cat.categories.tolist() == ["B", "unused", "A"]
+        assert get_transformation(points, to_coordinate_system="roi") == Identity()
+        pd.testing.assert_frame_equal(points.compute(), frame.compute())
+
+    def test_rejects_reserved_category_before_scanning_events(self, tmp_path: Path) -> None:
+        path = tmp_path / "panel.csv"
+        frame = self._frame("__UNKNOWN_CATEGORIES__")
+        tasks: list[object] = []
+        with (
+            Callback(pretask=lambda key, *_: tasks.append(key)),
+            pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as caught,
+        ):
+            _ = parse_transcript_points(
+                frame,
+                axes="xy",
+                feature_key="gene",
+                transformations={"roi": Identity()},
+                context=self.context,
+                path=path,
+            )
+        assert caught.value.context == self.context
+        assert caught.value.path == path
+        assert tasks == []
+
+    @pytest.mark.parametrize("sort", [False, True])
+    def test_warning_scope_on_model_failure(self, tmp_path: Path, mocker: MockerFixture, *, sort: bool) -> None:
         message = "The index of the dataframe is not monotonic increasing. It is recommended to sort the data"
+
+        def fail(*_args: object, **_kwargs: object) -> None:
+            warnings.warn(message, UserWarning, stacklevel=1)
+            warnings.warn("an unrelated point warning", UserWarning, stacklevel=1)
+            reason = "injected"
+            raise RuntimeError(reason)
+
+        parser = mocker.patch.object(PointsModel, "parse", side_effect=fail)
         with warnings.catch_warnings(record=True) as captured:
             warnings.simplefilter("always")
-            with suppress_points_index_warning():
-                warnings.warn(message, UserWarning, stacklevel=1)
-                warnings.warn("an unrelated point warning", UserWarning, stacklevel=1)
+            with pytest.raises(RuntimeError, match="injected"):
+                _ = parse_transcript_points(
+                    self._frame(),
+                    axes="xy",
+                    feature_key="gene",
+                    transformations={"roi": Identity()},
+                    context=self.context,
+                    path=tmp_path / "panel.csv",
+                    sort=sort,
+                )
             warnings.warn(message, UserWarning, stacklevel=1)
-        assert [str(item.message) for item in captured] == ["an unrelated point warning", message]
+        assert parser.call_args.kwargs["sort"] is sort
+        expected = ["an unrelated point warning", message]
+        if sort:
+            expected.insert(0, message)
+        assert [str(item.message) for item in captured] == expected

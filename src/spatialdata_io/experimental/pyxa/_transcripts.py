@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.experimental.pyxa._schemas import (
@@ -36,18 +35,14 @@ from spatialdata_io.experimental.pyxa._schemas import (
     validate_transcript_rows,
 )
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
-from spatialdata_io.readers._utils.points import (
-    categorize_features,
-    require_known_categories,
-    suppress_points_index_warning,
-)
+from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 
 if TYPE_CHECKING:
     import dask.dataframe as dd
 
     from spatialdata_io.experimental.pyxa._schemas import TabularSource
 
-_AXES = ("x", "y", "z")
+_AXES = "xyz"
 _COORDINATE_NAMES = dict(zip(MICRON_COLUMNS, _AXES, strict=True))
 _COORDINATE_DTYPES = dict.fromkeys(_AXES, np.float64)
 
@@ -95,13 +90,12 @@ def read_transcripts(source: TabularSource, *, counts: TabularSource, cell_ids: 
     normalized = frame.map_partitions(
         _normalize_partition, features=vocabulary, cell_ids=cell_ids, source=source, meta=meta
     )
-    require_known_categories(normalized["Gene"], context=counts.context, path=counts.path)
-    with suppress_points_index_warning():
-        return PointsModel.parse(
-            normalized,
-            coordinates={axis: axis for axis in _AXES},
-            feature_key="Gene",
-            instance_key=CELL_ID,
-            transformations={"global": Identity()},
-            sort=False,
-        )
+    return parse_transcript_points(
+        normalized,
+        axes=_AXES,
+        feature_key="Gene",
+        instance_key=CELL_ID,
+        transformations={"global": Identity()},
+        context=counts.context,
+        path=counts.path,
+    )

@@ -38,16 +38,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.points import (
-    categorize_features,
-    require_known_categories,
-    suppress_points_index_warning,
-)
+from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.seqfish._schemas import (
     COUNTS_CONTEXT,
     TRANSCRIPTS_CONTEXT,
@@ -129,17 +124,12 @@ def read_transcripts(
     points = blocks.map_partitions(
         normalize_transcript_partition, features=vocabulary, path=path, owners=owners, meta=meta
     )
-    require_known_categories(points["name"], context=COUNTS_CONTEXT, path=counts)
-
-    # Known categories and sort=False keep the model parser from scanning the
-    # features or the index. Unknown divisions are intentional for independent
-    # CSV blocks, so this exact upstream warning does not indicate a failure.
-    with suppress_points_index_warning():
-        return PointsModel.parse(
-            points,
-            coordinates={"x": "x", "y": "y"},
-            feature_key="name",
-            instance_key="cell" if "cell" in schema.names else None,
-            transformations={frame: Identity()},
-            sort=False,
-        )
+    return parse_transcript_points(
+        points,
+        axes="xy",
+        feature_key="name",
+        instance_key="cell" if "cell" in schema.names else None,
+        transformations={frame: Identity()},
+        context=COUNTS_CONTEXT,
+        path=counts,
+    )

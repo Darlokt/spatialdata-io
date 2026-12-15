@@ -29,17 +29,12 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 from dask.dataframe.utils import make_meta
-from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.points import (
-    categorize_features,
-    require_known_categories,
-    suppress_points_index_warning,
-)
+from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.merscope._schemas import (
     COUNTS,
     STRING_DTYPE,
@@ -141,16 +136,12 @@ def build_transcripts(
         meta=meta,
     )
 
-    require_known_categories(normalized["gene"], context=ReaderErrorContext("merscope", COUNTS), path=source.vocabulary)
-
-    # Unsorted independent partitions are intentional. Known feature categories
-    # and sort=False avoid the public model's eager category/index scans.
-    with suppress_points_index_warning():
-        return PointsModel.parse(
-            normalized,
-            coordinates={"x": "x", "y": "y"},
-            feature_key="gene",
-            instance_key="cell_id" if source.assignment == "current" and "cell_id" in dataframe.columns else None,
-            transformations={"global": Identity()},
-            sort=False,
-        )
+    return parse_transcript_points(
+        normalized,
+        axes="xy",
+        feature_key="gene",
+        instance_key="cell_id" if source.assignment == "current" and "cell_id" in dataframe.columns else None,
+        transformations={"global": Identity()},
+        context=ReaderErrorContext("merscope", COUNTS),
+        path=source.vocabulary,
+    )
