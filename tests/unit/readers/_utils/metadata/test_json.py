@@ -11,15 +11,13 @@ import pytest
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.metadata import json
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
-from spatialdata_io.readers._utils.paths.artifacts import require_file
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, require_file
 
 if TYPE_CHECKING:
     from collections.abc import Buffer
     from types import TracebackType
 
     from pytest_mock import MockerFixture
-
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _CONTEXT = ReaderErrorContext(reader="test_reader", artifact="experiment metadata", detected_version="2.0")
 
@@ -59,11 +57,11 @@ class _ManagedStream:
             raise self.close_error
         self.closed = True
 
-    def read(self, size: int = -1) -> str:
+    def read(self, size: int = -1) -> bytes:
         self.read_sizes.append(size)
         if self.read_error is not None:
             raise self.read_error
-        return (self.payload if size < 0 else self.payload[:size]).decode("utf-8")
+        return self.payload if size < 0 else self.payload[:size]
 
 
 class _ShortRawStream(io.RawIOBase):
@@ -89,6 +87,28 @@ class _ShortRawStream(io.RawIOBase):
 
 
 class TestReadJsonObject:
+    def test_limit_counts_utf8_bytes_and_trailing_whitespace(self, tmp_path: Path) -> None:
+        payload = '{"unit":"µm"}\r\n'.encode()
+        path = _artifact(tmp_path, payload)
+        assert read_json_object(path, context=_CONTEXT, max_bytes=len(payload)) == {"unit": "µm"}
+        with pytest.raises(ReaderFormatError, match=f"at most {len(payload) - 1} bytes") as raised:
+            read_json_object(path, context=_CONTEXT, max_bytes=len(payload) - 1)
+        assert raised.value.context == _CONTEXT
+        assert raised.value.path == path
+
+    def test_oversize_stops_before_decoding_and_closes(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        path = _artifact(tmp_path, b"")
+        stream = _ManagedStream(b"\xff" * 100)
+        mocker.patch.object(Path, "open", autospec=True, return_value=stream)
+        with pytest.raises(ReaderFormatError, match="oversized"):
+            read_json_object(path, context=_CONTEXT, max_bytes=8)
+        assert stream.read_sizes == [9]
+        assert stream.closed
+
+    def test_negative_limit_cannot_trigger_unbounded_read(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="max_bytes"):
+            read_json_object(ArtifactFile(tmp_path / "missing"), context=_CONTEXT, max_bytes=-2)
+
     @pytest.mark.parametrize("payload", [b"[]", b'{"value":"\xff"}', b"{"])
     def test_closes_on_content_failure(self, tmp_path: Path, mocker: MockerFixture, payload: bytes) -> None:
         path = cast("ArtifactFile", tmp_path / "metadata.json")
@@ -102,9 +122,8 @@ class TestReadJsonObject:
         path = cast("ArtifactFile", tmp_path / "metadata.json")
         raw = _ShortRawStream(b'{"unit":"\xc2\xb5m"}', chunk_size=1)
         buffered = io.BufferedReader(raw, buffer_size=2)
-        text = io.TextIOWrapper(buffered, encoding="utf-8")
-        mocker.patch.object(Path, "open", autospec=True, return_value=text)
-        assert read_json_object(path, context=_CONTEXT) == {"unit": "µm"}
+        mocker.patch.object(Path, "open", autospec=True, return_value=buffered)
+        assert read_json_object(path, context=_CONTEXT, max_bytes=32) == {"unit": "µm"}
         assert raw.closed
 
     def test_returns_owned_plain_nested_objects(self, tmp_path: Path) -> None:
@@ -123,7 +142,7 @@ class TestReadJsonObject:
         first_outer["new"] = "owned"
         assert "new" not in second_outer
 
-    def test_uses_one_owned_text_stream_without_path_revalidation(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_uses_one_owned_stream_without_path_revalidation(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = cast("ArtifactFile", tmp_path / "metadata.json")
         stream = _ManagedStream(b"{}")
         open_file = mocker.patch.object(Path, "open", autospec=True, return_value=stream)
@@ -133,7 +152,7 @@ class TestReadJsonObject:
 
         assert read_json_object(path, context=_CONTEXT) == {}
 
-        open_file.assert_called_once_with(path, encoding="utf-8", errors="strict")
+        open_file.assert_called_once_with(path, "rb")
         resolve.assert_not_called()
         stat.assert_not_called()
         is_file.assert_not_called()
@@ -283,7 +302,7 @@ class TestReadJsonObject:
             mocker.patch.object(Path, "open", autospec=True, return_value=stream)
 
         with pytest.raises(PermissionError) as raised:
-            read_json_object(path, context=_CONTEXT)
+            read_json_object(path, context=_CONTEXT, max_bytes=8)
 
         assert raised.value is error
         assert raised.value.__cause__ is cause
@@ -298,7 +317,14 @@ class TestReadJsonObject:
 
 
 class TestParseJsonObject:
-    """Apply the strict object contract to text embedded in another container."""
+    """Apply the strict object contract to text and bytes embedded in another container."""
+
+    @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
+    def test_bytes_require_utf8_without_a_bom(self, tmp_path: Path, encoding: str) -> None:
+        with pytest.raises(ReaderFormatError) as raised:
+            parse_json_object("{}".encode(encoding), context=_CONTEXT, path=tmp_path)
+        assert raised.value.context == _CONTEXT
+        assert raised.value.path == tmp_path
 
     def test_returns_owned_object(self, tmp_path: Path) -> None:
         assert parse_json_object('{"a": [1, {"b": 2.5}]}', context=_CONTEXT, path=tmp_path) == {"a": [1, {"b": 2.5}]}

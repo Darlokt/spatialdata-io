@@ -28,7 +28,6 @@ Example export, https://exampledata.scverse.org/spatialdata/raw_data/seqfish-2-t
 from __future__ import annotations
 
 from dataclasses import dataclass
-from io import BytesIO
 from typing import TYPE_CHECKING, Literal
 
 import anndata as ad
@@ -88,13 +87,7 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
     ids: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
     with open_csv_stream(path, context=COUNTS_CONTEXT) as stream:
-        raw = stream.readline(_BATCH_BYTES + 1)
-        if len(raw) > _BATCH_BYTES:
-            raise COUNTS_CONTEXT.error(
-                path, found="oversized count header", expected=f"at most {_BATCH_BYTES} bytes including the line ending"
-            )
-
-        header = csv_header(path, context=COUNTS_CONTEXT, source=BytesIO(raw))
+        header = csv_header(path, context=COUNTS_CONTEXT, source=stream, max_bytes=_BATCH_BYTES)
         types = count_types(header, path)
         features = header[1:]
         if projection == "features":

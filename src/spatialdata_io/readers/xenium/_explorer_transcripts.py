@@ -291,8 +291,8 @@ def read_explorer_transcripts(
     """Validate the ZIP declarations and return lazy events with archive provenance."""
     try:
         with ZipFile(path) as archive:
-            root = parse_json_object(archive.read(".zattrs").decode(), context=context, path=path)
-            grids = parse_json_object(archive.read("grids/.zattrs").decode(), context=context, path=path)
+            root = parse_json_object(archive.read(".zattrs"), context=context, path=path)
+            grids = parse_json_object(archive.read("grids/.zattrs"), context=context, path=path)
             spec, facts = _declarations(path, context, root, features)
             tiles = _tiles(grids, root["number_rnas"])
             batches = _inspect(spec, archive, tiles, grids, str(facts["archive_version"]))

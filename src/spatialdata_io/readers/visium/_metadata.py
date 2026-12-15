@@ -49,7 +49,7 @@ import numpy as np
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
-from spatialdata_io.readers._utils.metadata.json import parse_json_object
+from spatialdata_io.readers._utils.metadata.json import read_json_object
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.metadata.json import JsonValue
@@ -108,20 +108,7 @@ def dataset_metadata(dataset_id: str | None, counts: CountMetadata | None) -> di
 
 def _scale_document(path: ArtifactFile, context: ReaderErrorContext) -> dict[str, object]:
     """Read a bounded JSON object whose scalar entries can be stored without coercion."""
-    try:
-        with path.open("rb") as stream:
-            data = stream.read(MAX_SCALE_BYTES + 1)
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
-    if len(data) > MAX_SCALE_BYTES:
-        raise context.error(path, found="oversized scale document", expected=f"at most {MAX_SCALE_BYTES} bytes")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise context.error(path, found="invalid encoding", expected="UTF-8 JSON") from error
-
-    values = parse_json_object(text, context=context, path=path)
+    values = read_json_object(path, context=context, max_bytes=MAX_SCALE_BYTES)
     for key, value in values.items():
         if (
             not key

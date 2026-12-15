@@ -45,7 +45,9 @@ class TestOpenCsvStream:
 
         with open_csv_stream(path, context=_CONTEXT, compressed=compressed) as stream:
             assert csv_header(path, context=_CONTEXT, source=stream) == ("id", "value")
+            assert stream.tell() == len(_HEADER)
             assert stream.read() == _ROWS
+            assert stream.tell() == len(_HEADER + _ROWS)
 
         assert stream.closed
 

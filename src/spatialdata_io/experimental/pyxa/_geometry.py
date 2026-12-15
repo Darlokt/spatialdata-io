@@ -99,12 +99,7 @@ def _validate_geoparquet(schema: pa.Schema, source: BoundarySource) -> None:
     expected = "GeoParquet 1.x metadata declaring primary WKB geometry with planar edges and null CRS"
     if not data or len(data) > _MAX_GEO_METADATA_BYTES:
         raise source.context.error(source.path, expected=expected, found="missing or oversized geo metadata")
-    try:
-        decoded = data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise source.context.error(source.path, expected=expected, found="geo metadata outside UTF-8") from error
-
-    metadata = parse_json_object(decoded, context=source.context, path=source.path)
+    metadata = parse_json_object(data, context=source.context, path=source.path)
     columns = metadata.get("columns")
     geometry = columns.get("geometry") if isinstance(columns, dict) else None
     fields = geometry if isinstance(geometry, dict) else {}

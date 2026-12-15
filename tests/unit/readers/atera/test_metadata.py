@@ -19,6 +19,13 @@ if TYPE_CHECKING:
 
 
 class TestReadManifest:
+    def test_disappearing_manifest_keeps_path_and_reader(self, tmp_path: Path) -> None:
+        path = ArtifactFile(tmp_path / "experiment.spatial")
+        with pytest.raises(FileNotFoundError) as raised:
+            read_manifest(path)
+        assert raised.value.filename == str(path)
+        assert "atera" in raised.value.__notes__[0]
+
     @pytest.mark.parametrize("release", ["/private/run", "atera --key secret", " 1.0", True])
     def test_release_must_be_a_token(self, tmp_path: Path, release: object) -> None:
         path = write_manifest(tmp_path)
@@ -61,7 +68,7 @@ class TestReadManifest:
         ("raw", "expected"),
         [
             pytest.param(b"\xff", "UTF-8 JSON", id="invalid-encoding"),
-            pytest.param(b" " * (1024**2 + 1), "at most 1 MiB", id="over-limit"),
+            pytest.param(b" " * (1024**2 + 1), "at most 1048576 bytes", id="over-limit"),
             pytest.param(b'{"a":1,"a":2}', "duplicate", id="duplicate-key"),
         ],
     )

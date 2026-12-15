@@ -89,7 +89,7 @@ def _reject_nonstandard_constant(_value: str) -> Never:
 
 
 def parse_json_object(
-    text: str,
+    text: str | bytes,
     /,
     *,
     context: ReaderErrorContext,
@@ -103,7 +103,7 @@ def parse_json_object(
     Parameters
     ----------
     text
-        Decoded JSON text.
+        Decoded JSON text or strict UTF-8 bytes from the container.
     context
         Reader, artifact, and optional detected-version identity included in
         content failures.
@@ -127,6 +127,12 @@ def parse_json_object(
     -----
     The function does not validate or coerce vendor-specific keys and values.
     """
+    if isinstance(text, bytes):
+        # json.loads would also accept UTF-16, UTF-32 and byte-order marks.
+        try:
+            text = text.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise context.error(path, found="content that is not valid UTF-8", expected=_EXPECTED) from error
     try:
         parsed: object = json.loads(
             text,
@@ -160,6 +166,7 @@ def read_json_object(
     /,
     *,
     context: ReaderErrorContext,
+    max_bytes: int | None = None,
 ) -> dict[str, object]:
     """Read one validated regular file as an owned JSON object.
 
@@ -172,6 +179,9 @@ def read_json_object(
     context
         Reader, artifact, and optional detected-version identity included in
         content failures and added to I/O failures.
+    max_bytes
+        Optional positive file size limit including whitespace. Read at most
+        one extra byte to detect overflow before UTF-8 decoding.
 
     Returns
     -------
@@ -182,7 +192,7 @@ def read_json_object(
     Raises
     ------
     ReaderFormatError
-        If the file is not strict UTF-8 JSON or violates the contract of
+        If the file exceeds the limit, is not strict UTF-8 JSON or violates the contract of
         :func:`parse_json_object`.
     OSError
         If opening, reading, or closing the file fails. The original exception
@@ -191,16 +201,22 @@ def read_json_object(
     Notes
     -----
     Parsing is eager because reader layout and version decisions need the
-    metadata immediately. The file is decoded once as strict UTF-8 text, as
-    the standard decoder would read it. No reader-selected file-size ceiling
-    is imposed.
+    metadata immediately. By default the whole file is read.
     """
+    return parse_json_object(_read_bytes(path, context, max_bytes), context=context, path=path)
+
+
+def _read_bytes(path: ArtifactFile, context: ReaderErrorContext, max_bytes: int | None) -> bytes:
+    """Close the file and let the parser release the raw buffer before building the object."""
+    if max_bytes is not None and max_bytes <= 0:
+        message = "max_bytes must be positive"
+        raise ValueError(message)
     try:
-        with path.open(encoding="utf-8", errors="strict") as source:
-            text = source.read()
+        with path.open("rb") as source:
+            data = source.read() if max_bytes is None else source.read(max_bytes + 1)
     except OSError as error:
         add_reader_context(error, context=context, path=path)
         raise
-    except UnicodeDecodeError as error:
-        raise context.error(path, found="content that is not valid UTF-8", expected=_EXPECTED) from error
-    return parse_json_object(text, context=context, path=path)
+    if max_bytes is not None and len(data) > max_bytes:
+        raise context.error(path, found="an oversized JSON document", expected=f"at most {max_bytes} bytes")
+    return data

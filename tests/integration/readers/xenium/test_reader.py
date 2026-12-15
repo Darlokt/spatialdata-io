@@ -194,7 +194,7 @@ class TestXenium:
         fx.write_xenium_bundle(tmp_path, fx.XOA_1_0, fx.Options(transcripts="csv"))
         path = tmp_path / "transcripts.csv"
         compressed = path.with_suffix(".csv.gz")
-        data = path.read_bytes()
+        data = b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n", 1)
         split = data.index(b"\n") + 5
         compressed.write_bytes(gzip.compress(data[:split]) + gzip.compress(data[split:]))
         expected = xenium(tmp_path, elements=("transcripts",)).points["transcripts"].compute()
@@ -207,15 +207,22 @@ class TestXenium:
         result.write(tmp_path / "points.zarr")
         assert len(read_zarr(tmp_path / "points.zarr").points["transcripts"].compute()) == len(expected)
         with monkeypatch.context() as limits:
+            limits.setattr("spatialdata_io.readers.xenium._transcripts._GZIP_BYTES", len(data))
+            pd.testing.assert_frame_equal(result.points["transcripts"].compute(), expected)
             limits.setattr("spatialdata_io.readers.xenium._transcripts._GZIP_BYTES", len(data) - 1)
             with pytest.raises(ReaderFormatError, match="decompress"):
                 result.points["transcripts"].compute()
+        compressed.write_bytes(gzip.compress(data.replace(b"qv", b"other", 1)))
+        with pytest.raises(ReaderFormatError, match="changed transcript header"):
+            result.points["transcripts"].compute()
         compressed.write_bytes(gzip.compress(data + b" " * 65536)[:-2])
         with pytest.raises(ReaderFormatError, match="gzip"):
             xenium(tmp_path, elements=("transcripts",)).points["transcripts"].compute()
         compressed.write_bytes(gzip.compress(b"x" * 100000))
-        with pytest.raises(ReaderFormatError, match="header"):
+        with pytest.raises(ReaderFormatError, match="CSV header exceeding 65536 bytes"):
             xenium(tmp_path, elements=("transcripts",))
+        with pytest.raises(ReaderFormatError, match="CSV header exceeding 65536 bytes"):
+            result.points["transcripts"].compute()
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_9, fx.XOA_3_0], ids=["integer", "hex", "polygon-sets"])
     def test_csv_and_native_levels_round_trip(self, tmp_path: Path, profile: fx.Profile) -> None:

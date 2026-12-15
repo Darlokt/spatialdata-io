@@ -36,6 +36,12 @@ class _GzipStream(io.RawIOBase):
         self._source = source
         self._decoder = zlib.decompressobj(_GZIP_WINDOW)
         self._pending = b""
+        self._position = 0
+
+    @override
+    def tell(self) -> int:
+        """Report decompressed bytes across members. BufferedReader subtracts unread bytes."""
+        return self._position
 
     @override
     def readable(self) -> bool:
@@ -71,6 +77,7 @@ class _GzipStream(io.RawIOBase):
 
             if decoded:
                 view[: len(decoded)] = decoded
+                self._position += len(decoded)
                 return len(decoded)
             if not chunk and not self._decoder.eof:
                 message = "compressed file ended before the end of a gzip member"

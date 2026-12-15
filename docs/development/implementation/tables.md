@@ -33,6 +33,13 @@ to Arrow. Keep batch iteration inside the block so even a late parse failure
 identifies the artifact and closes the stream. Plain input is the default.
 Set `compressed=True` on both `csv_header()` and `open_csv_stream()` when the
 logical artifact declares gzip. A resolved symlink target can have any suffix.
+
+To read a header and continue on the same stream, pass
+`csv_header(path, context=context, source=stream)`. The optional `max_bytes`
+counts decompressed header bytes, including any UTF-8 BOM and line ending.
+The stream stays open at the first data record. Use `stream.tell()` to include
+the consumed bytes in a limit on the whole file, even for gzip.
+
 When parsing a borrowed archive member or an in-memory buffer, wrap the Arrow
 read or iteration in `csv.streams.csv_errors(context=context, path=path)`.
 

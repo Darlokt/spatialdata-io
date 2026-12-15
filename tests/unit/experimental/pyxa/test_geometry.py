@@ -153,7 +153,7 @@ class TestReadBoundaries:
 
     @pytest.mark.parametrize(
         ("metadata", "error"),
-        [(None, "geo metadata"), (b"\xff", "outside UTF-8"), (b"{}", "unsupported GeoParquet")],
+        [(None, "geo metadata"), (b"\xff", "not valid UTF-8"), (b"{}", "unsupported GeoParquet")],
     )
     def test_geoparquet_requires_known_planar_encoding(
         self, tmp_path: Path, metadata: bytes | None, error: str

@@ -28,6 +28,26 @@ def _file(tmp_path: Path, payload: bytes) -> ArtifactFile:
 
 
 class TestCsvHeader:
+    def test_limit_counts_decompressed_bom_names_and_line_ending(self, tmp_path: Path) -> None:
+        line = '\ufeff"µ,m",n\r\n'.encode()
+        path = _file(tmp_path, gzip.compress(line + b"1,2\n"))
+        assert csv_header(path, context=_CONTEXT, compressed=True, max_bytes=len(line)) == ("µ,m", "n")
+        with pytest.raises(ReaderFormatError, match=f"at most {len(line) - 1} bytes") as raised:
+            csv_header(path, context=_CONTEXT, compressed=True, max_bytes=len(line) - 1)
+        assert raised.value.context == _CONTEXT
+        assert raised.value.path == path
+
+    @pytest.mark.parametrize("line", [b"\xff" * 100, b"abc\r\n", b"abcd\r\n"])
+    def test_limit_stops_after_one_extra_byte(self, tmp_path: Path, line: bytes) -> None:
+        with io.BytesIO(line) as source:
+            with pytest.raises(ReaderFormatError, match="at most 4 bytes"):
+                csv_header(tmp_path / "cells.csv", context=_CONTEXT, source=source, max_bytes=4)
+            assert source.tell() == 5
+
+    def test_negative_limit_cannot_trigger_unbounded_read(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="max_bytes"):
+            csv_header(tmp_path / "missing", context=_CONTEXT, max_bytes=-2)
+
     def test_opens_selected_gzip_encoding_on_suffixless_path(self, tmp_path: Path) -> None:
         path = tmp_path / "payload"
         path.write_bytes(gzip.compress(b"id,targ") + gzip.compress(b"et\n1,A\n"))
@@ -49,7 +69,9 @@ class TestCsvHeader:
     def test_crlf_across_header_read_boundary(self, tmp_path: Path) -> None:
         name = "a" * (64 * 1024 - 1)
         with io.BytesIO(name.encode() + b"\r\nvalue\r\n") as source:
-            assert csv_header(tmp_path / "table.csv", source=source, context=_CONTEXT) == (name,)
+            assert csv_header(tmp_path / "table.csv", source=source, context=_CONTEXT, max_bytes=len(name) + 2) == (
+                name,
+            )
             assert source.readline() == b"value\r\n"
 
     @pytest.mark.parametrize("size", [1024 * 1024 - 1, 1024 * 1024, 1024 * 1024 + 1])
@@ -68,7 +90,7 @@ class TestCsvHeader:
             with pytest.raises(ReaderFormatError, match="a header fitting an Arrow parser block") as caught:
                 csv_header(path, source=source, context=_CONTEXT)
 
-            assert source.tell() == 12
+            assert source.tell() == 9
             assert caught.value.context == _CONTEXT
             assert caught.value.path == path
 

@@ -37,7 +37,7 @@ from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context, warn_user
 from spatialdata_io.readers._utils.image.units import NGFF_LENGTHS_UM, length_um
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
-from spatialdata_io.readers._utils.metadata.json import parse_json_object
+from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
 if TYPE_CHECKING:
@@ -203,17 +203,6 @@ def _level(entry: object, path: Path, factors: tuple[Fraction, Fraction, Fractio
     raise _invalid(path, "a level with an array path, scale then translation", "unsupported level metadata")
 
 
-def _json(raw: bytes, path: Path) -> dict[str, object]:
-    """Decode one bounded UTF-8 Zarr metadata object using the strict JSON grammar."""
-    if len(raw) > _MAX_JSON:
-        raise _invalid(path, "at most 1 MiB per Zarr metadata object", "oversized metadata")
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise _invalid(path, "UTF-8 Zarr metadata", "invalid encoding") from error
-    return parse_json_object(text, context=MOSAIC_CONTEXT, path=path)
-
-
 def _zip_grids(archive: ZipFile, selected: MosaicSource) -> MosaicGrids:
     """Require unique, unencrypted, stored ZIP members for selected headers and image data.
 
@@ -236,7 +225,9 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource) -> MosaicGrids:
     if info.file_size > _MAX_JSON:
         raise _invalid(selected.path, "at most 1 MiB of group metadata", "oversized ZIP member")
 
-    levels, channels, assumed = _select(_json(archive.read(root), selected.path), selected)
+    levels, channels, assumed = _select(
+        parse_json_object(archive.read(root), context=MOSAIC_CONTEXT, path=selected.path), selected
+    )
     wrapper = root.removesuffix("zarr.json")
     keys = dict.fromkeys(level.key for level in levels.values())
 
@@ -257,7 +248,8 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource) -> MosaicGrids:
         leaf = f"{internal}/zarr.json"
         if leaf not in seen or archive.getinfo(leaf).file_size > _MAX_JSON:
             raise _invalid(selected.path, "a selected array with at most 1 MiB metadata", leaf)
-        arrays[key] = _array_source(selected, internal, _json(archive.read(leaf), selected.path))
+        header = parse_json_object(archive.read(leaf), context=MOSAIC_CONTEXT, path=selected.path)
+        arrays[key] = _array_source(selected, internal, header)
 
     return _grids(selected, arrays, levels, channels, assumed)
 
@@ -268,8 +260,7 @@ def _directory_grids(selected: MosaicSource, root: DatasetRoot) -> MosaicGrids:
     def header_at(key: str) -> dict[str, object]:
         """Open and read one contained metadata file up to the inspection limit."""
         file = root.file(key, context=MOSAIC_CONTEXT)
-        with file.open("rb") as stream:
-            return _json(stream.read(_MAX_JSON + 1), file)
+        return read_json_object(file, context=MOSAIC_CONTEXT, max_bytes=_MAX_JSON)
 
     levels, channels, assumed = _select(header_at("zarr.json"), selected)
     arrays = {
@@ -354,17 +345,17 @@ def inspect_mosaic(selected: MosaicSource) -> MosaicGrids:
     A shared image and label level needs one array inspection. Return
     only the metadata and validated paths needed after the archive closes.
     """
-    try:
-        if isinstance(selected.store, DatasetRoot):
-            grids = _directory_grids(selected, selected.store)
-        else:
+    if isinstance(selected.store, DatasetRoot):
+        grids = _directory_grids(selected, selected.store)
+    else:
+        try:
             with ZipFile(selected.store) as archive:
                 grids = _zip_grids(archive, selected)
-    except BadZipFile as error:
-        raise _invalid(selected.path, "a readable mosaic ZIP", str(error)) from error
-    except OSError as error:
-        add_reader_context(error, context=MOSAIC_CONTEXT, path=selected.path)
-        raise
+        except BadZipFile as error:
+            raise _invalid(selected.path, "a readable mosaic ZIP", str(error)) from error
+        except OSError as error:
+            add_reader_context(error, context=MOSAIC_CONTEXT, path=selected.path)
+            raise
 
     if grids.assumed_um_axes:
         warn_user(

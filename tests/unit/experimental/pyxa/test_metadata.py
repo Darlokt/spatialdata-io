@@ -30,6 +30,18 @@ def store(tmp_path: Path) -> Path:
 
 
 class TestInspectMosaic:
+    @pytest.mark.parametrize("key", ["zarr.json", "scale0/image/zarr.json"])
+    def test_directory_metadata_limit_per_file(self, store: Path, key: str) -> None:
+        source = MosaicSource(DatasetRoot(ArtifactDirectory(store), "strict"), image_level=0, label_level=None)
+        path = store / key
+        data = path.read_bytes().ljust(1024**2)
+        path.write_bytes(data)
+        assert inspect_mosaic(source).image is not None
+        path.write_bytes(data + b" ")
+        with pytest.raises(ReaderFormatError, match="oversized") as raised:
+            inspect_mosaic(source)
+        assert raised.value.path == path
+
     def test_selects_the_stored_grid_including_independent_origins(self, store: Path) -> None:
         with pytest.warns(UserWarning, match="pyxa.*z, y, x.*Assuming micrometres"):
             grids = inspect_mosaic(

@@ -23,7 +23,7 @@ _HEADER_READ_BYTES = 64 * 1024
 _MAX_ARROW_BLOCK_BYTES = 2**31 - 1  # ReadOptions.block_size is a signed 32-bit integer.
 
 
-def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: ReaderErrorContext) -> bytes:
+def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: ReaderErrorContext, limit: int) -> bytes:
     """Read one LF or CRLF header, leaving the stream at the first data record.
 
     A bare CR is invalid. Check each piece as it arrives so a CR-delimited
@@ -33,23 +33,19 @@ def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: Rea
     pieces: list[bytes] = []
     size = 0
 
-    while part := source.readline(_HEADER_READ_BYTES):
-        carriage_return = part.find(b"\r")
-        if carriage_return >= 0:
-            if carriage_return == len(part) - 1:
-                # CR and LF may straddle the read boundary.
-                part += source.read(1)
-            if carriage_return != len(part) - 2 or not part.endswith(b"\r\n"):
-                raise context.error(
-                    path, found="a bare carriage return in the CSV header", expected="LF or CRLF line endings"
-                )
-
+    while part := source.readline(min(_HEADER_READ_BYTES, limit - size + 1)):
+        # A split CRLF needs one more byte unless the CR already proves overflow.
+        if part.endswith(b"\r") and size + len(part) <= limit:
+            part += source.read(1)
         size += len(part)
-        if size > _MAX_ARROW_BLOCK_BYTES:
+        if size > limit:
+            expected = f"a header of at most {limit} bytes including the line ending"
+            if limit == _MAX_ARROW_BLOCK_BYTES:
+                expected = "a header fitting an Arrow parser block"
+            raise context.error(path, found=f"a CSV header exceeding {limit} bytes", expected=expected)
+        if b"\r" in part.removesuffix(b"\r\n"):
             raise context.error(
-                path,
-                found=f"a CSV header exceeding {_MAX_ARROW_BLOCK_BYTES} bytes",
-                expected="a header fitting an Arrow parser block",
+                path, found="a bare carriage return in the CSV header", expected="LF or CRLF line endings"
             )
 
         pieces.append(part)
@@ -61,17 +57,29 @@ def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: Rea
 
 @overload
 def csv_header(
-    path: Path, /, *, context: ReaderErrorContext, compressed: bool = False, delimiter: str = ","
+    path: Path,
+    /,
+    *,
+    context: ReaderErrorContext,
+    compressed: bool = False,
+    delimiter: str = ",",
+    max_bytes: int | None = None,
 ) -> tuple[str, ...]: ...
 
 
 @overload
 def csv_header(
-    path: Path, /, *, context: ReaderErrorContext, source: IO[bytes] | io.BufferedIOBase, delimiter: str = ","
+    path: Path,
+    /,
+    *,
+    context: ReaderErrorContext,
+    source: IO[bytes] | io.BufferedIOBase,
+    delimiter: str = ",",
+    max_bytes: int | None = None,
 ) -> tuple[str, ...]: ...
 
 
-def csv_header(
+def csv_header(  # noqa: PLR0913 - Each overload accepts either a borrowed stream or a compression flag.
     path: Path,
     /,
     *,
@@ -79,6 +87,7 @@ def csv_header(
     source: IO[bytes] | io.BufferedIOBase | None = None,
     compressed: bool = False,
     delimiter: str = ",",
+    max_bytes: int | None = None,
 ) -> tuple[str, ...]:
     """Parse the header record of a CSV with Arrow's grammar.
 
@@ -97,6 +106,9 @@ def csv_header(
         a stream owns its decompression.
     delimiter
         Field delimiter, such as a tab for a named TSV artifact.
+    max_bytes
+        Optional positive limit on the decompressed header, including any
+        UTF-8 byte-order mark and the line ending.
 
     Returns
     -------
@@ -110,7 +122,7 @@ def csv_header(
     ReaderFormatError
         If the line is not a header Arrow can parse (empty, not UTF-8, a quoted
         name spanning lines, or the last line of a file without a final
-        newline), or a name occurs more than once.
+        newline), exceeds the limit, or a name occurs more than once.
     OSError
         If ``path`` cannot be read. The error gains a note naming ``context``.
 
@@ -120,12 +132,16 @@ def csv_header(
     parser block. The stream is read in smaller increments so a bare carriage
     return is detected promptly.
     """
+    limit = _MAX_ARROW_BLOCK_BYTES if max_bytes is None else min(max_bytes, _MAX_ARROW_BLOCK_BYTES)
+    if limit <= 0:
+        message = "max_bytes must be positive"
+        raise ValueError(message)
     if source is None:
         with streams.open_binary_stream(path, context=context, compressed=compressed) as stream:
-            line = _header_line(stream, path, context)
+            line = _header_line(stream, path, context, limit)
     else:
         try:
-            line = _header_line(source, path, context)
+            line = _header_line(source, path, context, limit)
         except OSError as error:
             add_reader_context(error, context=context, path=path)
             raise

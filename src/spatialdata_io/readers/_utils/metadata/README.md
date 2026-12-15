@@ -10,30 +10,24 @@ from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_
 
 `read_json_object()` consumes an `ArtifactFile` already normalized by the
 shared path package. It does not resolve, stat, or revalidate the path.
-`parse_json_object()` applies the same contract to JSON text embedded in
-another container, such as an HDF5 attribute, and names the storing artifact
-in failures. The calling reader supplies a `ReaderErrorContext`.
+Pass `max_bytes` to enforce a reader's file size limit before decoding. The
+read includes at most one extra byte to detect overflow.
+`parse_json_object()` applies the same contract to embedded text or UTF-8
+bytes. The reader owns the container and bounds the member read. Both
+functions take a `ReaderErrorContext`.
 
 ## JSON contract
 
-The function:
+Files and embedded bytes must contain strict UTF-8 without a byte-order mark.
+The parser requires a top-level object and returns newly owned plain
+dictionaries. It rejects duplicate decoded keys at every level, `NaN`,
+`Infinity`, `-Infinity`, overflowing floats such as `1e400` and integers
+outside the finite float range.
 
-- consumes one owned strict UTF-8 text stream through the standard JSON decoder;
-- requires a top-level object and returns newly owned plain dictionaries;
-- rejects duplicate decoded object names at every nesting level;
-- rejects `NaN`, `Infinity`, `-Infinity`, finite-syntax float overflow such
-  as `1e400`, and integers beyond the float range during the parse, so readers
-  can convert every accepted number to `float`;
-- closes the source on success and failure and retains no file-backed state;
-- preserves open, read, and close `OSError` instances with contextual notes;
-  and
-- reports malformed external content with contextual `ReaderFormatError`.
-
-Parsing is intentionally eager because layout, version, scale, and
-transformation decisions need the metadata immediately. There is no arbitrary
-file-size acceptance limit. The standard decoder materializes the text and
-decoded object; it is not an incremental JSON parser.
-Sparse storage and delayed execution do not apply to this boundary.
+Parsing is eager. Without a limit, the reader consumes the whole file.
+It closes the stream on success and failure. I/O errors retain their
+original exception and gain a note naming the artifact. Malformed content
+raises a contextual `ReaderFormatError`.
 
 ## HDF5 text attributes
 

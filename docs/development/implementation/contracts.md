@@ -114,10 +114,12 @@ for external inputs. Document `Raises` and `Warns` and
 
 ## Read metadata and attach provenance
 
-Use `metadata.json.read_json_object()` for a small file and
-`metadata.json.parse_json_object()` for embedded text. Both read eagerly,
-require a top-level object with unique keys and finite numbers, and impose
-no size cap. Enforce any size bound first. Use
+Use `metadata.json.read_json_object(path, context=context, max_bytes=limit)`
+when the reader sets a file size limit. Omit `max_bytes` to read the whole
+file. For embedded text or UTF-8 bytes, enforce any size limit in the
+container before reading and pass the result to `metadata.json.parse_json_object()`.
+Both functions parse eagerly and require a top-level object with unique keys
+and finite numbers. Use
 `metadata.hdf5.decode_hdf5_text()` for scalar UTF-8 attributes and a safe
 loader for YAML. Validate vendor keys and units in the reader.
 

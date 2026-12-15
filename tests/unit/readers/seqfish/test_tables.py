@@ -261,7 +261,7 @@ class TestProjections:
     def test_bounded_header_before_decoding(self, tmp_path: Path) -> None:
         path, _ = _sources(tmp_path)
         path.write_bytes(b",\xff" + b"x" * (1024 * 1024))
-        with pytest.raises(ReaderFormatError, match="oversized count header"):
+        with pytest.raises(ReaderFormatError, match="CSV header exceeding 1048576 bytes"):
             read_counts(path, "features")
 
     def test_misleading_suffix_bom_and_rewind(self, tmp_path: Path) -> None:

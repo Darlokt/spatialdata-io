@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
-from spatialdata_io.readers._utils.metadata.json import parse_json_object
+from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
 from spatialdata_io.readers.atera._version import native_version
 
 if TYPE_CHECKING:
@@ -111,14 +111,7 @@ class Manifest:
 def read_manifest(path: ArtifactFile) -> Manifest:
     """Validate the manifest version, Atera chemistry and optional producer release."""
     context = ReaderErrorContext("atera", "experiment.spatial")
-    with path.open("rb") as stream:
-        raw = stream.read(_MANIFEST_LIMIT + 1)
-    if len(raw) > _MANIFEST_LIMIT:
-        raise context.error(path, expected="at most 1 MiB of JSON metadata", found="larger file")
-    try:
-        fields = parse_json_object(raw.decode("utf-8"), context=context, path=path)
-    except UnicodeDecodeError as error:
-        raise context.error(path, expected="UTF-8 JSON", found=str(error)) from error
+    fields = read_json_object(path, context=context, max_bytes=_MANIFEST_LIMIT)
 
     version = native_version(fields.get("major_version"), fields.get("minor_version"), artifact=path)
     context = ReaderErrorContext("atera", "experiment.spatial", version)

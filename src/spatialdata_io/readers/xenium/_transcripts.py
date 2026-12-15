@@ -31,7 +31,6 @@ References
 
 from __future__ import annotations
 
-import io
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -72,7 +71,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._layout import TabularSource
     from spatialdata_io.readers.xenium._version import Family
 
@@ -173,25 +171,14 @@ def _normalize_block(block: pd.DataFrame, spec: _Partitioning) -> pd.DataFrame:
     return frame
 
 
-def _gzip_header(path: ArtifactFile, context: ReaderErrorContext) -> tuple[str, ...]:
-    """Bound header discovery even if an old compressed export lacks a newline."""
-    with open_csv_stream(path, context=context, compressed=True) as stream:
-        header = stream.readline(_GZIP_HEADER_BYTES + 1)
-    if len(header) > _GZIP_HEADER_BYTES:
-        raise context.error(path, found="oversized transcript header", expected="a gzip CSV header up to 64 KiB")
-    with io.BytesIO(header) as source:
-        return csv_header(path, context=context, source=source)
-
-
 def _gzip_partition(spec: _Partitioning, names: tuple[str, ...], schema: pa.Schema) -> pd.DataFrame:
     """Decode a legacy stream once per execution, including concatenated gzip members."""
     path = spec.source.file
     with open_csv_stream(path, context=spec.context, compressed=True) as stream:
-        header = stream.readline(_GZIP_HEADER_BYTES + 1)
-        with io.BytesIO(header) as source:
-            if len(header) > _GZIP_HEADER_BYTES or csv_header(path, context=spec.context, source=source) != names:
-                raise spec.context.error(path, found="changed transcript header", expected="the original CSV header")
-        remaining = _GZIP_BYTES - len(header)
+        header = csv_header(path, context=spec.context, source=stream, max_bytes=_GZIP_HEADER_BYTES)
+        if header != names:
+            raise spec.context.error(path, found="changed transcript header", expected="the original CSV header")
+        remaining = _GZIP_BYTES - stream.tell()
         block = bytearray()
         while chunk := stream.read(min(1024 * 1024, remaining - len(block) + 1)):
             if len(block) + len(chunk) > remaining:
@@ -261,7 +248,10 @@ def _partitions(
             validate_parquet_types(schema, source.types, path=path, context=context)
             row_counts = [parquet.metadata.row_group(index).num_rows for index in range(parquet.num_row_groups)]
     else:
-        names = _gzip_header(path, context) if source.kind == "csv_gz" else csv_header(path, context=context)
+        compressed = source.kind == "csv_gz"
+        names = csv_header(
+            path, context=context, compressed=compressed, max_bytes=_GZIP_HEADER_BYTES if compressed else None
+        )
         types = transcript_columns(names, source.types, path=path, context=context)
 
     spec = _Partitioning(
