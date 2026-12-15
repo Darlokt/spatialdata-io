@@ -900,12 +900,25 @@ def test_all_coarse_calibration_requires_bins_alone(tmp_path: Path, extra: str) 
         assert visium_hd(tmp_path, elements=("bins",)).labels
 
 
-def test_all_nucleus_boundaries_without_mappings(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "segmented_outputs/barcode_mappings.parquet",
+        "binned_outputs/square_002um/raw_feature_bc_matrix.h5",
+        "segmented_outputs/filtered_feature_cell_matrix.h5",
+    ],
+)
+def test_optional_nucleus_counts(tmp_path: Path, missing: str) -> None:
     write_bundle(tmp_path)
-    (tmp_path / "segmented_outputs/barcode_mappings.parquet").unlink()
+    if missing.endswith("cell_matrix.h5"):
+        (tmp_path / "segmented_outputs/cell_segmentations.geojson").unlink()
+    (tmp_path / missing).unlink()
+
     result = visium_hd(tmp_path, elements="all")
     assert "nucleus_boundaries" in result.shapes
     assert "nucleus_table" not in result.tables
+    with pytest.raises(FileNotFoundError, match=(tmp_path / missing).name):
+        visium_hd(tmp_path, elements=("nucleus_table",))
 
 
 def test_all_native_grid_can_supply_only_calibration(tmp_path: Path) -> None:
@@ -916,8 +929,14 @@ def test_all_native_grid_can_supply_only_calibration(tmp_path: Path) -> None:
     assert set(result.images) == {"cytassist_image", "hires_image", "lowres_image"}
     assert not result.tables
 
+    with pytest.raises(ValueError, match="bin_geometry requires available bins"):
+        visium_hd(tmp_path, elements="all", bin_geometry="labels")
+    with pytest.raises(ValueError, match="cell_counts requires"):
+        visium_hd(tmp_path, elements="all", cell_counts="raw")
     with pytest.raises(FileNotFoundError, match=r"filtered_feature_bc_matrix\.h5"):
         visium_hd(tmp_path, elements="all", bin_sizes=(2,))
+    with pytest.raises(FileNotFoundError, match=r"filtered_feature_bc_matrix\.h5"):
+        visium_hd(tmp_path)
 
 
 def test_docstring_visium_hd(tmp_path: Path, run_docstring: RunDocstring) -> None:

@@ -48,6 +48,18 @@ def _remove_counts(root: Path) -> None:
 
 
 class TestSourceIdentity:
+    def test_first_conflict_follows_bin_size_before_segmentation(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path)
+        _set_library(tmp_path / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5", "native")
+        coarse = tmp_path / "binned_outputs/square_008um/filtered_feature_bc_matrix.h5"
+        _set_library(coarse, "coarse")
+        _set_library(tmp_path / "segmented_outputs/filtered_feature_cell_matrix.h5", "cells")
+
+        with pytest.raises(ReaderFormatError) as error:
+            visium_hd(tmp_path, elements="all", bin_sizes=(8, 2))
+        assert str(coarse) in str(error.value)
+        assert "native" in str(error.value)
+
     @pytest.mark.parametrize(
         ("relative", "version"),
         [

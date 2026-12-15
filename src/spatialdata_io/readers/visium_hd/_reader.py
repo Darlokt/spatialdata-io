@@ -6,6 +6,12 @@ table follows matrix order, while a label is a one-based row number.
 Nuclei borrow the selected cell population and aggregate raw native
 counts before any joint bin output takes ownership of that matrix.
 
+The reader checks option combinations before opening the dataset.
+Discovery resolves file-dependent choices and reconciles identities
+before calibration. The source readers close their files after reading
+metadata, positions and counts. Keep raster inputs available for lazy
+pixel reads after this function returns.
+
 References
 ----------
 - `10x Genomics, Space Ranger spatial outputs
@@ -36,12 +42,10 @@ from spatialdata_io.readers.visium_hd._images import make_image_options, read_im
 from spatialdata_io.readers.visium_hd._layout import (
     BinCounts,
     BinGeometry,
-    Cells,
-    CountedNuclei,
     DepositedBins,
     Element,
-    NucleusTable,
     Selection,
+    counted_nuclei,
     discover_layout,
 )
 from spatialdata_io.readers.visium_hd._metadata import (
@@ -131,13 +135,13 @@ def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFacto
 
 def _raw_for_nuclei(layout: VisiumHDLayout, native: Counts | None, shape: tuple[int, int]) -> Counts | None:
     """Reuse the calibrated raw population, or validate the aggregation-only matrix."""
-    source = layout.segmentation
-    if not isinstance(source, Cells | NucleusTable) or not isinstance(source.nuclei, CountedNuclei):
+    nuclei = counted_nuclei(layout.segmentation)
+    if nuclei is None:
         return None
     if layout.native is not None and layout.native.role == "raw":
         return native
     version = layout.identity.spaceranger_version
-    raw = read_counts(source.nuclei.raw, role="raw", version=version)
+    raw = read_counts(nuclei.raw, role="raw", version=version)
     parse_bin_barcodes(raw.obs.index, 2, shape, raw.path, version=version)
     return raw
 
@@ -152,8 +156,7 @@ def _selection(  # noqa: PLR0913 - Public product choices.
     fullres_image_file: str | Path | None,
 ) -> Selection:
     """Check product dependencies before resolving any paths."""
-    selection = select_elements(elements, get_args(Element))
-    items = None if selection == "all" else selection
+    selected = select_elements(elements, get_args(Element))
     sizes = _bin_sizes(bin_sizes)
     _choice(bin_geometry, parameter="bin_geometry", choices=get_args(BinGeometry))
     _choice(bin_counts, parameter="bin_counts", choices=get_args(BinCounts))
@@ -162,13 +165,12 @@ def _selection(  # noqa: PLR0913 - Public product choices.
         message = "fullres_image_file must be a string or path."
         raise TypeError(message)
 
-    if bin_geometry == "source_points" and (
-        (items is not None and items != {"bins"}) or fullres_image_file is not None or cell_counts != "filtered"
-    ):
+    selection = Selection(selected, sizes, bin_counts, cell_counts, fullres_image_file, bin_geometry)
+    if bin_geometry == "source_points" and not selection.allows_bins_only:
         message = "source_points requires bins alone without fullres_image_file or cell_counts."
         raise ValueError(message)
 
-    if items is not None:
+    if (items := selection.explicit_elements) is not None:
         if "bins" not in items and (sizes != "all" or bin_counts != "filtered" or bin_geometry != "auto"):
             message = "bin_sizes, bin_counts and bin_geometry require bins."
             raise ValueError(message)
@@ -183,9 +185,7 @@ def _selection(  # noqa: PLR0913 - Public product choices.
         message = "bin_counts='raw_probe' requires bin_sizes=(2,)."
         raise ValueError(message)
 
-    return Selection(
-        items, sizes, bin_counts, cell_counts, fullres_image_file, bin_geometry, discover_all=selection == "all"
-    )
+    return selection
 
 
 def visium_hd(  # noqa: PLR0913 - Explicit format choices.

@@ -12,6 +12,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium_hd._layout import (
     Cells,
     CountedNuclei,
+    DepositedBins,
     NucleusTable,
     Selection,
     VisiumHDLayout,
@@ -75,7 +76,7 @@ class TestDiscoverLayout:
             (tmp_path / "other_binned_outputs").mkdir()
             (tmp_path / "binned_outputs").rename(tmp_path / "other_binned_outputs/binned_outputs")
         with pytest.raises(ReaderFormatError, match=r"candidates|prefix"):
-            discover_layout(tmp_path, Selection(discover_all=True))
+            discover_layout(tmp_path, Selection(elements="all"))
         if conflict != "bins":
             discover_layout(tmp_path, Selection(elements=frozenset({"bins"})))
 
@@ -138,7 +139,7 @@ class TestDiscoverLayout:
         images.mkdir(parents=True)
         (images / "tissue_hires_image.png").touch()
         with pytest.raises(ReaderFormatError, match="native 2"):
-            discover_layout(tmp_path, Selection(discover_all=True))
+            discover_layout(tmp_path, Selection(elements="all"))
         discover_layout(tmp_path, Selection(elements=frozenset({"bins"})))
 
     def test_selected_raw_and_nested_mappings(self, tmp_path: Path) -> None:
@@ -167,6 +168,30 @@ class TestDiscoverLayout:
         selection = replace(_DEFAULT, bin_sizes=(2,), bin_counts="raw_probe")
         with pytest.raises(FileNotFoundError, match=r"raw_probe_bc_matrix\.h5"):
             discover_layout(tmp_path, selection)
+
+    def test_explicit_points_skip_unselected_calibration_and_companions(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(8,), segmented=False)
+        (tmp_path / "binned_outputs/square_002um").touch()
+        (tmp_path / "other_feature_slice.h5").touch()
+        (tmp_path / "segmented_outputs").touch()
+        (tmp_path / "spatial").touch()
+
+        selection = Selection(elements=frozenset({"bins"}), bin_sizes=(8,), bin_geometry="source_points")
+        layout = discover_layout(tmp_path, selection)
+        assert isinstance(layout, DepositedBins)
+        assert [grid.size_um for grid in layout.bins] == [8]
+
+    def test_all_points_detect_images_on_unselected_native_grid(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2, 8), segmented=False, images=True)
+        selection = Selection(elements="all", bin_sizes=(8,), bin_geometry="source_points")
+        with pytest.raises(ReaderFormatError, match="images or segmentation with a bins-only layout"):
+            discover_layout(tmp_path, selection)
+
+    def test_all_requires_a_product_beyond_calibration(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,), segmented=False)
+        (tmp_path / "binned_outputs/square_002um/filtered_feature_bc_matrix.h5").unlink()
+        with pytest.raises(ReaderFormatError, match="no available elements"):
+            discover_layout(tmp_path, Selection(elements="all"))
 
     def test_root_mappings(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
