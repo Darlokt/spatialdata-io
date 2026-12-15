@@ -39,9 +39,9 @@ class TestReaderErrorContext:
         )
 
     def test_omits_optional_fields(self) -> None:
-        assert ReaderErrorContext(reader="visium", artifact="counts").describe() == (
-            "reader 'visium', artifact 'counts'"
-        )
+        context = ReaderErrorContext(reader="visium", artifact="counts")
+        assert context.describe() == "reader 'visium', artifact 'counts'"
+        assert context.error(found="two", expected="one").path is None
 
     def test_describes_failure(self, tmp_path: Path) -> None:
         context = ReaderErrorContext(reader="curio", artifact="counts")
@@ -52,6 +52,17 @@ class TestReaderErrorContext:
         assert context.describe_failure(found="two", expected="one") == (
             "reader 'curio', artifact 'counts': expected one; found two."
         )
+
+    @pytest.mark.parametrize("path", [None, Path("cells.parquet")])
+    def test_structured_error(self, path: Path | None) -> None:
+        context = ReaderErrorContext("xenium", "cells", "4.0")
+        error = context.error(path, found="duplicate ID", expected="unique IDs")
+        assert isinstance(error, ReaderFormatError)
+        assert error.context is context
+        assert error.path == path
+        assert error.found == "duplicate ID"
+        assert error.expected == "unique IDs"
+        assert str(error) == context.describe_failure(path=path, found=error.found, expected=error.expected)
 
     def test_is_frozen_and_slotted(self) -> None:
         context = ReaderErrorContext(reader="reader", artifact="artifact")

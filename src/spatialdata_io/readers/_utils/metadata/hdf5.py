@@ -25,12 +25,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 
 def decode_hdf5_text(value: object, /, *, attribute: str, context: ReaderErrorContext, path: Path) -> str:
@@ -68,11 +66,8 @@ def decode_hdf5_text(value: object, /, *, attribute: str, context: ReaderErrorCo
         except UnicodeEncodeError as error:
             raise _not_utf8(attribute, context=context, path=path) from error
     if not isinstance(value, bytes | np.bytes_):
-        raise ReaderFormatError(
-            context=context,
-            found=f"attribute {attribute!r} with value type {type(value).__name__}",
-            expected="UTF-8 text",
-            path=path,
+        raise context.error(
+            path, found=f"attribute {attribute!r} with value type {type(value).__name__}", expected="UTF-8 text"
         )
 
     try:
@@ -80,14 +75,10 @@ def decode_hdf5_text(value: object, /, *, attribute: str, context: ReaderErrorCo
     except UnicodeDecodeError as error:
         raise _not_utf8(attribute, context=context, path=path) from error
     if not text:
-        raise ReaderFormatError(
-            context=context, found=f"empty attribute {attribute!r}", expected="nonempty text", path=path
-        )
+        raise context.error(path, found=f"empty attribute {attribute!r}", expected="nonempty text")
     return text
 
 
 def _not_utf8(attribute: str, *, context: ReaderErrorContext, path: Path) -> ReaderFormatError:
     """Describe an attribute whose stored bytes are not UTF-8."""
-    return ReaderFormatError(
-        context=context, found=f"non-UTF-8 bytes in attribute {attribute!r}", expected="UTF-8 text", path=path
-    )
+    return context.error(path, found=f"non-UTF-8 bytes in attribute {attribute!r}", expected="UTF-8 text")

@@ -33,7 +33,7 @@ import numpy as np
 from spatialdata.transformations import Affine, Identity, Scale
 
 from spatialdata_io.readers._akoya._transforms import Placement, has_finite_inverse, validate_xy_affine
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 
 if TYPE_CHECKING:
@@ -98,9 +98,7 @@ def read_experiment(path: ArtifactFile) -> Calibration:
         or not producer_version.strip()
         or not re.fullmatch(r"[\w.+ ()-]+", producer_version)
     ):
-        raise ReaderFormatError(
-            context=context, path=path, found=repr(producer_version), expected="a nonblank producer version string"
-        )
+        raise context.error(path, found=repr(producer_version), expected="a nonblank producer version string")
     context = ReaderErrorContext("codex", "experiment calibration", detected_version=producer_version)
 
     # Both HuBMAP Akoya acquisition schemas require these fields with the same types.
@@ -113,9 +111,8 @@ def read_experiment(path: ArtifactFile) -> Calibration:
         or not isinstance(pitch, (int, float))
         or any(type(size) is not int or size <= 0 for size in (width, height))
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             expected="Akoya acquisition metadata with numeric zPitch and positive integer tileWidth and tileHeight",
             found=f"zPitch={pitch!r}, tileWidth={width!r}, tileHeight={height!r}",
         )
@@ -123,14 +120,10 @@ def read_experiment(path: ArtifactFile) -> Calibration:
     # Strict JSON numbers are finite; booleans are ints in Python but never a size.
     value = metadata.get("xyResolution")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise ReaderFormatError(
-            context=context, path=path, found=repr(value), expected="positive xyResolution in nm/pixel"
-        )
+        raise context.error(path, found=repr(value), expected="positive xyResolution in nm/pixel")
     size_um = value / 1000
     if size_um == 0:
-        raise ReaderFormatError(
-            context=context, path=path, found=repr(value), expected="representable positive micrometre scale"
-        )
+        raise context.error(path, found=repr(value), expected="representable positive micrometre scale")
     return Calibration(size_um, _EXPERIMENT_SOURCE, producer_version)
 
 

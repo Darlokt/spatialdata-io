@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.atera._archive import array, group_at, matrix_error
 
 if TYPE_CHECKING:
@@ -39,6 +38,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from zarr.core.metadata import ArrayMetadata
 
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
@@ -49,9 +49,8 @@ def cell_boxes(
     boxes = array(group, "bboxes")
     units = group.attrs.get("spatial_units")
     if units != "microns" or boxes.dtype != np.float32 or boxes.shape != (4 * count,):
-        raise ReaderFormatError(
-            context=context,
-            path=artifact,
+        raise context.error(
+            artifact,
             expected="one flat float32 XY box in micrometres per cell",
             found=f"bboxes shape {boxes.shape}, dtype {boxes.dtype}, units {units!r}",
         )

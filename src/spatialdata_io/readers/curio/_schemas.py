@@ -19,13 +19,13 @@ import pyarrow.compute as pc
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, CLUSTERS, H5AD, METRICS, MORAN
 
 if TYPE_CHECKING:
     import anndata as ad
     import pandas as pd
 
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 CLUSTER_TYPES = pa.schema([("bead_id", pa.string()), ("cluster", pa.string())])
@@ -38,7 +38,7 @@ LINK_METADATA = (POSITIONS_KEY, TableModel.ATTRS_KEY)
 
 def _error(context: ReaderErrorContext, path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
     """Identify the offending Seeker artifact and its expected contents."""
-    return ReaderFormatError(context=context, path=path, found=found, expected=expected)
+    return context.error(path, found=found, expected=expected)
 
 
 def validate_h5ad(table: ad.AnnData, path: ArtifactFile) -> None:

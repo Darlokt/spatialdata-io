@@ -80,18 +80,14 @@ QUANTIFICATION_CONTEXT = ReaderErrorContext("mcmicro", "quantification")
 def validate_columns(columns: Sequence[str], path: ArtifactFile, *, context: ReaderErrorContext) -> None:
     """Reject empty and NUL-containing field names after duplicate checks."""
     if not columns or any(not name or "\x00" in name for name in columns):
-        raise ReaderFormatError(
-            context=context, path=path, found=f"header {list(columns)!r}", expected="nonempty field names"
-        )
+        raise context.error(path, found=f"header {list(columns)!r}", expected="nonempty field names")
 
 
 def marker_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema:
     """Require the marker-name field and preserve every panel column as exact text."""
     validate_columns(columns, path, context=MARKERS_CONTEXT)
     if MARKER_NAME not in columns:
-        raise ReaderFormatError(
-            context=MARKERS_CONTEXT, path=path, found=f"columns {list(columns)!r}", expected=f"a {MARKER_NAME!r} column"
-        )
+        raise MARKERS_CONTEXT.error(path, found=f"columns {list(columns)!r}", expected=f"a {MARKER_NAME!r} column")
     return pa.schema([(name, pa.string()) for name in columns])
 
 
@@ -116,7 +112,7 @@ def canonical_markers(names: Sequence[str]) -> tuple[str, ...]:
 
 def _panel_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
     """Report the offending marker declaration in its source file."""
-    return ReaderFormatError(context=MARKERS_CONTEXT, path=path, found=found, expected=expected)
+    return MARKERS_CONTEXT.error(path, found=found, expected=expected)
 
 
 def report_panel(frame: pd.DataFrame, path: ArtifactFile) -> pd.DataFrame:
@@ -190,17 +186,12 @@ def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: 
     subtraction can leave gaps in the original numbering.
     """
     if frame.empty:
-        raise ReaderFormatError(
-            context=MARKERS_CONTEXT, path=path, found="no markers", expected="one row per registered image channel"
-        )
+        raise MARKERS_CONTEXT.error(path, found="no markers", expected="one row per registered image channel")
 
     names = frame[MARKER_NAME]
     if names.eq("").any() or names.str.contains("\x00", regex=False).any():
-        raise ReaderFormatError(
-            context=MARKERS_CONTEXT,
-            path=path,
-            found="empty or NUL-containing marker names",
-            expected="nonempty marker names",
+        raise MARKERS_CONTEXT.error(
+            path, found="empty or NUL-containing marker names", expected="nonempty marker names"
         )
 
     if panel_format != "markers":
@@ -217,9 +208,8 @@ def normalize_markers(frame: pd.DataFrame, path: ArtifactFile, *, panel_format: 
 
     features = canonical_markers(names.tolist())
     if len(set(features)) != len(features):
-        raise ReaderFormatError(
-            context=MARKERS_CONTEXT,
-            path=path,
+        raise MARKERS_CONTEXT.error(
+            path,
             found=f"MCQuant feature IDs {list(features)!r} with generated collisions",
             expected="unique IDs after suffixing repeated marker names",
         )
@@ -247,11 +237,8 @@ def _property_names(options: str, features: tuple[str, ...], path: ArtifactFile)
         values = raw.removeprefix("=").split()
         allowed = {"perimeter", "bbox"} if kind == "mask" else {"intensity_max"}
         if not values or set(values) - allowed:
-            raise ReaderFormatError(
-                context=QUANTIFICATION_CONTEXT,
-                path=path,
-                found=f"unsupported {kind} properties",
-                expected=f"literal properties from {sorted(allowed)}",
+            raise QUANTIFICATION_CONTEXT.error(
+                path, found=f"unsupported {kind} properties", expected=f"literal properties from {sorted(allowed)}"
             )
     # A report may omit custom flags. Reserve ambiguous generated names even
     # when the surviving CSV has no duplicate header.
@@ -273,27 +260,22 @@ def quantification_columns(
     feature_set = set(features)
     conflicts = sorted(feature_set.intersection(_property_names(options, features, path)))
     if conflicts:
-        raise ReaderFormatError(
-            context=QUANTIFICATION_CONTEXT,
-            path=path,
+        raise QUANTIFICATION_CONTEXT.error(
+            path,
             found=f"canonical marker IDs {conflicts!r} overlap required quantification fields",
             expected="marker IDs distinct from identity, morphology and generated property fields",
         )
 
     missing = [name for name in (CELL_ID, *features, *CENTROIDS) if name not in columns]
     if missing:
-        raise ReaderFormatError(
-            context=QUANTIFICATION_CONTEXT,
-            path=path,
+        raise QUANTIFICATION_CONTEXT.error(
+            path,
             found=f"missing columns {missing!r}",
             expected=f"{CELL_ID!r}, every canonical marker and both centroids",
         )
     if REGION_KEY in columns:
-        raise ReaderFormatError(
-            context=QUANTIFICATION_CONTEXT,
-            path=path,
-            found=f"a source {REGION_KEY!r} column",
-            expected="no reader-owned linkage column",
+        raise QUANTIFICATION_CONTEXT.error(
+            path, found=f"a source {REGION_KEY!r} column", expected="no reader-owned linkage column"
         )
 
     # The panel defines the expression columns. Other numeric fields describe morphology.
@@ -319,27 +301,20 @@ def validate_measurements(
     """Validate required values, positive label IDs and finite nullable morphology."""
     for name in (CELL_ID, *columns.features, *CENTROIDS):
         if batch.column(name).null_count:
-            raise ReaderFormatError(
-                context=QUANTIFICATION_CONTEXT,
-                path=path,
-                found=f"missing {name!r} values",
-                expected=f"nonempty required {name!r} fields",
+            raise QUANTIFICATION_CONTEXT.error(
+                path, found=f"missing {name!r} values", expected=f"nonempty required {name!r} fields"
             )
 
     identifiers = batch.column(CELL_ID)
     if pc.call_function("min", [identifiers]).as_py() == 0:
-        raise ReaderFormatError(
-            context=QUANTIFICATION_CONTEXT,
-            path=path,
-            found="zero CellID",
-            expected="positive integer label IDs; zero is background",
+        raise QUANTIFICATION_CONTEXT.error(
+            path, found="zero CellID", expected="positive integer label IDs; zero is background"
         )
     maximum = pc.call_function("max", [identifiers]).as_py()
     limit = np.iinfo(label_dtype).max
     if maximum is not None and maximum > limit:
-        raise ReaderFormatError(
-            context=QUANTIFICATION_CONTEXT,
-            path=path,
+        raise QUANTIFICATION_CONTEXT.error(
+            path,
             found=f"{CELL_ID!r} value {maximum} above {limit}",
             expected=f"positive integer {CELL_ID!r} values representable as {label_dtype}",
         )
@@ -374,9 +349,8 @@ def _validate_morphology(
     for name in columns.morphology:
         # Arrow reductions skip nulls; optional empty morphology fields remain missing.
         if pc.call_function("all", [pc.call_function("is_finite", [batch.column(name)])]).as_py() is False:
-            raise ReaderFormatError(
-                context=QUANTIFICATION_CONTEXT,
-                path=path,
+            raise QUANTIFICATION_CONTEXT.error(
+                path,
                 found=f"nonfinite {name!r} values",
                 expected="finite morphology and centroids; only optional morphology may be empty",
             )
@@ -384,20 +358,16 @@ def _validate_morphology(
         low, high = bounds[name]
         limits = pc.call_function("min_max", [batch.column(name)]).as_py()
         if limits["min"] is not None and (limits["min"] < low or limits["max"] > high):
-            raise ReaderFormatError(
-                context=QUANTIFICATION_CONTEXT,
-                path=path,
-                found=f"{name} range {limits}",
-                expected=f"{name} in [{low}, {high}] on YX {shape}",
+            raise QUANTIFICATION_CONTEXT.error(
+                path, found=f"{name} range {limits}", expected=f"{name} in [{low}, {high}] on YX {shape}"
             )
 
 
 def validate_position_columns(columns: QuantificationColumns, *, multiple: bool, path: ArtifactFile) -> None:
     """Reject imported fields that would collide with generated per-row frames."""
     if multiple and {"spatial_frame", "spatial_pixel_frame"}.intersection(columns.types.names):
-        raise ReaderFormatError(
-            context=QUANTIFICATION_CONTEXT,
-            path=path,
+        raise QUANTIFICATION_CONTEXT.error(
+            path,
             found="existing spatial_frame or spatial_pixel_frame column",
             expected="unoccupied generated position frame columns",
         )

@@ -60,7 +60,7 @@ _REGION_EXPECTED = "a positive numeric region or portable nonblank CSV region te
 
 def schema_error(path: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
     """Describe a cell-table schema violation."""
-    return ReaderFormatError(context=CELL_TABLE_CONTEXT, path=path, found=found, expected=expected)
+    return CELL_TABLE_CONTEXT.error(path, found=found, expected=expected)
 
 
 def cell_columns(columns: list[str], path: ArtifactFile, *, native: bool = False) -> tuple[list[str], list[str]]:

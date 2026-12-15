@@ -37,7 +37,7 @@ import pandas as pd
 import zarr
 from scipy.sparse import csc_array, csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.atera._archive import array, array_values, checked_array, group_at, matrix_error, open_group
 from spatialdata_io.readers.atera._schemas import (
@@ -370,11 +370,8 @@ def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, ReaderEr
         context = ReaderErrorContext("atera", artifact.name, version)
         encoding = anndata_encoding(root)
         if encoding != ANNDATA_ENCODING:
-            raise ReaderFormatError(
-                context=context,
-                path=artifact,
-                found=f"matrix encoding {encoding!r}",
-                expected=f"AnnData encoding {ANNDATA_ENCODING!r}",
+            raise context.error(
+                artifact, found=f"matrix encoding {encoding!r}", expected=f"AnnData encoding {ANNDATA_ENCODING!r}"
             )
         yield root, context
 
@@ -515,9 +512,8 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
             ("feature_id", var.required.index, counts.var.required.index),
         ):
             if not actual.equals(expected):
-                raise ReaderFormatError(
-                    context=context,
-                    path=artifact,
+                raise context.error(
+                    artifact,
                     found=f"CSC {name} axis differs from CSR",
                     expected=f"identical IDs and order to {counts.csr.artifact}",
                 )

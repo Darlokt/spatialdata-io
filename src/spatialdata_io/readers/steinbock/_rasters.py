@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -89,12 +89,7 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
             continue
 
         if data.dtype.kind not in {"i", "u"}:
-            raise ReaderFormatError(
-                context=_MASK_CONTEXT,
-                path=acquisition.file,
-                found=f"dtype {data.dtype}",
-                expected="integer mask pixels",
-            )
+            raise _MASK_CONTEXT.error(acquisition.file, found=f"dtype {data.dtype}", expected="integer mask pixels")
         x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"), context=_MASK_CONTEXT)
         grid.add_sizes((x, y), source="mask OME", path=acquisition.file)
 
@@ -110,18 +105,15 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
 def _image(source: ImageSource, data: Array, tiff: TiffMetadata, grid: Grid) -> Image:
     """Check the image against its acquisition grid and distinguish marker names from fallback IDs."""
     if data.shape[-2:] != grid.shape:
-        raise ReaderFormatError(
-            context=_IMAGE_CONTEXT,
-            path=source.file,
+        raise _IMAGE_CONTEXT.error(
+            source.file,
             found=f"image YX {data.shape[-2:]}",
             expected=f"mask YX {grid.shape} of {grid.acquisition.name}",
         )
 
     channels = ome_channel_names(tiff, series=0, count=int(data.shape[0]), samples=False, context=_IMAGE_CONTEXT)
     if channels is None or tiff.ome is None:
-        raise ReaderFormatError(
-            context=_IMAGE_CONTEXT, path=source.file, found="no OME metadata", expected="a Steinbock OME-TIFF export"
-        )
+        raise _IMAGE_CONTEXT.error(source.file, found="no OME metadata", expected="a Steinbock OME-TIFF export")
 
     x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"), context=_IMAGE_CONTEXT)
     grid.add_sizes((x, y), source="image OME", path=source.file)
@@ -186,10 +178,7 @@ def _read_raster(
             add_missing=("c",) if "c" in target_axes else (),
         )
     except ValueError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=str(error),
-            expected=f"scientific 2D axes {target_axes}, with only singleton extra dimensions",
+        raise context.error(
+            path, found=str(error), expected=f"scientific 2D axes {target_axes}, with only singleton extra dimensions"
         ) from error
     return array, metadata

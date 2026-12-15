@@ -36,7 +36,7 @@ from geopandas import GeoDataFrame
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Translation
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.atera._archive import array, group_at
 
@@ -89,12 +89,7 @@ def _unique_strings(group: Group, key: str, artifact: ArtifactFile, context: Rea
     raw = group.attrs.get(key)
     values = tuple(item for item in raw if isinstance(item, str) and item) if isinstance(raw, list) else ()
     if not isinstance(raw, list) or not values or len(values) != len(raw) or len(values) != len(set(values)):
-        raise ReaderFormatError(
-            context=context,
-            path=artifact,
-            expected=f"{key} to list unique, nonempty names",
-            found=f"{key}={raw!r}",
-        )
+        raise context.error(artifact, expected=f"{key} to list unique, nonempty names", found=f"{key}={raw!r}")
     return values
 
 
@@ -110,16 +105,14 @@ def _decode(
     pairs = vertices.reshape(len(counts), -1, 2)
     coords = pairs[np.arange(pairs.shape[1])[None, :] < counts[:, None]]
     if not np.isfinite(coords).all():
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected="finite active polygon vertices",
             found=f"a nonfinite vertex in the batch starting at row {start}",
         )
     if not np.array_equal(pairs[:, 0], pairs[np.arange(len(counts)), counts - 1]):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected="each active polygon ring to repeat its first XY vertex at the end",
             found=f"an unclosed ring in the batch starting at row {start}",
         )
@@ -149,24 +142,20 @@ def _polygon_arrays(polygons: Group, source: BoundarySource, context: ReaderErro
         or not vertices.shape[1]
         or vertices.shape[1] % 2
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected="float32 vertices in a matrix of padded XY pairs",
             found=f"vertices with shape {vertices.shape} and dtype {vertices.dtype}",
         )
 
     rows = vertices.shape[0]
     if rows > _MAX_ORDINAL:
-        raise ReaderFormatError(
-            context=context, path=source.path, expected="polygon ordinals representable as uint32", found=f"{rows} rows"
-        )
+        raise context.error(source.path, expected="polygon ordinals representable as uint32", found=f"{rows} rows")
 
     for column, dtype in ((counts, np.int32), (owners, np.uint32), (methods, np.uint32)):
         if column.shape != (rows,) or np.dtype(column.dtype) != dtype:
-            raise ReaderFormatError(
-                context=context,
-                path=source.path,
+            raise context.error(
+                source.path,
                 expected=f"shape ({rows},) and dtype {np.dtype(dtype)}",
                 found=f"{column.path} with shape {column.shape} and dtype {column.dtype}",
             )
@@ -178,9 +167,7 @@ def _polygon_set(group: Group, source: BoundarySource, kind: str, context: Reade
     try:
         set_index = source.names.index(kind)
     except ValueError as error:
-        raise ReaderFormatError(
-            context=context, path=source.path, expected=f"a {kind!r} polygon set", found=repr(source.names)
-        ) from error
+        raise context.error(source.path, expected=f"a {kind!r} polygon set", found=repr(source.names)) from error
     return group_at(group, f"polygon_sets/{set_index}")
 
 
@@ -205,9 +192,8 @@ def read_boundaries(
     rows, width = arrays.vertices.shape
 
     if kind == "cell" and rows != len(cell_ids):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected="a source polygon record for every cell",
             found=f"{rows} records for {len(cell_ids)} cells",
         )
@@ -228,9 +214,8 @@ def read_boundaries(
         if kind == "cell":
             check_cell_order(batch_owners, start, source, context)
         elif (batch_owners >= len(cell_ids)).any():
-            raise ReaderFormatError(
-                context=context,
-                path=source.path,
+            raise context.error(
+                source.path,
                 expected=f"cell_index to refer to one of {len(cell_ids)} cells",
                 found=f"an out-of-range owner in the batch starting at row {start}",
             )
@@ -241,18 +226,16 @@ def read_boundaries(
             continue
         active_counts = batch_counts[present]
         if (active_counts < _MIN_RING_VERTICES).any() or (active_counts > width // 2).any():
-            raise ReaderFormatError(
-                context=context,
-                path=source.path,
+            raise context.error(
+                source.path,
                 expected=f"num_vertices to be zero or between {_MIN_RING_VERTICES} and {width // 2}",
                 found=f"an unrepresentable ring in the batch starting at row {start}",
             )
 
         active_codes = np.asarray(arrays.methods[start:stop], dtype=np.uint32)[present]
         if (active_codes >= len(source.methods)).any():
-            raise ReaderFormatError(
-                context=context,
-                path=source.path,
+            raise context.error(
+                source.path,
                 expected="method codes indexing segmentation_methods",
                 found=f"an out-of-range code in the batch starting at row {start}",
             )
@@ -294,9 +277,8 @@ def check_cell_order(
 ) -> None:
     """Require one record per cell in mask order, including placeholders for absent outlines."""
     if not np.array_equal(owners, np.arange(start, start + len(owners), dtype=np.uint32)):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected="one polygon record per cell in mask order",
             found=f"reordered or duplicate cell owners starting at {start}",
         )
@@ -348,9 +330,8 @@ def register_boundaries(
         elif invalid.any():
             frame = frame.loc[~invalid]
     if frame.empty:
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected="at least one output polygon for the requested boundaries",
             found=f"no polygons after omitting absent outlines and applying invalid_geometries={policy!r}",
         )

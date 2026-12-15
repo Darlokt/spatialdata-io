@@ -151,7 +151,7 @@ class Layout:
 
 def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
     """Describe a layout conflict at the affected MCMICRO artifact."""
-    return ReaderFormatError(context=_CONTEXT, path=path, found=found, expected=expected)
+    return _CONTEXT.error(path, found=found, expected=expected)
 
 
 def _entries(root: DatasetRoot, name: str, *, required: bool = False) -> list[str]:

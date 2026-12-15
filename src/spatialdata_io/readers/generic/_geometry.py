@@ -41,11 +41,8 @@ _FEATURE_IDS = "a unique nonempty string or signed 64-bit integer 'id' on every 
 
 def _error(path: Path, found: str) -> ReaderFormatError:
     """Describe a malformed polygon collection at its source path."""
-    return ReaderFormatError(
-        context=_CONTEXT,
-        path=path,
-        found=found,
-        expected="a nonempty collection of finite 2D Polygon or MultiPolygon geometries",
+    return _CONTEXT.error(
+        path, found=found, expected="a nonempty collection of finite 2D Polygon or MultiPolygon geometries"
     )
 
 
@@ -60,26 +57,19 @@ def _feature_index(identifiers: list[object], path: Path) -> pd.Index:
         if type(identifier) is not identifier_type or not (
             (isinstance(identifier, str) and identifier) or (type(identifier) is int and -(2**63) <= identifier < 2**63)
         ):
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=path,
-                found=f"Feature id {identifier!r} at position {position}",
-                expected=_FEATURE_IDS,
-            )
+            raise _CONTEXT.error(path, found=f"Feature id {identifier!r} at position {position}", expected=_FEATURE_IDS)
 
     dtype = pd.StringDtype(storage="pyarrow", na_value=float("nan")) if identifier_type is str else "int64"
     try:
         index = pd.Index(identifiers, dtype=dtype)
     except UnicodeEncodeError as error:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found="a Feature id that cannot be encoded as UTF-8", expected=_FEATURE_IDS
+        raise _CONTEXT.error(
+            path, found="a Feature id that cannot be encoded as UTF-8", expected=_FEATURE_IDS
         ) from error
 
     if not index.is_unique:
         duplicate = identifiers[int(index.duplicated().argmax())]
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found=f"duplicate Feature id {duplicate!r}", expected=_FEATURE_IDS
-        )
+        raise _CONTEXT.error(path, found=f"duplicate Feature id {duplicate!r}", expected=_FEATURE_IDS)
     return index
 
 
@@ -114,12 +104,7 @@ def _geojson_rows(document: dict[str, object], path: Path, *, use_feature_ids: b
         geometries, identifiers = _feature_rows(document, path, use_feature_ids=use_feature_ids)
     elif kind == "GeometryCollection":
         if use_feature_ids:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=path,
-                found="a GeometryCollection",
-                expected="a FeatureCollection with Feature IDs",
-            )
+            raise _CONTEXT.error(path, found="a GeometryCollection", expected="a FeatureCollection with Feature IDs")
         members = document.get("geometries")
         if not isinstance(members, list):
             raise _error(path, "missing or malformed geometries")

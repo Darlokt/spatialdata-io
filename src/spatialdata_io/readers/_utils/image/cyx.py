@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import channel_names
 
@@ -95,6 +95,6 @@ def normalize_cyx_image(
         if data_axes is not None:
             add_reader_context(error, context=context, path=raster.path)
             raise
-        raise ReaderFormatError(context=context, path=raster.path, found=str(error), expected=_EXPECTED_AXES) from error
+        raise context.error(raster.path, found=str(error), expected=_EXPECTED_AXES) from error
 
     return data, channel_names(raster, source, count=int(data.shape[0]), context=context)

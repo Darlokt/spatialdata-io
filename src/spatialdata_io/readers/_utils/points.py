@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
@@ -22,9 +20,8 @@ if TYPE_CHECKING:
 def require_known_categories(features: Series, *, context: ReaderErrorContext, path: Path) -> None:
     """Reject Dask's reserved category before PointsModel can scan every event."""
     if not features.cat.known:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="a feature name reserved by Dask for unknown categories (__UNKNOWN_CATEGORIES__)",
             expected="a known categorical vocabulary for lazy transcripts",
         )

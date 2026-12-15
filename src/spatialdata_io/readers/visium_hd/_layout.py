@@ -58,7 +58,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
 from spatialdata_io.readers.visium_hd._metadata import reconcile_identities
@@ -274,19 +274,15 @@ def _check_downloads(
             prefixes[mapping] = prefix
     if images is not None and images.parent != root.path:
         if not prefixes:
-            raise ReaderFormatError(
-                context=_context("image directory"),
-                path=images,
+            raise _context("image directory").error(
+                images,
                 found="a spatial download without a matching prefix on another selected source",
                 expected="matching download prefixes or verified images staged under spatial/",
             )
         prefixes[images.parent] = images.parent.name.removesuffix("_spatial")
     if len(set(prefixes.values())) > 1:
-        raise ReaderFormatError(
-            context=_context("download prefixes"),
-            path=root.path,
-            found=", ".join(path.name for path in prefixes),
-            expected="one common download prefix",
+        raise _context("download prefixes").error(
+            root.path, found=", ".join(path.name for path in prefixes), expected="one common download prefix"
         )
 
 
@@ -341,20 +337,12 @@ def _bin_directories(
         if needed is not None and size not in needed:
             continue
         if size <= 0 or size % 2 or size in candidates:
-            raise ReaderFormatError(
-                context=context,
-                found=entry.name,
-                expected="unique positive even bin sizes",
-                path=parent,
-            )
+            raise context.error(parent, found=entry.name, expected="unique positive even bin sizes")
         candidates[size] = entry
 
     if selection != "all" and (absent := set(selection).difference(candidates)):
-        raise ReaderFormatError(
-            context=_context("bin selection"),
-            found=f"missing sizes {sorted(absent)}",
-            expected=f"available sizes {sorted(available)}",
-            path=root.path,
+        raise _context("bin selection").error(
+            root.path, found=f"missing sizes {sorted(absent)}", expected=f"available sizes {sorted(available)}"
         )
     return {size: root.directory(entry, context=context) for size, entry in candidates.items()}
 
@@ -366,11 +354,8 @@ def _mappings(root: DatasetRoot, segmented: ArtifactDirectory, entries: tuple[Pa
     loose = root.file(candidate, context=context) if candidate is not None else None
     nested = root.optional_file(segmented / "barcode_mappings.parquet", context=context)
     if loose is not None and nested is not None:
-        raise ReaderFormatError(
-            context=context,
-            found="root and segmented mappings",
-            expected="exactly one barcode_mappings.parquet",
-            path=root.path,
+        raise context.error(
+            root.path, found="root and segmented mappings", expected="exactly one barcode_mappings.parquet"
         )
 
     return loose or nested
@@ -524,9 +509,8 @@ def _require_bins_only(
         for name in ("cell_segmentations.geojson", "nucleus_segmentations.geojson")
     )
     if has_shapes or _images(root, base, selection, spatial, wanted) is not None:
-        raise ReaderFormatError(
-            context=_context("calibration"),
-            path=root.path,
+        raise _context("calibration").error(
+            root.path,
             found="images or segmentation with a bins-only layout",
             expected="a native 2 µm grid and calibrated geometry, or an explicit bins-only selection",
         )
@@ -594,11 +578,8 @@ def _validate_products(
             message = "bin_geometry requires available bins."
             raise ValueError(message)
         if images is None and segmentation is None:
-            raise ReaderFormatError(
-                context=_context("dataset layout"),
-                path=root.path,
-                found="no available elements",
-                expected="bins, images or segmentation",
+            raise _context("dataset layout").error(
+                root.path, found="no available elements", expected="bins, images or segmentation"
             )
 
 

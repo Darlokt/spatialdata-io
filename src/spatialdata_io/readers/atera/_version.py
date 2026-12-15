@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 if TYPE_CHECKING:
     from zarr import Group
@@ -35,9 +35,8 @@ if TYPE_CHECKING:
 def native_version(major_value: object, minor_value: object, *, artifact: ArtifactFile) -> str:
     """Validate nonnegative major and minor format numbers and return their dotted spelling."""
     if type(major_value) is not int or type(minor_value) is not int or major_value < 0 or minor_value < 0:
-        raise ReaderFormatError(
-            context=ReaderErrorContext("atera", artifact.name),
-            path=artifact,
+        raise ReaderErrorContext("atera", artifact.name).error(
+            artifact,
             expected="nonnegative integer major and minor format version fields",
             found=f"major={major_value!r}, minor={minor_value!r}",
         )
@@ -53,10 +52,7 @@ def matrix_version(root: Group, artifact: ArtifactFile) -> str:
     """Validate the native version mapping of one count archive."""
     version = root.attrs.get("version")
     if not isinstance(version, dict):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("atera", artifact.name),
-            path=artifact,
-            found=f"matrix version {version!r}",
-            expected="matrix version mapping with major and minor",
+        raise ReaderErrorContext("atera", artifact.name).error(
+            artifact, found=f"matrix version {version!r}", expected="matrix version mapping with major and minor"
         )
     return native_version(version.get("major"), version.get("minor"), artifact=artifact)

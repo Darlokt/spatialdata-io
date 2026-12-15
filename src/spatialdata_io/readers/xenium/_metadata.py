@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, TypeGuard, cast
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.xenium._schemas import METRIC_TYPES, header_types
 from spatialdata_io.readers.xenium._version import detect_version
@@ -163,19 +163,14 @@ def _positive(value: object, name: str, path: ArtifactFile, context: ReaderError
     """Read a positive JSON number for a physical size or spacing."""
     # JSON booleans are ints in Python but never a size; strict JSON numbers are finite.
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
-        raise ReaderFormatError(context=context, path=path, found=f"{name} = {value!r}", expected=f"a positive {name}")
+        raise context.error(path, found=f"{name} = {value!r}", expected=f"a positive {name}")
     return float(value)
 
 
 def _object(value: object, name: str, path: ArtifactFile, context: ReaderErrorContext) -> dict[str, object]:
     """Require a named object from metadata already decoded as strict JSON."""
     if not isinstance(value, dict):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"{name} of type {type(value).__name__}",
-            expected=f"{name} as a JSON object",
-        )
+        raise context.error(path, found=f"{name} of type {type(value).__name__}", expected=f"{name} as a JSON object")
     # read_json_object builds every JSON object, at any depth, as dict[str, object].
     return cast("dict[str, object]", value)
 
@@ -213,12 +208,7 @@ def read_experiment(path: ArtifactFile) -> Experiment:
 
     software = experiment.get("analysis_sw_version")
     if type(software) is not str:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"analysis_sw_version = {software!r}",
-            expected="a software version string",
-        )
+        raise context.error(path, found=f"analysis_sw_version = {software!r}", expected="a software version string")
     version, family = detect_version(experiment, software, path=path)
     context = replace(context, detected_version=version)
 
@@ -230,13 +220,9 @@ def read_experiment(path: ArtifactFile) -> Experiment:
 
     images = _object(experiment.get("images", {}), "images", path, context)
     if any(type(value) is not str or not value for value in images.values()):
-        raise ReaderFormatError(
-            context=context, path=path, found=f"images = {images!r}", expected="nonempty relative image paths"
-        )
+        raise context.error(path, found=f"images = {images!r}", expected="nonempty relative image paths")
 
-    attrs: dict[str, JsonValue] = {
-        key: value for key, value in experiment.items() if key in _EXPERIMENT_KEYS and _public_value(value)
-    }
+    attrs = _public_fields(experiment, (key for key in experiment if key in _EXPERIMENT_KEYS))
     subpanels = experiment.get("protein_subpanel_ids")
     if isinstance(subpanels, list) and all(isinstance(item, str) and _public_text(item) for item in subpanels):
         attrs["protein_subpanel_ids"] = subpanels
@@ -254,12 +240,10 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
     and exclude metrics whose names or values reveal absolute paths.
     """
     if path.stat().st_size > _MAX_METRICS_BYTES:
-        raise ReaderFormatError(context=context, path=path, found="oversized metrics file", expected="at most 1 MiB")
+        raise context.error(path, found="oversized metrics file", expected="at most 1 MiB")
     header = csv_header(path, context=context)
     if "" in header:
-        raise ReaderFormatError(
-            context=context, path=path, found="empty column name", expected="one nonempty header and one record"
-        )
+        raise context.error(path, found="empty column name", expected="one nonempty header and one record")
     options = pacsv.ConvertOptions(
         column_types=header_types(header, METRIC_TYPES),
         include_columns=list(header),
@@ -269,9 +253,8 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
     with csv_errors(context=context, path=path):
         table = pacsv.read_csv(path, parse_options=_PARSE, convert_options=options)
     if table.num_rows != 1:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"{table.num_rows} records with columns {list(header)!r}",
             expected="one nonempty header and one record",
         )
@@ -279,9 +262,7 @@ def read_metrics(path: ArtifactFile, *, context: ReaderErrorContext) -> dict[str
     values = table.to_pylist()[0]
     for name, value in values.items():
         if isinstance(value, float) and not math.isfinite(value):
-            raise ReaderFormatError(
-                context=context, path=path, found=f"nonfinite metric {name}", expected="finite metrics or empty fields"
-            )
+            raise context.error(path, found=f"nonfinite metric {name}", expected="finite metrics or empty fields")
     return {
         name: value
         for name, value in values.items()
@@ -314,9 +295,7 @@ def _gene_coverage(
     reported coverages agree.
     """
     if type(values) is not list:
-        raise ReaderFormatError(
-            context=context, path=path, found="no targets list", expected="payload.targets as a list"
-        )
+        raise context.error(path, found="no targets list", expected="payload.targets as a list")
 
     coverage: dict[tuple[str, str], GeneCoverage] = {}
     for item in values:
@@ -339,9 +318,8 @@ def _gene_coverage(
             and type(count) is int
             and 0 <= count < 2**64
         ):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"gene target {name!r}, ID {identifier!r}, source {category!r}, coverage {count!r}",
                 expected="nonempty gene ID and name, a base or current source, and uint64 gene_coverage",
             )
@@ -349,9 +327,8 @@ def _gene_coverage(
         key = identifier, name
         previous = coverage.get(key, GeneCoverage())
         if (previous.base if category == "base" else previous.current) is not None:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"duplicate {category} coverage for gene {name!r} ({identifier})",
                 expected="one gene target per ID, name and source category",
             )
@@ -391,9 +368,7 @@ def read_protein_panel(
 
     targets_value = panel.get("targets")
     if type(targets_value) is not list:
-        raise ReaderFormatError(
-            context=context, path=path, found="no targets list", expected="payload.panel.targets as a list"
-        )
+        raise context.error(path, found="no targets list", expected="payload.panel.targets as a list")
 
     targets: dict[str, ProteinTarget] = {}
     for item in targets_value:
@@ -408,26 +383,20 @@ def read_protein_panel(
             and type(codeword) is int
             and 0 <= codeword <= 2**64 - 1
         ):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"target {target!r}",
                 expected="text public_id, long_name, clone and a uint64 codeword_index",
             )
 
         if public_id in targets:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"duplicate public_id {public_id!r}",
-                expected="one target per protein",
-            )
+            raise context.error(path, found=f"duplicate public_id {public_id!r}", expected="one target per protein")
         targets[public_id] = ProteinTarget(long_name, clone, codeword)
     return ProteinPanel(_panel_identity(panel, path, context), targets)
 
 
 def read_metadata(
-    layout: XeniumLayout, features: FeatureSelection, *, table: bool
+    layout: XeniumLayout, features: FeatureSelection
 ) -> tuple[dict[str, JsonValue], GenePanel | None, ProteinPanel | None]:
     """Collect dataset metadata and decode only the requested panel annotations."""
     context = layout.experiment.context
@@ -435,6 +404,7 @@ def read_metadata(
     if layout.metrics is not None:
         attrs["metrics_summary"] = read_metrics(layout.metrics, context=context("metrics_summary.csv"))
 
+    table = "table" in layout.requested
     gene_panel = protein_panel = None
     if layout.gene_panel is not None:
         gene_panel = read_gene_panel(

@@ -18,7 +18,7 @@ import pyarrow.csv as pacsv
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -78,11 +78,8 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
         for batch in reader:
             total += batch.num_rows
             if total > MAX_ROWS:
-                raise ReaderFormatError(
-                    context=BARCODE_CONTEXT,
-                    path=path,
-                    found=f"at least {total} rows",
-                    expected=f"at most {MAX_ROWS} axis records",
+                raise BARCODE_CONTEXT.error(
+                    path, found=f"at least {total} rows", expected=f"at most {MAX_ROWS} axis records"
                 )
             batches.append(batch)
 

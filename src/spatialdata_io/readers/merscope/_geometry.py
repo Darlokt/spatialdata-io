@@ -37,7 +37,7 @@ from shapely.geometry import MultiPolygon
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.merscope._schemas import (
     BOUNDARIES,
@@ -88,11 +88,8 @@ def _decode_slices(wkb: pa.Array, path: ArtifactFile) -> NDArray[np.object_]:
     try:
         slices = shapely.from_wkb(wkb.to_numpy(zero_copy_only=False))
     except (TypeError, shapely.errors.GEOSException) as error:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
-            found="malformed WKB geometry",
-            expected="finite planar polygonal WKB slices",
+        raise _CONTEXT.error(
+            path, found="malformed WKB geometry", expected="finite planar polygonal WKB slices"
         ) from error
     types = shapely.get_type_id(slices)
     if not (
@@ -101,9 +98,8 @@ def _decode_slices(wkb: pa.Array, path: ArtifactFile) -> NDArray[np.object_]:
         and ((types == shapely.GeometryType.POLYGON) | (types == shapely.GeometryType.MULTIPOLYGON)).all()
         and np.isfinite(shapely.get_coordinates(slices)).all()
     ):
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
+        raise _CONTEXT.error(
+            path,
             found="missing, nonfinite, nonpolygonal or nonplanar geometry",
             expected="finite 2D Polygon or MultiPolygon slices",
         )
@@ -219,20 +215,16 @@ def _union_footprints(frame: gpd.GeoDataFrame, path: ArtifactFile) -> gpd.GeoDat
     try:
         footprints = frame.dissolve(by="EntityID", sort=False)
     except shapely.errors.GEOSException as error:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
-            found="footprint union failed",
-            expected="a valid nonempty 2D footprint per source cell",
+        raise _CONTEXT.error(
+            path, found="footprint union failed", expected="a valid nonempty 2D footprint per source cell"
         ) from error
     if (
         footprints.geometry.is_empty.any()
         or not footprints.geometry.is_valid.all()
         or not footprints.geom_type.isin(("Polygon", "MultiPolygon")).all()
     ):
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
+        raise _CONTEXT.error(
+            path,
             found="empty or invalid projected footprints",
             expected="a valid nonempty polygonal union per source cell",
         )
@@ -279,9 +271,8 @@ def _footprints(
 
     retained_ids = source_ids[~invalid_cells] if policy == "drop" else source_ids
     if retained_ids.empty:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
+        raise _CONTEXT.error(
+            path,
             found="all cell boundaries dropped, leaving an empty element",
             expected="at least one retained cell boundary",
         )

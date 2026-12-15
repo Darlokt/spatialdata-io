@@ -21,7 +21,7 @@ import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -107,9 +107,8 @@ def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
 
     order = ids.get_indexer(beads)
     if len(ids) != len(beads) or (order < 0).any():
-        raise ReaderFormatError(
-            context=CLUSTERS,
-            path=path,
+        raise CLUSTERS.error(
+            path,
             found=f"{len(ids)} assignments, missing IDs {beads[order < 0][:5].tolist()}",
             expected=f"one assignment for each of the {len(beads)} H5AD beads",
         )
@@ -132,27 +131,22 @@ def _add_moran(var: pd.DataFrame, original_columns: pd.Index, path: ArtifactFile
     stats = report.set_index(report.columns[0])
     ids = stats.index
     if not ids.is_unique or "" in ids or not ids.isin(var.index).all():
-        raise ReaderFormatError(
-            context=MORAN,
-            path=path,
-            found="duplicate, empty or unknown feature IDs",
-            expected="a unique subset of H5AD var_names",
+        raise MORAN.error(
+            path, found="duplicate, empty or unknown feature IDs", expected="a unique subset of H5AD var_names"
         )
 
     # The shared sanitizer preserves exact reserved names. Check both spellings first.
     conflicts = set(stats.columns).intersection(original_columns.union(var.columns, sort=False))
     if conflicts:
-        raise ReaderFormatError(
-            context=MORAN,
-            path=path,
+        raise MORAN.error(
+            path,
             found=f"overlapping H5AD var fields {sorted(conflicts)}",
             expected="statistics distinct from original and sanitized annotations",
         )
     names = sanitize_column_names(list(stats.columns), source="curio: Moran statistics", reserved=list(var.columns))
     if var.index.name in names:
-        raise ReaderFormatError(
-            context=MORAN,
-            path=path,
+        raise MORAN.error(
+            path,
             found=f"statistic matches var index {var.index.name!r}",
             expected="a statistic distinct from the H5AD index name",
         )

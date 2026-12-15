@@ -36,8 +36,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -71,8 +69,7 @@ def check_footprint(matrix: NDArray[np.float64], corners: NDArray[np.float64], *
     with np.errstate(over="ignore", invalid="ignore"):
         values = corners @ matrix[2, :2] + matrix[2, 2]
     if not np.isfinite(values).all() or values.min() <= 0 <= values.max():
-        raise ReaderFormatError(
-            context=context,
+        raise context.error(
             found="projective horizon intersects the image or slide",
             expected="a finite continuous registration over the entire footprint",
         )
@@ -87,8 +84,7 @@ def apply_projective(
     """
     denominator = xy @ matrix[2, :2] + matrix[2, 2]
     if np.any(denominator == 0) or not np.all(np.isfinite(denominator)):
-        raise ReaderFormatError(
-            context=context,
+        raise context.error(
             found="zero or nonfinite projective denominator",
             expected="finite coordinates away from the projective horizon",
         )
@@ -96,9 +92,7 @@ def apply_projective(
     with np.errstate(over="ignore", invalid="ignore"):
         result = (xy @ matrix[:2, :2].T + matrix[:2, 2]) / denominator[:, None]
     if not np.isfinite(result).all():
-        raise ReaderFormatError(
-            context=context, found="nonfinite transformed coordinates", expected="finite projective coordinates"
-        )
+        raise context.error(found="nonfinite transformed coordinates", expected="finite projective coordinates")
     return result
 
 
@@ -114,10 +108,8 @@ def image_to_global(frame: SlideFrame, xy: NDArray[np.float64], *, context: Read
         spots = apply_projective(np.linalg.inv(frame.spot_to_image), xy, context=context)
         transformed = grid_to_global(frame, SPOT_PITCH_UM * (spots + 0.5))
     if not np.isfinite(transformed).all():
-        raise ReaderFormatError(
-            context=context,
-            found="nonfinite transformed coordinates",
-            expected="finite global coordinates representable in float64",
+        raise context.error(
+            found="nonfinite transformed coordinates", expected="finite global coordinates representable in float64"
         )
     return transformed
 
@@ -145,10 +137,8 @@ def fit_homography(
     source_mean, target_mean = source.mean(axis=0), target.mean(axis=0)
     source_scale, target_scale = source.std(axis=0), target.std(axis=0)
     if np.any(source_scale == 0) or np.any(target_scale == 0):
-        raise ReaderFormatError(
-            context=context,
-            found="degenerate coordinate extent",
-            expected="a two-dimensional grid and invertible registration",
+        raise context.error(
+            found="degenerate coordinate extent", expected="a two-dimensional grid and invertible registration"
         )
 
     normalized_source = (source - source_mean) / source_scale
@@ -163,11 +153,7 @@ def fit_homography(
 
     solution, _, rank, _ = np.linalg.lstsq(design, normalized_target.ravel(), rcond=None)
     if rank != _PROJECTIVE_COEFFICIENTS:
-        raise ReaderFormatError(
-            context=context,
-            found=f"projective fit rank {rank}",
-            expected="eight independent projective coefficients",
-        )
+        raise context.error(found=f"projective fit rank {rank}", expected="eight independent projective coefficients")
 
     normalized_matrix = np.append(solution, 1).reshape(3, 3)
     source_normalizer = np.eye(3)
@@ -177,11 +163,7 @@ def fit_homography(
     target_denormalizer[:2, :2] = np.diag(target_scale)
     target_denormalizer[:2, 2] = target_mean
     if np.linalg.matrix_rank(normalized_matrix) != normalized_matrix.shape[0]:
-        raise ReaderFormatError(
-            context=context,
-            found="singular fitted homography",
-            expected="an invertible two-dimensional registration",
-        )
+        raise context.error(found="singular fitted homography", expected="an invertible two-dimensional registration")
 
     matrix = target_denormalizer @ normalized_matrix @ source_normalizer
     return matrix / matrix[2, 2]

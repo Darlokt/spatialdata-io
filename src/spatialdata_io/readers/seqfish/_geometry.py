@@ -31,7 +31,6 @@ import numpy as np
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.metadata.json import read_json_object
@@ -70,21 +69,15 @@ def read_boundaries(
     with np.errstate(over="ignore"):
         bounds = shapes.total_bounds.reshape(2, 2) * scale.to_scale_vector(("x", "y"))
     if not np.isfinite(bounds).all():
-        raise ReaderFormatError(
-            context=BOUNDARIES_CONTEXT,
-            path=path,
-            found="nonfinite transformed bounds",
-            expected="finite boundary coordinates in micrometres",
+        raise BOUNDARIES_CONTEXT.error(
+            path, found="nonfinite transformed bounds", expected="finite boundary coordinates in micrometres"
         )
 
     if instance_ids is not None and not shapes.index.equals(instance_ids):
         positions = shapes.index.get_indexer(instance_ids)
         if len(shapes) != len(instance_ids) or (positions < 0).any():
-            raise ReaderFormatError(
-                context=BOUNDARIES_CONTEXT,
-                path=path,
-                found="boundary/cell ID disagreement",
-                expected="identical cell populations",
+            raise BOUNDARIES_CONTEXT.error(
+                path, found="boundary/cell ID disagreement", expected="identical cell populations"
             )
         if align:
             return shapes.iloc[positions]
@@ -101,9 +94,8 @@ def retained_rows(
     if policy == "raise":
         raise_invalid_geometries(invalid, shapes.index, context=BOUNDARIES_CONTEXT, path=path)
     if invalid.all():
-        raise ReaderFormatError(
-            context=BOUNDARIES_CONTEXT,
-            path=path,
+        raise BOUNDARIES_CONTEXT.error(
+            path,
             found="all boundaries dropped, leaving an empty element",
             expected="at least one retained cell boundary",
         )
@@ -114,11 +106,8 @@ def make_circles(cells: pd.DataFrame, xy: NDArray[np.float64], *, frame: str, pa
     """Use physical centroids and square-micrometre areas of surviving cells."""
     areas = cells["area"].to_numpy(dtype=np.float64)
     if not len(areas) or (areas <= 0).any():
-        raise ReaderFormatError(
-            context=CELLS_CONTEXT,
-            path=path,
-            found="empty population or nonpositive cell area",
-            expected="positive cell areas for centroid circles",
+        raise CELLS_CONTEXT.error(
+            path, found="empty population or nonpositive cell area", expected="positive cell areas for centroid circles"
         )
     # Keep even the smallest positive float64 area representable.
     radii = np.sqrt(areas / np.pi)

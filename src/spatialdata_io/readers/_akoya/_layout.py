@@ -21,8 +21,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
@@ -64,9 +62,8 @@ class ScanGroup:
     def companion(self, context: ReaderErrorContext) -> Path:
         """Require one ordinary encoding beside the extended reference."""
         if not self.extended or not self.ordinary:
-            raise ReaderFormatError(
-                context=context,
-                path=self.parent,
+            raise context.error(
+                self.parent,
                 found=f"incomplete pair for {self.stem!r}",
                 expected="an extended .er.qptiff reference and ordinary .qptiff companion",
             )
@@ -75,9 +72,8 @@ class ScanGroup:
     def _unique(self, paths: tuple[Path, ...], context: ReaderErrorContext) -> Path:
         """Require one file at the chosen bit depth and report all ties together."""
         if len(paths) != 1:
-            raise ReaderFormatError(
-                context=context,
-                path=self.parent,
+            raise context.error(
+                self.parent,
                 found=f"multiple files at the same bit-depth rank: {paths}",
                 expected="one file for the selected encoding",
             )

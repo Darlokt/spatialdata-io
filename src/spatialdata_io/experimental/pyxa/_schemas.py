@@ -32,7 +32,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -139,18 +139,14 @@ def bind_counts(path: ArtifactFile, *, version: str | None = None) -> TabularSou
     header = csv_header(path, context=context)
     features = tuple(name for name in header if name != CELL_ID)
     if CELL_ID not in header or not features:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"columns {header!r}",
-            expected="one cell_id column and at least one count feature",
+        raise context.error(
+            path, found=f"columns {header!r}", expected="one cell_id column and at least one count feature"
         )
 
     invalid = [name for name in features if not name or "\x00" in name or name in _ANNOTATION_NAMES]
     if invalid:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"invalid or annotation column names {invalid!r}",
             expected="nonempty feature names exclusively in addition to cell_id",
         )
@@ -164,9 +160,7 @@ def _bind_projected(path: ArtifactFile, schema: pa.Schema, context: ReaderErrorC
     header = csv_header(path, context=context)
     missing = [name for name in schema.names if name not in header]
     if missing:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"missing columns {missing!r}", expected=f"columns {schema.names!r}"
-        )
+        raise context.error(path, found=f"missing columns {missing!r}", expected=f"columns {schema.names!r}")
     return TabularSource(path, header, schema, context)
 
 
@@ -190,17 +184,13 @@ def bind_transcripts(path: ArtifactFile, *, version: str | None = None) -> Tabul
 def boundary_columns(schema: pa.Schema, source: BoundarySource, *, include_annotations: bool) -> tuple[str, ...]:
     """Require unique Parquet names and exact types for the native boundary columns."""
     if len(set(schema.names)) != len(schema.names):
-        raise ReaderFormatError(
-            context=source.context, path=source.path, found="repeated column names", expected="unique Parquet fields"
-        )
+        raise source.context.error(source.path, found="repeated column names", expected="unique Parquet fields")
     fields = BOUNDARY_TYPES if include_annotations else PLANE_TYPES
     for field in fields:
         index = schema.get_field_index(field.name)
         if index < 0 or schema.field(index).type != field.type:
             found = f"missing {field.name!r}" if index < 0 else str(schema.field(index))
-            raise ReaderFormatError(
-                context=source.context, path=source.path, found=found, expected=f"{field.name!r} with type {field.type}"
-            )
+            raise source.context.error(source.path, found=found, expected=f"{field.name!r} with type {field.type}")
     return tuple(fields.names)
 
 
@@ -220,7 +210,7 @@ def _validate_field(
         invalid = False
         expected = "values of the declared type"
     if values.null_count or invalid:
-        raise ReaderFormatError(context=context, path=path, found=f"invalid values in {name!r}", expected=expected)
+        raise context.error(path, found=f"invalid values in {name!r}", expected=expected)
 
 
 def validate_boundary_batch(batch: pa.RecordBatch, source: BoundarySource) -> None:
@@ -234,11 +224,9 @@ def cell_index(values: pa.Array | pa.ChunkedArray, path: ArtifactFile, context: 
     _validate_field(values, CELL_ID, path, context)
     index = pd.Index(values, dtype=STRING_DTYPE)
     if index.str.endswith(UNASSIGNED_SUFFIX).any():
-        raise ReaderFormatError(context=context, path=path, found="unassigned cell IDs", expected="cell population IDs")
+        raise context.error(path, found="unassigned cell IDs", expected="cell population IDs")
     if not index.is_unique:
-        raise ReaderFormatError(
-            context=context, path=path, found="duplicate cell IDs", expected="one row for each exact cell ID"
-        )
+        raise context.error(path, found="duplicate cell IDs", expected="one row for each exact cell ID")
     return index
 
 
@@ -251,9 +239,7 @@ def cell_annotations(table: pa.Table, path: ArtifactFile, context: ReaderErrorCo
         and table.num_rows
         and pc.call_function("min", [table["Volume_um3"]]).as_py() < 0
     ):
-        raise ReaderFormatError(
-            context=context, path=path, found="negative Volume_um3", expected="nonnegative cell volumes"
-        )
+        raise context.error(path, found="negative Volume_um3", expected="nonnegative cell volumes")
     index = cell_index(table[CELL_ID], path, context)
     frame = table.drop_columns([CELL_ID]).to_pandas(types_mapper=pd.ArrowDtype)
     frame.index = index

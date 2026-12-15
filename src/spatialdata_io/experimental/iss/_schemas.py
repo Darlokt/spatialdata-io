@@ -35,7 +35,7 @@ TABLE_CONTEXT = ReaderErrorContext("iss", "table")
 
 def _schema_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
     """Report an invalid ISS table declaration at its H5AD source."""
-    return ReaderFormatError(context=TABLE_CONTEXT, path=path, found=found, expected=expected)
+    return TABLE_CONTEXT.error(path, found=found, expected=expected)
 
 
 def validate_table(table: ad.AnnData, *, path: ArtifactFile, label_id_column: str | None) -> None:

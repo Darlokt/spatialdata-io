@@ -41,7 +41,7 @@ from scipy import sparse
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr, finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -90,11 +90,8 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
     with open_csv_stream(path, context=COUNTS_CONTEXT, compressed=False) as stream:
         raw = stream.readline(_BATCH_BYTES + 1)
         if len(raw) > _BATCH_BYTES:
-            raise ReaderFormatError(
-                context=COUNTS_CONTEXT,
-                path=path,
-                found="oversized count header",
-                expected=f"at most {_BATCH_BYTES} bytes including the line ending",
+            raise COUNTS_CONTEXT.error(
+                path, found="oversized count header", expected=f"at most {_BATCH_BYTES} bytes including the line ending"
             )
 
         header = csv_header(path, context=COUNTS_CONTEXT, source=BytesIO(raw))
@@ -129,9 +126,7 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
                     )
 
     if not ids:
-        raise ReaderFormatError(
-            context=COUNTS_CONTEXT, path=path, found="no count rows", expected="a nonempty cell population"
-        )
+        raise COUNTS_CONTEXT.error(path, found="no count rows", expected="a nonempty cell population")
     identifiers = validate_cell_ids(pa.chunked_array(ids), context=COUNTS_CONTEXT, path=path)
     return Counts(features, identifiers, sparse.vstack(blocks, format="csr") if blocks else None)
 
@@ -159,11 +154,8 @@ def read_cells(path: ArtifactFile, *, ids: pd.Index | None, align: bool) -> pd.D
     if ids is not None and not index.equals(ids):
         positions = index.get_indexer(ids)
         if len(index) != len(ids) or (positions < 0).any():
-            raise ReaderFormatError(
-                context=CELLS_CONTEXT,
-                path=path,
-                found="different count and metadata IDs",
-                expected="identical unique cell populations",
+            raise CELLS_CONTEXT.error(
+                path, found="different count and metadata IDs", expected="identical unique cell populations"
             )
         if align:
             return cells.iloc[positions]

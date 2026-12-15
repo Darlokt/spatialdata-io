@@ -15,7 +15,7 @@ from spatialdata import SpatialData, read_zarr
 from zarr.storage import LocalStore
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, validate_element_name
 from spatialdata_io.readers._utils.paths.artifacts import require_directory
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -238,11 +238,8 @@ def _check_destination(destination: Path, key: str) -> None:
     try:
         names = _live_names(destination)
     except (ValueError, TypeError, KeyError, FileNotFoundError) as error:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=destination,
-            found=str(error),
-            expected="a consistent SpatialData 0.2 store on Zarr 3",
+        raise _CONTEXT.error(
+            destination, found=str(error), expected="a consistent SpatialData 0.2 store on Zarr 3"
         ) from error
     if contains_element_name(names, key):
         message = f"Name {key!r} already exists in {destination}. Provide a different name."

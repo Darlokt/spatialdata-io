@@ -96,11 +96,8 @@ def _matrix(path: ArtifactFile, context: ReaderErrorContext) -> Generator[tuple[
     except ReaderFormatError:
         raise
     except (KeyError, TypeError, ValueError) as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=str(error),
-            expected="a well-formed 10x count matrix and aligned annotations",
+        raise context.error(
+            path, found=str(error), expected="a well-formed 10x count matrix and aligned annotations"
         ) from error
     except OSError as error:
         add_reader_context(error, context=context, path=path)
@@ -178,9 +175,8 @@ def _h5_counts(source: csr_array, path: Path, context: ReaderErrorContext) -> cs
     """Sort owned, structurally validated CSR and reject repeated HDF5 entries."""
     source.sort_indices()
     if not source.has_canonical_format:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="repeated (barcode, feature) entries",
             expected="at most one stored count per barcode and feature",
         )

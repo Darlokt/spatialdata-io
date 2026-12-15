@@ -21,7 +21,7 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -50,12 +50,7 @@ def _field(experiment: Mapping[str, object], name: str, path: Path) -> int | Non
         return None
     # bool is an int subclass but never a version number.
     if type(value) is not int or value < 0:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
-            found=f"{name} = {value!r}",
-            expected="a non-negative integer format version field",
-        )
+        raise _CONTEXT.error(path, found=f"{name} = {value!r}", expected="a non-negative integer format version field")
     return value
 
 
@@ -90,18 +85,16 @@ def detect_version(experiment: Mapping[str, object], software: str, *, path: Pat
 
     if major is None and minor is None and patch is None:
         if _UNVERSIONED_SOFTWARE.fullmatch(software) is None:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=path,
+            raise _CONTEXT.error(
+                path,
                 found=f"no format version fields with analysis_sw_version {software!r}",
                 expected="major_version and minor_version, which only XOA 1.0/1.1 bundles omit",
             )
         return None, "integer_ids"
 
     if major is None or minor is None:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
+        raise _CONTEXT.error(
+            path,
             found=f"partial format version {dict(zip(_FIELDS, (major, minor, patch), strict=True))}",
             expected="both major_version and minor_version",
         )
@@ -109,9 +102,8 @@ def detect_version(experiment: Mapping[str, object], software: str, *, path: Pat
     version = ".".join(str(field) for field in (major, minor, patch) if field is not None)
     family = _FAMILIES.get(major)
     if family is None:
-        raise ReaderFormatError(
-            context=replace(_CONTEXT, detected_version=version),
-            path=path,
+        raise replace(_CONTEXT, detected_version=version).error(
+            path,
             found=f"unsupported format major version {major}",
             expected="a documented format major version 1-6 (XOA 1.2-4.x and Xenium Ranger outputs)",
         )

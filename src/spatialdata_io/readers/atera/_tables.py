@@ -37,7 +37,6 @@ import pandas as pd
 from anndata import AnnData
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -74,9 +73,8 @@ def match_cells(counts: Counts, cell_ids: pd.Index, path: ArtifactFile) -> NDArr
     if len(positions) != len(cell_ids) or (positions < 0).any():
         missing = counts.cells[positions < 0][:5].tolist()
         extra = cell_ids.difference(counts.cells, sort=False)[:5].tolist()
-        raise ReaderFormatError(
-            context=counts.context,
-            path=counts.csr.artifact,
+        raise counts.context.error(
+            counts.csr.artifact,
             expected=f"same complete cell_id population as {path}",
             found=f"missing in segmentation {missing!r}, extra {extra!r}",
         )
@@ -244,11 +242,8 @@ def _table_rows(counts: Counts, cells: Cells | None) -> tuple[NDArray[np.intp] |
         expected = pd.Index(cells.cell_ids.get_indexer(requested) + 1)
 
     if expected.empty:
-        raise ReaderFormatError(
-            context=counts.context,
-            path=counts.csr.artifact,
-            found=f"empty linked {target}",
-            expected="at least one linked cell",
+        raise counts.context.error(
+            counts.csr.artifact, found=f"empty linked {target}", expected="at least one linked cell"
         )
     return rows, expected
 

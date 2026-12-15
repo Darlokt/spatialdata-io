@@ -174,9 +174,7 @@ def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp], path: ArtifactF
 
 def _error(path: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
     """Describe a placement contract violation with the metadata artifact."""
-    return ReaderFormatError(
-        context=ReaderErrorContext("cosmx", "FOV placement"), path=path, found=found, expected=expected
-    )
+    return ReaderErrorContext("cosmx", "FOV placement").error(path, found=found, expected=expected)
 
 
 def _dataset_sign(candidates: dict[int, dict[Sign, tuple[float, float]]], axis: str, path: ArtifactFile) -> Sign:
@@ -332,9 +330,8 @@ def place_fovs(
     )
 
     if raster_fovs and any((p.sign_x, p.sign_y) != (1, 1) for p in placements.values()):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("cosmx", "FOV rasters"),
-            path=layout.metadata.path,
+        raise ReaderErrorContext("cosmx", "FOV rasters").error(
+            layout.metadata.path,
             found="rasters in an export whose global axes are reversed relative to local axes",
             expected="rasters only in exports with the evidenced local and global orientation",
         )

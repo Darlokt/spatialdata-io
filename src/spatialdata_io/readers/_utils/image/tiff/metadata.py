@@ -37,7 +37,7 @@ import numpy as np
 import tifffile
 import zarr
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
 from spatialdata_io.readers._utils.image.tiff._ome import (
     has_tiff_signature,
     parse_ome_xml,
@@ -515,9 +515,8 @@ def _inspect(
                 # tifffile falls back to generic series when it rejects the OME
                 # mapping. Equal series counts alone do not prove association.
                 if series.kind != "ome":
-                    raise ReaderFormatError(
-                        context=context,
-                        path=path,
+                    raise context.error(
+                        path,
                         found=f"OME image {series_index} backed by a {series.kind!r} fallback series",
                         expected="an OME image mapped to its declared TIFF planes",
                     )

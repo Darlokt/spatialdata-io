@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import add_reader_context
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -30,8 +30,8 @@ def open_parquet(path: ArtifactFile, *, context: ReaderErrorContext) -> Generato
         with pq.ParquetFile(path) as source:
             yield source
     except pa.ArrowInvalid as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"malformed Parquet ({error})", expected="a readable Parquet artifact"
+        raise context.error(
+            path, found=f"malformed Parquet ({error})", expected="a readable Parquet artifact"
         ) from error
     except OSError as error:
         add_reader_context(error, context=context, path=path)

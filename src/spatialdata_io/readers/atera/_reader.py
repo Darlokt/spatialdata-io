@@ -26,7 +26,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
@@ -233,11 +233,8 @@ def _check_available(layout: AteraLayout, cells: Cells | None, *, require_shapes
             message = "chunks and scale_factors require a selected image or mask."
             raise ValueError(message)
         if layout.counts is None and layout.transcripts is None and not (cells and cells.shapes):
-            raise ReaderFormatError(
-                context=ReaderErrorContext("atera", "elements", layout.version),
-                path=layout.root.path,
-                found="no available elements",
-                expected="a supported ROI product",
+            raise ReaderErrorContext("atera", "elements", layout.version).error(
+                layout.root.path, found="no available elements", expected="a supported ROI product"
             )
 
 

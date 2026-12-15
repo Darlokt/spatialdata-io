@@ -161,7 +161,7 @@ class CosmxLayout:
 
 def _error(path: Path, artifact: str, *, found: str, expected: str) -> ReaderFormatError:
     """Describe a layout conflict with its reader-owned artifact role."""
-    return ReaderFormatError(context=ReaderErrorContext("cosmx", artifact), path=path, found=found, expected=expected)
+    return ReaderErrorContext("cosmx", artifact).error(path, found=found, expected=expected)
 
 
 def validate_file_prefix(file_prefix: object) -> None:
@@ -328,9 +328,8 @@ def _rasters(
     images = elements is None or "composite_images" in elements
     labels = elements is None or "cell_labels" in elements
     if len(prefixes) > 1 and ((images and "CellComposite" in names) or (labels and "CellLabels" in names)):
-        raise ReaderFormatError(
-            context=_ROOT_CONTEXT,
-            path=root.path,
+        raise _ROOT_CONTEXT.error(
+            root.path,
             found=f"ambiguous raster ownership among exports {sorted(prefixes)!r}",
             expected="one acquisition for FOV rasters or a selection without rasters",
         )

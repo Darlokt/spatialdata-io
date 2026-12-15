@@ -27,7 +27,6 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -77,12 +76,7 @@ def _csv_data_buffer(
     The input buffer is reused unless a literal initial U+FEFF needs protection.
     """
     if b"\r" in block and re.search(rb"\r(?!\n)", block):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="a bare carriage return in CSV records",
-            expected="LF or CRLF line endings",
-        )
+        raise context.error(path, found="a bare carriage return in CSV records", expected="LF or CRLF line endings")
     if not _paired_quotes(block):
         start = 0
         while start < len(block):
@@ -90,9 +84,8 @@ def _csv_data_buffer(
             end = len(block) if end < 0 else end
             if block.count(b'"', start, end) % 2:
                 preview = block[start : min(end, start + 80)].decode(errors="replace")
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found=f"a line with an odd number of double quotes ({preview!r})",
                     expected="one record per line with paired quotes; quoted fields cannot span lines",
                 )
@@ -139,11 +132,8 @@ def parse_csv_records(
     try:
         options = pacsv.ReadOptions(column_names=list(header), block_size=size, use_threads=False)
     except OverflowError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"a {size}-byte CSV record",
-            expected="a record fitting an Arrow parser block",
+        raise context.error(
+            path, found=f"a {size}-byte CSV record", expected="a record fitting an Arrow parser block"
         ) from error
 
     with pa.BufferReader(records) as source, csv_errors(context=context, path=path):

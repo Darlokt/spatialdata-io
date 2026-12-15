@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Literal, Protocol
 import numpy as np
 import shapely
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-
 if TYPE_CHECKING:
     from pathlib import Path
 
     from numpy.typing import NDArray
+
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 type InvalidGeometryPolicy = Literal["keep", "drop", "raise"]
 
@@ -132,9 +132,8 @@ def raise_invalid_geometries(
         identifier = identifiers[index]
         examples.append(identifier.item() if isinstance(identifier, np.generic) else identifier)
         start = index + 1
-    raise ReaderFormatError(
-        context=context,
-        path=path,
+    raise context.error(
+        path,
         found=f"{invalid_count} invalid geometries (not shapely.is_valid), e.g. {examples!r}",
         expected="valid geometries; invalid_geometries='keep' preserves them and 'drop' removes them",
     )

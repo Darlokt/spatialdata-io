@@ -27,7 +27,7 @@ import pandas as pd
 import shapely
 from spatialdata.models import PointsModel, ShapesModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 
 if TYPE_CHECKING:
@@ -73,9 +73,8 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
     """
     context = ReaderErrorContext("stereoseq", "cell borders")
     if index.empty:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="empty cell population",
             expected="a nonempty polygon target (SpatialData requires nonempty shapes)",
         )
@@ -89,9 +88,8 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
         | (vertex_counts < _MIN_VERTICES)
     )
     if malformed.any():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"malformed paired padding/vertex counts for cells {index[malformed][:5].tolist()}",
             expected="at least three paired vertices followed only by paired (32767, 32767) padding",
         )
@@ -111,9 +109,8 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
         elif invalid.any():
             polygons, index = polygons[~invalid], index[~invalid]
             if index.empty:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found="all polygons dropped, leaving an empty element",
                     expected="at least one retained cell contour",
                 )

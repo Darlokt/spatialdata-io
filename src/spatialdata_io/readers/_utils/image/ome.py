@@ -24,7 +24,6 @@ from __future__ import annotations
 from math import isclose
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.units import OME_LENGTHS_UM, length_um
 
 if TYPE_CHECKING:
@@ -106,9 +105,8 @@ def ome_pixel_sizes_um(
         except (KeyError, ValueError, OverflowError):
             size = None
         if size is None or size <= 0:
-            raise ReaderFormatError(
-                context=context,
-                path=metadata.path,
+            raise context.error(
+                metadata.path,
                 found=f"PhysicalSize{axis.upper()}={value!r} {unit.value}",
                 expected="finite positive physical sizes in an OME physical length unit, representable in µm",
             )
@@ -159,11 +157,8 @@ def require_matching_pixel_sizes(  # noqa: PLR0913, RUF100 - Two declarations pl
     for axis, size, reference_size in zip(axes, declared, reference, strict=True):
         if size is None or reference_size is None or isclose(size, reference_size, rel_tol=PIXEL_SIZE_RTOL):
             continue
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"{axis.upper()} pixel size {size} versus {reference_size} µm",
-            expected=expected,
+        raise context.error(
+            path, found=f"{axis.upper()} pixel size {size} versus {reference_size} µm", expected=expected
         )
 
 
@@ -233,7 +228,7 @@ def ome_channel_names(
         found = f"{len(channels)} OME channels for {count} raster channels"
         expected = "one OME channel record per raster channel"
     if sum(sizes) != count:
-        raise ReaderFormatError(context=context, path=metadata.path, found=found, expected=expected)
+        raise context.error(metadata.path, found=found, expected=expected)
 
     names = [channel.name for channel in channels]
     if all(names) and len(set(names)) == len(names):
@@ -241,9 +236,8 @@ def ome_channel_names(
     else:
         identifiers = [channel.id for channel in channels]
         if len(set(identifiers)) != len(identifiers):
-            raise ReaderFormatError(
-                context=context,
-                path=metadata.path,
+            raise context.error(
+                metadata.path,
                 found=f"duplicate OME channel names and IDs {identifiers!r}",
                 expected="unique nonempty OME channel names or unique OME channel IDs",
             )

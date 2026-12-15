@@ -279,9 +279,7 @@ def _partition(spec: _Archive, batch: tuple[_Slice, ...], offset: int) -> pd.Dat
             group = zarr.open_group(store=store, path="grids/0", mode="r", zarr_format=2, use_consolidated=False)
             frame = pd.concat([_events(group, part, spec) for part in batch], ignore_index=True)
     except (BadZipFile, KeyError, ValueError, OSError, TypeError, RuntimeError) as error:
-        raise ReaderFormatError(
-            context=spec.context, path=spec.path, found=str(error), expected="valid Explorer event arrays"
-        ) from error
+        raise spec.context.error(spec.path, found=str(error), expected="valid Explorer event arrays") from error
 
     frame.index = pd.RangeIndex(offset, offset + len(frame))
     return frame
@@ -301,9 +299,7 @@ def read_explorer_transcripts(
     except ReaderFormatError:
         raise
     except (BadZipFile, KeyError, ValueError, OSError, TypeError) as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=str(error), expected="valid level-zero Explorer transcript archive"
-        ) from error
+        raise context.error(path, found=str(error), expected="valid level-zero Explorer transcript archive") from error
 
     meta = pd.DataFrame(
         {

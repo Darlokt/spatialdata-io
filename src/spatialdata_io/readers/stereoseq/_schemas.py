@@ -95,9 +95,7 @@ class AnalysisSchema:
 
 def schema_error(path: ArtifactFile, artifact: str, *, found: str, expected: str) -> ReaderFormatError:
     """Construct a contextual external-contract failure."""
-    return ReaderFormatError(
-        context=ReaderErrorContext("stereoseq", artifact), path=path, found=found, expected=expected
-    )
+    return ReaderErrorContext("stereoseq", artifact).error(path, found=found, expected=expected)
 
 
 def require_group(parent: h5py.Group, name: str, path: ArtifactFile) -> h5py.Group:

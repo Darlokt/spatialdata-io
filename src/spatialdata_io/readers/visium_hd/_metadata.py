@@ -75,7 +75,7 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
 from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM
@@ -125,7 +125,7 @@ def _positive(values: dict[str, object], name: str, *, path: ArtifactFile, conte
     value = values.get(name)
     # Strict JSON numbers are finite; booleans are ints in Python but never a size.
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
-        raise ReaderFormatError(context=context, path=path, found=f"{name}={value!r}", expected="a positive number")
+        raise context.error(path, found=f"{name}={value!r}", expected="a positive number")
     return float(value)
 
 
@@ -139,20 +139,15 @@ def read_bin_scale_factors(path: ArtifactFile, size_um: int, *, version: str | N
         microns_per_pixel=_positive(values, "microns_per_pixel", path=path, context=context),
     )
     if not all(math.isfinite(1 / factor) for factor in (factors.hires, factors.lowres)):
-        raise ReaderFormatError(
-            context=context, path=path, found="unrepresentable preview scale", expected="finite inverse preview scales"
-        )
+        raise context.error(path, found="unrepresentable preview scale", expected="finite inverse preview scales")
 
     diameter = _positive(values, "spot_diameter_fullres", path=path, context=context)
     bin_size = _positive(values, "bin_size_um", path=path, context=context)
     if bin_size != size_um:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"bin_size_um={bin_size!r}", expected=f"bin_size_um={size_um}"
-        )
+        raise context.error(path, found=f"bin_size_um={bin_size!r}", expected=f"bin_size_um={size_um}")
     if not math.isclose(size_um / diameter, factors.microns_per_pixel, rel_tol=1e-12):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="inconsistent bin pitch, diameter and microns_per_pixel",
             expected="bin_size_um / spot_diameter_fullres = microns_per_pixel",
         )
@@ -185,9 +180,7 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
             raw: object = source.attrs.get("library_ids")
             if isinstance(raw, np.ndarray) and raw.ndim:
                 if raw.size != 1:
-                    raise ReaderFormatError(
-                        context=context, path=path, found=f"{raw.size} library IDs", expected="exactly one library ID"
-                    )
+                    raise context.error(path, found=f"{raw.size} library IDs", expected="exactly one library ID")
                 raw = raw.reshape(-1)[0]
             library_id = (
                 None if raw is None else decode_hdf5_text(raw, attribute="library_ids", context=context, path=path)
@@ -208,11 +201,8 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
                 )
 
             if isinstance(declared, bool) or not isinstance(declared, int | np.integer) or declared <= 0:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
-                    found=f"version={declared!r}",
-                    expected="a positive integer matrix format version",
+                raise context.error(
+                    path, found=f"version={declared!r}", expected="a positive integer matrix format version"
                 )
             return Identity(version, library_id, software, (int(declared),))
     except OSError as error:
@@ -231,10 +221,8 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
     if feature_slice is not None:
         paths[feature_slice] = None
     if not paths:
-        raise ReaderFormatError(
-            context=ReaderErrorContext("visium_hd", "count identity"),
-            found="no selected identity source",
-            expected="at least one selected identity-bearing artifact",
+        raise ReaderErrorContext("visium_hd", "count identity").error(
+            found="no selected identity source", expected="at least one selected identity-bearing artifact"
         )
 
     version: str | None = None
@@ -250,9 +238,8 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
 
         if candidate.spaceranger_version is not None:
             if version is not None and candidate.spaceranger_version != version:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found=f"software_version={candidate.spaceranger_version!r}",
                     expected=f"software_version={version!r} shared by all consumed sources",
                 )
@@ -261,9 +248,8 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
 
         if candidate.library_id is not None:
             if library_id is not None and candidate.library_id != library_id:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found=f"library_id={candidate.library_id!r}",
                     expected=f"library_id={library_id!r} shared by all known library IDs",
                 )
@@ -287,14 +273,12 @@ def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErro
     if numeric.shape not in {(9,), (3, 3)} or any(
         isinstance(element, bool) or not isinstance(element, int | float) for element in numeric.flat
     ):
-        raise ReaderFormatError(
-            context=context, path=path, found=f"malformed {name}", expected="a numeric 3 by 3 matrix or null"
-        )
+        raise context.error(path, found=f"malformed {name}", expected="a numeric 3 by 3 matrix or null")
 
     # Strict JSON numbers are finite, so only singularity needs checking.
     matrix = numeric.astype(np.float64).reshape(3, 3)
     if np.linalg.slogdet(matrix)[0] == 0:
-        raise ReaderFormatError(context=context, path=path, found=f"singular {name}", expected="an invertible matrix")
+        raise context.error(path, found=f"singular {name}", expected="an invertible matrix")
 
     matrix.flags.writeable = False
     return matrix
@@ -304,9 +288,7 @@ def _dimension(values: dict[str, object], name: str, *, path: ArtifactFile, cont
     """Read one strictly positive integer grid dimension."""
     value = values.get(name)
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{name}={value!r}", expected="a positive integer grid dimension"
-        )
+        raise context.error(path, found=f"{name}={value!r}", expected="a positive integer grid dimension")
 
     return value
 
@@ -318,23 +300,13 @@ def _matrix_pair(
     forward = f"spot_colrow_to_{frame}_colrow"
     inverse = f"{frame}_colrow_to_spot_colrow"
     if forward not in values or inverse not in values:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"incomplete {frame} matrix pair",
-            expected="both forward and inverse keys",
-        )
+        raise context.error(path, found=f"incomplete {frame} matrix pair", expected="both forward and inverse keys")
 
     first = _matrix(values[forward], path=path, name=forward, context=context)
     second = _matrix(values[inverse], path=path, name=inverse, context=context)
 
     if (first is None) != (second is None):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"partly null {frame} matrix pair",
-            expected="two matrices or two null values",
-        )
+        raise context.error(path, found=f"partly null {frame} matrix pair", expected="two matrices or two null values")
 
     if first is not None and second is not None:
         # Homographies describe the same map up to a nonzero scalar factor.
@@ -342,9 +314,7 @@ def _matrix_pair(
         # avoid overflow when both producers use large homogeneous scales.
         product = (first / np.abs(first).max()) @ (second / np.abs(second).max())
         if product[2, 2] == 0 or not np.allclose(product / product[2, 2], np.eye(3), rtol=1e-6, atol=1e-6):
-            raise ReaderFormatError(
-                context=context, path=path, found=f"inconsistent {frame} matrix pair", expected="mutual inverses"
-            )
+            raise context.error(path, found=f"inconsistent {frame} matrix pair", expected="mutual inverses")
 
     return first
 
@@ -370,11 +340,8 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
 
     matrices = values.get("transform_matrices")
     if not isinstance(matrices, dict):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="missing transform_matrices object",
-            expected="nullable forward/inverse matrix pairs",
+        raise context.error(
+            path, found="missing transform_matrices object", expected="nullable forward/inverse matrix pairs"
         )
 
     microscope = _matrix_pair(matrices, "microscope", path=path, context=context)
@@ -382,12 +349,7 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
 
     pitch = _positive(values, "spot_pitch", path=path, context=context)
     if pitch != SPOT_PITCH_UM:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"spot_pitch={pitch!r}",
-            expected="the supported 2 micrometre HD grid pitch",
-        )
+        raise context.error(path, found=f"spot_pitch={pitch!r}", expected="the supported 2 micrometre HD grid pitch")
 
     return SourceMetadata(
         _dimension(values, "nrows", path=path, context=context),
@@ -408,9 +370,8 @@ def deposited_metadata(layout: DepositedBins) -> dict[str, JsonValue]:
         if pixel_size is None:
             pixel_size = scales.microns_per_pixel
         elif not math.isclose(scales.microns_per_pixel, pixel_size, rel_tol=1e-12):
-            raise ReaderFormatError(
-                context=ReaderErrorContext("visium_hd", "scale factors", version),
-                path=source.scale_factors,
+            raise ReaderErrorContext("visium_hd", "scale factors", version).error(
+                source.scale_factors,
                 found=f"microns_per_pixel={scales.microns_per_pixel}",
                 expected=f"the same microns_per_pixel={pixel_size} across selected grids",
             )

@@ -31,7 +31,7 @@ import pyarrow.csv as pacsv
 from spatialdata_io.readers._akoya._metadata import fusion_protocol, marker_name
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context, warn_user
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers.phenocycler._schemas import channel_schema, hubmap_annotations
 
@@ -45,9 +45,8 @@ _SIDECAR_BYTES = 4 * 1024 * 1024
 def _check_size(data: bytes, path: ArtifactFile, context: ReaderErrorContext) -> None:
     """Enforce the byte limit before decoding a sidecar."""
     if len(data) > _SIDECAR_BYTES:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"metadata exceeding {_SIDECAR_BYTES} bytes",
             expected=f"a sidecar at most {_SIDECAR_BYTES} bytes long",
         )
@@ -66,15 +65,11 @@ def _xpd(path: ArtifactFile, context: ReaderErrorContext) -> tuple[dict[str, Jso
     try:
         decoded = data.decode("utf-8-sig")
     except UnicodeDecodeError as error:
-        raise ReaderFormatError(
-            context=context, path=path, found="invalid UTF-8", expected="a UTF-8 XPD protocol JSON object"
-        ) from error
+        raise context.error(path, found="invalid UTF-8", expected="a UTF-8 XPD protocol JSON object") from error
     content = parse_json_object(decoded, context=context, path=path)
     protocol = fusion_protocol(content)
     if "wells" in content and not isinstance(content["wells"], list):
-        raise ReaderFormatError(
-            context=context, path=path, found="a non-array wells field", expected="an array of Fusion protocol wells"
-        )
+        raise context.error(path, found="a non-array wells field", expected="an array of Fusion protocol wells")
 
     details: dict[str, JsonValue] = {"cycle_count": protocol.cycles}
     if protocol.version is not None:

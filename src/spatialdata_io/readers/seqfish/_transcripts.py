@@ -43,7 +43,6 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.points import (
     categorize_features,
     require_known_categories,
@@ -72,32 +71,23 @@ def normalize_transcript_partition(
     """
     categories = categorize_features(frame["name"], features)
     if categories is None:
-        raise ReaderFormatError(
-            context=TRANSCRIPTS_CONTEXT,
-            path=path,
-            found="unknown transcript names",
-            expected="names in the expression vocabulary",
+        raise TRANSCRIPTS_CONTEXT.error(
+            path, found="unknown transcript names", expected="names in the expression vocabulary"
         )
     frame["name"] = categories
 
     for axis in ("x", "y"):
         values = frame[axis].to_numpy(dtype=np.float64)
         if not np.isfinite(values).all():
-            raise ReaderFormatError(
-                context=TRANSCRIPTS_CONTEXT,
-                path=path,
-                found=f"nonfinite {axis!r} values",
-                expected="finite coordinates",
-            )
+            raise TRANSCRIPTS_CONTEXT.error(path, found=f"nonfinite {axis!r} values", expected="finite coordinates")
         frame[axis] = values
 
     if owners is not None:
         cells = frame["cell"]
         unknown = (cells != 0) & (owners.get_indexer(pd.Index(cells)) < 0)
         if unknown.any():
-            raise ReaderFormatError(
-                context=TRANSCRIPTS_CONTEXT,
-                path=path,
+            raise TRANSCRIPTS_CONTEXT.error(
+                path,
                 found=f"unknown transcript cell {cells[unknown].iloc[0]}",
                 expected="zero or an original CellxGene ID in this ROI",
             )

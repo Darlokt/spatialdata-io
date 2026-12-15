@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import (
     ArtifactFile,
     DatasetRoot,
@@ -181,41 +181,31 @@ def _mosaics(
             continue
         key = (stain, z)
         if key in files:
-            raise ReaderFormatError(
-                context=_MOSAIC_CONTEXT,
-                path=directory,
-                found=f"multiple files for stain/z {key!r}",
-                expected="one file per stain/z pair",
+            raise _MOSAIC_CONTEXT.error(
+                directory, found=f"multiple files for stain/z {key!r}", expected="one file per stain/z pair"
             )
         files[key] = _file(root, f"images/{entry.name}", "mosaic channel")
 
     if not available_layers:
         if optional:
             return None
-        raise ReaderFormatError(
-            context=_MOSAIC_CONTEXT,
-            path=directory,
-            found="no supported mosaic files",
-            expected="mosaic_<stain>_z<index>.tif files",
+        raise _MOSAIC_CONTEXT.error(
+            directory, found="no supported mosaic files", expected="mosaic_<stain>_z<index>.tif files"
         )
 
     channels = sorted({stain for stain, _ in files} if stains is None else stains)
     selected = tuple(sorted(available_layers)) if z_layers is None else z_layers
     if not channels:
-        raise ReaderFormatError(
-            context=_MOSAIC_CONTEXT,
-            path=directory,
+        raise _MOSAIC_CONTEXT.error(
+            directory,
             found=f"available mosaic layers {sorted(available_layers)!r}",
             expected=f"mosaics at the requested layers {selected!r}",
         )
 
     missing = [(stain, z) for z in selected for stain in channels if (stain, z) not in files]
     if missing:
-        raise ReaderFormatError(
-            context=_MOSAIC_CONTEXT,
-            path=directory,
-            found=f"missing stain/z pairs {missing!r}",
-            expected="every requested plane for every stain",
+        raise _MOSAIC_CONTEXT.error(
+            directory, found=f"missing stain/z pairs {missing!r}", expected="every requested plane for every stain"
         )
 
     layers = tuple(MosaicLayer(z, tuple(MosaicChannel(stain, files[stain, z]) for stain in channels)) for z in selected)
@@ -254,12 +244,7 @@ def _available(root: DatasetRoot, analysis: DatasetRoot, *, require_planes: bool
 def _require_products(root: DatasetRoot, products: frozenset[Element], images: Mosaics | None) -> None:
     """Reject an all-elements discovery with neither a non-mosaic product nor a resolved mosaic."""
     if not products.difference({"mosaics"}) and images is None:
-        raise ReaderFormatError(
-            context=_ROOT_CONTEXT,
-            path=root.path,
-            found="no available elements",
-            expected="a supported MERSCOPE product",
-        )
+        raise _ROOT_CONTEXT.error(root.path, found="no available elements", expected="a supported MERSCOPE product")
 
 
 def discover_layout(  # noqa: PLR0913 - Only normalized product and source choices enter discovery.

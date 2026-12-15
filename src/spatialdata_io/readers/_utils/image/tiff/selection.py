@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import add_reader_context
 
 if TYPE_CHECKING:
     import dask.array as da
@@ -150,9 +150,7 @@ def select_level(
     if series is None:
         if len(metadata.series) != 1:
             expected = "one TIFF series" if option is None else f"one TIFF series or an explicit {option} selection"
-            raise ReaderFormatError(
-                context=context, path=metadata.path, found=f"{len(metadata.series)} TIFF series", expected=expected
-            )
+            raise context.error(metadata.path, found=f"{len(metadata.series)} TIFF series", expected=expected)
         series = 0
     if not 0 <= series < len(metadata.series):
         error = IndexError(f"TIFF series index {series} is outside [0, {len(metadata.series)}).")

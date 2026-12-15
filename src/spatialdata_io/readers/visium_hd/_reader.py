@@ -26,7 +26,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.visium_hd._bins import aligned_bins, bin_products, read_deposited_bins
@@ -111,9 +111,8 @@ def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFacto
         and layout.images.cytassist is not None
         and (metadata is None or metadata.cytassist is None)
     ):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("visium_hd", "CytAssist registration", version),
-            path=layout.feature_slice,
+        raise ReaderErrorContext("visium_hd", "CytAssist registration", version).error(
+            layout.feature_slice,
             found="null CytAssist transform matrices",
             expected="a non-null CytAssist matrix pair for requested image placement",
         )

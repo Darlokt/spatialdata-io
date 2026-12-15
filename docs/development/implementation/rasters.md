@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot, PathPolicy
 
 MASK = ReaderErrorContext("example", "cell_labels")
@@ -62,12 +62,11 @@ def read_labels(path: ArtifactFile, raster: RasterOptions) -> DataArray | DataTr
     level = select_level(metadata, None, 0, context=MASK)
     grid = level.storage
     if grid.axes != ("Y", "X") or grid.dtype.name != "uint16":
-        raise ReaderFormatError(context=MASK, path=path, found=f"{grid.axes} {grid.dtype}", expected="uint16 YX labels")
+        raise MASK.error(path, found=f"{grid.axes} {grid.dtype}", expected="uint16 YX labels")
     for plane in grid.planes:
         if plane.orientation not in (None, 1) or plane.compression != 1:
-            raise ReaderFormatError(
-                context=MASK,
-                path=path,
+            raise MASK.error(
+                path,
                 found=f"Orientation={plane.orientation}, Compression={plane.compression}",
                 expected="top-left (1 or absent), uncompressed (1)",
             )

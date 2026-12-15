@@ -88,11 +88,8 @@ class _Archive:
 
     def error(self, name: str, *, expected: str, value: object) -> ReaderFormatError:
         """Build a schema error naming the member, the native format and the archive."""
-        return ReaderFormatError(
-            context=ReaderErrorContext("atera", "transcripts", self.version),
-            path=self.path,
-            expected=f"{name} to contain {expected}",
-            found=repr(value)[:180],
+        return ReaderErrorContext("atera", "transcripts", self.version).error(
+            self.path, expected=f"{name} to contain {expected}", found=repr(value)[:180]
         )
 
 

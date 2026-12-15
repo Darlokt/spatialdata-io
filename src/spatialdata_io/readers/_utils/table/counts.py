@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-
 if TYPE_CHECKING:
     from pathlib import Path
 
     import pyarrow as pa
+
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 _VALIDATION_BATCH_SIZE = 1_048_576
 _FLOAT32_EXACT_INTEGERS = 2**24
@@ -52,20 +52,15 @@ def _maximum_count(array: csr_array, context: ReaderErrorContext, path: Path | N
     data = array.data[: array.nnz]
     if data.dtype.kind in "bui":
         if data.dtype.kind == "i" and data.min(initial=0) < 0:
-            raise ReaderFormatError(
-                context=context, path=path, found="negative counts", expected="finite nonnegative integer counts"
-            )
+            raise context.error(path, found="negative counts", expected="finite nonnegative integer counts")
         return int(data.max(initial=0))
 
     maximum = 0
     for start in range(0, data.size, _VALIDATION_BATCH_SIZE):
         values = data[start : start + _VALIDATION_BATCH_SIZE]
         if not np.isfinite(values).all() or np.any(values < 0) or not np.array_equal(values, np.floor(values)):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found="nonfinite, negative or fractional counts",
-                expected="finite nonnegative integer counts",
+            raise context.error(
+                path, found="nonfinite, negative or fractional counts", expected="finite nonnegative integer counts"
             )
         # Validated values are integral, so the conversion is exact.
         maximum = max(maximum, int(values.max(initial=0)))
@@ -125,9 +120,8 @@ def finalize_count_arrays(
         (existing,) = stored
         dtype = existing if dtype is None or dtype.itemsize > existing.itemsize else dtype
     if dtype is None:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="counts above 2**53 in integer or mixed storage",
             expected="counts at most 2**53, or a family already stored in one floating dtype",
         )
@@ -154,10 +148,7 @@ def count_batch_to_csr(batch: pa.RecordBatch, /, *, context: ReaderErrorContext,
     counts = csr_array(np.asarray(batch.to_tensor(row_major=True)))
     dtype = count_accumulation_dtype(int(counts.data.max(initial=0)))
     if dtype is None:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="counts above 2**53 in integer storage",
-            expected="integer counts at most 2**53",
+        raise context.error(
+            path, found="counts above 2**53 in integer storage", expected="integer counts at most 2**53"
         )
     return csr_array((counts.data.astype(dtype), counts.indices, counts.indptr), shape=counts.shape)

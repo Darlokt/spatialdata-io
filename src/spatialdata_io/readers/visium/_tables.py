@@ -102,11 +102,8 @@ def read_positions(layout: SpotSource) -> pd.DataFrame:
                 ),
             )
     except pa.ArrowKeyError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=layout.positions,
-            found=str(error),
-            expected="required columns and consistent CSV record widths",
+        raise context.error(
+            layout.positions, found=str(error), expected="required columns and consistent CSV record widths"
         ) from error
     except ReaderFormatError as error:
         if layout.position_format == "headerless":
@@ -132,31 +129,26 @@ def align_positions(positions: pd.DataFrame, barcodes: pd.Index, *, source: Spot
     validate_axis(barcodes, "barcodes", path=path, context=context)
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
-        raise ReaderFormatError(
-            context=context,
-            found=f"duplicate observation barcodes {duplicates!r}",
-            expected="unique count-matrix barcodes",
-            path=path,
+        raise context.error(
+            path, found=f"duplicate observation barcodes {duplicates!r}", expected="unique count-matrix barcodes"
         )
 
     row_indexer = positions.index.get_indexer(barcodes)
     # A missing barcode gives -1, which iloc would interpret as the last row.
     missing = row_indexer < 0
     if missing.any():
-        raise ReaderFormatError(
-            context=ReaderErrorContext("visium", "tissue positions", source.version),
+        raise ReaderErrorContext("visium", "tissue positions", source.version).error(
+            source.positions,
             found=f"count barcodes absent from tissue positions {tuple(barcodes[missing][:5])!r}",
             expected="every count barcode exactly once in the position table",
-            path=source.positions,
         )
 
     aligned = positions.iloc[row_indexer]
     if source.role == "filtered":
         outside = aligned["in_tissue"] == 0
         if outside.any():
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"filtered barcodes outside tissue {aligned.index[outside][:5].tolist()!r} in {source.positions}",
                 expected="in_tissue=1 for every filtered count barcode",
             )
@@ -188,9 +180,8 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
         with np.errstate(over="ignore"):
             physical_centres = pixel_centres * microns_per_pixel
         if not np.isfinite(physical_centres).all():
-            raise ReaderFormatError(
-                context=ReaderErrorContext("visium", "tissue positions", source.version),
-                path=source.positions,
+            raise ReaderErrorContext("visium", "tissue positions", source.version).error(
+                source.positions,
                 found=f"spot centre overflow at {microns_per_pixel:g} µm per pixel",
                 expected="finite spot centres in micrometres",
             )

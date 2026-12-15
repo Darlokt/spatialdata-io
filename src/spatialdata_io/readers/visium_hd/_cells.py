@@ -43,7 +43,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.table.counts import count_accumulation_dtype, finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
@@ -93,9 +93,8 @@ def _aggregate_counts(  # noqa: PLR0913, RUF100 - Explicit operands, target size
     bound = int(counts.data.max(initial=0)) * int(contributing.max(initial=0))
     dtype = count_accumulation_dtype(bound)
     if dtype is None:
-        raise ReaderFormatError(
-            context=ReaderErrorContext("visium_hd", "nucleus aggregation", version),
-            path=path,
+        raise ReaderErrorContext("visium_hd", "nucleus aggregation", version).error(
+            path,
             found="float64 exact-sum bound exceeds 2**53",
             expected="maximum decoded count times maximum contributing bins at most 2**53",
         )
@@ -119,9 +118,7 @@ def _mapping_batches(path: ArtifactFile, context: ReaderErrorContext) -> Generat
             validate_schema(source.schema_arrow, MAPPINGS_SCHEMA, path, context=context)
             yield source.iter_batches(batch_size=_BATCH_SIZE, columns=MAPPINGS_SCHEMA.names)
     except pa.ArrowInvalid as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=str(error), expected="a readable barcode mappings Parquet file"
-        ) from error
+        raise context.error(path, found=str(error), expected="a readable barcode mappings Parquet file") from error
     except OSError as error:
         add_reader_context(error, context=context, path=path)
         raise
@@ -151,12 +148,7 @@ def _mapping_rows(  # noqa: PLR0913 - Batch barcodes, source axis, shared covera
         invalid = np.any(indices < 0) or np.unique(indices).size != indices.size or np.any(seen[indices])
 
     if invalid:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="unknown or repeated 2 µm barcode",
-            expected="one mapping per raw 2 µm bin",
-        )
+        raise context.error(path, found="unknown or repeated 2 µm barcode", expected="one mapping per raw 2 µm bin")
     seen[indices] = True
     return indices
 
@@ -186,11 +178,8 @@ def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction
     if any(
         not np.array_equal(var[column].to_numpy(), cell_var[column].to_numpy()) for column in NUCLEUS_FEATURE_COLUMNS
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=raw_file,
-            found="different feature IDs/order",
-            expected="the same features in raw bins and cell counts",
+        raise context.error(
+            raw_file, found="different feature IDs/order", expected="the same features in raw bins and cell counts"
         )
 
     source_rows: list[NDArray[np.int64]] = []
@@ -210,11 +199,8 @@ def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction
             assigned: pd.Index[str] = pd.Index(batch.column("cell_id"), dtype=population_names.dtype)
             nonnull = assigned.dropna().unique()
             if not pd.Index(parse_cell_barcodes(nonnull, mapping_file, version=version)).isin(known_cell_ids).all():
-                raise ReaderFormatError(
-                    context=context,
-                    path=mapping_file,
-                    found="unknown mapped cell ID",
-                    expected="all assigned cells in nucleus geometry",
+                raise context.error(
+                    mapping_file, found="unknown mapped cell ID", expected="all assigned cells in nucleus geometry"
                 )
 
             # Validate every assignment above, but look up only bins that
@@ -225,12 +211,7 @@ def aggregate_nuclei(  # noqa: PLR0913 - Inputs to a single population reduction
             target_rows.append(cells[keep])
 
     if not seen.all():
-        raise ReaderFormatError(
-            context=context,
-            path=mapping_file,
-            found="incomplete barcode mappings",
-            expected="one mapping per raw 2 µm bin",
-        )
+        raise context.error(mapping_file, found="incomplete barcode mappings", expected="one mapping per raw 2 µm bin")
 
     rows = np.concatenate(target_rows) if target_rows else np.empty(0, dtype=np.int64)
     columns = np.concatenate(source_rows) if source_rows else np.empty(0, dtype=np.int64)
@@ -255,9 +236,7 @@ def _retained(
         raise_invalid_geometries(invalid, geometry.index, context=context, path=path)
         return geometry
     if invalid.all():
-        raise ReaderFormatError(
-            context=context, path=path, found="empty boundary selection", expected="at least one retained polygon"
-        )
+        raise context.error(path, found="empty boundary selection", expected="at least one retained polygon")
     return geometry.loc[~invalid]
 
 
@@ -265,9 +244,8 @@ def _check_ids(ids: pd.Index, source: pd.Index, path: ArtifactFile, *, version: 
     """Prove membership on original source IDs before applying drops."""
     missing = ids[~ids.isin(source)]
     if len(missing):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("visium_hd", "segmentation", version),
-            path=path,
+        raise ReaderErrorContext("visium_hd", "segmentation", version).error(
+            path,
             found=f"{kind} IDs absent from polygons: {missing[:5].tolist()}",
             expected="every selected ID in the source geometry",
         )
@@ -295,11 +273,8 @@ def _select_nuclei(  # noqa: PLR0913 - Complete source, optional cell selection 
         ids = ids[ids.isin(geometry.index)]
         geometry = geometry.loc[ids]
     if geometry.empty:
-        raise ReaderFormatError(
-            context=ReaderErrorContext("visium_hd", "nucleus boundaries", version),
-            path=target.path,
-            found="empty selected population",
-            expected="at least one retained nucleus",
+        raise ReaderErrorContext("visium_hd", "nucleus boundaries", version).error(
+            target.path, found="empty selected population", expected="at least one retained nucleus"
         )
     return geometry
 
@@ -344,11 +319,8 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
         kept = _retained(cells, source.boundaries, "cell", policy, version)
         ids = ids[ids.isin(kept.index)]
         if not len(ids):
-            raise ReaderFormatError(
-                context=ReaderErrorContext("visium_hd", "segmentation", version),
-                path=source.boundaries,
-                found="empty selected population",
-                expected="at least one retained cell",
+            raise ReaderErrorContext("visium_hd", "segmentation", version).error(
+                source.boundaries, found="empty selected population", expected="at least one retained cell"
             )
         geometry = kept.loc[ids]
         shapes["cell_boundaries"] = geometry

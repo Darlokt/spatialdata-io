@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.paths.artifacts import _missing_error
 
 if TYPE_CHECKING:
@@ -37,12 +37,7 @@ def _unique_candidate(
         raise
     if len(candidates) > 1:
         rendered = ", ".join(repr(str(path)) for path in sorted(candidates, key=Path.as_posix))
-        raise ReaderFormatError(
-            context=context,
-            found=f"{len(candidates)} candidates ({rendered})",
-            expected=expected,
-            path=search_path,
-        )
+        raise context.error(search_path, found=f"{len(candidates)} candidates ({rendered})", expected=expected)
     return candidates[0] if candidates else None
 
 

@@ -43,7 +43,7 @@ from spatialdata.transformations import Scale
 from spatialdata_io.readers._explorer.alignment import image_metadata, image_registration
 from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -76,9 +76,8 @@ def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErro
         smallest = max(2, *(size // (result + 1) + 1 for size, result in axes))
         largest = min((size // result for size, result in axes if result > 1), default=0)
         if smallest != largest:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 expected="one unambiguous integer XY reduction between successive, floor-rounded native grids",
                 found=f"native YX grids {previous} then {current}",
             )
@@ -140,15 +139,12 @@ def read_morphology(
     grids = tuple(dict(zip(level.axes, level.shape, strict=True)) for level in prefix)
     ome = metadata.ome
     if ome is None:
-        raise ReaderFormatError(
-            context=context, path=source.path, expected="an OME morphology series", found="TIFF without OME metadata"
-        )
+        raise context.error(source.path, expected="an OME morphology series", found="TIFF without OME metadata")
 
     pixels = ome.images[selection.series].pixels
     if mask_grid is not None and mask_grid[1] != (pixels.size_y, pixels.size_x):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected=f"full-resolution focus YX matching {mask_grid[0]} mask {mask_grid[1]}",
             found=f"focus YX {(pixels.size_y, pixels.size_x)}",
         )
@@ -170,9 +166,8 @@ def read_morphology(
         )
     ):
         summary = [(size, level.dtype) for size, level in zip(grids, prefix, strict=True)]
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected=f"uint16 OME levels with axes {sorted(axes)} and the declared channel and plane counts",
             found=f"OME type {pixels.type.value}, level grids and dtypes {summary}",
         )

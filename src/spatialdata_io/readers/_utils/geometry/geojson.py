@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import shapely
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
     from numpy.typing import NDArray
+
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 _MIN_RING_VERTICES = 4
 _SPATIAL_DIMENSIONS = 2
@@ -42,18 +42,16 @@ def _polygon_parts(
     part must remain a MultiPolygon in the result.
     """
     if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"a missing or nonpolygon geometry {position}",
             expected="GeoJSON Polygon or MultiPolygon geometries",
         )
 
     coordinates = geometry.get("coordinates")
     if not isinstance(coordinates, list) or not coordinates:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"empty or malformed coordinates in geometry {position}",
             expected="nonempty Polygon or MultiPolygon coordinates",
         )
@@ -109,9 +107,8 @@ def geojson_polygons(
         is_polygon[position], parts = _polygon_parts(geometry, position, context=context, path=path)
         for polygon in parts:
             if not isinstance(polygon, list) or not polygon:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found=f"missing polygon rings in geometry {position}",
                     expected="a shell ring followed by optional hole rings",
                 )
@@ -119,9 +116,8 @@ def geojson_polygons(
             for ring in polygon:
                 violation = _ring_violation(ring)
                 if violation is not None:
-                    raise ReaderFormatError(
-                        context=context,
-                        path=path,
+                    raise context.error(
+                        path,
                         found=f"{violation} in geometry {position}",
                         expected="closed 2D rings of at least four numeric vertices",
                     )

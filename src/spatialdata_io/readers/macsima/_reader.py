@@ -20,7 +20,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import colliding_element_names
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -164,11 +164,8 @@ def _assemble(layout: MacsimaLayout, products: tuple[Element, ...], raster: Rast
     """Report a format version only if all emitted channels share one declaration."""
     duplicates = colliding_element_names(r.key(e) for r in layout.regions for e in products)
     if duplicates:
-        raise ReaderFormatError(
-            context=ReaderErrorContext("macsima", "element keys"),
-            path=layout.root.path,
-            found=f"collisions {duplicates}",
-            expected="distinct product keys",
+        raise ReaderErrorContext("macsima", "element keys").error(
+            layout.root.path, found=f"collisions {duplicates}", expected="distinct product keys"
         )
 
     images: dict[str, DataArray | DataTree] = {}

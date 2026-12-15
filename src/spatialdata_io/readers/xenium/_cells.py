@@ -42,7 +42,6 @@ from zarr.errors import GroupNotFoundError
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._explorer.transforms import mask_spacing
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers.xenium._cell_ids import decode_cell_ids
 from spatialdata_io.readers.xenium._schemas import cast_column, summary_columns
@@ -53,7 +52,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._version import Family
 
@@ -110,7 +109,7 @@ class _Store:
 
     def error(self, *, found: str, expected: str) -> ReaderFormatError:
         """Construct an error tied to this native cell store."""
-        return ReaderFormatError(context=self.context, path=self.path, found=found, expected=expected)
+        return self.context.error(self.path, found=found, expected=expected)
 
     def validate_family(self, family: Family) -> None:
         """Cross-check the native identity layout with experiment.xenium."""
@@ -364,6 +363,4 @@ def read_cells_store(
             cells = None if mode == "masks" else _identities(store, family, roles, table=mode == "table")
             return Segmentation(masks, cells)
     except (BadZipFile, GroupNotFoundError) as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=str(error), expected="a readable cells.zarr.zip group"
-        ) from error
+        raise context.error(path, found=str(error), expected="a readable cells.zarr.zip group") from error

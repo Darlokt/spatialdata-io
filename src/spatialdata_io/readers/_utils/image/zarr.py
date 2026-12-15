@@ -34,7 +34,7 @@ from zarr.core.metadata.v2 import ArrayV2Metadata
 from zarr.errors import ChunkNotFoundError
 from zarr.storage import LocalStore, ZipStore
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
 if TYPE_CHECKING:
@@ -119,14 +119,10 @@ class _ContainedLocalStore(LocalStore):
             if stat.S_ISLNK(mode):
                 mode = target.stat().st_mode
         except FileNotFoundError as error:
-            raise ReaderFormatError(
-                context=self._context, path=entry, found="a dangling Zarr member", expected="an existing target"
-            ) from error
+            raise self._context.error(entry, found="a dangling Zarr member", expected="an existing target") from error
 
         if entry == path and not stat.S_ISREG(mode):
-            raise ReaderFormatError(
-                context=self._context, path=path, found="a non-file Zarr member", expected="a regular file"
-            )
+            raise self._context.error(path, found="a non-file Zarr member", expected="a regular file")
         if entry != path:
             target /= path.relative_to(entry)
         return target
@@ -135,17 +131,14 @@ class _ContainedLocalStore(LocalStore):
         """Reject unsafe key syntax and enforce target containment in strict mode."""
         relative = Path(key)
         if relative.anchor or ".." in relative.parts or "\\" in key:
-            raise ReaderFormatError(
-                context=self._context, path=self.root, found=repr(key), expected="a relative Zarr storage key"
-            )
+            raise self._context.error(self.root, found=repr(key), expected="a relative Zarr storage key")
         path = self.root / relative
         target = self._resolve_member(path)
         if self._path_policy == "relaxed":
             return key
         if not target.is_relative_to(self.root):
-            raise ReaderFormatError(
-                context=self._context,
-                path=path,
+            raise self._context.error(
+                path,
                 found=f"a Zarr member resolving outside the store to {str(target)!r}",
                 expected=f"a path contained by Zarr store {str(self.root)!r}",
             )
@@ -209,8 +202,8 @@ def _read_selection(
                 array = array.with_config({"read_missing_chunks": False})
             result = np.asarray(array[selection])
     except ChunkNotFoundError as error:
-        raise ReaderFormatError(
-            context=context, path=path, expected=f"stored chunks for {source.key!r} at {selection}", found=str(error)
+        raise context.error(
+            path, expected=f"stored chunks for {source.key!r} at {selection}", found=str(error)
         ) from error
     except Exception as error:
         error.add_note(f"Zarr array {source.key!r}, selection {selection}.")

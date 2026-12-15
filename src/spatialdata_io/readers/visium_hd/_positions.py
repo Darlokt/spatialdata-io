@@ -89,11 +89,8 @@ def _open(positions: ArtifactFile, *, version: str | None) -> Generator[pq.Parqu
             validate_schema(source.schema_arrow, POSITIONS_SCHEMA, positions, context=_context(version))
             yield source
     except pa.ArrowInvalid as error:
-        raise ReaderFormatError(
-            context=_context(version),
-            path=positions,
-            found=str(error),
-            expected="a readable positions Parquet artifact",
+        raise _context(version).error(
+            positions, found=str(error), expected="a readable positions Parquet artifact"
         ) from error
     except OSError as error:
         add_reader_context(error, context=_context(version), path=positions)
@@ -109,12 +106,7 @@ def read_grid_shape(positions: ArtifactFile, *, version: str | None) -> tuple[in
     """
     with _open(positions, version=version) as source:
         if source.metadata.num_rows == 0:
-            raise ReaderFormatError(
-                context=_context(version),
-                path=positions,
-                found="zero position rows",
-                expected="a nonempty rectangular grid",
-            )
+            raise _context(version).error(positions, found="zero position rows", expected="a nonempty rectangular grid")
 
         indices = [
             next(i for i in range(source.metadata.num_columns) if source.schema.column(i).path == name)
@@ -137,12 +129,7 @@ def read_grid_shape(positions: ArtifactFile, *, version: str | None) -> tuple[in
                 for axis, name in enumerate(("array_row", "array_col")):
                     column = batch.column(name)
                     if column.null_count:
-                        raise ReaderFormatError(
-                            context=_context(version),
-                            path=positions,
-                            found=f"null {name}",
-                            expected="nonnull grid indices",
-                        )
+                        raise _context(version).error(positions, found=f"null {name}", expected="nonnull grid indices")
                     maxima[axis] = max(maxima[axis], int(column.to_numpy().max(initial=0)))
 
         return maxima[0] + 1, maxima[1] + 1
@@ -154,12 +141,7 @@ def _check_grid_size(
     """Check declared dimensions against the footer before allocating grid buffers."""
     context = _context(version)
     if source.metadata.num_rows != shape[0] * shape[1]:
-        raise ReaderFormatError(
-            context=context,
-            path=positions,
-            found=f"{source.metadata.num_rows} rows",
-            expected=f"complete grid {shape}",
-        )
+        raise context.error(positions, found=f"{source.metadata.num_rows} rows", expected=f"complete grid {shape}")
 
 
 def _verified_batches(
@@ -174,17 +156,13 @@ def _verified_batches(
         rows = batch.column("array_row").to_numpy()
         cols = batch.column("array_col").to_numpy()
         if np.any(rows >= shape[0]) or np.any(cols >= shape[1]):
-            raise ReaderFormatError(
-                context=context, path=positions, found="out-of-grid indices", expected=f"indices within {shape}"
-            )
+            raise context.error(positions, found="out-of-grid indices", expected=f"indices within {shape}")
 
         indices = rows.astype(np.int64) * shape[1] + cols
         # Strict row-major order proves uniqueness within this batch only.
         increasing = np.all(indices[1:] > indices[:-1])
         if np.any(seen[indices]) or (not increasing and np.unique(indices).size != indices.size):
-            raise ReaderFormatError(
-                context=context, path=positions, found="duplicate grid indices", expected="one row per grid site"
-            )
+            raise context.error(positions, found="duplicate grid indices", expected="one row per grid site")
         validate_position_barcodes(batch, size_um, positions, context=context)
         seen[indices] = True
         yield batch, indices
@@ -332,16 +310,12 @@ def _check_registration(  # noqa: PLR0913, RUF100 - Explicit native registration
             differences = apply_projective(matrix, grid, context=registration) - pixels
             error_px = np.max(np.hypot(differences[:, 0], differences[:, 1]), initial=0.0)
     except ReaderFormatError as error:
-        raise ReaderFormatError(
-            context=registration,
-            path=positions,
-            found=f"{description} map has {error.found}",
-            expected=error.expected,
+        raise registration.error(
+            positions, found=f"{description} map has {error.found}", expected=error.expected
         ) from error
     if not error_px <= MAX_PROJECTIVE_ERROR_PX:
-        raise ReaderFormatError(
-            context=registration,
-            path=positions,
+        raise registration.error(
+            positions,
             found=f"{description} registration residual {error_px:.6g} pixels",
             expected=f"one exact homography with residual <= {MAX_PROJECTIVE_ERROR_PX:g} pixels on every bin",
         )
@@ -368,9 +342,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
     """
     registration = ReaderErrorContext("visium_hd", f"{size_um} micrometre positions", version)
     if min(shape) <= 1:
-        raise ReaderFormatError(
-            context=registration, path=positions, found=f"grid {shape}", expected="a two-dimensional calibration grid"
-        )
+        raise registration.error(positions, found=f"grid {shape}", expected="a two-dimensional calibration grid")
 
     with _open(positions, version=version) as source:
         _check_grid_size(source, positions, shape, version=version)
@@ -396,13 +368,9 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
             # Keep the feature-slice path for failures in a declared transform.
             if error.path is not None:
                 raise
-            raise ReaderFormatError(
-                context=error.context, path=positions, found=error.found, expected=error.expected
-            ) from error
+            raise error.context.error(positions, found=error.found, expected=error.expected) from error
         except (np.linalg.LinAlgError, FloatingPointError) as error:
-            raise ReaderFormatError(
-                context=registration, path=positions, found=str(error), expected="a finite full-rank registration"
-            ) from error
+            raise registration.error(positions, found=str(error), expected="a finite full-rank registration") from error
 
     return frame, selected.to_frame() if selected is not None else None
 
@@ -418,12 +386,7 @@ def _check_domain(
     try:
         check_footprint(homography, corners, context=context)
     except ReaderFormatError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=error.found,
-            expected=error.expected,
-        ) from error
+        raise context.error(path, found=error.found, expected=error.expected) from error
 
 
 def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
@@ -493,12 +456,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     _check_domain(homography, shape, path, registration)
     linear = np.linalg.solve(covariance[:2, :2], covariance[:2, 2:]).T
     if not np.isfinite(linear).all() or np.linalg.matrix_rank(linear) < linear.shape[0]:
-        raise ReaderFormatError(
-            context=registration,
-            path=positions,
-            found="singular affine fit",
-            expected="a finite full-rank registration",
-        )
+        raise registration.error(positions, found="singular affine fit", expected="a finite full-rank registration")
     origin = mean[2:] - linear @ mean[:2]
     rigid, affine = _orient_frame(linear, origin)
 
@@ -518,9 +476,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
         squared_sum += float(squared.sum())
 
     if not np.isfinite(squared_sum):
-        raise ReaderFormatError(
-            context=registration, path=positions, found="nonfinite residual", expected="finite affine residuals"
-        )
+        raise registration.error(positions, found="nonfinite residual", expected="finite affine residuals")
     for matrix in (rigid, affine):
         matrix.flags.writeable = False
     return SlideFrame(

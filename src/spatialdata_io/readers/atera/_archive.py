@@ -66,16 +66,11 @@ def open_group(
             context = ReaderErrorContext("atera", artifact.name, detected)
             yield root, detected
     except ChunkNotFoundError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=artifact,
-            expected="all selected chunks with undefined fill to exist",
-            found=str(error),
+        raise context.error(
+            artifact, expected="all selected chunks with undefined fill to exist", found=str(error)
         ) from error
     except (BadZipFile, GroupNotFoundError) as error:
-        raise ReaderFormatError(
-            context=context, path=artifact, expected="a ZIP containing a native Zarr v2 group", found=str(error)
-        ) from error
+        raise context.error(artifact, expected="a ZIP containing a native Zarr v2 group", found=str(error)) from error
     except (ValueError, KeyError, OSError) as error:
         add_reader_context(error, context=context, path=artifact)
         raise
@@ -89,8 +84,7 @@ def validate_codecs(node: zarr.Array[ArrayMetadata]) -> None:
         filters = tuple(codec.codec_id for codec in metadata.filters or ())
         if (compressor is None or compressor.codec_id in _BYTE_COMPRESSORS) and filters in ((), ("vlen-utf8",)):
             return
-    raise ReaderFormatError(
-        context=ReaderErrorContext("atera", node.path),
+    raise ReaderErrorContext("atera", node.path).error(
         expected="a Zarr v2 numeric or vlen-utf8 array with supported lossless byte compression",
         found="unsupported array encoding",
     )
@@ -100,10 +94,8 @@ def array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
     """Resolve a required array and its storage encoding before decoding values."""
     node = group.get(name)
     if not isinstance(node, zarr.Array):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("atera", f"{group.path}/{name}"),
-            expected="a native array",
-            found=type(node).__name__,
+        raise ReaderErrorContext("atera", f"{group.path}/{name}").error(
+            expected="a native array", found=type(node).__name__
         )
     return checked_array(node)
 
@@ -121,19 +113,15 @@ def group_at(group: zarr.Group, name: str) -> zarr.Group:
     """Resolve a required native subgroup."""
     node = group.get(name)
     if not isinstance(node, zarr.Group):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("atera", f"{group.path}/{name}"),
-            expected="a native group",
-            found=type(node).__name__,
+        raise ReaderErrorContext("atera", f"{group.path}/{name}").error(
+            expected="a native group", found=type(node).__name__
         )
     return node
 
 
 def matrix_error(artifact: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
     """Identify the matrix archive and its invalid field or encoding."""
-    return ReaderFormatError(
-        context=ReaderErrorContext("atera", artifact.name), path=artifact, found=found, expected=expected
-    )
+    return ReaderErrorContext("atera", artifact.name).error(artifact, found=found, expected=expected)
 
 
 def _read_utf8(node: zarr.Array[ArrayMetadata], metadata: ArrayV2Metadata, utf8: Numcodec) -> NDArray[np.generic]:

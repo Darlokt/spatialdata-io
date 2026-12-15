@@ -34,7 +34,6 @@ import pyarrow as pa
 
 from spatialdata_io.readers._utils.counts.h5 import read_10x_h5, read_10x_h5_axes
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember, read_10x_mtx, read_10x_mtx_fields
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.paths.artifacts import require_directory, require_file
@@ -91,22 +90,16 @@ class FeatureIndex:
 
 def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource, context: ReaderErrorContext) -> FeatureIndex:
     """Check both full axes before filtering or building a points graph."""
-    for name, values in (("features", features), ("barcodes", barcodes)):
-        if not values.is_unique or values.hasnans or (values == "").any():
-            path = (
-                (source.features if name == "features" else source.barcodes).file
-                if isinstance(source, MtxFiles)
-                else source.file
-            )
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"empty or repeated {name}",
-                expected="unique nonempty feature names and barcodes",
-            )
     if isinstance(source, MtxFiles):
-        return FeatureIndex(features, barcodes, source.barcodes.file, source.features.file)
-    return FeatureIndex(features, barcodes, source.file, source.file)
+        feature_path, barcode_path = source.features.file, source.barcodes.file
+    else:
+        feature_path = barcode_path = source.file
+    for name, values, path in (("features", features, feature_path), ("barcodes", barcodes, barcode_path)):
+        if not values.is_unique or values.hasnans or (values == "").any():
+            raise context.error(
+                path, found=f"empty or repeated {name}", expected="unique nonempty feature names and barcodes"
+            )
+    return FeatureIndex(features, barcodes, barcode_path, feature_path)
 
 
 def _source_path(source: CountSource) -> Path:
@@ -132,9 +125,8 @@ def _extract_archive(
                 )
                 or any(not member.isfile() for member in members)
             ):
-                raise ReaderFormatError(
-                    context=context,
-                    path=file,
+                raise context.error(
+                    file,
                     found=f"members {sorted(member.name for member in members)}",
                     expected="exactly one MEX trio in cell_feature_matrix/, a single folder or the archive root",
                 )
@@ -147,9 +139,7 @@ def _extract_archive(
             ]
             archive.extractall(destination, members=selected, filter="data")
     except (tarfile.TarError, gzip.BadGzipFile, EOFError, zlib.error) as error:
-        raise ReaderFormatError(
-            context=context, path=file, found=str(error), expected="a readable gzip MEX archive"
-        ) from error
+        raise context.error(file, found=str(error), expected="a readable gzip MEX archive") from error
     return require_directory(destination / "cell_feature_matrix", context=context)
 
 
@@ -176,9 +166,8 @@ def _read_matrix(
 def _protein_scaling(source: CountSource, context: ReaderErrorContext) -> int:
     """Return the positive HDF5 divisor for the supported protein intensity metric."""
     if not isinstance(source, H5Counts):
-        raise ReaderFormatError(
-            context=context,
-            path=_source_path(source),
+        raise context.error(
+            _source_path(source),
             found="Protein Expression features in a MatrixMarket matrix without the scaling factor",
             expected="cell_feature_matrix.h5, or feature_types without 'Protein Expression'",
         )
@@ -187,38 +176,15 @@ def _protein_scaling(source: CountSource, context: ReaderErrorContext) -> int:
         factor: object = handle.attrs.get("protein_scaling_factor")
         metric: object = handle.attrs.get("protein_metric")
     if not isinstance(factor, int | np.integer) or isinstance(factor, bool) or factor <= 0:
-        raise ReaderFormatError(
-            context=context,
-            path=source.file,
+        raise context.error(
+            source.file,
             found=f"protein_scaling_factor {factor!r}",
             expected="a positive integer protein_scaling_factor",
         )
     metric = decode_hdf5_text(metric, attribute="protein_metric", context=context, path=source.file)
     if metric != _PROTEIN_METRIC:
-        raise ReaderFormatError(
-            context=context, path=source.file, found=f"protein_metric {metric!r}", expected=repr(_PROTEIN_METRIC)
-        )
+        raise context.error(source.file, found=f"protein_metric {metric!r}", expected=repr(_PROTEIN_METRIC))
     return int(factor)
-
-
-def _selected_types(
-    available: tuple[str, ...], feature_types: FeatureSelection, path: Path, context: ReaderErrorContext
-) -> tuple[str, ...]:
-    """Resolve default or explicit feature types against the count matrix vocabulary."""
-    if feature_types == "all":
-        return available
-    if feature_types is None:
-        return tuple(kind for kind in available if kind in (_GENE_EXPRESSION, _PROTEIN_EXPRESSION))
-
-    missing = [kind for kind in feature_types if kind not in available]
-    if missing:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"feature types {missing!r} absent",
-            expected=f"feature_types from {list(available)!r}",
-        )
-    return feature_types
 
 
 def _protein_annotations(
@@ -227,9 +193,8 @@ def _protein_annotations(
     """Add 1:1 protein panel annotations; other features stay missing."""
     conflicts = [name for name in _PANEL_COLUMNS if name in var]
     if conflicts:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"reserved protein annotation columns {conflicts!r}",
             expected="no source columns named long_name, clone or codeword_index when adding protein panel annotations",
         )
@@ -237,11 +202,8 @@ def _protein_annotations(
     ids = var["gene_ids"].to_numpy(dtype=np.str_)
     missing = [str(identifier) for identifier in ids[is_protein] if identifier not in panel.targets]
     if missing:
-        raise ReaderFormatError(
-            context=replace(context, artifact="protein_panel.json"),
-            path=path,
-            found=f"no targets for {missing!r}",
-            expected="one target per protein feature",
+        raise replace(context, artifact="protein_panel.json").error(
+            path, found=f"no targets for {missing!r}", expected="one target per protein feature"
         )
 
     targets = [
@@ -258,9 +220,8 @@ def _gene_annotations(var: pd.DataFrame, panel: GenePanel, path: Path, context: 
     """Add vendor coverage for the exact gene-feature ID and name, in matrix order."""
     conflicts = [name for name in _GENE_COVERAGE_COLUMNS if name in var]
     if conflicts:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"reserved gene coverage columns {conflicts!r}",
             expected="no source columns named gene_coverage_base or gene_coverage_current when adding gene coverage",
         )
@@ -290,9 +251,8 @@ def _scale_proteins(
     entries = is_protein[matrix.indices]
     if int(matrix.dtype.type(factor)) != factor:
         if int(float(factor)) != factor:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"protein_scaling_factor {factor}",
                 expected="an integer divisor exactly representable in float64",
             )
@@ -322,16 +282,25 @@ def read_counts(
         without a valid HDF5 factor and metric, a supplied panel omits a protein,
         or source columns conflict with the added panel annotations.
     """
-    matrix, source_obs, source_var = _read_matrix(source, context)
+    matrix, source_obs, var = _read_matrix(source, context)
     path = _source_path(source)
-    axes = _axes(source_var.index, source_obs.index, source, context)
-
-    types = source_var["feature_types"].to_numpy(dtype=np.str_)
-    selected = np.isin(types, _selected_types(tuple(dict.fromkeys(types)), feature_types, path, context))
-    if not selected.all():
-        matrix = matrix[:, selected]
-    var = source_var.loc[selected]
-    selected_types = types[selected]
+    axes = _axes(var.index, source_obs.index, source, context)
+    feature_ids = pd.Index(var["gene_ids"])
+    selected_types = var["feature_types"].to_numpy(dtype=np.str_)
+    if feature_types is None:
+        feature_types = (_GENE_EXPRESSION, _PROTEIN_EXPRESSION)
+    elif feature_types != "all":
+        available = dict.fromkeys(selected_types)
+        if missing := [kind for kind in feature_types if kind not in available]:
+            raise context.error(
+                path, found=f"feature types {missing!r} absent", expected=f"feature_types from {list(available)!r}"
+            )
+    if feature_types != "all":
+        selected = np.isin(selected_types, feature_types)
+        if not selected.all():
+            matrix = matrix[:, selected]
+            var = var.loc[selected]
+            selected_types = selected_types[selected]
 
     coverage_panel = (
         gene_panel
@@ -356,7 +325,7 @@ def read_counts(
         if panel is not None:
             _protein_annotations(var, is_protein, panel, path, context)
 
-    return Counts(matrix, axes, pd.Index(source_var["gene_ids"]), var, protein)
+    return Counts(matrix, axes, feature_ids, var, protein)
 
 
 def _mtx_feature_index(

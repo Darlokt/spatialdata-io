@@ -38,6 +38,10 @@ class ReaderErrorContext:
             description += f", path {str(path)!r}"
         return description
 
+    def error(self, path: Path | None = None, /, *, found: str, expected: str) -> ReaderFormatError:
+        """Build a structured error for a malformed artifact."""
+        return ReaderFormatError(context=self, path=path, found=found, expected=expected)
+
     def describe_failure(self, *, found: str, expected: str, path: Path | None = None) -> str:
         """Describe the expected and observed input with the same context as filesystem errors."""
         return f"{self.describe(path=path)}: expected {expected}; found {found}."

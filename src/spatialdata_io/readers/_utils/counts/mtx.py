@@ -76,9 +76,7 @@ def read_10x_mtx_fields(
                 ),
             )
     except pa.ArrowKeyError as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=str(error), expected=f"MEX annotation fields {dict(fields)}"
-        ) from error
+        raise context.error(path, found=str(error), expected=f"MEX annotation fields {dict(fields)}") from error
 
     return table.rename_columns(list(fields)).to_pandas(types_mapper=pd.ArrowDtype)
 
@@ -199,9 +197,8 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
             or header[:-1] != [b"%%matrixmarket", b"matrix", b"coordinate", b"integer"]
             or header[-1:] not in ([b"general"], [b"symmetric"])
         ):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"MatrixMarket header {banner[:128]!r}",
                 expected="an integer coordinate matrix with general or symmetric storage",
             )
@@ -262,9 +259,8 @@ def read_10x_mtx(
     except ReaderFormatError:
         raise
     except (ValueError, OverflowError) as error:
-        raise ReaderFormatError(
-            context=context,
-            path=files.matrix.file,
+        raise context.error(
+            files.matrix.file,
             found=str(error),
             expected="a well-formed 10x integer coordinate matrix aligned to the annotation TSVs",
         ) from error

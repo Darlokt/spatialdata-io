@@ -32,7 +32,7 @@ from spatialdata_io.readers._akoya._labels import MaskSource
 from spatialdata_io.readers._akoya._layout import ScanGroup, group_scans, is_qptiff, scan_stem
 from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._akoya._transforms import matching_pixel_sizes, matching_stage_positions
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
@@ -107,11 +107,8 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
                 artifact = root.directory(path, context=_LAYOUT)
                 target = artifact.resolve(strict=True)
                 if target in ancestry:
-                    raise ReaderFormatError(
-                        context=_LAYOUT,
-                        path=path,
-                        found="a recursive directory symlink",
-                        expected="a directory tree without ancestry cycles",
+                    raise _LAYOUT.error(
+                        path, found="a recursive directory symlink", expected="a directory tree without ancestry cycles"
                     )
                 directories.append((path, ancestry | {target}))
     return tuple(sorted(entries))
@@ -171,9 +168,8 @@ def _sidecars(
             if not matches and kind == "csv" and processed is not None:
                 matches = index.get((processed, _GENERIC_CHANNELS), [])
                 if matches and counts[processed] != 1:
-                    raise ReaderFormatError(
-                        context=context,
-                        path=processed,
+                    raise context.error(
+                        processed,
                         found=f"generic channels CSV for {counts[processed]} scans",
                         expected="one scan per generic panel or a scan-specific channels CSV",
                     )
@@ -181,9 +177,8 @@ def _sidecars(
                 continue
 
             if len(matches) > 1 or owners[matches[0]] > 1:
-                raise ReaderFormatError(
-                    context=context,
-                    path=matches[0],
+                raise context.error(
+                    matches[0],
                     found=f"multiple sidecars or competing scan owners for {group.stem!r}: {matches}",
                     expected="one unambiguous owner and sidecar",
                 )
@@ -252,9 +247,8 @@ def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_onl
         return primary
     companion = inspect_scan(ordinary, context=_IMAGE)
     if issue := _pair_conflict(primary, companion):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("phenocycler", "ordinary companion", companion.format_version),
-            path=ordinary,
+        raise ReaderErrorContext("phenocycler", "ordinary companion", companion.format_version).error(
+            ordinary,
             found=f"incompatible {issue} relative to {reference} (version {primary.format_version})",
             expected="the same acquisition, ordered measurements and spatial grid",
         )
@@ -264,9 +258,7 @@ def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_onl
 def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root: DatasetRoot) -> tuple[ScanGroup, ...]:
     """Keep inventory order and require a unique case-insensitive match for each exact stem."""
     if not groups:
-        raise ReaderFormatError(
-            context=_LAYOUT, path=root.path, found="no processed QPTIFF scans", expected="at least one .qptiff scan"
-        )
+        raise _LAYOUT.error(root.path, found="no processed QPTIFF scans", expected="at least one .qptiff scan")
     available = [group.stem for group in groups]
     if regions is not None and (unknown := set(regions).difference(available)):
         message = f"Unknown regions {sorted(unknown)}. Available regions: {available}."
@@ -276,17 +268,13 @@ def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root
     selected = tuple(group for group in groups if regions is None or group.stem in regions)
     for group in selected:
         if portable_text(group.stem) is None:
-            raise ReaderFormatError(
-                context=_LAYOUT,
-                path=group.parent,
-                found="empty or unsafe scan stem",
-                expected="a portable acquisition identifier",
+            raise _LAYOUT.error(
+                group.parent, found="empty or unsafe scan stem", expected="a portable acquisition identifier"
             )
         if counts[group.stem.casefold()] > 1:
             paths = [str(g.parent / g.stem) for g in groups if g.stem.casefold() == group.stem.casefold()]
-            raise ReaderFormatError(
-                context=_LAYOUT,
-                path=group.parent,
+            raise _LAYOUT.error(
+                group.parent,
                 found=f"ambiguous region {group.stem!r}: {paths}",
                 expected="one exact scan stem, or an explicit file",
             )
@@ -302,9 +290,7 @@ def _inventory(
         return entries, group_scans(path for path in entries if is_qptiff(path))
 
     if not is_qptiff(source) and source.suffix.lower() not in {".tif", ".tiff"}:
-        raise ReaderFormatError(
-            context=_IMAGE, path=source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff"
-        )
+        raise _IMAGE.error(source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff")
     if companion and not source.name.lower().endswith(".er.qptiff"):
         message = "companion_image requires a directory or an explicit .er.qptiff reference."
         raise ValueError(message)

@@ -29,7 +29,6 @@ import pyarrow.csv as pacsv
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -102,6 +101,7 @@ def read_cells(source: TabularSource, *, context: ReaderErrorContext, circles_on
     else:
         header = csv_header(path, context=context, compressed=source.kind == "csv_gz")
         validate_header(header, required, path=path, context=context)
+        columns = required if circles_only else header
         with (
             open_csv_stream(path, context=context, compressed=source.kind == "csv_gz") as stream,
             csv_errors(context=context, path=path),
@@ -109,8 +109,8 @@ def read_cells(source: TabularSource, *, context: ReaderErrorContext, circles_on
             table = pacsv.read_csv(
                 stream,
                 convert_options=pacsv.ConvertOptions(
-                    column_types=header_types(required if circles_only else header, types),
-                    include_columns=list(required if circles_only else header),
+                    column_types=header_types(columns, types),
+                    include_columns=list(columns),
                     null_values=[""],
                     strings_can_be_null=False,
                 ),
@@ -142,11 +142,8 @@ def reconcile_cells(
             else axes.barcodes
         )
         if cells is not None and (len(cells.ids) != len(population) or not (cells.ids == population).all()):
-            raise ReaderFormatError(
-                context=experiment.context("cells table"),
-                path=cells.path,
-                found="cell IDs differing from the count barcodes",
-                expected="identical IDs in order",
+            raise experiment.context("cells table").error(
+                cells.path, found="cell IDs differing from the count barcodes", expected="identical IDs in order"
             )
     elif cells is not None:
         context = experiment.context("cells table")
@@ -158,23 +155,15 @@ def reconcile_cells(
     if store is None:
         return population
     if len(store.cell_ids) != len(population) or not (store.cell_ids == population).all():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="cell IDs differing from cells.zarr.zip",
-            expected="identical IDs in order",
-        )
+        raise context.error(path, found="cell IDs differing from cells.zarr.zip", expected="identical IDs in order")
     if (
         cells is not None
         and store.nucleus_counts is not None
         and "nucleus_count" in cells.frame
         and (cells.frame["nucleus_count"] != store.nucleus_counts).any()
     ):
-        raise ReaderFormatError(
-            context=experiment.context("cells table"),
-            path=cells.path,
-            found="nucleus_count differing from cells.zarr.zip",
-            expected="equal nonmissing nucleus counts",
+        raise experiment.context("cells table").error(
+            cells.path, found="nucleus_count differing from cells.zarr.zip", expected="equal nonmissing nucleus counts"
         )
     return population
 
@@ -221,19 +210,13 @@ def _merge_z_level(
     """Compare every supplied value and fill missing entries before geometry filtering."""
     if levels is not None:
         if "z_level" in obs and (obs["z_level"] != levels).any():
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found="z_level differing from cells.zarr.zip",
-                expected="equal nonmissing cell Z levels",
+            raise context.error(
+                path, found="z_level differing from cells.zarr.zip", expected="equal nonmissing cell Z levels"
             )
         obs["z_level"] = pd.arrays.ArrowExtensionArray(pa.array(levels))
     elif "z_level" in obs and obs["z_level"].isna().any():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="missing z_level",
-            expected="complete cell Z levels or a native summary supplying them",
+        raise context.error(
+            path, found="missing z_level", expected="complete cell Z levels or a native summary supplying them"
         )
 
 
@@ -254,14 +237,10 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
     """
     path = cells.path
 
-    def error(*, found: str, expected: str) -> ReaderFormatError:
-        """Tie count and annotation disagreements to the cells-table artifact."""
-        return ReaderFormatError(context=context, path=path, found=found, expected=expected)
-
     barcodes = counts.axes.barcodes
     conflicts = [name for name in READER_OBS if name in cells.frame]
     if conflicts:
-        raise error(found=f"reserved columns {conflicts!r}", expected="no reader-owned names")
+        raise context.error(path, found=f"reserved columns {conflicts!r}", expected="no reader-owned names")
 
     obs = cells.frame.set_axis(barcodes)
     obs.columns = sanitize_column_names(
@@ -279,7 +258,9 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
             if "segmentation_method" in obs and not np.array_equal(
                 obs["segmentation_method"].to_numpy(dtype=np.str_), store.cell_methods
             ):
-                raise error(found="segmentation_method differing from cells.zarr.zip", expected="equal methods")
+                raise context.error(
+                    path, found="segmentation_method differing from cells.zarr.zip", expected="equal methods"
+                )
             obs["segmentation_method"] = pd.Series(store.cell_methods, index=obs.index, dtype=STRING_DTYPE)
 
     _merge_z_level(obs, store.z_level if store is not None else None, path=path, context=context)
@@ -317,9 +298,8 @@ def _add_analysis(
     obs = cast("pd.DataFrame", table.obs)
     shadowed = [method for method in analysis.clusters if method in obs]
     if shadowed:
-        raise ReaderFormatError(
-            context=replace(context, artifact="analysis"),
-            path=path,
+        raise replace(context, artifact="analysis").error(
+            path,
             found=f"clusterings {shadowed!r} named like cell annotations",
             expected="distinct analysis and annotation names",
         )

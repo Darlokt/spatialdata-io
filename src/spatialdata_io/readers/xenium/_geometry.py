@@ -41,7 +41,6 @@ from spatialdata.transformations import Identity, Translation
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.xenium._parquet import open_parquet
 from spatialdata_io.readers.xenium._schemas import (
@@ -153,30 +152,30 @@ def _read_vertices(source: TabularSource, context: ReaderErrorContext) -> _Verti
     return _Vertices(ids, labels, coordinates)
 
 
-def _runs(vertices: _Vertices, path: Path, context: ReaderErrorContext) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+def _runs(
+    vertices: _Vertices, kind: BoundaryKind, path: Path, context: ReaderErrorContext
+) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
     """Return the first row and the row count of every polygon, checking contiguity and closure."""
-
-    def error(*, found: str, expected: str) -> ReaderFormatError:
-        """Identify this boundary file when its vertex runs are malformed."""
-        return ReaderFormatError(context=context, path=path, found=found, expected=expected)
-
     if not np.isfinite(vertices.coordinates).all():
-        raise error(found="nonfinite vertices", expected="finite micrometre vertices")
+        raise context.error(path, found="nonfinite vertices", expected="finite micrometre vertices")
 
     # A polygon is one run of equal keys: label_id when present, otherwise cell_id.
-    id_codes = vertices.ids.factorize()[0]
+    id_codes, owners = vertices.ids.factorize()
     keys = id_codes if vertices.labels is None else vertices.labels
     starts = np.flatnonzero(np.concatenate([[True], keys[1:] != keys[:-1]])) if len(keys) else np.empty(0, np.intp)
-    if len(np.unique(keys[starts])) != len(starts):
-        raise error(found="interleaved polygon rows", expected="contiguous rows per polygon")
+    distinct = len(owners) if vertices.labels is None else len(np.unique(keys[starts]))
+    if distinct != len(starts):
+        raise context.error(path, found="interleaved polygon rows", expected="contiguous rows per polygon")
 
     lengths = np.diff(np.append(starts, len(keys)))
     # A run keyed by cell_id already belongs to one cell. Runs keyed by
     # label_id need a separate check because their rows also name the owner.
     if vertices.labels is not None and (id_codes != np.repeat(id_codes[starts], lengths)).any():
-        raise error(found="a polygon spanning several cells", expected="one cell per label_id")
+        raise context.error(path, found="a polygon spanning several cells", expected="one cell per label_id")
     if not (vertices.coordinates[starts] == vertices.coordinates[starts + lengths - 1]).all():
-        raise error(found="open rings", expected="rings repeating their first vertex")
+        raise context.error(path, found="open rings", expected="rings repeating their first vertex")
+    if vertices.labels is not None and kind == "cell" and len(owners) != len(starts):
+        raise context.error(path, found="repeated cell polygon IDs", expected="one polygon per cell ID")
     return starts, lengths
 
 
@@ -201,22 +200,17 @@ def read_polygons(  # noqa: PLR0913 - The selected boundary and independent sour
     path = source.file
     vertices = _read_vertices(source, context)
     if family == "polygon_sets" and kind == "nucleus" and vertices.labels is None:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="nucleus boundaries without label_id (early XOA 2.0 builds)",
             expected="label_id to separate the nuclei of multinucleate cells; omit nucleus_boundaries from elements",
         )
 
-    starts, lengths = _runs(vertices, path, context)
+    starts, lengths = _runs(vertices, kind, path, context)
     cell_ids = vertices.ids[starts]
     file_labels = None if vertices.labels is None else vertices.labels[starts]
-    if kind == "cell" and not cell_ids.is_unique:
-        raise ReaderFormatError(
-            context=context, path=path, found="repeated cell polygon IDs", expected="one polygon per cell ID"
-        )
     if file_labels is not None and (file_labels == 0).any():
-        raise ReaderFormatError(context=context, path=path, found="background label", expected="uint32 labels from 1")
+        raise context.error(path, found="background label", expected="uint32 labels from 1")
 
     labels = _polygon_labels(
         family, kind, cell_ids, file_labels, store, population=population, path=path, context=context
@@ -259,13 +253,10 @@ def _polygon_labels(  # noqa: PLR0913 - The source identities, available referen
     """
     if store is None:
         if population is not None and not cell_ids.isin(population).all():
-            raise ReaderFormatError(
-                context=context, path=path, found="unknown cell IDs", expected="owners in the cell population"
-            )
+            raise context.error(path, found="unknown cell IDs", expected="owners in the cell population")
         if family == "hex_ids" and kind == "nucleus":
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found="hexadecimal-ID nuclei without cells.zarr.zip",
                 expected="seg_mask_value labels from cells.zarr.zip",
             )
@@ -277,23 +268,15 @@ def _polygon_labels(  # noqa: PLR0913 - The source identities, available referen
     else:
         rows = store.cell_ids.get_indexer(cell_ids)
         if (rows < 0).any():
-            raise ReaderFormatError(
-                context=context, path=path, found="cell IDs absent from cells.zarr.zip", expected="known cell IDs"
-            )
+            raise context.error(path, found="cell IDs absent from cells.zarr.zip", expected="known cell IDs")
 
         if family == "polygon_sets" and kind == "nucleus":
             owners = store.nucleus_cells
             if owners is None:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
-                    found="no nucleus polygon set in cells.zarr.zip",
-                    expected="a nucleus set",
-                )
+                raise context.error(path, found="no nucleus polygon set in cells.zarr.zip", expected="a nucleus set")
             if labels is None or (labels > len(owners)).any() or not np.array_equal(owners[labels - 1], rows):
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found="label_id values owned by other cells in cells.zarr.zip",
                     expected="nucleus labels in polygon-set order for the specified cells",
                 )
@@ -303,11 +286,8 @@ def _polygon_labels(  # noqa: PLR0913 - The source identities, available referen
         expected = store.cell_labels[rows]
 
     if labels is not None and not np.array_equal(labels, expected):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="label_id values owned by other cells",
-            expected="the mask label of each owning cell",
+        raise context.error(
+            path, found="label_id values owned by other cells", expected="the mask label of each owning cell"
         )
     return expected
 
@@ -327,9 +307,8 @@ def apply_policy(polygons: Polygons, policy: InvalidGeometryPolicy) -> NDArray[n
     if policy == "keep":
         if polygons.degenerate.any():
             examples = identifiers[np.flatnonzero(polygons.degenerate)[:10]].tolist()
-            raise ReaderFormatError(
-                context=polygons.context,
-                path=polygons.path,
+            raise polygons.context.error(
+                polygons.path,
                 found=f"{int(polygons.degenerate.sum())} rings with fewer than four coordinates, e.g. {examples!r}",
                 expected="buildable polygons; invalid_geometries='drop' removes them as invalid entities",
             )
@@ -345,9 +324,8 @@ def apply_policy(polygons: Polygons, policy: InvalidGeometryPolicy) -> NDArray[n
 def _parse(frame: gpd.GeoDataFrame, polygons: Polygons, pixel_size: float) -> gpd.GeoDataFrame:
     """Return nonempty shapes registered from pixel centres to the morphology corner frame."""
     if frame.empty:
-        raise ReaderFormatError(
-            context=polygons.context,
-            path=polygons.path,
+        raise polygons.context.error(
+            polygons.path,
             found="no polygons to return",
             expected=f"at least one polygon; omit {polygons.kind}_boundaries from elements",
         )
@@ -391,7 +369,6 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
     population: pd.Index | None,
     cells: Cells | None,
     *,
-    circles: bool,
     pixel_size: float | None,
     policy: InvalidGeometryPolicy,
 ) -> tuple[dict[str, gpd.GeoDataFrame], NDArray[np.bool_] | None]:
@@ -402,9 +379,8 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
     """
     family = layout.experiment.family
     if pixel_size is None and (layout.cell_boundaries or layout.nucleus_boundaries):
-        raise ReaderFormatError(
-            context=layout.experiment.context("boundaries"),
-            path=layout.root.path,
+        raise layout.experiment.context("boundaries").error(
+            layout.root.path,
             found="no pixel_size",
             expected="manifest, mask or morphology pitch for the boundary half-pixel translation",
         )
@@ -433,11 +409,13 @@ def read_shapes(  # noqa: PLR0913 - Shapes share a population, policy and select
             and nuclei.cell_ids.empty
         )
         if not absent:
-            kept = apply_policy(nuclei, policy) & ~nuclei.cell_ids.isin(dropped)
+            kept = apply_policy(nuclei, policy)
+            if len(dropped):
+                kept &= ~nuclei.cell_ids.isin(dropped)
             elements["nucleus_boundaries"] = make_nucleus_polygons(nuclei, kept, pixel_size)
 
     keep = ~cells.ids.isin(dropped) if cells is not None and len(dropped) else None
-    if circles and cells is not None:
+    if "cell_circles" in layout.requested and cells is not None:
         elements["cell_circles"] = make_circles(cells, keep)
 
     return elements, keep

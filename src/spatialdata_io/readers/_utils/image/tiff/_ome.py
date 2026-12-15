@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 import tifffile
 from ome_types import from_xml
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -255,9 +255,8 @@ def validate_ome_grid(
         # Inspection keeps singleton X/Y axes and omits singleton Z.
         actual = stored.get(axis, 1 if axis == "Z" else None)
         if actual != declared:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"OME {axis} dimension {declared} disagrees with its base raster (storage size {actual})",
                 expected="matching source and OME spatial dimensions",
             )

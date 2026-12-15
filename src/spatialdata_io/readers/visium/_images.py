@@ -28,7 +28,7 @@ from spatialdata.models import Image2DModel
 from spatialdata.transformations import BaseTransformation, Identity
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
@@ -175,9 +175,8 @@ def read_fullres(
         x, y = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=context)
         if x is not None and y is not None and isclose(x, y, rel_tol=PIXEL_SIZE_RTOL):
             if not isfinite(x * max(height, width)):
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found=f"{x} µm/pixel for a {width} by {height} pixel grid",
                     expected="a finite full-resolution extent in micrometres",
                 )
@@ -244,11 +243,8 @@ def read_previews(
             )
 
         if not isfinite(max(shape) / scale):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"{shape} at scale {scale}",
-                expected="finite preview extent in full-resolution pixels",
+            raise context.error(
+                path, found=f"{shape} at scale {scale}", expected="finite preview extent in full-resolution pixels"
             )
         if name == "hires":
             hires_shape = (width, height)
@@ -260,9 +256,8 @@ def read_previews(
         if grid.microns_per_pixel is not None:
             spacing = grid.microns_per_pixel / scale
             if not isfinite(spacing * max(height, width)) or spacing <= 0:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found=f"{spacing} µm/pixel for a {width} by {height} pixel grid",
                     expected="a positive finite scale and finite extent derived from the full-resolution image",
                 )

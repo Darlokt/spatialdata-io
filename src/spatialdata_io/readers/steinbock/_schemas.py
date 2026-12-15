@@ -65,9 +65,8 @@ def image_metadata_types(header: Sequence[str], path: ArtifactFile) -> pa.Schema
         or not {"image", *_DIMENSIONS}.issubset(header)
         or len(set(_EXTENTS).intersection(header)) == 1
     ):
-        raise ReaderFormatError(
-            context=IMAGE_METADATA_CONTEXT,
-            path=path,
+        raise IMAGE_METADATA_CONTEXT.error(
+            path,
             found=f"header {list(header)!r}",
             expected="NUL-free names, image, width_px, height_px, num_channels and both acquisition extents or neither",
         )
@@ -87,9 +86,8 @@ def _declaration(
     if extents is not None:
         spacing = (extents[0] / width, extents[1] / height)
         if not all(math.isfinite(v) and v > 0 for v in spacing):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"{name} extents {extents}",
                 expected="finite positive acquisition sizes giving positive spacing",
             )
@@ -105,22 +103,16 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
     frame = table.to_pandas(types_mapper=pd.ArrowDtype)
     names = frame["image"]
     if names.eq("").any() or not names.is_unique or names.str.contains("\x00", regex=False).any():
-        raise ReaderFormatError(
-            context=IMAGE_METADATA_CONTEXT,
-            path=path,
-            found="empty, duplicate or NUL-containing image names",
-            expected="unique exact image basenames",
+        raise IMAGE_METADATA_CONTEXT.error(
+            path, found="empty, duplicate or NUL-containing image names", expected="unique exact image basenames"
         )
 
     result = {}
     for row in frame.loc[names.isin(selected)].itertuples(index=False):
         dims = (row.width_px, row.height_px, row.num_channels)
         if any(v is pd.NA or v == 0 for v in dims):
-            raise ReaderFormatError(
-                context=IMAGE_METADATA_CONTEXT,
-                path=path,
-                found=f"{row.image} dimensions {dims}",
-                expected="positive width_px, height_px and num_channels",
+            raise IMAGE_METADATA_CONTEXT.error(
+                path, found=f"{row.image} dimensions {dims}", expected="positive width_px, height_px and num_channels"
             )
 
         extents = None
@@ -128,9 +120,8 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
             x, y = row.acquisition_width_um, row.acquisition_height_um
             # Only an empty CSV field is absent. Literal NaN must fail.
             if (x is pd.NA) != (y is pd.NA):
-                raise ReaderFormatError(
-                    context=IMAGE_METADATA_CONTEXT,
-                    path=path,
+                raise IMAGE_METADATA_CONTEXT.error(
+                    path,
                     found=f"partial extents for {row.image}",
                     expected="both acquisition extents or two empty fields",
                 )
@@ -143,7 +134,7 @@ def normalize_image_metadata(table: pa.Table, selected: set[str], path: Artifact
 
 def table_error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
     """Describe a malformed exported table."""
-    return ReaderFormatError(context=CELL_TABLE_CONTEXT, path=path, found=found, expected=expected)
+    return CELL_TABLE_CONTEXT.error(path, found=found, expected=expected)
 
 
 def _complete(frame: pd.DataFrame, fields: tuple[str, ...], path: ArtifactFile) -> bool:

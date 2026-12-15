@@ -9,8 +9,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 import pandas as pd
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
@@ -130,13 +128,10 @@ def _observed_identifier_kind(
         dtype = inspected.dtype
         if dtype in _OBSERVED_INTEGER_DTYPES:
             return cast("_IntegerDType", dtype)
-    raise ReaderFormatError(
-        context=context,
-        path=path,
+    raise context.error(
+        path,
         found=f"instance identifiers with dtype {values.dtype!s}",
-        expected=(
-            "homogeneous strings or parser-compatible signed or unsigned 16-, 32-, or 64-bit integer identifiers"
-        ),
+        expected="homogeneous strings or parser-compatible signed or unsigned 16-, 32-, or 64-bit integer identifiers",
     )
 
 
@@ -149,34 +144,26 @@ def _validate_region_values(
 ) -> None:
     """Require non-null string regions that are exactly the declared regions."""
     if bool(values.isna().any()):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"null values in observation column {linkage.region_key!r}",
             expected="non-null string region identifiers",
         )
     if len(values) == 0:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="no observed regions",
-            expected=f"exactly the declared regions {linkage.regions!r}",
+        raise context.error(
+            path, found="no observed regions", expected=f"exactly the declared regions {linkage.regions!r}"
         )
     if _inferred_family(values) != "string":
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"region identifiers with dtype {values.dtype!s}",
             expected="homogeneous non-null string region identifiers",
         )
 
     observed = tuple(pd.unique(values).tolist())
     if set(observed) != set(linkage.regions):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"observed regions {observed!r}",
-            expected=f"exactly the declared regions {linkage.regions!r}",
+        raise context.error(
+            path, found=f"observed regions {observed!r}", expected=f"exactly the declared regions {linkage.regions!r}"
         )
 
 
@@ -188,9 +175,8 @@ def _validate_instance_values(
 ) -> _ObservedIdentifiers:
     """Reject null instance identifiers and return their validated kind."""
     if bool(values.isna().any()):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="null instance identifiers",
             expected="non-null homogeneous string or integer instance identifiers",
         )
@@ -206,32 +192,28 @@ def _validate_expected_index(
 ) -> _IdentifierFamily:
     """Require a unique, non-null, one-level integer or string target index and return its family."""
     if index.nlevels != 1:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"a {index.nlevels}-level target index for region {region!r}",
             expected="a one-level target instance index",
         )
     if index.hasnans:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"null target identifiers for region {region!r}",
             expected="non-null target instance identifiers",
         )
     if not index.is_unique:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"duplicate target identifiers for region {region!r}",
             expected="unique target instance identifiers",
         )
 
     family = _inferred_family(index)
     if family is None:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"target identifiers with dtype {index.dtype!s} for region {region!r}",
             expected="homogeneous non-boolean integer or string target identifiers",
         )
@@ -257,9 +239,8 @@ def _integer_comparison_values(
     maximum = int(values.max())
     limits = np.iinfo(dtype)
     if minimum < limits.min or maximum > limits.max:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"target identifier range [{minimum}, {maximum}] for region {region!r}",
             expected=f"values losslessly representable by observed dtype {dtype!s}",
         )
@@ -284,9 +265,8 @@ def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnos
     family = _validate_expected_index(target, region=region, context=context, path=path)
     expected_family = "string" if isinstance(kind, str) else "integer"
     if family != expected_family:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"{family} target identifiers for region {region!r}",
             expected=f"{expected_family} identifiers matching the table instance column",
         )
@@ -300,14 +280,11 @@ def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnos
     missing = target.difference(observed, sort=False)
     unexpected = observed.difference(target, sort=False)
     if len(missing) or len(unexpected):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=(
-                f"{len(missing)} target pairs missing from the table and {len(unexpected)} unexpected table pairs "
-                f"in region {region!r}; missing preview {missing[:_MISMATCH_PREVIEW_SIZE].tolist()!r}, "
-                f"unexpected preview {unexpected[:_MISMATCH_PREVIEW_SIZE].tolist()!r}"
-            ),
+        raise context.error(
+            path,
+            found=f"{len(missing)} target pairs missing from the table and {len(unexpected)} unexpected table pairs "
+            f"in region {region!r}; missing preview {missing[:_MISMATCH_PREVIEW_SIZE].tolist()!r}, "
+            f"unexpected preview {unexpected[:_MISMATCH_PREVIEW_SIZE].tolist()!r}",
             expected="exact target-instance membership for every supplied region",
         )
 
@@ -329,9 +306,8 @@ def validate_instances(
     """
     missing_columns = tuple(key for key in (linkage.region_key, linkage.instance_key) if key not in obs)
     if missing_columns:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"missing observation columns {missing_columns!r}",
             expected=f"linkage columns {linkage.region_key!r} and {linkage.instance_key!r}",
         )
@@ -350,9 +326,8 @@ def validate_instances(
         index = pd.Index(values.array)
         if not index.is_unique:
             preview = index[index.duplicated(keep=False)][:_MISMATCH_PREVIEW_SIZE].tolist()
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"duplicate (region, instance) pairs in region {region!r}; preview {preview!r}",
                 expected="unique instance identifiers within each region",
             )

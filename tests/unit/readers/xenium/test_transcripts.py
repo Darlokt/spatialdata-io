@@ -244,7 +244,7 @@ class TestReadTranscripts:
         ("column", "values", "match"),
         [
             ("feature_name", ["NOT_IN_PANEL"], r"unknown feature_name values \['NOT_IN_PANEL'\]"),
-            ("cell_id", ["zzzzzzzz-1"], r"unknown cell_id values \['zzzzzzzz-1'\]"),
+            ("cell_id", ["zzzzzzzz-1", "zzzzzzzz-1"], r"unknown cell_id values \['zzzzzzzz-1'\]"),
             ("x_location", [np.inf], "nonfinite x_location values"),
             ("qv", [None], r"missing values in \['qv'\]"),
             ("qv", [np.nan], "nonfinite qv values"),
@@ -415,7 +415,7 @@ class TestReadTranscripts:
             _ = _read(bundle)
 
     @pytest.mark.parametrize("kind", ["csv", "parquet"])
-    def test_graph_holds_paths_not_handles(
+    def test_graph_is_serializable_and_shares_cell_ids(
         self, tmp_path: Path, mocker: MockerFixture, kind: Literal["csv", "parquet"]
     ) -> None:
         mocker.patch.object(_transcripts, "_BLOCK_BYTES", 256)
@@ -425,3 +425,7 @@ class TestReadTranscripts:
         graph = dict(points.__dask_graph__())
 
         assert pickle.loads(pickle.dumps(graph)).keys() == graph.keys()  # noqa: S301, RUF100 - Test-owned graph.
+        # Workers receive individual tasks. Only one should carry the full barcode vocabulary.
+        assert points.npartitions > 1
+        barcode = fx.HEX_IDS[0].encode()
+        assert sum(barcode in pickle.dumps(task) for task in graph.values()) == 1

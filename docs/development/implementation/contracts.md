@@ -54,13 +54,15 @@ and `warn_user` from `spatialdata_io.readers._utils.errors`. Create a
 `ReaderErrorContext(reader, artifact, detected_version=version)` for each
 artifact role. Omit the version when unknown. Report the path, the observed value
 and the specific requirement. Keep examples of offending rows bounded.
+Use `raise context.error(path, found=..., expected=...)` to construct and
+raise a `ReaderFormatError`. Omit the path when no file is involved.
 
 | Situation | Action |
 | --- | --- |
 | Wrong public argument type | Raise `TypeError` naming the parameter. |
 | Invalid option value or combination | Raise `ValueError` before I/O when knowable from the arguments. Give a valid choice. |
 | Missing, inaccessible or wrong-kind path | Preserve the filesystem exception, including `errno` and `filename`. The path helpers already add context. |
-| Ambiguous layout, containment violation, malformed field, conflicting IDs or missing dependency of a detected product | Raise `ReaderFormatError` with `context`, `path`, `found` and `expected`. Chain a translated parser error with `from error`. |
+| Ambiguous layout, containment violation, malformed field, conflicting IDs or missing dependency of a detected product | Raise `ReaderFormatError`. Chain a translated parser error with `from error`. |
 | A decoder already reports a precise failure | Preserve it, including `RasterFormatError` for encoded raster failures. Where needed call `add_reader_context(error, context=context, path=path)` in the handler and use a bare `raise`. |
 | A documented fallback still produces a valid result | Use `warn_user()` if the caller needs to know what changed. State the affected input, consequence and remedy when available. |
 | An unrequested product or an absent optional companion | Skip it quietly. Leave unrelated payloads unopened. |

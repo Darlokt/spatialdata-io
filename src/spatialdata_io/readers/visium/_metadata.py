@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
@@ -115,13 +115,11 @@ def _scale_document(path: ArtifactFile, context: ReaderErrorContext) -> dict[str
         add_reader_context(error, context=context, path=path)
         raise
     if len(data) > MAX_SCALE_BYTES:
-        raise ReaderFormatError(
-            context=context, path=path, found="oversized scale document", expected=f"at most {MAX_SCALE_BYTES} bytes"
-        )
+        raise context.error(path, found="oversized scale document", expected=f"at most {MAX_SCALE_BYTES} bytes")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
-        raise ReaderFormatError(context=context, path=path, found="invalid encoding", expected="UTF-8 JSON") from error
+        raise context.error(path, found="invalid encoding", expected="UTF-8 JSON") from error
 
     values = parse_json_object(text, context=context, path=path)
     for key, value in values.items():
@@ -134,9 +132,8 @@ def _scale_document(path: ArtifactFile, context: ReaderErrorContext) -> dict[str
             or (isinstance(value, str) and "\x00" in value)
             or (isinstance(value, int) and not -(2**63) <= value < 2**63)
         ):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"unsupported scale entry {key!r}",
                 expected="flat scalar scale metadata with finite numbers, positive required scales and valid keys",
             )
@@ -148,9 +145,7 @@ def _positive_number(values: dict[str, object], key: str, *, path: ArtifactFile,
     value = values.get(key)
     # Strict JSON numbers are finite and within the float range.
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
-        raise ReaderFormatError(
-            context=context, found=f"{key!r}={value!r}", expected=f"a positive numeric {key!r}", path=path
-        )
+        raise context.error(path, found=f"{key!r}={value!r}", expected=f"a positive numeric {key!r}")
     return float(value)
 
 
@@ -164,18 +159,11 @@ def read_scale_factors(path: ArtifactFile, *, version: str | None) -> ScaleFacto
 
     for key, factor in ((HIRES_SCALE, hires), (LOWRES_SCALE, lowres)):
         if not isfinite(1 / factor):
-            raise ReaderFormatError(
-                context=context, path=path, found=f"{key}={factor}", expected="finite inverse scale"
-            )
+            raise context.error(path, found=f"{key}={factor}", expected="finite inverse scale")
 
     radius = spot_diameter / 2
     if radius == 0:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"{SPOT_DIAMETER}={spot_diameter}",
-            expected="a positive representable radius",
-        )
+        raise context.error(path, found=f"{SPOT_DIAMETER}={spot_diameter}", expected="a positive representable radius")
     return ScaleFactors(hires, lowres, radius, values)
 
 
@@ -187,11 +175,10 @@ def _library_id(attributes: h5py.AttributeManager, *, path: ArtifactFile, contex
     raw: object = attributes["library_ids"]
     if isinstance(raw, np.ndarray):
         if raw.size != 1:
-            raise ReaderFormatError(
-                context=context,
+            raise context.error(
+                path,
                 found=f"{raw.size} library IDs",
                 expected="exactly one library ID from single-library spaceranger count output",
-                path=path,
             )
         raw = raw.reshape(-1)[0]
     return decode_hdf5_text(raw, attribute="library_ids", context=context, path=path)
@@ -221,11 +208,8 @@ def read_count_metadata(path: ArtifactFile) -> CountMetadata:
                 or not isinstance(matrix_version, int | np.integer)
                 or matrix_version <= 0
             ):
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
-                    found=f"version={matrix_version!r}",
-                    expected="a positive integer matrix format version",
+                raise context.error(
+                    path, found=f"version={matrix_version!r}", expected="a positive integer matrix format version"
                 )
 
             release = (

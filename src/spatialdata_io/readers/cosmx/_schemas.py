@@ -112,7 +112,7 @@ _HALF_UNITS = np.array([float(f"5e{power - 1}") for power in range(_MIN_HALF_POW
 
 def schema_error(path: ArtifactFile, artifact: str, *, found: str, expected: str) -> ReaderFormatError:
     """Describe a source contract violation with its reader and artifact role."""
-    return ReaderFormatError(context=ReaderErrorContext("cosmx", artifact), path=path, found=found, expected=expected)
+    return ReaderErrorContext("cosmx", artifact).error(path, found=found, expected=expected)
 
 
 def validate_label_ids(cell_ids: pd.Index, dtype: np.dtype[np.generic], path: ArtifactFile) -> None:

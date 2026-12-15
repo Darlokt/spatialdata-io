@@ -25,7 +25,7 @@ from ome_types.model import UnitsLength
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
@@ -52,19 +52,14 @@ def _grid(source: Header) -> tuple[float, tuple[int, int] | None]:
     """
     metadata = source.level.metadata
     if metadata.ome is None:
-        raise ReaderFormatError(
-            context=source.context, path=source.path, found="missing OME", expected="a calibrated plane"
-        )
+        raise source.context.error(source.path, found="missing OME", expected="a calibrated plane")
 
     pixels = metadata.ome.images[0].pixels
     x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=source.context)
     units = (pixels.physical_size_x_unit, pixels.physical_size_y_unit)
     if x is None or y is None or not set(units) <= {UnitsLength.MICROMETER, UnitsLength.NANOMETER}:
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
-            found=f"physical sizes {(x, y)} units {units}",
-            expected="physical pixel sizes in µm or nm",
+        raise source.context.error(
+            source.path, found=f"physical sizes {(x, y)} units {units}", expected="physical pixel sizes in µm or nm"
         )
     require_matching_pixel_sizes(
         (y,), (x,), axes="y", context=source.context, path=source.path, expected="square pixels"
@@ -84,9 +79,8 @@ def _grid(source: Header) -> tuple[float, tuple[int, int] | None]:
         or not py.is_integer()
         or (plane.position_x_unit, plane.position_y_unit) != (UnitsLength.PIXEL,) * 2
     ):
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found=f"position {(px, py)}",
             expected="integral PositionX and PositionY in pixel units with magnitude below 2**53",
         )
@@ -102,9 +96,8 @@ def _alignment(region: Region, indices: Sequence[int]) -> tuple[float, dict[int,
         source = region.channels[i].source
         size, positions[i] = _grid(source)
         if source.level.storage.dtype != first.level.storage.dtype:
-            raise ReaderFormatError(
-                context=source.context,
-                path=source.path,
+            raise source.context.error(
+                source.path,
                 found=f"dtype {source.level.storage.dtype}",
                 expected=f"dtype {first.level.storage.dtype} of {first.path}",
             )
@@ -148,9 +141,8 @@ def _validate_extent(first: Header, scale: float, shape: tuple[int, int]) -> Non
         extent = scale * length
         last = scale * (length - 0.5)
         if not (isfinite(extent) and 0 < scale * 0.5 <= last < extent and last > scale * (length - 1.5)):
-            raise ReaderFormatError(
-                context=first.context,
-                path=first.path,
+            raise first.context.error(
+                first.path,
                 found=f"spacing {scale} over {length} pixels",
                 expected="finite extent with distinct pixel centres",
             )

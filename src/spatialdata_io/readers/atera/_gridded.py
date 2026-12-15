@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import shapely
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers.atera._archive import array, group_at
 from spatialdata_io.readers.atera._geometry import box_overlap, cell_shapes, check_cell_order
 
@@ -66,20 +66,16 @@ def _tile_directory(group: Group, level: int, source: BoundarySource, context: R
         or len(keys) != count
         or len(sizes) != count
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected=f"number_levels, grid_keys and grid_number_objects covering level {level}",
             found=f"{count!r} levels or inconsistent directory",
         )
 
     tiles, counts = keys[level], sizes[level]
     if not isinstance(tiles, list) or not isinstance(counts, list) or len(tiles) != len(counts):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
-            expected=f"paired tile keys and counts at level {level}",
-            found="inconsistent grid directory",
+        raise context.error(
+            source.path, expected=f"paired tile keys and counts at level {level}", found="inconsistent grid directory"
         )
 
     result: dict[str, int] = {}
@@ -91,18 +87,13 @@ def _tile_directory(group: Group, level: int, source: BoundarySource, context: R
             or type(size) is not int
             or size < 0
         ):
-            raise ReaderFormatError(
-                context=context,
-                path=source.path,
-                expected="integer XY keys and nonnegative owner counts",
-                found=f"{key!r}, {size!r}",
+            raise context.error(
+                source.path, expected="integer XY keys and nonnegative owner counts", found=f"{key!r}, {size!r}"
             )
 
         name = f"{key[0]},{key[1]}"
         if name in result:
-            raise ReaderFormatError(
-                context=context, path=source.path, expected="unique grid keys", found=f"duplicate tile {name}"
-            )
+            raise context.error(source.path, expected="unique grid keys", found=f"duplicate tile {name}")
         result[name] = size
     return result
 
@@ -127,20 +118,16 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
     context = ReaderErrorContext("atera", group.path, source.version)
     owner_source = array(group, "cell_index")
     if owner_source.shape != (count,) or owner_source.dtype != np.uint32:
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected=f"{count} owners in uint32 cell_index",
             found=f"{owner_source.shape} {owner_source.dtype}",
         )
 
     owners = np.asarray(owner_source[:], dtype=np.uint32)
     if (owners >= len(boxes)).any() or (seen[owners]).any() or len(np.unique(owners)) != len(owners):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
-            expected="unique valid cell owners across tiles",
-            found="duplicate or invalid owner",
+        raise context.error(
+            source.path, expected="unique valid cell owners across tiles", found="duplicate or invalid owner"
         )
     seen[owners] = True
 
@@ -156,31 +143,22 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
         or vertices.ndim != 1
         or vertices.dtype != np.uint8
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
-            expected="int32 counts and flat uint8 XY pairs",
-            found="incompatible vertex arrays",
+        raise context.error(
+            source.path, expected="int32 counts and flat uint8 XY pairs", found="incompatible vertex arrays"
         )
 
     counts = np.asarray(count_source[:], dtype=np.int32)
     offsets = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(2 * counts.astype(np.int64))))
     if (counts < 0).any() or offsets[-1] != vertices.size:
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
-            expected="counts partitioning the complete vertex array into XY pairs",
-            found="invalid counts",
+        raise context.error(
+            source.path, expected="counts partitioning the complete vertex array into XY pairs", found="invalid counts"
         )
 
     active = selected & (counts > 0)
     short = active & (counts < _MIN_VERTICES)
     if short.any() and policy != "drop":
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
-            expected="at least three vertices in each nonempty ring",
-            found="unbuildable cell polygon",
+        raise context.error(
+            source.path, expected="at least three vertices in each nonempty ring", found="unbuildable cell polygon"
         )
     rows = np.flatnonzero(active & ~short)
     if not len(rows):
@@ -241,9 +219,7 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
     """
     context = ReaderErrorContext("atera", "gridded cell boundaries", source.version)
     if "cell" not in source.names:
-        raise ReaderFormatError(
-            context=context, path=source.path, expected="a cell polygon set", found=repr(source.names)
-        )
+        raise context.error(source.path, expected="a cell polygon set", found=repr(source.names))
 
     index = source.names.index("cell")
     levels = group_at(group, f"gridded_polygon_sets/{index}")
@@ -253,9 +229,8 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
     missing = directory.keys() - present
     extra = present - directory.keys()
     if missing or extra:
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             expected=f"declared tiles at level {selection.level}",
             found=f"missing {sorted(missing)[:5]}, unexpected {sorted(extra)[:5]}",
         )
@@ -266,9 +241,8 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
     methods_node = array(full, "method")
     for node in (owners_node, methods_node):
         if node.shape != (len(cell_ids),) or node.dtype != np.uint32:
-            raise ReaderFormatError(
-                context=context,
-                path=source.path,
+            raise context.error(
+                source.path,
                 expected="aligned uint32 cell_index and method",
                 found=f"{node.path} {node.shape} {node.dtype}",
             )
@@ -276,9 +250,7 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
     check_cell_order(np.asarray(owners_node[:]), 0, source, context)
     methods = np.asarray(methods_node[:])
     if (methods >= len(source.methods)).any():
-        raise ReaderFormatError(
-            context=context, path=source.path, expected="valid segmentation methods", found="out-of-range method code"
-        )
+        raise context.error(source.path, expected="valid segmentation methods", found="out-of-range method code")
 
     candidates = np.ones(len(cell_ids), dtype=bool) if selection.bbox is None else box_overlap(boxes, selection.bbox)
     seen = np.zeros(len(cell_ids), dtype=bool)
@@ -291,12 +263,7 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
             tiles.append(decoded)
 
     if not tiles:
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
-            expected="at least one selected cell polygon",
-            found="no selected outlines",
-        )
+        raise context.error(source.path, expected="at least one selected cell polygon", found="no selected outlines")
 
     owners = np.concatenate([indices for indices, _ in tiles])
     geometries = np.concatenate([polygons for _, polygons in tiles])

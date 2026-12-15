@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 from spatialdata.transformations import Affine, Identity, Scale, Sequence, Translation
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -157,17 +157,15 @@ def _tiff_pixel_size(
         return None
     x, y = page.x_resolution, page.y_resolution
     if x is None or y is None or min(*x, *y) <= 0:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"invalid XResolution/YResolution in IFD {page.index}",
             expected="two positive pixels-per-centimetre TIFF rationals",
         )
     scales = (_UM_PER_CM * x[1] / x[0], _UM_PER_CM * y[1] / y[0])
     if not math.isclose(*scales, rel_tol=_TIFF_RESOLUTION_RTOL):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"different XResolution and YResolution in IFD {page.index}",
             expected="matching X and Y pixel sizes for a square-pixel QPI raster",
         )
@@ -182,9 +180,8 @@ def _tiff_stage_position(
         return None
     x, y = page.x_position, page.y_position
     if x is None or y is None or x[1] <= 0 or y[1] <= 0:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"invalid stage position in IFD {page.index}",
             expected="XPosition and YPosition TIFF rationals with positive denominators",
         )
@@ -204,9 +201,8 @@ def scan_grid(
         (page.index, size) for page in pages if (size := _tiff_pixel_size(page, context=context, path=path)) is not None
     ]
     if sizes and len(sizes) != len(pages):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="mixed calibrated and display-only full-resolution IFDs",
             expected="one calibration convention for all measured planes",
         )
@@ -222,9 +218,8 @@ def scan_grid(
         ("stage positions", positions, matching_stage_positions),
     ):
         if measures and any(not agree(value, measures[0][1]) for _, value in measures[1:]):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"conflicting {tag} in full-resolution IFDs {measures}",
                 expected="a single registered grid for the full-resolution channels",
             )

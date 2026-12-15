@@ -50,7 +50,6 @@ from spatialdata_io.readers._akoya._metadata import (
     text,
 )
 from spatialdata_io.readers._akoya._transforms import Placement, scan_grid
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import raster_channel_names
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
@@ -65,6 +64,7 @@ if TYPE_CHECKING:
     import numpy as np
     from xarray import DataArray, DataTree
 
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata, TiffPageMetadata
     from spatialdata_io.readers._utils.metadata.json import JsonValue
@@ -179,20 +179,16 @@ def _validate_pages(
         )
         mono_page = page.samples_per_pixel == 1 and axes == _TIFF_MONO_AXES and page.photometric == _BLACK_IS_ZERO
         if not (color_page or mono_page) or page.orientation not in {None, 1} or page.dtype.kind not in "iuf":
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=(
-                    f"IFD {page.index} with axes {page.axes}, {page.samples_per_pixel} samples, "
-                    f"dtype {page.dtype}, photometric {page.photometric}, and TIFF orientation {page.orientation}"
-                ),
+            raise context.error(
+                path,
+                found=f"IFD {page.index} with axes {page.axes}, {page.samples_per_pixel} samples, "
+                f"dtype {page.dtype}, photometric {page.photometric}, and TIFF orientation {page.orientation}",
                 expected="one top-left RGB page or BlackIsZero top-left YX pages with real numeric pixels",
             )
 
         if page.dtype != first.dtype or _spatial_shape(page) != _spatial_shape(first):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"mismatched shape or dtype in full-resolution IFD {page.index}",
                 expected="matching spatial shapes and dtypes for all full-resolution channels",
             )
@@ -253,9 +249,7 @@ def _channels(
 
     markers = [text(root, "Biomarker") for root in descriptions]
     if any(value is not None and portable_text(value) is None for value in markers):
-        raise ReaderFormatError(
-            context=context, path=path, found="unsafe Biomarker", expected="portable target identifiers"
-        )
+        raise context.error(path, found="unsafe Biomarker", expected="portable target identifiers")
     bands = [portable_text(text(root, "Name")) for root in descriptions]
     names = [marker or band for marker, band in zip(markers, bands, strict=True)]
     ids = _channel_ids(colors or [name or f"channel_{i}" for i, name in enumerate(names)])
@@ -270,9 +264,8 @@ def _channels(
         cycle = cycles[i]
         if cim and profile is not None and profile.cycle is not None:
             if cycle is not None and cycle != profile.cycle - 1:
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
+                raise context.error(
+                    path,
                     found=f"IFD {page.index} page cycle {cycle}, CIM profile cycle {profile.cycle}",
                     expected="zero-based ImagingCycle equal to one-based CIM profile cycle minus one",
                 )
@@ -311,9 +304,8 @@ def _full_resolution(
     """
     pages = metadata.pages or ()
     if not pages or not pages[0].software.startswith("PerkinElmer-QPI"):
-        raise ReaderFormatError(
-            context=context,
-            path=metadata.path,
+        raise context.error(
+            metadata.path,
             found="a TIFF without the QPI Software signature",
             expected="a TIFF whose first Software tag begins with PerkinElmer-QPI",
         )
@@ -338,9 +330,8 @@ def _full_resolution(
         full_descriptions.append(root)
 
     if not full_pages:
-        raise ReaderFormatError(
-            context=context,
-            path=metadata.path,
+        raise context.error(
+            metadata.path,
             found="no FullResolution pages",
             expected="at least one IFD declaring ImageType FullResolution",
         )
@@ -356,9 +347,8 @@ def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext
         if (slide := text(root, "SlideID")) is not None and slide.casefold() not in {"unknown", "none", "n/a"}
     }
     if len(slides) > 1 or any(portable_text(slide) is None for slide in slides):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="conflicting SlideID fields or unsafe identifiers in the full-resolution pages",
             expected="one slide per full-resolution scan",
         )
@@ -385,9 +375,8 @@ def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext, grid_only: 
         any(g.startswith("fusion") for g in generations)
         and any(root.find("ScanProfile/ExperimentV4") is not None for root in descriptions)
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"conflicting acquisition generations {sorted(generations)}",
             expected="a single QPI acquisition family and generation",
         )

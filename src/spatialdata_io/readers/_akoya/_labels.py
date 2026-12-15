@@ -30,7 +30,6 @@ from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._akoya._transforms import Placement, validate_xy_affine
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -76,23 +75,19 @@ def read_mask(
     try:
         pixels = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     except ValueError as error:
-        raise ReaderFormatError(
-            context=context, path=source.path, found=str(error), expected="one YX mask plane"
-        ) from error
+        raise context.error(source.path, found=str(error), expected="one YX mask plane") from error
 
     orientations = {page.orientation for page in metadata.pages or () if page.orientation is not None}
     if pixels.dtype.kind not in "iu" or orientations - {1}:
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             found=f"dtype {pixels.dtype}, declared TIFF orientations {sorted(orientations)}",
             expected="a top-left oriented integer instance mask",
         )
 
     if source.to_image is None and pixels.shape != grid.shape:
-        raise ReaderFormatError(
-            context=context,
-            path=source.path,
+        raise context.error(
+            source.path,
             found=f"mask shape {pixels.shape} for image YX {grid.shape}",
             expected="equal extents on a caller-associated grid, or an explicit labels_to_image registration",
         )

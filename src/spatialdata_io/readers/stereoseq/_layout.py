@@ -192,9 +192,7 @@ class StereoseqLayout:
 
 def _error(path: Path, found: str, expected: str) -> ReaderFormatError:
     """Describe a layout violation at the responsible path."""
-    return ReaderFormatError(
-        context=ReaderErrorContext("stereoseq", "dataset layout"), path=path, found=found, expected=expected
-    )
+    return ReaderErrorContext("stereoseq", "dataset layout").error(path, found=found, expected=expected)
 
 
 def _analysis_source(root: DatasetRoot, logical: Path) -> AnalysisSource:

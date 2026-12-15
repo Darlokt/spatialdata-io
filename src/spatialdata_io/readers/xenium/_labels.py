@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import read_zarr
 
 if TYPE_CHECKING:
@@ -67,9 +66,8 @@ def build_labels(
 
         context = layout.experiment.context(f"{role} labels")
         if masks is None or role not in masks.sources:
-            raise ReaderFormatError(
-                context=context,
-                path=layout.cells_store,
+            raise context.error(
+                layout.cells_store,
                 found=f"no usable {role} mask (absent, or a single-polygon-set Xenium Ranger import)",
                 expected=f"a {role} mask in cells.zarr.zip; omit {role}_labels from elements",
             )

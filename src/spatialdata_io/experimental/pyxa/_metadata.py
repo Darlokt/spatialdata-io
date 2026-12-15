@@ -74,7 +74,7 @@ class _Level:
 
 def _invalid(path: Path, expected: str, found: str) -> ReaderFormatError:
     """Bind a mosaic metadata violation to its source store."""
-    return ReaderFormatError(context=MOSAIC_CONTEXT, path=path, expected=expected, found=found)
+    return MOSAIC_CONTEXT.error(path, expected=expected, found=found)
 
 
 def _spatial_factors(axes: object, path: Path) -> tuple[tuple[Fraction, Fraction, Fraction], tuple[str, ...]]:

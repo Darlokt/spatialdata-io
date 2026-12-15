@@ -17,7 +17,6 @@ from spatialdata_io.readers.xenium._schemas import (
     CELL_REQUIRED_COUNTS,
     TRANSCRIPT_REQUIRED,
     analysis_schema,
-    arrow_series,
     boundary_types,
     cast_column,
     cell_types,
@@ -367,9 +366,9 @@ class TestIntegerIds:
 class TestValidateMembership:
     """Validate distinct native values without narrowing their storage."""
 
-    @pytest.mark.parametrize("ids", [[], [2**63 - 2, 2**63 - 1, 2**63 - 2]])
+    @pytest.mark.parametrize("ids", [[], [2**63 - 2, 2**63 - 1]])
     def test_signed_assignments_match_unsigned_ids(self, ids: list[int]) -> None:
-        values = arrow_series(pa.array(ids, pa.int64()))
+        values = id_index(pa.array(ids, pa.int64()))
         vocabulary = id_index(pa.array([2**63 - 1, 2**63 - 2, 2**64 - 1], pa.uint64()))
 
         validate_membership(values, vocabulary, "cell_id", path=PATH, context=CONTEXT)
@@ -377,7 +376,7 @@ class TestValidateMembership:
     def test_unknown_values_raise_with_examples(self) -> None:
         with pytest.raises(ReaderFormatError, match=r"unknown cell_id values \['unknown'\]"):
             validate_membership(
-                arrow_series(pa.array(["known", "unknown", "unknown"])),
+                id_index(pa.array(["known", "unknown"])),
                 pd.Index(["known"]),
                 "cell_id",
                 path=PATH,

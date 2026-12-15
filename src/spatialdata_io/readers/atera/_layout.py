@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import (
     DatasetRoot,
 )
@@ -196,19 +196,15 @@ def _registration(
     if is_he:
         sample = root.optional_file(sample_name, context=keypoint_context)
         if points is not None and sample is not None:
-            raise ReaderFormatError(
-                context=keypoint_context,
-                path=root.path,
-                expected="one H&E keypoint file",
-                found=f"{full_name} and {sample_name}",
+            raise keypoint_context.error(
+                root.path, expected="one H&E keypoint file", found=f"{full_name} and {sample_name}"
             )
         points = points or sample
 
     if mode != "auto":
         if points is None:
-            raise ReaderFormatError(
-                context=keypoint_context,
-                path=root.path / image_name,
+            raise keypoint_context.error(
+                root.path / image_name,
                 found="no matching H&E keypoints",
                 expected=f"{full_name!r} or {sample_name!r} for he_alignment={mode!r}",
             )
@@ -236,12 +232,7 @@ def _post_run_images(
         if not matches and optional and (kind != "he" or mode == "auto"):
             continue
         if len(matches) != 1:
-            raise ReaderFormatError(
-                context=context,
-                path=root.path,
-                expected=f"exactly one *{suffix}",
-                found=repr([p.name for p in matches]),
-            )
+            raise context.error(root.path, expected=f"exactly one *{suffix}", found=repr([p.name for p in matches]))
         path = matches[0]
         file = root.file(path, context=context)
         alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
@@ -302,11 +293,8 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
         file = root.file("experiment.spatial", context=context)
     except FileNotFoundError as error:
         if (root.path / "experiment.xenium").is_file():
-            raise ReaderFormatError(
-                context=context,
-                path=root.path,
-                expected="native experiment.spatial",
-                found="a Xenium-format export (experiment.xenium)",
+            raise context.error(
+                root.path, expected="native experiment.spatial", found="a Xenium-format export (experiment.xenium)"
             ) from error
         raise
     manifest = read_manifest(file)

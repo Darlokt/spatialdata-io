@@ -41,7 +41,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
 )
 from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -82,9 +82,7 @@ def read_metadata(source: TabularSource) -> pd.DataFrame:
     """Read indexed, typed cell metadata in its own record order."""
     metadata = _read_annotations(source)
     if metadata.index.empty:
-        raise ReaderFormatError(
-            context=source.context, path=source.path, found="no cell metadata rows", expected="at least one cell"
-        )
+        raise source.context.error(source.path, found="no cell metadata rows", expected="at least one cell")
     return metadata
 
 
@@ -93,9 +91,8 @@ def read_studio(source: TabularSource, cell_ids: pd.Index) -> tuple[pd.Categoric
     studio = _read_annotations(source)
     foreign = studio.index.difference(cell_ids, sort=False)
     if len(foreign):
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found=f"Studio cell IDs absent from counts {foreign[:5].tolist()!r}",
             expected="a subset of the counted cells",
         )
@@ -112,9 +109,8 @@ def read_studio(source: TabularSource, cell_ids: pd.Index) -> tuple[pd.Categoric
 def label_ranks(metadata_ids: pd.Index, source: TabularSource) -> NDArray[np.uint32]:
     """Return one-based ranks of sorted cell IDs in the original metadata row order."""
     if len(metadata_ids) > _MAX_LABEL_ID:
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found=f"{len(metadata_ids)} cells",
             expected="at most 2**32 - 1 cells for positive uint32 labels",
         )
@@ -127,9 +123,8 @@ def align_cells(metadata_ids: pd.Index, cell_ids: pd.Index, metadata: TabularSou
         return None
     order = metadata_ids.get_indexer(cell_ids)
     if len(metadata_ids) != len(cell_ids) or (order < 0).any():
-        raise ReaderFormatError(
-            context=metadata.context,
-            path=metadata.path,
+        raise metadata.context.error(
+            metadata.path,
             found="different count and metadata cell populations",
             expected="the same cell IDs in both artifacts",
         )

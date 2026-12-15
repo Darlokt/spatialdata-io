@@ -11,7 +11,7 @@ import pyarrow.csv as pacsv
 import pytest
 import shapely
 from spatialdata.models import ShapesModel
-from spatialdata.transformations import Identity, Scale, get_transformation
+from spatialdata.transformations import Affine, Identity, Scale, get_transformation
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium import xenium_explorer_selection
@@ -175,6 +175,13 @@ class TestXeniumExplorerSelection:
     def test_geojson_rejects_malformed_features(self, tmp_path: Path, feature: object, match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
             xenium_explorer_selection(_geojson(tmp_path / "malformed.geojson", feature), image_to_global=Identity())
+
+    def test_geojson_rejects_identical_transform_columns(self, tmp_path: Path) -> None:
+        path = _geojson(tmp_path / "roi.geojson", _feature())
+        matrix = np.array([[1.0, 1.0, 0.0], [49.0, 49.0, 0.0], [0.0, 0.0, 1.0]])
+        registration = Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
+        with pytest.raises(ValueError, match="finite, invertible XY affine"):
+            xenium_explorer_selection(path, image_to_global=registration)
 
     def test_geojson_requires_features_and_registration(self, tmp_path: Path) -> None:
         path = _geojson(tmp_path / "empty.geojson")

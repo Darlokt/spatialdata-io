@@ -21,7 +21,6 @@ from scipy import sparse
 from spatialdata_io.experimental.pyxa._schemas import CELL_ID, cell_index
 from spatialdata_io.readers._utils.csv.header import csv_errors
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
 
 if TYPE_CHECKING:
@@ -66,9 +65,7 @@ def read_counts(source: TabularSource, *, expression: bool) -> tuple[sparse.csr_
                 blocks.append(count_batch_to_csr(counts, path=source.path, context=source.context))
 
     if not identifiers:
-        raise ReaderFormatError(
-            context=source.context, path=source.path, found="no count rows", expected="at least one cell"
-        )
+        raise source.context.error(source.path, found="no count rows", expected="at least one cell")
     index = cell_index(pa.chunked_array(identifiers, type=pa.string()), source.path, source.context)
     if not expression:
         return None, index

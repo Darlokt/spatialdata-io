@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.macsima._schemas import ChannelMetadata, exposure_ms, identifier, normalize_image_type
@@ -109,9 +109,7 @@ class Header:
                 self.channel, "Dye", self.path, self.context
             )
         if not marker or not marker.strip():
-            raise ReaderFormatError(
-                context=self.context, path=self.path, found="no marker", expected="a reagent marker or ScanType Dye"
-            )
+            raise self.context.error(self.path, found="no marker", expected="a reagent marker or ScanType Dye")
         return marker, image_type
 
     def table_row(self, marker: str, image_type: ImageType | None) -> ChannelMetadata:
@@ -146,9 +144,7 @@ def _value(fields: Fields, key: str, path: Path, context: ReaderErrorContext) ->
     """Accept repeated declarations of one field only if their values agree."""
     values = {v for k, v in fields if k == key}
     if len(values) > 1:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"conflicting {key} {sorted(values)}", expected=f"one {key}"
-        )
+        raise context.error(path, found=f"conflicting {key} {sorted(values)}", expected=f"one {key}")
     return next(iter(values), None)
 
 
@@ -173,14 +169,10 @@ def _owner(
             matches = [item for item in owners if item.get("ID") == refs[0].get("ID")]
             if len(matches) == 1:
                 return matches[0]
-        raise ReaderFormatError(
-            context=context, path=path, found=f"unresolved {kind}Ref", expected=f"one referenced {kind}"
-        )
+        raise context.error(path, found=f"unresolved {kind}Ref", expected=f"one referenced {kind}")
 
     if len(owners) > 1:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{len(owners)} {kind}", expected=f"at most one {kind}"
-        )
+        raise context.error(path, found=f"{len(owners)} {kind}", expected=f"at most one {kind}")
     return owners[0] if owners else None
 
 
@@ -190,9 +182,7 @@ def _maps(root: ET.Element, ome: OME, path: Path) -> dict[str, Fields]:
     maps = [node for node in annotations if node.tag == "MapAnnotation"]
     parsed = ome.structured_annotations.map_annotations if ome.structured_annotations else []
     if len(maps) != len(parsed):
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found="inconsistent map count", expected="matching OME MapAnnotation records"
-        )
+        raise _CONTEXT.error(path, found="inconsistent map count", expected="matching OME MapAnnotation records")
 
     # Multiple targets make a reference ambiguous. Ignore unrelated declarations.
     counts = Counter(node.get("ID") for node in annotations)
@@ -212,11 +202,8 @@ def _fields(owner: ET.Element | None, maps: dict[str, Fields], path: Path, conte
     for ref in owner.findall("AnnotationRef"):
         key = ref.get("ID", "")
         if key not in maps:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"{owner.tag} AnnotationRef {key!r}",
-                expected="a unique declared annotation",
+            raise context.error(
+                path, found=f"{owner.tag} AnnotationRef {key!r}", expected="a unique declared annotation"
             )
         values.extend(maps[key])
     return tuple(values)
@@ -252,9 +239,7 @@ def _cycle(image: Fields, channel: Fields, profile: AcquisitionProfile, path: Pa
         if k == key
     }
     if len(cycles) != 1:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"cycle values {sorted(cycles)}", expected="one acquisition cycle"
-        )
+        raise context.error(path, found=f"cycle values {sorted(cycles)}", expected="one acquisition cycle")
     return cycles.pop()
 
 
@@ -262,9 +247,7 @@ def _software(instrument: Fields, path: Path, context: ReaderErrorContext) -> st
     """Compare both instrument version fields while allowing an optional leading v."""
     versions = [v for key in ("SoftwareVersion", "Software version") if (v := _value(instrument, key, path, context))]
     if len({re.sub(r"^[vV](?=[0-9])", "", v.strip()) for v in versions}) > 1:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"software versions {versions}", expected="one producer version"
-        )
+        raise context.error(path, found=f"software versions {versions}", expected="one producer version")
     return versions[0] if versions else None
 
 
@@ -272,54 +255,41 @@ def _check_plane(pixels: Pixels, level: TiffLevelSelection, path: Path, context:
     """Require one single-sample YX measurement with matching OME and TIFF pixel types."""
     storage = level.storage
     if (pixels.size_c, pixels.size_z, pixels.size_t) != (1, 1, 1) or storage.axes != ("Y", "X"):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"axes {storage.axes}, SizeC/Z/T {(pixels.size_c, pixels.size_z, pixels.size_t)}",
             expected="one YX plane",
         )
     if len(pixels.channels) != 1 or pixels.channels[0].samples_per_pixel not in (None, 1):
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{len(pixels.channels)} Channels", expected="one single-sample Channel"
-        )
+        raise context.error(path, found=f"{len(pixels.channels)} Channels", expected="one single-sample Channel")
     if len(pixels.planes) > 1 or any((p.the_c, p.the_z, p.the_t) != (0, 0, 0) for p in pixels.planes):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"{len(pixels.planes)} Plane records or nonzero index",
             expected="at most one Plane with TheC/TheZ/TheT zero",
         )
     if _PIXEL_TYPES.get(pixels.type.value) != storage.dtype.name:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"OME type {pixels.type.value}", expected=f"stored {storage.dtype}"
-        )
+        raise context.error(path, found=f"OME type {pixels.type.value}", expected=f"stored {storage.dtype}")
 
 
 def _local_plane(ome: OME, level: TiffLevelSelection, path: Path, context: ReaderErrorContext) -> None:
     """Require the sole OME plane to map to IFD 0 of this file in top-left orientation."""
     pages = level.metadata.pages
     if not pages or len(pages) != 1 or pages[0].orientation not in (None, 1):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="extra IFDs or unsupported orientation",
-            expected="one top-level IFD in default orientation",
+        raise context.error(
+            path, found="extra IFDs or unsupported orientation", expected="one top-level IFD in default orientation"
         )
     pixels = ome.images[0].pixels
     _check_plane(pixels, level, path, context)
 
     blocks = pixels.tiff_data_blocks
     if len(blocks) != 1:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{len(blocks)} TiffData blocks", expected="one local TiffData block"
-        )
+        raise context.error(path, found=f"{len(blocks)} TiffData blocks", expected="one local TiffData block")
     block = blocks[0]
     if (block.ifd, block.first_c, block.first_z, block.first_t) != (0, 0, 0, 0) or block.plane_count not in (None, 1):
-        raise ReaderFormatError(context=context, path=path, found=f"TiffData {block}", expected="one plane at IFD 0")
+        raise context.error(path, found=f"TiffData {block}", expected="one plane at IFD 0")
     if block.uuid is not None and block.uuid.value != ome.uuid:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"foreign UUID {block.uuid.value}", expected="a self-contained OME file"
-        )
+        raise context.error(path, found=f"foreign UUID {block.uuid.value}", expected="a self-contained OME file")
 
 
 def _profile(fields: Fields, path: Path, context: ReaderErrorContext) -> tuple[AcquisitionProfile, str]:
@@ -330,9 +300,8 @@ def _profile(fields: Fields, path: Path, context: ReaderErrorContext) -> tuple[A
         return "MICS cycle type", mics
     if scan and not mics:
         return "ScanType", scan
-    raise ReaderFormatError(
-        context=context,
-        path=path,
+    raise context.error(
+        path,
         found=f"MICS cycle type={mics!r}, ScanType={scan!r}",
         expected="exactly one Image acquisition discriminator",
     )
@@ -347,7 +316,7 @@ def _header(ome: OME, root: ET.Element, level: TiffLevelSelection, path: Path) -
     """
     image = root.find("Image")
     if image is None:
-        raise ReaderFormatError(context=_CONTEXT, path=path, found="missing Image", expected="one OME Image")
+        raise _CONTEXT.error(path, found="missing Image", expected="one OME Image")
     maps = _maps(root, ome, path)
     fields = _fields(image, maps, path, _CONTEXT)
     version = _value(fields, "MetadataVersion", path, _CONTEXT)
@@ -392,9 +361,7 @@ def read_channel(file: ArtifactFile, path: Path) -> Header | None:
     description = tiff.pages[0].description if tiff.pages else ""
     if tiff.ome is None:
         if re.search(r"<(?:[\w.-]+:)?OME(?:[\s/>]|$)|openmicroscopy\.org/Schemas/OME/", description):
-            raise ReaderFormatError(
-                context=_CONTEXT, path=path, found="unparsed OME document", expected="complete OME XML"
-            )
+            raise _CONTEXT.error(path, found="unparsed OME document", expected="complete OME XML")
         warn_user(f"macsima: skipping TIFF without OME metadata at {path}.")
         return None
 
@@ -403,9 +370,7 @@ def read_channel(file: ArtifactFile, path: Path) -> Header | None:
     try:
         root = ET.fromstring(description)  # noqa: S314 - Bounded, already parsed OME page description.
     except ET.ParseError as error:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found=str(error), expected="OME XML with original IDs"
-        ) from error
+        raise _CONTEXT.error(path, found=str(error), expected="OME XML with original IDs") from error
 
     namespace = root.tag.removesuffix("OME")
     for node in root.iter():

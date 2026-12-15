@@ -118,9 +118,8 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
         elif suffix in {".jpg", ".jpeg"}:
             raster = read_jpeg(path, context=context)
         else:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"no TIFF signature and suffix {suffix!r}",
                 expected="TIFF-family content, or a .png, .jpg or .jpeg file",
             )
@@ -240,7 +239,7 @@ def _cytassist_image(
     try:
         warped, matrix = warp_cytassist(pixels, frame, source.cytassist, options, context=registration)
     except ReaderFormatError as error:
-        raise ReaderFormatError(context=registration, path=path, found=error.found, expected=error.expected) from error
+        raise registration.error(path, found=error.found, expected=error.expected) from error
     parsed = _parse(_Image(warped, channels), matrix, options)
     parsed.attrs["interpolation"] = "bilinear"
     return parsed

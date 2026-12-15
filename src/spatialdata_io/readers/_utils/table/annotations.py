@@ -8,12 +8,12 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pandas.api.extensions import ExtensionArray
+
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 
 def validate_categorical_palettes(
@@ -44,9 +44,8 @@ def validate_categorical_palettes(
             changes = [(old_keys[j], new_keys[j]) for j in (old, new) if j is not None]
             conflicts.append(f"{source!r} -> {name!r} changes palette ownership {changes!r}")
     if conflicts:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=", ".join(conflicts),
             expected="stable categorical palettes, rename source columns and palettes together",
         )
@@ -179,8 +178,4 @@ def _convert_arrow_values(
     else:
         expected = "Arrow integers, booleans, strings, or float32/64 with supported missingness semantics"
 
-    raise ReaderFormatError(
-        context=context,
-        found=f"{location} with dtype {dtype}",
-        expected=expected,
-    )
+    raise context.error(found=f"{location} with dtype {dtype}", expected=expected)

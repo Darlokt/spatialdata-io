@@ -40,8 +40,6 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
@@ -80,25 +78,15 @@ def classify_position_row(columns: Sequence[str], *, path: Path, context: Reader
     header_candidates = columns[1:] if positional_width else columns
     if any(column in POSITION_COLUMNS for column in header_candidates):
         if any(not column for column in columns) or len(set(columns)) != len(columns):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found="empty or duplicate column names",
-                expected="nonempty unique column names",
-            )
+            raise context.error(path, found="empty or duplicate column names", expected="nonempty unique column names")
         if not set(POSITION_COLUMNS).issubset(columns):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"columns {tuple(columns)!r}",
-                expected=f"required columns {POSITION_COLUMNS!r}",
+            raise context.error(
+                path, found=f"columns {tuple(columns)!r}", expected=f"required columns {POSITION_COLUMNS!r}"
             )
         return "headered"
 
     if not positional_width:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{len(columns)} fields", expected="exactly six positional fields"
-        )
+        raise context.error(path, found=f"{len(columns)} fields", expected="exactly six positional fields")
 
     return "headerless"
 
@@ -111,32 +99,24 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
     No source rows are filtered.
     """
     if frame.empty:
-        raise ReaderFormatError(context=context, path=path, found="zero rows", expected="at least one spot row")
+        raise context.error(path, found="zero rows", expected="at least one spot row")
 
     barcodes = frame["barcode"]
     if (barcodes.str.len() == 0).any() or barcodes.str.contains("\x00", regex=False).any():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="empty or NUL-containing barcodes",
-            expected="nonempty barcode strings without NUL",
+        raise context.error(
+            path, found="empty or NUL-containing barcodes", expected="nonempty barcode strings without NUL"
         )
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].drop_duplicates().head(5).tolist())
-        raise ReaderFormatError(
-            context=context, path=path, found=f"duplicate barcodes {duplicates!r}", expected="unique barcode strings"
-        )
+        raise context.error(path, found=f"duplicate barcodes {duplicates!r}", expected="unique barcode strings")
 
     if not frame["in_tissue"].isin([0, 1]).all():
-        raise ReaderFormatError(
-            context=context, path=path, found="in_tissue values outside {0, 1}", expected="binary in_tissue values"
-        )
+        raise context.error(path, found="in_tissue values outside {0, 1}", expected="binary in_tissue values")
 
     repeated = frame.duplicated(["array_row", "array_col"], keep=False)
     if repeated.any():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"duplicate array sites for barcodes {barcodes[repeated].head(6).tolist()!r}",
             expected="one barcode per (array_row, array_col)",
         )
@@ -144,18 +124,11 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
     for column in XY_COLUMNS:
         values = pa.array(frame[column])
         if not pc.call_function("all", [pc.call_function("is_finite", [values])]).as_py():
-            raise ReaderFormatError(
-                context=context, path=path, found=f"nonfinite values in {column!r}", expected="finite numeric values"
-            )
+            raise context.error(path, found=f"nonfinite values in {column!r}", expected="finite numeric values")
     return frame.set_index("barcode")
 
 
 def validate_axis(values: pd.Index, field: str, *, path: Path, context: ReaderErrorContext) -> None:
     """Reject missing or unstorable spot and feature identifiers before building AnnData."""
     if values.empty or values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"empty or NUL-containing {field}",
-            expected=f"nonempty {field} without NUL",
-        )
+        raise context.error(path, found=f"empty or NUL-containing {field}", expected=f"nonempty {field} without NUL")

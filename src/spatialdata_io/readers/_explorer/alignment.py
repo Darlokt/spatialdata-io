@@ -111,17 +111,15 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
         for batch in batches:
             end = rows + batch.num_rows
             if end > len(matrix):
-                raise ReaderFormatError(
-                    context=context, path=path, found="more than three matrix rows", expected=expected
-                )
+                raise context.error(path, found="more than three matrix rows", expected=expected)
 
             matrix[rows:end] = np.column_stack([column.to_numpy() for column in batch.columns])
             rows = end
 
     if rows != len(matrix):
-        raise ReaderFormatError(context=context, path=path, found=f"{rows} matrix rows", expected=expected)
+        raise context.error(path, found=f"{rows} matrix rows", expected=expected)
     if not np.isfinite(matrix).all() or not np.array_equal(matrix[2], [0.0, 0.0, 1.0]) or not invertible_xy(matrix):
-        raise ReaderFormatError(context=context, path=path, found=f"matrix {matrix.tolist()}", expected=expected)
+        raise context.error(path, found=f"matrix {matrix.tolist()}", expected=expected)
     return matrix
 
 
@@ -146,11 +144,8 @@ def _read_keypoints(
 
     xy = np.column_stack([column.to_numpy() for column in table.columns])
     if len(xy) < _MIN_KEYPOINTS or not np.isfinite(xy).all():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="too few or nonfinite keypoints",
-            expected="at least three finite keypoint pairs",
+        raise context.error(
+            path, found="too few or nonfinite keypoints", expected="at least three finite keypoint pairs"
         )
     return xy[:, :2], xy[:, 2:]
 
@@ -167,9 +162,8 @@ def read_keypoint_alignment(
     try:
         return fit_keypoints(fixed, moving, model=model)
     except np.linalg.LinAlgError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=str(error),
             expected=f"at least three finite noncollinear keypoint pairs constraining an invertible {model} transform",
         ) from error
@@ -267,8 +261,8 @@ def read_global_transformation(
     try:
         return physical_transform(matrix, pixel_size=pixel_size), facts
     except np.linalg.LinAlgError as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=str(error), expected="a finite, invertible image-to-micrometre transform"
+        raise context.error(
+            path, found=str(error), expected="a finite, invertible image-to-micrometre transform"
         ) from error
 
 
@@ -286,8 +280,7 @@ def image_registration(
         )
 
     if pixel_size is None:
-        raise ReaderFormatError(
-            context=context,
+        raise context.error(
             found="alignment without pixel_size",
             expected="manifest pixel_size or a calibrated morphology or mask selected for the same acquisition",
         )

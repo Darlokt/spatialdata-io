@@ -24,7 +24,6 @@ from dask import delayed
 from scipy.ndimage import map_coordinates
 from shapely.geometry import MultiPoint, Polygon, box
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium_hd._transforms import apply_projective, check_footprint
 
 if TYPE_CHECKING:
@@ -85,8 +84,7 @@ def _warp_grid(
         or np.any(dimensions < 1)
         or np.any(dimensions >= 2**63)
     ):
-        raise ReaderFormatError(
-            context=context,
+        raise context.error(
             found=f"output dimensions {dimensions.tolist()} at pitch {step}",
             expected="a finite positive output pitch and two positive output dimensions within int64",
         )
@@ -94,10 +92,8 @@ def _warp_grid(
     matrix = np.array([[step, 0, origin[0]], [0, step, origin[1]], [0, 0, 1]], dtype=np.float64)
     polygon = Polygon(output_footprint)
     if not polygon.is_valid:
-        raise ReaderFormatError(
-            context=context,
-            found="degenerate projected source rectangle",
-            expected="a representable, nondegenerate output footprint",
+        raise context.error(
+            found="degenerate projected source rectangle", expected="a representable, nondegenerate output footprint"
         )
     return (int(dimensions[1]), int(dimensions[0])), matrix, polygon
 
@@ -205,8 +201,7 @@ def warp_cytassist(
     chunks = options.image_chunks()
     tile_count = ((shape[0] + chunks["y"] - 1) // chunks["y"]) * ((shape[1] + chunks["x"] - 1) // chunks["x"])
     if tile_count > MAX_WARP_TILES:
-        raise ReaderFormatError(
-            context=context,
+        raise context.error(
             found=f"{tile_count} CytAssist tiles for {shape}",
             expected=f"at most {MAX_WARP_TILES} tiles. Check the registration or increase the spatial chunks",
         )

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from spatialdata import SpatialData
 from xarray import DataArray
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.visium_hd._counts import read_counts, validate_population
 from spatialdata_io.readers.visium_hd._metadata import dataset_metadata, deposited_metadata
@@ -165,9 +165,8 @@ def _deposited_rows(
             lower[axis] = max(lower[axis], (n - 1) * factor + 1)
             upper[axis] = min(upper[axis], n * factor)
             if lower[axis] > upper[axis]:
-                raise ReaderFormatError(
-                    context=ReaderErrorContext("visium_hd", "bin extent", version),
-                    path=source.positions,
+                raise ReaderErrorContext("visium_hd", "bin extent", version).error(
+                    source.positions,
                     found=f"{source.size_um} µm grid {grid}",
                     expected="one common native extent across selected grids",
                 )
@@ -192,11 +191,8 @@ def read_deposited_bins(
 
     if min(shape) == 1 or shape == (2, 2):
         if bin_geometry != "auto":
-            raise ReaderFormatError(
-                context=ReaderErrorContext("visium_hd", "coarse registration", version),
-                path=reference.positions,
-                found=f"grid {shape}",
-                expected="a two-dimensional grid with more than four sites",
+            raise ReaderErrorContext("visium_hd", "coarse registration", version).error(
+                reference.positions, found=f"grid {shape}", expected="a two-dimensional grid with more than four sites"
             )
 
         result = _source_points(layout, attrs, make_var_names_unique=make_var_names_unique)

@@ -24,7 +24,7 @@ import dask.array as da
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
@@ -54,18 +54,12 @@ def _read_channel(path: ArtifactFile) -> Array:
     try:
         array = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     except ValueError as error:
-        raise ReaderFormatError(
-            context=_CHANNEL_CONTEXT,
-            path=path,
-            found=str(error),
-            expected="a YX plane with only singleton nonspatial axes",
+        raise _CHANNEL_CONTEXT.error(
+            path, found=str(error), expected="a YX plane with only singleton nonspatial axes"
         ) from error
     if array.dtype.kind not in {"u", "i", "f"}:
-        raise ReaderFormatError(
-            context=_CHANNEL_CONTEXT,
-            path=path,
-            found=str(array.dtype),
-            expected="real integer or floating-point grayscale pixels",
+        raise _CHANNEL_CONTEXT.error(
+            path, found=str(array.dtype), expected="real integer or floating-point grayscale pixels"
         )
     return array
 
@@ -92,9 +86,8 @@ def read_images(mosaics: Mosaics, *, options: RasterOptions) -> dict[str, DataAr
                 # general Array annotation also permits unknown NaN dimensions.
                 reference = (cast("tuple[int, ...]", array.shape), array.dtype)
             elif (array.shape, array.dtype) != reference:
-                raise ReaderFormatError(
-                    context=_GRID_CONTEXT,
-                    path=channel.path,
+                raise _GRID_CONTEXT.error(
+                    channel.path,
                     found=f"YX shape {array.shape} and dtype {array.dtype}",
                     expected=f"common shape {reference[0]} and dtype {reference[1]}",
                 )

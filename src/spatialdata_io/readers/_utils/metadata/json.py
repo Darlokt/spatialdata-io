@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Never, cast
 
 from spatialdata_io.readers._utils.errors import (
     ReaderErrorContext,
-    ReaderFormatError,
     add_reader_context,
 )
 
@@ -137,31 +136,19 @@ def parse_json_object(
             parse_int=_finite_integer,
         )
     except _JsonContentError as error:
-        raise ReaderFormatError(context=context, found=error.found, expected=_EXPECTED, path=path) from error
+        raise context.error(path, found=error.found, expected=_EXPECTED) from error
     except json.JSONDecodeError as error:
-        raise ReaderFormatError(
-            context=context,
-            found=f"malformed JSON at line {error.lineno}, column {error.colno}",
-            expected=_EXPECTED,
-            path=path,
+        raise context.error(
+            path, found=f"malformed JSON at line {error.lineno}, column {error.colno}", expected=_EXPECTED
         ) from error
     except RecursionError as error:
-        raise ReaderFormatError(
-            context=context, found="JSON nesting beyond the parser limit", expected=_EXPECTED, path=path
-        ) from error
+        raise context.error(path, found="JSON nesting beyond the parser limit", expected=_EXPECTED) from error
     except ValueError as error:
         # Python's integer-string conversion limit.
-        raise ReaderFormatError(
-            context=context, found="a JSON numeric value beyond the parser limit", expected=_EXPECTED, path=path
-        ) from error
+        raise context.error(path, found="a JSON numeric value beyond the parser limit", expected=_EXPECTED) from error
 
     if type(parsed) is not dict:
-        raise ReaderFormatError(
-            context=context,
-            found=f"a top-level JSON {_JSON_VALUE_KINDS[type(parsed)]}",
-            expected=_EXPECTED,
-            path=path,
-        )
+        raise context.error(path, found=f"a top-level JSON {_JSON_VALUE_KINDS[type(parsed)]}", expected=_EXPECTED)
 
     # ``object_pairs_hook`` constructs every JSON object with this exact type;
     # typeshed necessarily types the dynamic decoder result as ``Any``.
@@ -215,10 +202,5 @@ def read_json_object(
         add_reader_context(error, context=context, path=path)
         raise
     except UnicodeDecodeError as error:
-        raise ReaderFormatError(
-            context=context,
-            found="content that is not valid UTF-8",
-            expected=_EXPECTED,
-            path=path,
-        ) from error
+        raise context.error(path, found="content that is not valid UTF-8", expected=_EXPECTED) from error
     return parse_json_object(text, context=context, path=path)

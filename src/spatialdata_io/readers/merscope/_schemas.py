@@ -91,9 +91,7 @@ OUTPUT_ANNOTATIONS = ("region", "slide", "dataset_id", "cells_region")
 
 def schema_error(path: ArtifactFile, artifact: Artifact, *, found: str, expected: str) -> ReaderFormatError:
     """Describe one MERSCOPE artifact contract violation."""
-    return ReaderFormatError(
-        context=ReaderErrorContext("merscope", artifact), path=path, found=found, expected=expected
-    )
+    return ReaderErrorContext("merscope", artifact).error(path, found=found, expected=expected)
 
 
 def _validate_columns(

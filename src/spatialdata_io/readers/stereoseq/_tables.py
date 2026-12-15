@@ -28,7 +28,7 @@ import pandas as pd
 import pyarrow as pa
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -96,9 +96,7 @@ def select_cells(table: ad.AnnData, retained: pd.Index, *, context: ReaderErrorC
         return table
     keep = table.obs_names.isin(selected)
     if not table.obs_names[keep].equals(selected):
-        raise ReaderFormatError(
-            context=context, path=path, found="inconsistent retained cells", expected="selected targets in source order"
-        )
+        raise context.error(path, found="inconsistent retained cells", expected="selected targets in source order")
     table = table[keep].copy()
     layers = ("exon",) if "exon" in table.layers else ()
     completed = finalize_count_arrays(
@@ -116,9 +114,8 @@ def finalize_positions(  # noqa: PLR0913 - position meaning and error context ar
 ) -> None:
     """Preserve the native XY array and describe both grid and physical coordinates."""
     if "spatial_grid" in table.obsm or POSITIONS_KEY in table.uns:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="reserved obsm['spatial_grid'] or uns['spatialdata_io_positions']",
             expected="available destinations for native coordinates and physical declarations",
         )
@@ -166,11 +163,8 @@ def link_table(
     # values, but never replace a conflicting annotation with an invented link.
     for column, expected in (("region", target), ("instance_id", instances)):
         if column in obs and not obs[column].eq(expected).fillna(value=False).all():
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"conflicting reserved column {column!r}",
-                expected="absent or matching linkage metadata",
+            raise context.error(
+                path, found=f"conflicting reserved column {column!r}", expected="absent or matching linkage metadata"
             )
 
     obs["region"] = pd.Categorical.from_codes(np.zeros(len(obs), dtype=np.int8), categories=pd.Index([target]))

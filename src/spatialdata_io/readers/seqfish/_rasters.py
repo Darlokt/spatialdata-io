@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.models import Image2DModel, Labels2DModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -64,7 +64,7 @@ def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> tuple[TiffLevel
     level = select_level(metadata, None, 0, context=context)
     axes = level.storage.axes
     if axes.count("Y") != 1 or axes.count("X") != 1:
-        raise ReaderFormatError(context=context, path=path, found=f"axes {axes}", expected="one Y and one X axis")
+        raise context.error(path, found=f"axes {axes}", expected="one Y and one X axis")
     sizes = dict(zip(axes, level.storage.shape, strict=True))
     # IFD numbers are independent of OME series. Check every possible base plane.
     orientations = []
@@ -73,9 +73,8 @@ def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> tuple[TiffLevel
         if page.dtype == level.storage.dtype and all(dims.get(a) == sizes[a] for a in ("Y", "X")):
             orientations.append(page.orientation)
     if not orientations or any(value not in (1, None) for value in orientations):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"TIFF orientation tag 274 values {orientations!r}",
             expected="identifiable top-left base planes (absent tag or 1)",
         )
@@ -93,9 +92,8 @@ def _array(selection: TiffLevelSelection, target_axes: tuple[str, ...], context:
             add_missing=("c",) if target_axes == _IMAGE_AXES else (),
         )
     except ValueError as error:
-        raise ReaderFormatError(
-            context=context,
-            path=selection.path,
+        raise context.error(
+            selection.path,
             found=str(error),
             expected=f"2D spatial axes {target_axes} with only singleton additional axes",
         ) from error
@@ -145,18 +143,14 @@ def inspect_labels(path: ArtifactFile, reference: DapiGrid) -> TiffLevelSelectio
     selection, shape = _inspect(path, _SEGMENTATION_CONTEXT)
     metadata = selection.metadata
     if shape != reference.shape:
-        raise ReaderFormatError(
-            context=_SEGMENTATION_CONTEXT,
-            path=path,
+        raise _SEGMENTATION_CONTEXT.error(
+            path,
             found=f"segmentation YX shape {shape} and DAPI shape {reference.shape}",
             expected="the same full-resolution pixel extent for segmentation and DAPI",
         )
     if selection.storage.dtype.kind not in {"i", "u"}:
-        raise ReaderFormatError(
-            context=_SEGMENTATION_CONTEXT,
-            path=path,
-            found=str(selection.storage.dtype),
-            expected="integer label pixels with zero reserved for background",
+        raise _SEGMENTATION_CONTEXT.error(
+            path, found=str(selection.storage.dtype), expected="integer label pixels with zero reserved for background"
         )
 
     require_matching_pixel_sizes(
@@ -175,9 +169,8 @@ def read_labels(
 ) -> DataArray | DataTree:
     """Check original IDs against the mask dtype before building the calibrated YX graph."""
     if max_instance_id > np.iinfo(selection.storage.dtype.name).max:
-        raise ReaderFormatError(
-            context=_SEGMENTATION_CONTEXT,
-            path=selection.path,
+        raise _SEGMENTATION_CONTEXT.error(
+            selection.path,
             found="cell IDs exceeding the label dtype",
             expected=f"IDs representable by {selection.storage.dtype}",
         )

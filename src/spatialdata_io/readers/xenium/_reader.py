@@ -22,7 +22,6 @@ from spatialdata import SpatialData
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._explorer.alignment import image_metadata
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -100,12 +99,11 @@ def _validate_sources(
     selected: frozenset[Element] | Literal["all"] | None, transcripts_source: str, he_alignment: str
 ) -> None:
     """Check optional source choices before discovery."""
-    requested = DEFAULT_ELEMENTS if selected is None else selected
     if not isinstance(transcripts_source, str):
         message = "transcripts_source must be a string."
         raise TypeError(message)
     if transcripts_source not in ("auto", "explorer") or (
-        transcripts_source != "auto" and requested != "all" and "transcripts" not in requested
+        transcripts_source != "auto" and isinstance(selected, frozenset) and "transcripts" not in selected
     ):
         message = "transcripts_source must be auto or explorer. Explorer requires transcripts."
         raise ValueError(message)
@@ -119,10 +117,11 @@ def _validate_sources(
         raise ValueError(message)
 
 
-def _segmentation(layout: XeniumLayout, requested: frozenset[Element]) -> Segmentation:
+def _segmentation(layout: XeniumLayout) -> Segmentation:
     """Read mask metadata, adding cell IDs for cross-checks and summary columns for tables."""
     if layout.cells_store is None:
         return Segmentation(None, None)
+    requested = layout.requested
     mode: Literal["masks", "identities", "table"] = "masks"
     if "table" in requested:
         mode = "table"
@@ -148,7 +147,7 @@ def _resolve_segmentation(
     if layout.discover_all:
         _require_table(requested, table_target, features, analysis=analysis)
 
-    native = _segmentation(layout, requested)
+    native = _segmentation(layout)
     if not layout.discover_all:
         return native, requested
 
@@ -160,19 +159,15 @@ def _resolve_segmentation(
         requested = requested.difference(("nucleus_labels",))
 
     if "table" in requested and table_target is not None and table_target not in requested:
-        raise ReaderFormatError(
-            context=layout.experiment.context("table target"),
-            path=layout.root.path,
+        raise layout.experiment.context("table target").error(
+            layout.root.path,
             found=f"no usable {table_target}",
             expected="the selected table target or table_target=None",
         )
 
     if not requested and not layout.aligned:
-        raise ReaderFormatError(
-            context=layout.experiment.context("elements"),
-            path=layout.root.path,
-            found="no available elements",
-            expected="at least one supported Xenium product",
+        raise layout.experiment.context("elements").error(
+            layout.root.path, found="no available elements", expected="at least one supported Xenium product"
         )
     return native, requested
 
@@ -412,7 +407,7 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     context = experiment.context
     source = layout.expression
     native, requested = _resolve_segmentation(layout, table_target, features, analysis=analysis)
-    attrs, genes, proteins = read_metadata(layout, features, table=isinstance(source, TableSource))
+    attrs, genes, proteins = read_metadata(layout, features)
     labels = build_labels(layout, native.masks, requested, raster)
 
     images, records, recovered = build_images(layout, raster, labels, native.masks.spacing_xy if native.masks else None)
@@ -444,7 +439,6 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         population,
         cells,
         pixel_size=recovered["pixel_size_um"] if recovered else experiment.pixel_size,
-        circles="cell_circles" in requested,
         policy=policy,
     )
 

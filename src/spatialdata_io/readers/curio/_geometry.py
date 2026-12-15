@@ -22,7 +22,7 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.owned import is_numpy_array
 
 if TYPE_CHECKING:
@@ -43,9 +43,8 @@ def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer |
     """Require one finite XY pair per bead within the supported float64 precision limits."""
     xy = table.obsm.get(key)
     if not is_numpy_array(xy) or xy.shape != (table.n_obs, 2):
-        raise ReaderFormatError(
-            context=_COORDINATES,
-            path=path,
+        raise _COORDINATES.error(
+            path,
             found=f"{key} with shape {getattr(xy, 'shape', None)}",
             expected=f"obsm[{key!r}] as a ({table.n_obs}, 2) XY array",
         )
@@ -58,9 +57,8 @@ def _xy(table: ad.AnnData, key: str, path: ArtifactFile) -> NDArray[np.integer |
     elif xy.dtype.kind == "f" and xy.dtype.itemsize <= np.dtype(np.float64).itemsize and np.isfinite(xy).all():
         # The dtype kind establishes the floating scalar type.
         return cast("NDArray[np.floating]", xy)
-    raise ReaderFormatError(
-        context=_COORDINATES,
-        path=path,
+    raise _COORDINATES.error(
+        path,
         found=f"invalid {key} coordinates of dtype {xy.dtype}",
         expected="finite floating XY up to float64 or integers in [-2**53, 2**53]",
     )
@@ -76,20 +74,16 @@ def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integ
     """
     conflicts = {"spatial_pixels", "X_SPATIAL"}.intersection(table.obsm)
     if conflicts:
-        raise ReaderFormatError(
-            context=_COORDINATES,
-            path=path,
+        raise _COORDINATES.error(
+            path,
             found=f"unexpected obsm keys {sorted(conflicts)}",
             expected="primary X_spatial with optional agreeing spatial and a free spatial_pixels destination",
         )
 
     xy = _xy(table, "X_spatial", path)
     if "spatial" in table.obsm and not np.array_equal(xy, _xy(table, "spatial", path)):
-        raise ReaderFormatError(
-            context=_COORDINATES,
-            path=path,
-            found="disagreeing X_spatial and spatial",
-            expected="exactly equal native pixel coordinates",
+        raise _COORDINATES.error(
+            path, found="disagreeing X_spatial and spatial", expected="exactly equal native pixel coordinates"
         )
 
     table.obsm["spatial_pixels"] = table.obsm.pop("X_spatial")

@@ -139,9 +139,8 @@ def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySou
 
 def no_retained_planes(source: BoundarySource) -> ReaderFormatError:
     """Report a boundary selection that has no shapes to return."""
-    return ReaderFormatError(
-        context=source.context,
-        path=source.path,
+    return source.context.error(
+        source.path,
         found="no retained source planes",
         expected="at least one shape after applying the invalid-geometry policy",
     )
@@ -209,9 +208,8 @@ def _polygon_members(geometry: shapely.Geometry) -> Iterator[shapely.Polygon]:
 
 def _footprint_error(cell_id: str, planes: NDArray[np.int64] | list[int], source: BoundarySource) -> ReaderFormatError:
     """Identify the cell and native planes that failed to produce a usable union."""
-    return ReaderFormatError(
-        context=source.context,
-        path=source.path,
+    return source.context.error(
+        source.path,
         found=f"invalid XY union for {cell_id!r} from ZIndex {planes if isinstance(planes, list) else planes.tolist()}",
         expected="a valid polygonal footprint with finite positive area",
     )

@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Literal
 import pyarrow as pa
 
 from spatialdata_io.readers._akoya._metadata import portable_text
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -70,9 +69,7 @@ def channel_schema(
                 if not hubmap
                 else f"one of each HuBMAP field {required.names!r}"
             )
-            raise ReaderFormatError(
-                context=context, path=path, found=f"{len(matches)} fields matching {field.name!r}", expected=expected
-            )
+            raise context.error(path, found=f"{len(matches)} fields matching {field.name!r}", expected=expected)
         fields.append((matches[0], field.type))
     return ("hubmap" if hubmap else "markers"), pa.schema(fields)
 
@@ -86,26 +83,17 @@ def hubmap_annotations(
     names. Keep the source rows and their order as independent metadata.
     """
     if len(rows) != channel_count:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"{len(rows)} channel rows",
-            expected=f"one row for each of the {channel_count} QPI channels",
+        raise context.error(
+            path, found=f"{len(rows)} channel rows", expected=f"one row for each of the {channel_count} QPI channels"
         )
     if any(column.null_count for column in rows.columns):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="null channel annotations",
-            expected="a channel identifier and three Yes/No values in every row",
+        raise context.error(
+            path, found="null channel annotations", expected="a channel identifier and three Yes/No values in every row"
         )
 
     identifiers = rows.column(0).to_pylist()
     if len(set(identifiers)) != channel_count or any(portable_text(name) is None for name in identifiers):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="empty, repeated or invalid channel IDs",
-            expected="distinct nonempty channel identifiers",
+        raise context.error(
+            path, found="empty, repeated or invalid channel IDs", expected="distinct nonempty channel identifiers"
         )
     return rows.rename_columns(HUBMAP_CHANNEL_FIELDS.names).to_pylist()

@@ -28,7 +28,6 @@ import numpy as np
 from spatialdata.transformations import Identity, Scale, Sequence, Translation
 
 from spatialdata_io.experimental.pyxa._schemas import METADATA_CONTEXT
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -36,6 +35,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
 
     from spatialdata_io.experimental.pyxa._schemas import BoundarySource
+    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -106,9 +106,8 @@ def calibrate(
                 predicted = scale * pixels[start:stop]
                 tolerance = 8 * np.finfo(np.float64).eps * np.maximum(1, np.maximum(np.abs(actual), np.abs(predicted)))
                 if not valid or not np.isfinite(predicted).all() or np.any(np.abs(predicted - actual) > tolerance):
-                    raise ReaderFormatError(
-                        context=context,
-                        path=path,
+                    raise context.error(
+                        path,
                         expected=f"a positive through-origin {axis} pixel to micrometre scale",
                         found="inconsistent paired centroid coordinates",
                     )
@@ -143,9 +142,8 @@ class SamplingGrid:
 def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, source: BoundarySource) -> SamplingGrid:
     """Require three calibrated axes, finite XY and Z slab indices within the int64 range."""
     if calibration.z is None or calibration.y is None or calibration.x is None:
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found="incomplete centroid calibration",
             expected="verified positive segmentation scales along X, Y, and Z",
         )
@@ -155,9 +153,8 @@ def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, source
         z, y, x = (result.extent(axis) for axis in range(3))
 
     if any(not np.isfinite(axis).all() for axis in (z, y, x)) or z[0] < -(2**63) or z[-1] >= 2**63:
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found="mosaic centres outside the native coordinate range",
             expected="finite segmentation XY and signed int64 source slabs",
         )

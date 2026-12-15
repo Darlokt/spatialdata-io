@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.macsima._channels import select_channels
@@ -94,16 +94,12 @@ def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files
         stat = file.stat()
         key = (stat.st_dev, stat.st_ino)
         if stat.st_ino and key in seen:
-            raise ReaderFormatError(
-                context=_CONTEXT, path=logical, found=f"alias of {seen[key]}", expected="distinct channel files"
-            )
+            raise _CONTEXT.error(logical, found=f"alias of {seen[key]}", expected="distinct channel files")
         seen[key] = logical
         if (header := read_channel(file, logical)) is not None:
             headers.append(header)
     if not headers:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=entry, found="no OME channels", expected="processed .tif or .tiff measurements"
-        )
+        raise _CONTEXT.error(entry, found="no OME channels", expected="processed .tif or .tiff measurements")
     return headers
 
 
@@ -168,7 +164,5 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
         )
 
     if not selected:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=root.path, found="no regions", expected="at least one region with TIFF files"
-        )
+        raise _CONTEXT.error(root.path, found="no regions", expected="at least one region with TIFF files")
     return MacsimaLayout(root, tuple(selected))

@@ -36,7 +36,6 @@ from spatialdata_io.experimental.pyxa._schemas import (
     validate_transcript_rows,
 )
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.points import (
     categorize_features,
     require_known_categories,
@@ -65,9 +64,8 @@ def _normalize_partition(
     genes = categorize_features(frame["Gene"], features)
 
     if genes is None:
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found="unknown transcript features",
             expected="gene names from the complete count feature vocabulary",
         )
@@ -77,9 +75,8 @@ def _normalize_partition(
     # rather than rebuilding an index of the entire population per block.
     unique = pd.Index(frame.loc[assigned, CELL_ID].unique())
     if len(unique) and (cell_ids.get_indexer(unique) < 0).any():
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found="unknown assigned cell IDs",
             expected="cell population IDs or an unassigned ID ending in '_-1'",
         )

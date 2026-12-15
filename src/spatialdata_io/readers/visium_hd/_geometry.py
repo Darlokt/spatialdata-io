@@ -74,7 +74,7 @@ def _polygon_vertices(
 
     def fail(found: str, expected: str) -> ReaderFormatError:
         """Identify the polygon artifact responsible for the vertex error."""
-        return ReaderFormatError(context=context, found=found, expected=expected, path=path)
+        return context.error(path, found=found, expected=expected)
 
     if geometry.isna().any() or geometry.is_empty.any() or (geometry.geom_type != "Polygon").any():
         msg = "missing, empty or non-Polygon geometry"
@@ -105,7 +105,7 @@ def read_boundaries(
 
     def fail(found: str, expected: str) -> ReaderFormatError:
         """Identify the boundary artifact responsible for the GeoJSON error."""
-        return ReaderFormatError(context=context, found=found, expected=expected, path=path)
+        return context.error(path, found=found, expected=expected)
 
     try:
         # Preserve standard I/O errors before GDAL wraps failures as driver errors.

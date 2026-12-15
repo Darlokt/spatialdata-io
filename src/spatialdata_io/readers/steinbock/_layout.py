@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
@@ -136,9 +136,7 @@ def _files(
         if not entry.name.startswith(".") and entry.name.endswith(suffix)
     }
     if not files:
-        raise ReaderFormatError(
-            context=context, path=folder, found="no matching files", expected=f"at least one <stem>{suffix}"
-        )
+        raise context.error(folder, found="no matching files", expected=f"at least one <stem>{suffix}")
     return files
 
 
@@ -158,9 +156,7 @@ def _available(
             raise ValueError(message)
         products.update(("table", "cell_labels"))
     if not products:
-        raise ReaderFormatError(
-            context=_LAYOUT, path=root.path, found="no available elements", expected="images or masks"
-        )
+        raise _LAYOUT.error(root.path, found="no available elements", expected="images or masks")
     return frozenset(products)
 
 
@@ -185,9 +181,8 @@ def discover_layout(
     directory = Path(mask_directory).expanduser() if mask_directory is not None else None
     masks = _files(root, "cell_labels", directory) if "cell_labels" in selected else {}
     if images and masks and images.keys() != masks.keys():
-        raise ReaderFormatError(
-            context=_LAYOUT,
-            path=root.path,
+        raise _LAYOUT.error(
+            root.path,
             found=f"images without masks {sorted(images.keys() - masks.keys())[:5]}, "
             f"masks without images {sorted(masks.keys() - images.keys())[:5]} in {directory or 'masks'}",
             expected="one image and mask per acquisition",
@@ -208,9 +203,8 @@ def discover_layout(
     # Every family and frame role uses a distinct prefix and the same token.
     collisions = colliding_element_names(source.key for source in mask_sources or image_sources)
     if collisions:
-        raise ReaderFormatError(
-            context=_LAYOUT,
-            path=root.path,
+        raise _LAYOUT.error(
+            root.path,
             found=f"colliding keys {collisions[:5]}",
             expected="distinct names ignoring case after sanitization",
         )

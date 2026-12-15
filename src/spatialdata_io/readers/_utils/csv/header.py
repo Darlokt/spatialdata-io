@@ -21,7 +21,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import add_reader_context
 
 if TYPE_CHECKING:
     import io
@@ -53,18 +53,14 @@ def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: Rea
                 # CR and LF may straddle the read boundary.
                 part += source.read(1)
             if carriage_return != len(part) - 2 or not part.endswith(b"\r\n"):
-                raise ReaderFormatError(
-                    context=context,
-                    path=path,
-                    found="a bare carriage return in the CSV header",
-                    expected="LF or CRLF line endings",
+                raise context.error(
+                    path, found="a bare carriage return in the CSV header", expected="LF or CRLF line endings"
                 )
 
         size += len(part)
         if size > _MAX_ARROW_BLOCK_BYTES:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"a CSV header exceeding {_MAX_ARROW_BLOCK_BYTES} bytes",
                 expected="a header fitting an Arrow parser block",
             )
@@ -154,9 +150,7 @@ def csv_header(
 
     repeated = sorted(name for name, count in Counter(names).items() if count > 1)
     if repeated:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"repeated column names {repeated!r}", expected="unique column names"
-        )
+        raise context.error(path, found=f"repeated column names {repeated!r}", expected="unique column names")
     return tuple(names)
 
 
@@ -190,9 +184,8 @@ def csv_errors(*, context: ReaderErrorContext, path: Path) -> Generator[None]:
     try:
         yield
     except (pa.ArrowInvalid, UnicodeDecodeError) as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"malformed CSV ({error})",
             expected="UTF-8 records of the header's width whose fields parse as their declared types",
         ) from error

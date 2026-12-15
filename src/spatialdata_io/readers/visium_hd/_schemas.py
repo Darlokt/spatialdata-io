@@ -45,7 +45,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -78,12 +78,7 @@ def validate_nucleus_feature_columns(frame: pd.DataFrame, path: Path, *, context
     """Require the ordered feature identity annotations used across nucleus count sources."""
     missing = tuple(name for name in NUCLEUS_FEATURE_COLUMNS if name not in frame)
     if missing:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"missing feature columns {missing!r}",
-            expected=repr(NUCLEUS_FEATURE_COLUMNS),
-        )
+        raise context.error(path, found=f"missing feature columns {missing!r}", expected=repr(NUCLEUS_FEATURE_COLUMNS))
 
 
 def validate_probe_annotations(
@@ -92,26 +87,18 @@ def validate_probe_annotations(
     """Require aligned boolean flags and an unambiguous identity for every probe."""
     for frame, field in ((obs, "filtered_barcodes"), (var, "filtered_probes")):
         if field not in frame or not pd.api.types.is_bool_dtype(frame[field].dtype) or frame[field].isna().any():
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"missing, null or non-boolean {field}",
-                expected=f"nonnull boolean {field} flags",
+            raise context.error(
+                path, found=f"missing, null or non-boolean {field}", expected=f"nonnull boolean {field} flags"
             )
 
     if "probe_ids" not in var or "gene_ids" not in var:
-        raise ReaderFormatError(
-            context=context, path=path, found="missing probe or gene IDs", expected="separate probe IDs and gene IDs"
-        )
+        raise context.error(path, found="missing probe or gene IDs", expected="separate probe IDs and gene IDs")
     probes = var["probe_ids"]
     if probes.isna().any() or probes.eq("").any() or probes.duplicated().any():
-        raise ReaderFormatError(
-            context=context, path=path, found="null, empty or duplicate probe IDs", expected="nonempty unique probe IDs"
-        )
+        raise context.error(path, found="null, empty or duplicate probe IDs", expected="nonempty unique probe IDs")
     if "probe_name" in var:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="feature annotation 'probe_name' conflicts with the stored probe names",
             expected="probe names in matrix/features/name",
         )
@@ -130,16 +117,11 @@ def parse_cell_barcodes(names: pd.Index[str], path: Path, *, version: str | None
     context = ReaderErrorContext("visium_hd", "cell barcodes", version)
     valid = names.str.fullmatch(r"cellid_[0-9]{9}-1", na=False)
     if not valid.all():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="noncanonical cell barcode",
-            expected="cellid_{positive_id:09d}-1",
-        )
+        raise context.error(path, found="noncanonical cell barcode", expected="cellid_{positive_id:09d}-1")
 
     values = names.str.slice(7, 16).to_numpy(dtype=np.uint32)
     if np.any(values == 0):
-        raise ReaderFormatError(context=context, path=path, found="zero cell ID", expected="positive cell IDs")
+        raise context.error(path, found="zero cell ID", expected="positive cell IDs")
     return values
 
 
@@ -147,14 +129,12 @@ def boundary_cell_ids(frame: pd.DataFrame, path: Path, *, context: ReaderErrorCo
     """Require one unique, positive vendor cell ID per boundary feature."""
     expected = f"unique nonnull integer cell_id properties from 1 through {MAX_CELL_ID}"
     if "cell_id" not in frame:
-        raise ReaderFormatError(context=context, path=path, found="missing cell_id", expected=expected)
+        raise context.error(path, found="missing cell_id", expected=expected)
     ids = frame["cell_id"]
     if ids.isna().any() or not pd.api.types.is_integer_dtype(ids.dtype):
-        raise ReaderFormatError(context=context, path=path, found="null or non-integer cell_id", expected=expected)
+        raise context.error(path, found="null or non-integer cell_id", expected=expected)
     if ((ids <= 0) | (ids > MAX_CELL_ID)).any() or ids.duplicated().any():
-        raise ReaderFormatError(
-            context=context, path=path, found="duplicate or out-of-range cell_id", expected=expected
-        )
+        raise context.error(path, found="duplicate or out-of-range cell_id", expected=expected)
     return ids.to_numpy(dtype=np.uint32)
 
 
@@ -168,34 +148,20 @@ def boundary_centroids(
     try:
         centroids = np.array(frame[name].tolist(), dtype=np.float64)
     except (TypeError, ValueError) as error:
-        raise ReaderFormatError(
-            context=context, path=path, found="malformed centroid property", expected=expected
-        ) from error
+        raise context.error(path, found="malformed centroid property", expected=expected) from error
     if centroids.shape != (len(frame), 2) or not np.isfinite(centroids).all():
-        raise ReaderFormatError(
-            context=context, path=path, found="missing or nonfinite centroid property", expected=expected
-        )
+        raise context.error(path, found="missing or nonfinite centroid property", expected=expected)
     return centroids
 
 
 def validate_schema(schema: pa.Schema, required: pa.Schema, path: Path, *, context: ReaderErrorContext) -> None:
     """Require exact types for named fields and reject duplicate names even among extra fields."""
     if len(set(schema.names)) != len(schema.names):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="duplicate column names",
-            expected="unique column names",
-        )
+        raise context.error(path, found="duplicate column names", expected="unique column names")
 
     for field in required:
         if field.name not in schema.names or schema.field(field.name).type != field.type:
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=str(schema),
-                expected=f"column {field.name!r} with type {field.type}",
-            )
+            raise context.error(path, found=str(schema), expected=f"column {field.name!r} with type {field.type}")
 
 
 def _barcode_coordinates(
@@ -208,9 +174,7 @@ def _barcode_coordinates(
     )
     if not pc.call_function("all", [valid]).as_py():
         first = pc.index(valid, False).as_py()
-        raise ReaderFormatError(
-            context=context, path=path, found=repr(names[first].as_py()), expected=f"{prefix}RRRRR_CCCCC-1"
-        )
+        raise context.error(path, found=repr(names[first].as_py()), expected=f"{prefix}RRRRR_CCCCC-1")
     # The validated alphabet is ASCII, so byte offsets are exact.
     encoded = names.cast(pa.binary())
     start = len(prefix)
@@ -238,11 +202,8 @@ def parse_bin_barcodes(
         r, c = _barcode_coordinates(values, size_um, path, context)
         outside = (r >= shape[0]) | (c >= shape[1])
         if outside.any():
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=repr(values[int(outside.argmax())].as_py()),
-                expected=f"indices within grid {shape}",
+            raise context.error(
+                path, found=repr(values[int(outside.argmax())].as_py()), expected=f"indices within grid {shape}"
             )
         rows[window], cols[window] = r, c
     return rows, cols
@@ -254,9 +215,8 @@ def validate_position_barcodes(batch: pa.RecordBatch, size_um: int, path: Path, 
     mismatch = (rows != batch.column("array_row").to_numpy()) | (cols != batch.column("array_col").to_numpy())
     if mismatch.any():
         i = int(mismatch.argmax())
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"barcode differs at grid site: {batch.column('barcode')[i].as_py()!r}",
             expected="the canonical barcode for each array row and column",
         )
@@ -265,64 +225,44 @@ def validate_position_barcodes(batch: pa.RecordBatch, size_um: int, path: Path, 
 def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorContext, probes: bool) -> None:
     """Check decoded matrix identity before assigning feature or probe semantics."""
     if not probes and "probe_ids" in var:
-        raise ReaderFormatError(
-            context=context, path=path, found="probe identifiers", expected="feature counts, not a probe matrix"
-        )
+        raise context.error(path, found="probe identifiers", expected="feature counts, not a probe matrix")
     for field in ("gene_ids", "feature_types"):
         if field not in var:
-            raise ReaderFormatError(
-                context=context, path=path, found=f"missing {field}", expected="gene_ids and feature_types"
-            )
+            raise context.error(path, found=f"missing {field}", expected="gene_ids and feature_types")
     for field, values in (
         ("feature names", var.index),
         ("gene_ids", pd.Index(var["gene_ids"])),
         ("feature_types", pd.Index(var["feature_types"])),
     ):
         if values.hasnans or (values == "").any() or values.str.contains("\x00", regex=False).any():
-            raise ReaderFormatError(
-                context=context,
-                path=path,
-                found=f"invalid {field}",
-                expected="nonempty feature identifiers without NUL",
-            )
+            raise context.error(path, found=f"invalid {field}", expected="nonempty feature identifiers without NUL")
 
 
 def validate_position_batch(batch: pa.RecordBatch, path: Path, *, context: ReaderErrorContext) -> None:
     """Validate nonnull source values and finite pixel coordinates."""
     if any(column.null_count for column in batch.columns):
-        raise ReaderFormatError(context=context, path=path, found="null positions", expected="nonnull position fields")
+        raise context.error(path, found="null positions", expected="nonnull position fields")
 
     tissue = batch.column("in_tissue").to_numpy()
     if np.any(tissue > 1):
-        raise ReaderFormatError(
-            context=context, path=path, found="in_tissue outside {0, 1}", expected="binary tissue flags"
-        )
+        raise context.error(path, found="in_tissue outside {0, 1}", expected="binary tissue flags")
 
     for name in ("pxl_col_in_fullres", "pxl_row_in_fullres"):
         if not np.isfinite(batch.column(name).to_numpy()).all():
-            raise ReaderFormatError(
-                context=context, path=path, found=f"nonfinite {name}", expected="finite pixel coordinates"
-            )
+            raise context.error(path, found=f"nonfinite {name}", expected="finite pixel coordinates")
 
 
 def validate_mappings(batch: pa.RecordBatch, path: Path, *, context: ReaderErrorContext) -> None:
     """Check mapping nullability and nucleus/cell membership relationships."""
     for field in MAPPINGS_SCHEMA:
         if not field.nullable and batch.column(field.name).null_count:
-            raise ReaderFormatError(
-                context=context, path=path, found=f"null {field.name}", expected="nonnull bin and membership fields"
-            )
+            raise context.error(path, found=f"null {field.name}", expected="nonnull bin and membership fields")
 
     in_cell = batch.column("in_cell").to_numpy(zero_copy_only=False)
     in_nucleus = batch.column("in_nucleus").to_numpy(zero_copy_only=False)
     if np.any(batch.column("cell_id").is_valid().to_numpy(zero_copy_only=False) != in_cell):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="cell_id nullability contradicts in_cell",
-            expected="cell_id present exactly for in_cell bins",
+        raise context.error(
+            path, found="cell_id nullability contradicts in_cell", expected="cell_id present exactly for in_cell bins"
         )
     if np.any(in_nucleus & ~in_cell):
-        raise ReaderFormatError(
-            context=context, path=path, found="nucleus bin outside a cell", expected="in_nucleus implies in_cell"
-        )
+        raise context.error(path, found="nucleus bin outside a cell", expected="in_nucleus implies in_cell")

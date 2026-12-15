@@ -27,7 +27,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
     bind_studio,
     bind_transcripts,
 )
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
@@ -106,9 +106,8 @@ def _matches(entries: tuple[Path, ...], roles: dict[str, str]) -> dict[str, str]
         if roles.get(role) != suffix:
             continue
         if role in versions:
-            raise ReaderFormatError(
-                context=ReaderErrorContext("pyxa", role),
-                path=entry.parent,
+            raise ReaderErrorContext("pyxa", role).error(
+                entry.parent,
                 expected="one versioned artifact for the selected role",
                 found=f"competing artifacts {role}_{versions[role]}{suffix} and {entry.name}",
             )
@@ -140,9 +139,8 @@ def _rna_files(
     if instrument in entries:
         nested = _matches(list_directory(root.directory(instrument, context=_LAYOUT), context=_LAYOUT), roles)
         if nested and versions:
-            raise ReaderFormatError(
-                context=_LAYOUT,
-                path=root.path,
+            raise _LAYOUT.error(
+                root.path,
                 expected="one flat or instrument export",
                 found="selected flat tables alongside ag_output tables",
             )
@@ -165,11 +163,8 @@ def _rna_files(
         raise FileNotFoundError(errno.ENOENT, reason, str(tables))
     if len(set(versions.values())) != 1:
         names = [f"{role}_{revision}{roles[role]}" for role, revision in versions.items()]
-        raise ReaderFormatError(
-            context=_LAYOUT,
-            path=tables,
-            expected="the same export profile for all selected artifacts",
-            found=f"mixed versions in {names}",
+        raise _LAYOUT.error(
+            tables, expected="the same export profile for all selected artifacts", found=f"mixed versions in {names}"
         )
 
     version = next(iter(versions.values()))
@@ -213,11 +208,8 @@ def _mosaic_store(
 
         matches = [entry for entry in candidates if entry.name in {_MOSAIC_NAME, _MOSAIC_NAME + ".zip"}]
         if len(matches) > 1:
-            raise ReaderFormatError(
-                context=_MOSAIC,
-                path=root.path,
-                found=f"competing mosaics {matches}",
-                expected="one mosaic or an explicit mosaic_source",
+            raise _MOSAIC.error(
+                root.path, found=f"competing mosaics {matches}", expected="one mosaic or an explicit mosaic_source"
             )
 
         if optional and not matches:
@@ -279,9 +271,7 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
 
     if rna is None:
         if mosaic is None:
-            raise ReaderFormatError(
-                context=_LAYOUT, path=root.path, found="no available elements", expected="RNA products or a mosaic"
-            )
+            raise _LAYOUT.error(root.path, found="no available elements", expected="RNA products or a mosaic")
         return ImageOnly(mosaic)
 
     cells = "cell_by_gene" in rna.files if discover_all else "cells" in elements

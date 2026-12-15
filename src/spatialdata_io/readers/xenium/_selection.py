@@ -23,6 +23,7 @@ import shapely
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Affine, BaseTransformation, Identity
 
+from spatialdata_io.readers._explorer.transforms import invertible_xy
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
@@ -53,7 +54,7 @@ _MAX_COLOR_CHANNEL = 255
 
 def _csv_error(path: Path, *, found: str) -> ReaderFormatError:
     """Report an Explorer CSV violation with the accepted export layouts."""
-    return ReaderFormatError(context=_CONTEXT, path=path, found=found, expected=_EXPECTED_CSV)
+    return _CONTEXT.error(path, found=found, expected=_EXPECTED_CSV)
 
 
 def _selection_name(header: tuple[str, ...], comment: str, path: ArtifactFile) -> str | None:
@@ -107,35 +108,28 @@ def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
 
     if not table.num_rows:
         raise _csv_error(path, found="a header without records")
-    names = [single_name] * table.num_rows if single_name is not None else table["Selection"].to_pylist()
+    names = [single_name] if single_name is not None else table["Selection"].to_pylist()
     vertices = np.column_stack([table["X"].to_numpy(), table["Y"].to_numpy()])
     if "" in names or not np.isfinite(vertices).all():
         raise _csv_error(path, found="unnamed selections or nonfinite coordinates")
 
-    order = list(dict.fromkeys(names))
     starts = [index for index, name in enumerate(names) if index == 0 or names[index - 1] != name]
-    if len(starts) != len(order):
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
-            found="a selection name in several runs",
-            expected="contiguous rows per selection",
-        )
+    index = pd.Index([names[start] for start in starts], dtype="str", name="selection")
+    if not index.is_unique:
+        raise _CONTEXT.error(path, found="a selection name in several runs", expected="contiguous rows per selection")
 
-    ends = [*starts[1:], len(names)]
+    ends = [*starts[1:], table.num_rows]
     polygons = []
-    for name, start, end in zip(order, starts, ends, strict=True):
+    for name, start, end in zip(index, starts, ends, strict=True):
         ring = vertices[start:end]
         if len(np.unique(ring, axis=0)) < _MIN_VERTICES:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=path,
+            raise _CONTEXT.error(
+                path,
                 found=f"selection {name!r} with fewer than three distinct vertices",
                 expected="polygonal selections",
             )
         polygons.append(shapely.Polygon(ring))
 
-    index = pd.Index(order, dtype="str", name="selection")
     frame = gpd.GeoDataFrame(geometry=gpd.GeoSeries(polygons, index=index))
     if header == _ANNOTATED_CSV:
         _csv_annotations(frame, table, starts, path)
@@ -145,9 +139,7 @@ def _read_csv(path: ArtifactFile) -> gpd.GeoDataFrame:
 def _geojson_object(value: object, *, member: str, path: ArtifactFile) -> dict[str, object]:
     """Require a named object from the decoded Explorer feature collection."""
     if type(value) is not dict:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found=f"{member} without an object", expected=_EXPECTED_GEOJSON
-        )
+        raise _CONTEXT.error(path, found=f"{member} without an object", expected=_EXPECTED_GEOJSON)
     # read_json_object decodes all objects as dictionaries with text keys.
     return cast("dict[str, object]", value)
 
@@ -159,9 +151,7 @@ def _hex_color(color: object, *, member: str, path: ArtifactFile) -> str:
         or len(color) != _RGB_CHANNELS
         or any(type(value) is not int or not 0 <= value <= _MAX_COLOR_CHANNEL for value in color)
     ):
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found=f"invalid {member} RGB color", expected=_EXPECTED_GEOJSON
-        )
+        raise _CONTEXT.error(path, found=f"invalid {member} RGB color", expected=_EXPECTED_GEOJSON)
     return "#" + "".join(f"{value:02x}" for value in color)
 
 
@@ -172,9 +162,8 @@ def _z_plane(geometry: dict[str, object], *, feature: int, path: ArtifactFile) -
     plane = _geojson_object(geometry["plane"], member=f"feature {feature} plane", path=path)
     z = plane.get("z")
     if plane.keys() != {"z"} or type(z) is not int or not 0 <= z < 2**32:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
+        raise _CONTEXT.error(
+            path,
             found=f"feature {feature} with unsupported geometry plane {plane!r}",
             expected="a geometry plane containing one uint32 z value",
         )
@@ -190,9 +179,7 @@ def _annotation_class(
     label = _geojson_object(properties["classification"], member=f"feature {feature} classification", path=path)
     name = label.get("name")
     if not isinstance(name, str) or not name:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found=f"feature {feature} without a class name", expected=_EXPECTED_GEOJSON
-        )
+        raise _CONTEXT.error(path, found=f"feature {feature} without a class name", expected=_EXPECTED_GEOJSON)
     return name, _hex_color(label.get("color"), member=f"feature {feature} class", path=path)
 
 
@@ -206,9 +193,7 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
     document = read_json_object(path, context=_CONTEXT)
     features = document.get("features")
     if document.get("type") != "FeatureCollection" or type(features) is not list or not features:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found="no nonempty FeatureCollection", expected=_EXPECTED_GEOJSON
-        )
+        raise _CONTEXT.error(path, found="no nonempty FeatureCollection", expected=_EXPECTED_GEOJSON)
 
     names: list[str] = []
     colors: list[str] = []
@@ -229,18 +214,15 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
             or not isinstance(name, str)
             or not name
         ):
-            raise ReaderFormatError(
-                context=_CONTEXT, path=path, found=f"malformed feature {index}", expected=_EXPECTED_GEOJSON
-            )
+            raise _CONTEXT.error(path, found=f"malformed feature {index}", expected=_EXPECTED_GEOJSON)
 
         names.append(name)
         colors.append(_hex_color(properties.get("color"), member=f"feature {index}", path=path))
 
         coordinates = geometry.get("coordinates")
         if type(coordinates) is list and len(coordinates) > 1:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=path,
+            raise _CONTEXT.error(
+                path,
                 found=f"selection {name!r} with interior rings",
                 expected="one closed 2D ring per Explorer annotation",
             )
@@ -257,18 +239,13 @@ def _read_geojson(path: ArtifactFile) -> gpd.GeoDataFrame:
             columns["annotation_class"] = pd.Series(classes, index=index, dtype=STRING_DTYPE)
             columns["annotation_class_color"] = pd.Series(class_colors, index=index, dtype=STRING_DTYPE)
     except UnicodeEncodeError as error:
-        raise ReaderFormatError(
-            context=_CONTEXT, path=path, found="an invalid Unicode name", expected="UTF-8 selection and class names"
+        raise _CONTEXT.error(
+            path, found="an invalid Unicode name", expected="UTF-8 selection and class names"
         ) from error
 
     if not index.is_unique:
         duplicate = index[index.duplicated()][0]
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=path,
-            found=f"duplicate selection name {duplicate!r}",
-            expected="unique selection names",
-        )
+        raise _CONTEXT.error(path, found=f"duplicate selection name {duplicate!r}", expected="unique selection names")
 
     if any(plane is not None for plane in planes):
         columns["z_plane"] = pd.Series(planes, index=index, dtype=pd.ArrowDtype(pa.uint32()))
@@ -292,7 +269,7 @@ def _image_registration(transformation: BaseTransformation | None) -> Affine:
         matrix.shape != (3, 3)
         or not np.isfinite(matrix).all()
         or not np.array_equal(matrix[2], [0.0, 0.0, 1.0])
-        or np.linalg.slogdet(matrix[:2, :2])[0] == 0
+        or not invertible_xy(matrix)
     ):
         message = "image_to_global must be a finite, invertible XY affine transform."
         raise ValueError(message)
@@ -381,8 +358,6 @@ def xenium_explorer_selection(
         elif invalid.any():
             kept = ~invalid
             if not kept.any():
-                raise ReaderFormatError(
-                    context=_CONTEXT, path=file, found="no valid selection", expected="at least one valid selection"
-                )
+                raise _CONTEXT.error(file, found="no valid selection", expected="at least one valid selection")
             frame = frame.iloc[kept]
     return ShapesModel.parse(frame, transformations={"global": transformation})

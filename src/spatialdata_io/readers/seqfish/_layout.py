@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
@@ -122,20 +122,14 @@ def discover_layout(
 
     if rois is None:
         if not prefixes:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=root.path,
+            raise _CONTEXT.error(
+                root.path,
                 found="no ROI files for the selection",
                 expected=f"ROI prefixes followed by one of {sorted(suffixes)!r}",
             )
         rois = tuple(sorted(prefixes))
     elif unknown := sorted(set(rois) - prefixes):
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=root.path,
-            found=f"unknown ROIs {unknown!r}",
-            expected=f"ROIs in {sorted(prefixes)!r}",
-        )
+        raise _CONTEXT.error(root.path, found=f"unknown ROIs {unknown!r}", expected=f"ROIs in {sorted(prefixes)!r}")
 
     def products(prefix: str) -> frozenset[Element]:
         """Require both cell files for a table even when points use the count header."""
@@ -146,19 +140,15 @@ def discover_layout(
             kind for kind, primary in _PRIMARY.items() if all(prefix + part in entries for part in primary)
         )
         if not available:
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=root.path,
-                found=f"no available elements for {prefix!r}",
-                expected="at least one supported ROI product",
+            raise _CONTEXT.error(
+                root.path, found=f"no available elements for {prefix!r}", expected="at least one supported ROI product"
             )
         return available
 
     layouts = tuple(_roi_layout(root, prefix, products(prefix), single=len(rois) == 1) for prefix in rois)
     if conflicts := colliding_element_names(roi.key(kind) for roi in layouts for kind in sorted(roi.elements)):
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=root.path,
+        raise _CONTEXT.error(
+            root.path,
             found=f"ROIs {rois!r} produce keys {conflicts!r} equal ignoring case",
             expected="distinct repaired ROI names for keys and frames",
         )

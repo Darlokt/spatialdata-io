@@ -98,15 +98,11 @@ def _validate_geoparquet(schema: pa.Schema, source: BoundarySource) -> None:
     data = (schema.metadata or {}).get(b"geo", b"")
     expected = "GeoParquet 1.x metadata declaring primary WKB geometry with planar edges and null CRS"
     if not data or len(data) > _MAX_GEO_METADATA_BYTES:
-        raise ReaderFormatError(
-            context=source.context, path=source.path, expected=expected, found="missing or oversized geo metadata"
-        )
+        raise source.context.error(source.path, expected=expected, found="missing or oversized geo metadata")
     try:
         decoded = data.decode("utf-8")
     except UnicodeDecodeError as error:
-        raise ReaderFormatError(
-            context=source.context, path=source.path, expected=expected, found="geo metadata outside UTF-8"
-        ) from error
+        raise source.context.error(source.path, expected=expected, found="geo metadata outside UTF-8") from error
 
     metadata = parse_json_object(decoded, context=source.context, path=source.path)
     columns = metadata.get("columns")
@@ -126,15 +122,12 @@ def _validate_geoparquet(schema: pa.Schema, source: BoundarySource) -> None:
         and edges == "planar"
         and crs is None
     ):
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             expected=expected,
-            found=(
-                f"unsupported GeoParquet metadata with version {reprlib.repr(version)}, "
-                f"primary column {reprlib.repr(primary)}, encoding {reprlib.repr(encoding)}, "
-                f"edges {reprlib.repr(edges)} and CRS {reprlib.repr(crs)}"
-            ),
+            found=f"unsupported GeoParquet metadata with version {reprlib.repr(version)}, "
+            f"primary column {reprlib.repr(primary)}, encoding {reprlib.repr(encoding)}, "
+            f"edges {reprlib.repr(edges)} and CRS {reprlib.repr(crs)}",
         )
 
 
@@ -165,9 +158,8 @@ def decode_boundary_batch(
     identifiers = pd.Index(batch.column("cell_id").to_pandas(types_mapper=pd.ArrowDtype))
     codes = cell_ids.get_indexer(identifiers)
     if (codes < 0).any():
-        raise ReaderFormatError(
-            context=source.context,
-            path=source.path,
+        raise source.context.error(
+            source.path,
             found=f"unknown segmentation cell ID {identifiers[int(codes.argmin())]!r}",
             expected="literal cell IDs present in the cell metadata",
         )
@@ -177,9 +169,7 @@ def decode_boundary_batch(
     try:
         geometry = shapely.from_wkb(wkb)
     except (TypeError, shapely.errors.GEOSException) as error:
-        raise ReaderFormatError(
-            context=source.context, path=source.path, found="malformed WKB", expected=expected
-        ) from error
+        raise source.context.error(source.path, found="malformed WKB", expected=expected) from error
     types = shapely.get_type_id(geometry)
     if not (
         ((types == shapely.GeometryType.POLYGON) | (types == shapely.GeometryType.MULTIPOLYGON)).all()
@@ -187,9 +177,7 @@ def decode_boundary_batch(
         and (shapely.get_coordinate_dimension(geometry) == _PLANE_DIMENSIONS).all()
         and np.isfinite(shapely.get_coordinates(geometry)).all()
     ):
-        raise ReaderFormatError(
-            context=source.context, path=source.path, found="unsupported polygonal WKB", expected=expected
-        )
+        raise source.context.error(source.path, found="unsupported polygonal WKB", expected=expected)
 
     invalid_codes = codes[invalid_geometry_mask(geometry)] if classify_topology else np.empty(0, dtype=np.intp)
     return BoundaryBatch(codes, batch.column("ZIndex").to_numpy(), wkb, geometry, invalid_codes, batch)
@@ -214,9 +202,8 @@ def _check_plane_pairs(
 
 def _duplicate_plane(cell_id: str, plane: int, source: BoundarySource) -> ReaderFormatError:
     """Identify a repeated source key before whole-cell exclusions."""
-    return ReaderFormatError(
-        context=source.context,
-        path=source.path,
+    return source.context.error(
+        source.path,
         found=f"duplicate (cell_id, ZIndex) pair ({cell_id!r}, {plane})",
         expected="at most one source geometry for a cell on a plane",
     )
@@ -238,9 +225,7 @@ def _plane_frame(
         with np.errstate(over="ignore"):
             z_um = (frame["ZIndex"].to_numpy(dtype=np.float64) + 0.5) * calibration.z
         if not np.isfinite(z_um).all():
-            raise ReaderFormatError(
-                context=source.context, path=source.path, found="overflowed Z plane centres", expected="finite Z_um"
-            )
+            raise source.context.error(source.path, found="overflowed Z plane centres", expected="finite Z_um")
         frame["Z_um"] = pd.Series(z_um, index=frame.index, dtype=pd.ArrowDtype(pa.float64()))
 
     return gpd.GeoDataFrame(frame, geometry=geometry if len(frame) == len(geometry) else geometry[retained])
@@ -351,9 +336,8 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
                 excluded[batch.invalid_codes] = True
                 if require_valid_labels and len(batch.invalid_codes):
                     examples = cell_ids.take(batch.invalid_codes[:_INVALID_ID_EXAMPLES]).tolist()
-                    raise ReaderFormatError(
-                        context=source.context,
-                        path=source.path,
+                    raise source.context.error(
+                        source.path,
                         found=f"{len(batch.invalid_codes)} invalid geometries, e.g. {examples!r}",
                         expected="valid source polygons or invalid_geometries='drop' to remove affected cells",
                     )

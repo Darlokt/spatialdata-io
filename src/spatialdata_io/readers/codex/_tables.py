@@ -21,7 +21,7 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -97,9 +97,8 @@ def read_population(
     source = entry.cell_table
     cells = read_cells(source, full=entry.target is not None, expected_region=entry.expected_region)
     if mask_dtype is not None and (cells.cell_ids.min() == 0 or int(cells.cell_ids.max()) > np.iinfo(mask_dtype).max):
-        raise ReaderFormatError(
-            context=ReaderErrorContext("codex", "linked cell table"),
-            path=source.path,
+        raise ReaderErrorContext("codex", "linked cell table").error(
+            source.path,
             found=f"cell IDs outside the positive range of {mask_dtype}",
             expected="nonzero cell IDs representable by the supplied label mask",
         )

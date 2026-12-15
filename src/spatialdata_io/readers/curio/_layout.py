@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 
@@ -72,7 +72,7 @@ def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy
     )
     sample_id = primary.name.removesuffix(_SUFFIX)
     if not sample_id:
-        raise ReaderFormatError(context=context, path=primary, found=primary.name, expected="a nonempty sample prefix")
+        raise context.error(primary, found=primary.name, expected="a nonempty sample prefix")
     h5ad = root.file(primary, context=H5AD)
 
     reports = None

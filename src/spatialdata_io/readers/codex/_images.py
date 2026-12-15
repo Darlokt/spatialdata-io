@@ -54,7 +54,7 @@ from anndata.utils import make_index_unique
 from spatialdata.models import Image2DModel
 
 from spatialdata_io.readers._akoya._images import QpiScan, inspect_scan, read_scan
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
@@ -85,24 +85,16 @@ def _montage_names(path: ArtifactFile, count: int) -> list[str]:
         add_reader_context(error, context=_CHANNEL_CONTEXT, path=path)
         raise
     if len(data) > _MAX_CHANNEL_NAMES_BYTES:
-        raise ReaderFormatError(
-            context=_CHANNEL_CONTEXT,
-            path=path,
-            found="more than 1 MiB",
-            expected="a channel-name file of at most 1 MiB",
-        )
+        raise _CHANNEL_CONTEXT.error(path, found="more than 1 MiB", expected="a channel-name file of at most 1 MiB")
 
     encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
     try:
         names = [name.strip() for name in data.decode(encoding).splitlines()]
     except UnicodeDecodeError as error:
-        raise ReaderFormatError(
-            context=_CHANNEL_CONTEXT, path=path, found=str(error), expected="UTF-8 or BOM-marked UTF-16 text"
-        ) from error
+        raise _CHANNEL_CONTEXT.error(path, found=str(error), expected="UTF-8 or BOM-marked UTF-16 text") from error
     if len(names) != count or any(not name or "\x00" in name for name in names):
-        raise ReaderFormatError(
-            context=_CHANNEL_CONTEXT,
-            path=path,
+        raise _CHANNEL_CONTEXT.error(
+            path,
             found=f"{len(names)} entries, possibly blank or containing NUL",
             expected=f"{count} nonblank channel names in acquisition order",
         )
@@ -150,9 +142,7 @@ def inspect_cim(path: ArtifactFile, *, grid_only: bool) -> QpiScan:
     """Restrict the shared QPI decoder to CODEX Instrument Manager."""
     scan = inspect_scan(path, context=_IMAGE_CONTEXT, grid_only=grid_only)
     if scan.generation != "cim_qptiff":
-        raise ReaderFormatError(
-            context=_IMAGE_CONTEXT, path=path, found=scan.generation, expected="a CODEX Instrument Manager scan"
-        )
+        raise _IMAGE_CONTEXT.error(path, found=scan.generation, expected="a CODEX Instrument Manager scan")
     return scan
 
 
@@ -177,9 +167,8 @@ def _grid(level: TiffLevelSelection, override: str | None, *, montage: bool) -> 
             error = ValueError(reason)
             add_reader_context(error, context=_IMAGE_CONTEXT, path=level.path)
             raise error
-        raise ReaderFormatError(
-            context=_IMAGE_CONTEXT,
-            path=level.path,
+        raise _IMAGE_CONTEXT.error(
+            level.path,
             found=reason,
             expected="an Uploader montage with declared cycle and channel axes"
             if montage
@@ -198,9 +187,8 @@ def _check_orientation(level: TiffLevelSelection) -> None:
         if page.dtype == level.storage.dtype and all(dims.get(a) == axes.get(a) for a in ("Y", "X")):
             possible.append(page.orientation)
     if not possible or any(o not in (1, None) for o in possible):
-        raise ReaderFormatError(
-            context=_IMAGE_CONTEXT,
-            path=level.path,
+        raise _IMAGE_CONTEXT.error(
+            level.path,
             found=f"conflicting or ambiguous TIFF orientation for series {level.series}",
             expected="a top-left reference grid for masks, supply a single-series export if ambiguous",
         )
@@ -240,9 +228,8 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
             grid.get("c", 1) != 1
             or (levels and (shape != first_shape or level.storage.dtype != levels[0].storage.dtype))
         ):
-            raise ReaderFormatError(
-                context=_IMAGE_CONTEXT,
-                path=path,
+            raise _IMAGE_CONTEXT.error(
+                path,
                 found=f"marker grid {grid} and dtype {level.storage.dtype}",
                 expected="one plane per marker, all sharing the same YX shape and dtype",
             )

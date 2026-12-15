@@ -21,7 +21,6 @@ from collections import Counter
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.macsima._metadata import Acquisition
 
 if TYPE_CHECKING:
@@ -49,9 +48,8 @@ def _reconcile(headers: Sequence[Header]) -> None:
         if source.file_uuid is not None:
             uuid = source.file_uuid.lower()
             if uuid in documents:
-                raise ReaderFormatError(
-                    context=source.context,
-                    path=source.path,
+                raise source.context.error(
+                    source.path,
                     found=f"duplicate UUID {uuid} from {documents[uuid]}",
                     expected="distinct channel files",
                 )
@@ -64,9 +62,8 @@ def _reconcile(headers: Sequence[Header]) -> None:
             if value is not None:
                 known.setdefault(value, source.path)
                 if len(known) > 1:
-                    raise ReaderFormatError(
-                        context=source.context,
-                        path=source.path,
+                    raise source.context.error(
+                        source.path,
                         found=f"conflicting {field.name} values {known}",
                         expected=f"one {field.name} per region",
                     )
@@ -121,9 +118,8 @@ def _number_repeats(selected: Sequence[Channel]) -> tuple[Channel, ...]:
         channels.append(c if name == c.name else replace(c, name=name))
 
     if len({c.name for c in channels}) != len(channels):
-        raise ReaderFormatError(
-            context=selected[0].source.context,
-            path=selected[0].source.path,
+        raise selected[0].source.context.error(
+            selected[0].source.path,
             found=f"channel names {[c.name for c in channels]}",
             expected="unique channel names after numbering",
         )

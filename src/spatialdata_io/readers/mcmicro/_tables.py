@@ -43,7 +43,7 @@ from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetada
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -127,11 +127,8 @@ def _read_measurements(
         if columns is None:
             columns = quantification_columns(header, features, path, options)
         elif set(header) != set(columns.types.names):
-            raise ReaderFormatError(
-                context=QUANTIFICATION_CONTEXT,
-                path=path,
-                found=f"columns {header!r}",
-                expected=f"the shared MCQuant schema {columns.types.names!r}",
+            raise QUANTIFICATION_CONTEXT.error(
+                path, found=f"columns {header!r}", expected=f"the shared MCQuant schema {columns.types.names!r}"
             )
 
         annotation_names = [CELL_ID, *columns.morphology, *columns.text]
@@ -155,11 +152,8 @@ def _read_measurements(
                 try:
                     blocks.append(as_csr_array(dense))
                 except ValueError as error:
-                    raise ReaderFormatError(
-                        context=QUANTIFICATION_CONTEXT,
-                        path=path,
-                        found="nonfinite marker intensities",
-                        expected="finite float64 marker intensities",
+                    raise QUANTIFICATION_CONTEXT.error(
+                        path, found="nonfinite marker intensities", expected="finite float64 marker intensities"
                     ) from error
 
                 annotations.append(batch.select(annotation_names))
@@ -201,11 +195,8 @@ def read_measurements(sources: list[Quantification], panel: MarkerPanel, options
             measurements.append(region)
 
     if not measurements:
-        raise ReaderFormatError(
-            context=QUANTIFICATION_CONTEXT,
-            path=sources[0].path,
-            found="no quantified cells",
-            expected="at least one MCQuant row",
+        raise QUANTIFICATION_CONTEXT.error(
+            sources[0].path, found="no quantified cells", expected="at least one MCQuant row"
         )
     return measurements
 

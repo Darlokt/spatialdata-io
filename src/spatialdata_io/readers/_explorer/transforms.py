@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 import numpy as np
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -65,9 +65,8 @@ def mask_spacing(
         or not np.isfinite(matrix).all()
         or not np.allclose(matrix, expected, rtol=_GAIN_RTOL, atol=0)
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"masks/homogeneous_transform {matrix.tolist()}",
             expected="a positive physical-to-mask diagonal diag(1/pixel_size, 1/pixel_size, 1, 1)"
             + (f" matching pixel_size={pixel_size}" if pixel_size is not None else ""),
@@ -76,21 +75,15 @@ def mask_spacing(
     # A rounded manifest reciprocal can move an event across a label edge.
     spacing = (1 / float(matrix[0, 0]), 1 / float(matrix[1, 1]))
     if not np.isfinite(spacing).all():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"mask spacing {spacing}",
-            expected="finite inverse mask scales in micrometres",
-        )
+        raise context.error(path, found=f"mask spacing {spacing}", expected="finite inverse mask scales in micrometres")
     return spacing
 
 
 def ome_pitch(x: float | None, y: float | None, *, context: ReaderErrorContext, path: Path) -> float:
     """Require one complete native XY pitch for morphology when the manifest omits it."""
     if x is None or y is None or not math.isfinite(x) or x <= 0 or not math.isclose(x, y, rel_tol=_OME_RTOL):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"OME XY spacing {(x, y)}",
             expected="complete isotropic OME morphology spacing in the absence of manifest pixel_size",
         )
@@ -113,9 +106,8 @@ def recover_pitch(
         if any(not math.isclose(p, value, rel_tol=_OME_RTOL) for p in ome[1:]) or (
             mask is not None and any(not math.isclose(p, value, rel_tol=_GAIN_RTOL) for p in mask)
         ):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"OME pitches {list(ome)} and mask spacing {mask}",
                 expected="one common native XY pixel size",
             )

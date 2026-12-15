@@ -12,8 +12,6 @@ from __future__ import annotations
 from math import isfinite
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -44,12 +42,9 @@ def validate_preview_grid(  # noqa: PLR0913 - Grid dimensions, registration and 
         or abs(width - expected_width) > tolerance
         or abs(height - expected_height) > tolerance
     ):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"{width} by {height} pixels",
-            expected=(
-                f"the {reference_name} grid scaled by {scale:g} "
-                f"({expected_width:g} by {expected_height:g} before rounding or padding)"
-            ),
+            expected=f"the {reference_name} grid scaled by {scale:g} "
+            f"({expected_width:g} by {expected_height:g} before rounding or padding)",
         )

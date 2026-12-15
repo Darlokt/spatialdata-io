@@ -34,8 +34,6 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
@@ -157,14 +155,10 @@ TRANSCRIPT_OPTIONAL: dict[str, pa.DataType] = {
 def validate_header(names: Sequence[str], required: Sequence[str], *, path: Path, context: ReaderErrorContext) -> None:
     """Reject empty, duplicate or missing required column names."""
     if any(not name for name in names) or len(set(names)) != len(names):
-        raise ReaderFormatError(
-            context=context, path=path, found=f"columns {list(names)!r}", expected="unique nonempty column names"
-        )
+        raise context.error(path, found=f"columns {list(names)!r}", expected="unique nonempty column names")
     missing = [name for name in required if name not in names]
     if missing:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"missing columns {missing!r}", expected=f"columns {list(required)!r}"
-        )
+        raise context.error(path, found=f"missing columns {missing!r}", expected=f"columns {list(required)!r}")
 
 
 def summary_columns(  # noqa: PLR0913, RUF100 - Native metadata and the external error boundary.
@@ -178,22 +172,15 @@ def summary_columns(  # noqa: PLR0913, RUF100 - Native metadata and the external
 ) -> tuple[str, ...]:
     """Require named float64 native summary storage before reading or converting values."""
     if not isinstance(columns, list) or shape != (n_cells, len(columns)):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"cell_summary of shape {shape} with columns {columns!r}",
-            expected="one named column per value",
+        raise context.error(
+            path, found=f"cell_summary of shape {shape} with columns {columns!r}", expected="one named column per value"
         )
     if any(not isinstance(name, str) for name in columns):
-        raise ReaderFormatError(
-            context=context, path=path, found=f"cell_summary columns {columns!r}", expected="string column names"
-        )
+        raise context.error(path, found=f"cell_summary columns {columns!r}", expected="string column names")
     names = tuple(name for name in columns if isinstance(name, str))
     validate_header(names, ("nucleus_centroid_x", "nucleus_centroid_y"), path=path, context=context)
     if dtype.kind != "f" or dtype.itemsize != np.dtype(np.float64).itemsize:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"cell_summary dtype {dtype}", expected="float64 cell_summary storage"
-        )
+        raise context.error(path, found=f"cell_summary dtype {dtype}", expected="float64 cell_summary storage")
     return names
 
 
@@ -207,9 +194,8 @@ def _report_schema(names: Sequence[str], path: Path, context: ReaderErrorContext
     clusters = {match[1] for name in names if (match := re.fullmatch(r"Cluster ([1-9][0-9]*) .+", name))}
     expected = {*_REPORT_TEXT, *(f"Cluster {n} {field}" for n in clusters for field in _STATISTICS)}
     if not clusters or set(names) != expected:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"header {list(names)!r}",
             expected="Feature ID, Feature Name and complete cluster mean, log2 fold change and adjusted p value groups",
         )
@@ -220,13 +206,11 @@ def validate_report(table: pa.Table, feature_ids: pd.Index, *, path: Path, conte
     """Check original report IDs and numeric domains independently of expression filtering."""
     require_no_nulls(table, path=path, context=context)
     for name in _REPORT_TEXT:
-        if (arrow_series(table[name]) == "").any():
-            raise ReaderFormatError(context=context, path=path, found=f"empty {name}", expected="nonempty feature text")
-    ids = arrow_series(table["Feature ID"])
+        if table[name].index("").as_py() >= 0:
+            raise context.error(path, found=f"empty {name}", expected="nonempty feature text")
+    ids = id_index(table["Feature ID"])
     if not feature_ids.is_unique or not ids.is_unique:
-        raise ReaderFormatError(
-            context=context, path=path, found="duplicate feature IDs", expected="unique IDs in matrix and report"
-        )
+        raise context.error(path, found="duplicate feature IDs", expected="unique IDs in matrix and report")
     validate_membership(ids, feature_ids, "Feature ID", path=path, context=context)
     for name in table.column_names:
         if name in _REPORT_TEXT:
@@ -234,11 +218,9 @@ def validate_report(table: pa.Table, feature_ids: pd.Index, *, path: Path, conte
         values = table[name].to_numpy()
         require_finite(values, name, path=path, context=context)
         if name.endswith("Mean Counts") and (values < 0).any():
-            raise ReaderFormatError(context=context, path=path, found=f"negative {name}", expected="nonnegative means")
+            raise context.error(path, found=f"negative {name}", expected="nonnegative means")
         if name.endswith("Adjusted p value") and ((values < 0) | (values > 1)).any():
-            raise ReaderFormatError(
-                context=context, path=path, found=f"out-of-range {name}", expected="probabilities in [0, 1]"
-            )
+            raise context.error(path, found=f"out-of-range {name}", expected="probabilities in [0, 1]")
 
 
 def analysis_schema(names: Sequence[str], kind: AnalysisKind, *, path: Path, context: ReaderErrorContext) -> pa.Schema:
@@ -248,14 +230,12 @@ def analysis_schema(names: Sequence[str], kind: AnalysisKind, *, path: Path, con
     names = list(names)
     if kind == "clustering":
         if names != [BARCODE, CLUSTER]:
-            raise ReaderFormatError(context=context, path=path, found=f"header {names!r}", expected="Barcode,Cluster")
+            raise context.error(path, found=f"header {names!r}", expected="Barcode,Cluster")
         return pa.schema([(BARCODE, STRING), (CLUSTER, UINT64)])
     prefix = _ANALYSIS_PROJECTION_PREFIXES[kind]
     expected = [BARCODE, *(f"{prefix}-{index}" for index in range(1, len(names)))]
     if len(names) < _MIN_PROJECTION_COLUMNS or names != expected:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"header {names!r}", expected=f"Barcode,{prefix}-1,..."
-        )
+        raise context.error(path, found=f"header {names!r}", expected=f"Barcode,{prefix}-1,...")
     return pa.schema([(BARCODE, STRING), *((name, FLOAT64) for name in expected[1:])])
 
 
@@ -299,7 +279,8 @@ def transcript_types(family: Family) -> pa.Schema:
 
 def header_types(names: Sequence[str], declared: pa.Schema) -> dict[str, pa.DataType]:
     """Return a type for every header column: the declared one, otherwise text."""
-    return {name: declared.field(name).type if name in declared.names else STRING for name in names}
+    types = {field.name: field.type for field in declared}
+    return {name: types.get(name, STRING) for name in names}
 
 
 def transcript_columns(
@@ -307,7 +288,7 @@ def transcript_columns(
 ) -> dict[str, pa.DataType]:
     """Return the projected documented transcript columns of a header and their types."""
     validate_header(names, tuple(TRANSCRIPT_REQUIRED), path=path, context=context)
-    return {field.name: field.type for field in declared if field.name in TRANSCRIPT_REQUIRED or field.name in names}
+    return {field.name: field.type for field in declared if field.name in names}
 
 
 def cast_column(
@@ -323,9 +304,7 @@ def cast_column(
     try:
         return pc.cast(column, kind)
     except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{name} of type {column.type}", expected=f"{name} as {kind}"
-        ) from error
+        raise context.error(path, found=f"{name} of type {column.type}", expected=f"{name} as {kind}") from error
 
 
 def validate_parquet_types(source: pa.Schema, declared: pa.Schema, *, path: Path, context: ReaderErrorContext) -> None:
@@ -336,9 +315,8 @@ def validate_parquet_types(source: pa.Schema, declared: pa.Schema, *, path: Path
             continue
         stored = source.field(index).type
         if not _compatible_parquet_type(stored, field):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"{field.name} of type {stored} in Parquet footer",
                 expected=f"a source representation of {field.name} as {field.type}",
             )
@@ -374,20 +352,14 @@ def normalize_text(column: pa.ChunkedArray, name: str, *, path: Path, context: R
     """Return non-null ``string`` values; binary text is decoded strictly as UTF-8."""
     kind = column.type
     if not _text_storage(kind):
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{name} of type {kind}", expected=f"{name} as UTF-8 text"
-        )
+        raise context.error(path, found=f"{name} of type {kind}", expected=f"{name} as UTF-8 text")
     try:
         # Arrow validates UTF-8 when casting binary to text.
         values = column if kind == STRING else pc.cast(column, STRING)
     except pa.ArrowInvalid as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"{name} that is not UTF-8", expected=f"{name} as UTF-8 text"
-        ) from error
+        raise context.error(path, found=f"{name} that is not UTF-8", expected=f"{name} as UTF-8 text") from error
     if values.null_count:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"missing {name} values", expected=f"complete {name} values"
-        )
+        raise context.error(path, found=f"missing {name} values", expected=f"complete {name} values")
     return values
 
 
@@ -398,19 +370,14 @@ def normalize_ids(
     if pa.types.is_string(kind):
         text = normalize_text(column, CELL_ID, path=path, context=context)
         if text.index("").as_py() >= 0:
-            raise ReaderFormatError(context=context, path=path, found="empty cell_id", expected="nonempty cell IDs")
+            raise context.error(path, found="empty cell_id", expected="nonempty cell IDs")
         return text
 
     if not pa.types.is_integer(column.type) or column.null_count:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"identifiers of type {column.type}",
-            expected="non-null integer identifiers",
-        )
+        raise context.error(path, found=f"identifiers of type {column.type}", expected="non-null integer identifiers")
     values = cast_column(column, kind, CELL_ID, path=path, context=context)
     if pa.types.is_unsigned_integer(kind) and (values.to_numpy() == 0).any():
-        raise ReaderFormatError(context=context, path=path, found="zero cell IDs", expected="positive cell IDs")
+        raise context.error(path, found="zero cell IDs", expected="positive cell IDs")
     return values
 
 
@@ -425,18 +392,13 @@ def decimal_ids(
     cast rejects values outside ``kind``.
     """
     if not arrow_series(column).str.fullmatch(_DECIMAL_ID).all():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found="cell_id values other than decimal digits or -1",
-            expected="decimal cell IDs or -1",
+        raise context.error(
+            path, found="cell_id values other than decimal digits or -1", expected="decimal cell IDs or -1"
         )
     try:
         return pc.cast(column, kind)
     except pa.ArrowInvalid as error:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"cell_id values outside {kind}", expected=f"cell_id as {kind}"
-        ) from error
+        raise context.error(path, found=f"cell_id values outside {kind}", expected=f"cell_id as {kind}") from error
 
 
 def arrow_series(column: pa.Array | pa.ChunkedArray) -> pd.Series:
@@ -454,31 +416,23 @@ def integer_ids(text: pd.Index, *, path: Path, context: ReaderErrorContext) -> p
     try:
         values = id_index(pc.cast(pa.array(text), UINT64))
     except pa.ArrowInvalid as error:
-        raise ReaderFormatError(
-            context=context, path=path, found="non-integer cell IDs", expected="decimal integer cell IDs"
-        ) from error
+        raise context.error(path, found="non-integer cell IDs", expected="decimal integer cell IDs") from error
     if not values.astype("str").equals(text.astype("str")):
-        raise ReaderFormatError(
-            context=context, path=path, found="non-canonical integer cell IDs", expected="canonical decimal cell IDs"
-        )
+        raise context.error(path, found="non-canonical integer cell IDs", expected="canonical decimal cell IDs")
     if (values == 0).any():
-        raise ReaderFormatError(context=context, path=path, found="zero cell IDs", expected="positive cell IDs")
+        raise context.error(path, found="zero cell IDs", expected="positive cell IDs")
     return values
 
 
 def validate_membership(
-    values: pd.Series, vocabulary: pd.Index, name: str, *, path: Path, context: ReaderErrorContext
+    values: pd.Index, vocabulary: pd.Index, name: str, *, path: Path, context: ReaderErrorContext
 ) -> None:
-    """Reject values absent from the vocabulary, looking up only distinct source values."""
-    unique = pd.Index(values.unique())
-    unknown = vocabulary.get_indexer(unique) < 0
+    """Check the source's distinct identifiers against the complete vocabulary."""
+    unknown = vocabulary.get_indexer(values) < 0
     if unknown.any():
-        examples = unique[unknown][:5].tolist()
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"unknown {name} values {examples!r}",
-            expected=f"{name} values from the count matrix",
+        examples = values[unknown][:5].tolist()
+        raise context.error(
+            path, found=f"unknown {name} values {examples!r}", expected=f"{name} values from the count matrix"
         )
 
 
@@ -488,9 +442,7 @@ def require_finite(
     """Reject infinite values, and NaN unless the column documents it."""
     invalid = np.isinf(values) if allow_nan else ~np.isfinite(values)
     if invalid.any():
-        raise ReaderFormatError(
-            context=context, path=path, found=f"nonfinite {name} values", expected=f"finite {name} values"
-        )
+        raise context.error(path, found=f"nonfinite {name} values", expected=f"finite {name} values")
 
 
 def _validate_cell_measurements(
@@ -503,9 +455,7 @@ def _validate_cell_measurements(
         values = table[name].to_numpy()
         require_finite(values, name, path=path, context=context, allow_nan=name == "nucleus_area")
         if name in ("cell_area", "nucleus_area") and (values < 0).any():
-            raise ReaderFormatError(
-                context=context, path=path, found=f"negative {name} values", expected=f"nonnegative {name}"
-            )
+            raise context.error(path, found=f"negative {name} values", expected=f"nonnegative {name}")
 
 
 def normalize_cell_table(
@@ -534,16 +484,14 @@ def normalize_cell_table(
 
     cell_column = normalize_ids(table[CELL_ID], declared.field(CELL_ID).type, path=path, context=context)
     table = table.set_column(table.schema.get_field_index(CELL_ID), CELL_ID, cell_column)
-    if any(table[name].null_count for name in required):
-        raise ReaderFormatError(
-            context=context, path=path, found="missing required values", expected="complete cell records"
-        )
+    if any(table[name].null_count for name in required if name != CELL_ID):
+        raise context.error(path, found="missing required values", expected="complete cell records")
 
     _validate_cell_measurements(table, required, path=path, context=context)
 
     ids = id_index(cell_column)
     if not ids.is_unique:
-        raise ReaderFormatError(context=context, path=path, found="repeated cell IDs", expected="one row per cell")
+        raise context.error(path, found="repeated cell IDs", expected="one row per cell")
     return table, ids
 
 
@@ -551,9 +499,7 @@ def require_no_nulls(table: pa.Table, *, path: Path, context: ReaderErrorContext
     """Reject nulls; Xenium writes none in the projected columns."""
     missing = [name for name in table.column_names if table.column(name).null_count]
     if missing:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"missing values in {missing!r}", expected="complete source records"
-        )
+        raise context.error(path, found=f"missing values in {missing!r}", expected="complete source records")
 
 
 def explorer_arrays(version: str) -> dict[str, tuple[int, str]]:

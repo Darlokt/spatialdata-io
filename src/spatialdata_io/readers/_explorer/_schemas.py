@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
@@ -49,13 +48,10 @@ def validate_keypoint_header(names: tuple[str, ...], *, path: ArtifactFile, cont
     """Require the four landmark fields and nonempty names, allowing extra annotations."""
     missing = [name for name in KEYPOINT_TYPES.names if name not in names]
     if "" in names:
-        raise ReaderFormatError(
-            context=context, path=path, found=f"columns {names!r}", expected="nonempty keypoint column names"
-        )
+        raise context.error(path, found=f"columns {names!r}", expected="nonempty keypoint column names")
     if missing:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found=f"missing columns {missing!r} in {list(names)!r}",
             expected="the four keypoint fields and nonempty column names",
         )

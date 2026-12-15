@@ -91,11 +91,8 @@ def open_gef(source: ArtifactFile | SquareSource | CellSource) -> Generator[tupl
     except ReaderFormatError as error:
         if version is None or error.context.detected_version is not None:
             raise
-        raise ReaderFormatError(
-            context=ReaderErrorContext("stereoseq", error.context.artifact, version),
-            path=path,
-            found=error.found,
-            expected=error.expected,
+        raise ReaderErrorContext("stereoseq", error.context.artifact, version).error(
+            path, found=error.found, expected=error.expected
         ) from error
 
 
@@ -248,9 +245,8 @@ def reconcile_counts(sources: tuple[SquareSource | CellSource, ...]) -> tuple[in
     first = sources[0]
     for other in sources[1:]:
         if first.grid != other.grid:
-            raise ReaderFormatError(
-                context=ReaderErrorContext("stereoseq", "coordinate frame", other.version),
-                path=other.file,
+            raise ReaderErrorContext("stereoseq", "coordinate frame", other.version).error(
+                other.file,
                 found=f"inconsistent origin or pitch {other.grid}",
                 expected=f"{first.grid} from {first.file}",
             )

@@ -61,7 +61,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import (
     DatasetRoot,
@@ -181,11 +181,8 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
         found = (
             "no complete MEX triplet" if not prefixes else f"multiple MEX triplets with prefixes {sorted(prefixes)!r}"
         )
-        raise ReaderFormatError(
-            context=context,
-            found=found,
-            expected="exactly one matrix/barcodes/features triplet with a common prefix",
-            path=path,
+        raise context.error(
+            path, found=found, expected="exactly one matrix/barcodes/features triplet with a common prefix"
         )
 
     prefix = prefixes[0]
@@ -193,11 +190,10 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
     legacy_path = path / legacy_name
     # A competing legacy feature table makes the feature annotation source ambiguous.
     if legacy_name in names and legacy_path.is_file():
-        raise ReaderFormatError(
-            context=context,
+        raise context.error(
+            legacy_path,
             found=f"competing legacy feature selector {legacy_name!r}",
             expected=f"the selected modern {prefix}features.tsv family only",
-            path=legacy_path,
         )
 
     def member(kind: str) -> MtxMember:
@@ -205,11 +201,10 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot | None)
         plain = f"{prefix}{kind}"
         gzip_name = f"{plain}.gz"
         if plain in names and gzip_name in names:
-            raise ReaderFormatError(
-                context=context,
+            raise context.error(
+                path,
                 found=f"ambiguous MEX member spellings {plain!r} and {gzip_name!r}",
                 expected="one plain or gzip-compressed file per MEX member",
-                path=path,
             )
 
         compressed = gzip_name in names
@@ -282,15 +277,10 @@ def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> Posi
         add_reader_context(error, context=context, path=path)
         raise
     except UnicodeDecodeError as error:
-        raise ReaderFormatError(
-            context=context, path=path, found="invalid UTF-8 header", expected="UTF-8 position CSV"
-        ) from error
+        raise context.error(path, found="invalid UTF-8 header", expected="UTF-8 position CSV") from error
     except csv.Error as error:
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"cannot parse first CSV row ({error})",
-            expected="a valid header or six-field data row",
+        raise context.error(
+            path, found=f"cannot parse first CSV row ({error})", expected="a valid header or six-field data row"
         ) from error
 
     return classify_position_row(columns, path=path, context=context)
@@ -367,11 +357,8 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
 
     if spots is None and hires is None and lowres is None:
         if fullres is None:
-            raise ReaderFormatError(
-                context=_context("elements"),
-                path=root.path,
-                found="no available elements",
-                expected="a count matrix, a preview or a supplied original",
+            raise _context("elements").error(
+                root.path, found="no available elements", expected="a count matrix, a preview or a supplied original"
             )
         return OriginalOnly(root, dataset_id, fullres)
 

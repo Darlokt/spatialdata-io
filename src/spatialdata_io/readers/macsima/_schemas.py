@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 
 import pyarrow as pa
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -90,9 +90,7 @@ def identifier(text: str, field: str, *, context: ReaderErrorContext, path: Path
         digits = token.lstrip("0") or "0"
         if len(digits) <= len(str(MAX_ID)) and (value := int(digits)) <= MAX_ID:
             return value
-    raise ReaderFormatError(
-        context=context, path=path, found=f"{field} {text!r}", expected=f"a decimal {field} in uint64 range"
-    )
+    raise context.error(path, found=f"{field} {text!r}", expected=f"a decimal {field} in uint64 range")
 
 
 def exposure_ms(text: str | None, unit: str | None, *, context: ReaderErrorContext, path: Path) -> float | None:
@@ -100,14 +98,12 @@ def exposure_ms(text: str | None, unit: str | None, *, context: ReaderErrorConte
     if text is None:
         return None
     if unit not in (None, EXPOSURE_UNIT):
-        raise ReaderFormatError(context=context, path=path, found=f"exposure unit {unit!r}", expected="ms")
+        raise context.error(path, found=f"exposure unit {unit!r}", expected="ms")
     if re.fullmatch(r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", text.strip()):
         value = float(text)
         if math.isfinite(value) and value >= 0:
             return value
-    raise ReaderFormatError(
-        context=context, path=path, found=f"exposure {text!r}", expected="finite nonnegative decimal milliseconds"
-    )
+    raise context.error(path, found=f"exposure {text!r}", expected="finite nonnegative decimal milliseconds")
 
 
 def normalize_image_type(value: str, *, context: ReaderErrorContext, path: Path) -> ImageType | None:

@@ -61,7 +61,7 @@ class Workflow:
 
 def _error(path: ArtifactFile, found: str, expected: str) -> ReaderFormatError:
     """Describe a malformed or inconsistent workflow declaration."""
-    return ReaderFormatError(context=_CONTEXT, path=path, found=found, expected=expected)
+    return _CONTEXT.error(path, found=found, expected=expected)
 
 
 def _yaml(path: ArtifactFile) -> yaml.Node:

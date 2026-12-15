@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
@@ -99,9 +99,7 @@ def _table(root: DatasetRoot, table_file: str | Path | None, *, optional: bool) 
     else:
         table = root.caller_file(table_file, context=TABLE_CONTEXT)
         if Path(table_file).suffix.lower() != ".h5ad":
-            raise ReaderFormatError(
-                context=TABLE_CONTEXT, path=table, found=str(table_file), expected="an .h5ad expression table"
-            )
+            raise TABLE_CONTEXT.error(table, found=str(table_file), expected="an .h5ad expression table")
 
     return table
 
@@ -143,12 +141,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
     table = _table(root, table_file, optional=elements == "all" and barcode_positions_file is None)
     if table is None:
         if image is None:
-            raise ReaderFormatError(
-                context=_LAYOUT_CONTEXT,
-                path=root.path,
-                found="no available elements",
-                expected="an H5AD or tissue image",
-            )
+            raise _LAYOUT_CONTEXT.error(root.path, found="no available elements", expected="an H5AD or tissue image")
         return ImageOnlyLayout(root, dataset_id, image)
     positions = (
         root.file("barcode_list.txt", context=BARCODE_CONTEXT)

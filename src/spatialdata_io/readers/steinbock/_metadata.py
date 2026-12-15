@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Literal
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_errors, csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 from spatialdata_io.readers._utils.image.ome import require_matching_pixel_sizes
 from spatialdata_io.readers.steinbock._schemas import (
     IMAGE_METADATA_CONTEXT,
@@ -95,9 +95,8 @@ class Grid:
     def add_metadata(self, row: ImageMetadata, *, source: Literal["images.csv", "H5AD"], path: ArtifactFile) -> None:
         """Compare input channel counts across declarations, allowing filtered OME planes."""
         if row.shape != self.shape or (self._count is not None and row.count != self._count):
-            raise ReaderFormatError(
-                context=_GRID,
-                path=path,
+            raise _GRID.error(
+                path,
                 found=f"{source} {self.acquisition.name} YX {row.shape}, num_channels {row.count}",
                 expected=f"raster YX {self.shape}"
                 + (f" and images.csv num_channels {self._count}" if self._count is not None else ""),
@@ -134,9 +133,8 @@ class Grid:
             return
         for axis, n, s in zip("XY", reversed(self.shape), (x, y), strict=True):
             if s * 0.5 <= 0 or not math.isfinite(n * s):
-                raise ReaderFormatError(
-                    context=_GRID,
-                    path=path,
+                raise _GRID.error(
+                    path,
                     found=f"{self.acquisition.name} {source} {axis} size {n}, spacing {s}",
                     expected="positive finite first pixel centre and outer edge",
                 )

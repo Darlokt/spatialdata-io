@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NewType
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
 
 ArtifactDirectory = NewType("ArtifactDirectory", Path)
 ArtifactFile = NewType("ArtifactFile", Path)
@@ -149,25 +149,21 @@ class DatasetRoot:
         # Collapse ``.`` and ``..`` without resolving symlinks or requiring existence.
         normalized = Path(os.path.normpath(lexical))
         if not normalized.is_relative_to(self.path):
-            raise ReaderFormatError(
-                context=context,
+            raise context.error(
+                lexical,
                 found=f"a path lexically outside the dataset root at {str(normalized)!r}",
                 expected=f"a path contained by dataset root {str(self.path)!r}",
-                path=lexical,
             )
         return lexical
 
     def _require_contained_target(self, lexical: Path, target: Path, *, context: ReaderErrorContext) -> None:
         """Require a resolved dataset target to stay inside a strict root."""
         if self.path_policy == "strict" and not target.is_relative_to(self.path):
-            raise ReaderFormatError(
-                context=context,
+            raise context.error(
+                lexical,
                 found=f"a path resolving outside the dataset root to {str(target)!r}",
-                expected=(
-                    f"a path contained by dataset root {str(self.path)!r} "
-                    "(pass path_policy='relaxed' to accept symlinks to targets stored elsewhere)"
-                ),
-                path=lexical,
+                expected=f"a path contained by dataset root {str(self.path)!r} "
+                "(pass path_policy='relaxed' to accept symlinks to targets stored elsewhere)",
             )
 
     def _target(self, lexical: Path, *, context: ReaderErrorContext, kind: _PathKind) -> Path:
@@ -300,12 +296,7 @@ def _require_resolved_kind(
     if kind == "directory" and stat.S_ISREG(mode):
         message = context.describe_failure(found="a regular file", expected=expected, path=lexical)
         raise NotADirectoryError(errno.ENOTDIR, message, str(lexical))
-    raise ReaderFormatError(
-        context=context,
-        found="a non-regular, non-directory filesystem entry",
-        expected=expected,
-        path=lexical,
-    )
+    raise context.error(lexical, found="a non-regular, non-directory filesystem entry", expected=expected)
 
 
 def _require_kind(path: Path, *, context: ReaderErrorContext, kind: _PathKind) -> Path:

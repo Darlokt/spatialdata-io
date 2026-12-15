@@ -33,7 +33,7 @@ from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Scale
 from spatialdata.transformations import Sequence as TransformSequence
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
@@ -88,9 +88,8 @@ def _frames(
     with np.errstate(over="ignore", invalid="ignore", under="ignore"):
         matrix = global_.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
     if not np.isfinite(matrix).all():
-        raise ReaderFormatError(
-            context=_PLACEMENT_CONTEXT,
-            path=path,
+        raise _PLACEMENT_CONTEXT.error(
+            path,
             found=f"FOV {fov} nonfinite global raster affine",
             expected="a finite affine after pixel-centre placement and calibration",
         )
@@ -136,21 +135,14 @@ def read_labels(
     try:
         labels = normalize_raster_axes(raster.data, raster.axes, target_axes=_LABEL_AXES)
     except ValueError as error:
-        raise ReaderFormatError(
-            context=_LABEL_CONTEXT,
-            path=path,
-            found=str(error),
-            expected="spatial axes ('y', 'x') with only singleton additional axes",
+        raise _LABEL_CONTEXT.error(
+            path, found=str(error), expected="spatial axes ('y', 'x') with only singleton additional axes"
         ) from error
 
     if grid is not None and labels.shape != grid:
-        raise ReaderFormatError(
-            context=_LABEL_CONTEXT, path=path, found=f"YX shape {labels.shape}", expected=f"the FOV image grid {grid}"
-        )
+        raise _LABEL_CONTEXT.error(path, found=f"YX shape {labels.shape}", expected=f"the FOV image grid {grid}")
     if labels.dtype.kind not in {"i", "u"}:
-        raise ReaderFormatError(
-            context=_LABEL_CONTEXT, path=path, found=str(labels.dtype), expected="integer labels with background zero"
-        )
+        raise _LABEL_CONTEXT.error(path, found=str(labels.dtype), expected="integer labels with background zero")
 
     scale_factors = options.label_scale_factors(labels, element="a CosMx FOV mask")
 
@@ -209,10 +201,7 @@ def label_regions(metadata: CellMetadata, labels: CellLabels) -> tuple[str, ...]
     targets = {item.fov: item.key for item in labels.files}
     missing = sorted(metadata.fov_rows.keys() - targets.keys())
     if missing:
-        raise ReaderFormatError(
-            context=ReaderErrorContext("cosmx", LABELS),
-            path=labels.directory,
-            found=f"no labels for FOVs {missing}",
-            expected="labels for every FOV with cells",
+        raise ReaderErrorContext("cosmx", LABELS).error(
+            labels.directory, found=f"no labels for FOVs {missing}", expected="labels for every FOV with cells"
         )
     return tuple(targets[fov] for fov in metadata.fov_rows)

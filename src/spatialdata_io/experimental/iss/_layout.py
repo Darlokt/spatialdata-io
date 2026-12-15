@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 
 if TYPE_CHECKING:
@@ -101,19 +101,14 @@ def discover_layout(  # noqa: PLR0913, RUF100
 
     if labels is None:
         if table is not None:
-            raise ReaderFormatError(context=context, path=table, found="table without a mask", expected="cell_labels")
+            raise context.error(table, found="table without a mask", expected="cell_labels")
         if image is None:
-            raise ReaderFormatError(
-                context=context, path=root.path, found="no available elements", expected="an image or mask"
-            )
+            raise context.error(root.path, found="no available elements", expected="an image or mask")
         return ImageOnly(image)
 
     if image is not None and labels.samefile(image):
-        raise ReaderFormatError(
-            context=context,
-            path=labels,
-            found=f"the same file as fullres_image {image}",
-            expected="distinct image and cell label files",
+        raise context.error(
+            labels, found=f"the same file as fullres_image {image}", expected="distinct image and cell label files"
         )
 
     return SegmentedField(labels, image, table)

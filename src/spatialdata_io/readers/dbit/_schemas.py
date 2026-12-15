@@ -21,7 +21,6 @@ import pyarrow as pa
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.annotations import validate_categorical_palettes
 from spatialdata_io.readers.dbit._layout import BARCODE_CONTEXT, TABLE_CONTEXT
 
@@ -61,9 +60,8 @@ def decode_barcodes(rows: pa.Table, path: ArtifactFile) -> Barcodes:
     b: dict[str, int] = {}
     for label, sequence in zip(rows["position"].to_pylist(), rows["sequence"].to_pylist(), strict=True):
         if not _AXIS.fullmatch(label) or not _SEQUENCE.fullmatch(sequence):
-            raise ReaderFormatError(
-                context=BARCODE_CONTEXT,
-                path=path,
+            raise BARCODE_CONTEXT.error(
+                path,
                 found=f"position {label[:32]!r}, sequence {sequence[:32]!r}",
                 expected="A1-A50 or B1-B50 and eight ASCII DNA bases",
             )
@@ -72,9 +70,8 @@ def decode_barcodes(rows: pa.Table, path: ArtifactFile) -> Barcodes:
         ordinal = int(label[1:])
         key = sequence.upper()
         if ordinal in axis.values() or key in axis:
-            raise ReaderFormatError(
-                context=BARCODE_CONTEXT,
-                path=path,
+            raise BARCODE_CONTEXT.error(
+                path,
                 found=f"duplicate at {label} {sequence}",
                 expected="unique positions and sequences within each axis",
             )
@@ -82,9 +79,8 @@ def decode_barcodes(rows: pa.Table, path: ArtifactFile) -> Barcodes:
 
     expected = set(range(1, len(a) + 1))
     if not a or set(a.values()) != expected or set(b.values()) != expected:
-        raise ReaderFormatError(
-            context=BARCODE_CONTEXT,
-            path=path,
+        raise BARCODE_CONTEXT.error(
+            path,
             found=f"A={sorted(a.values())}, B={sorted(b.values())}",
             expected="equal nonempty, contiguous axes starting at 1",
         )
@@ -107,9 +103,8 @@ def spot_ordinals(
         prefix = name[:16]
         key = prefix.upper()
         if not _PREFIX.fullmatch(prefix) or key in seen:
-            raise ReaderFormatError(
-                context=TABLE_CONTEXT,
-                path=path,
+            raise TABLE_CONTEXT.error(
+                path,
                 found=f"invalid or repeated prefix in {name[:64]!r}",
                 expected="a unique 16-base B-then-A DNA prefix per observation",
             )
@@ -117,9 +112,8 @@ def spot_ordinals(
 
         for label, bases, lookup, values in (("B", key[:8], barcodes.b, x), ("A", key[8:], barcodes.a, y)):
             if bases not in lookup:
-                raise ReaderFormatError(
-                    context=TABLE_CONTEXT,
-                    path=path,
+                raise TABLE_CONTEXT.error(
+                    path,
                     found=f"unknown {label} barcode {bases!r} in {name[:64]!r}",
                     expected=f"a sequence on axis {label} in {map_path}",
                 )
@@ -135,9 +129,8 @@ def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd
     checking identifiers and reserving space for imported coordinates.
     """
     if table.X is None or not table.n_vars or not 0 < table.n_obs <= side**2:
-        raise ReaderFormatError(
-            context=TABLE_CONTEXT,
-            path=path,
+        raise TABLE_CONTEXT.error(
+            path,
             found=f"shape {table.shape}, X present={table.X is not None}",
             expected=f"nonempty expression X with at most {side**2} spots",
         )
@@ -147,16 +140,11 @@ def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd
 
     for label, frame in (("obs", table.obs), ("var", table.var)):
         if not frame.index.is_unique or not all(isinstance(value, str) and value for value in frame.index):
-            raise ReaderFormatError(
-                context=TABLE_CONTEXT,
-                path=path,
-                found=f"invalid {label} identifiers",
-                expected="unique nonempty string identifiers",
+            raise TABLE_CONTEXT.error(
+                path, found=f"invalid {label} identifiers", expected="unique nonempty string identifiers"
             )
         if not frame.columns.is_unique:
-            raise ReaderFormatError(
-                context=TABLE_CONTEXT, path=path, found=f"duplicate {label} columns", expected="unique annotation names"
-            )
+            raise TABLE_CONTEXT.error(path, found=f"duplicate {label} columns", expected="unique annotation names")
 
     destinations = {"spatial_grid"}
     if "spatial" in table.obsm:
@@ -167,11 +155,8 @@ def validate_table(table: ad.AnnData, path: ArtifactFile, side: int) -> tuple[pd
         + [f"obsm[{key}]" for key in table.obsm if key.lower() in destinations]
     )
     if occupied:
-        raise ReaderFormatError(
-            context=TABLE_CONTEXT,
-            path=path,
-            found=f"occupied {occupied}",
-            expected="free DBiT destinations, rename source fields first",
+        raise TABLE_CONTEXT.error(
+            path, found=f"occupied {occupied}", expected="free DBiT destinations, rename source fields first"
         )
     return table.obs, table.var
 
@@ -185,9 +170,8 @@ def validate_annotations(
 ) -> None:
     """Reject ambiguous index names and changes to categorical palette ownership."""
     if frame.index.name in frame.columns:
-        raise ReaderFormatError(
-            context=TABLE_CONTEXT,
-            path=path,
+        raise TABLE_CONTEXT.error(
+            path,
             found=f"{label} index name {frame.index.name!r} also names a column",
             expected="distinct names, rename the source index",
         )

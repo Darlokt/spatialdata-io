@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
@@ -57,9 +57,8 @@ def _base(path: ArtifactFile, *, context: ReaderErrorContext) -> TiffLevelSelect
     selection = select_level(metadata, None, 0, context=context)
     for plane in selection.storage.planes:
         if plane.orientation not in (None, 1):
-            raise ReaderFormatError(
-                context=context,
-                path=path,
+            raise context.error(
+                path,
                 found=f"{plane.path} IFD {plane.index} Orientation={plane.orientation}",
                 expected="top-left (1) or absent Orientation",
             )
@@ -70,9 +69,8 @@ def _mask(selection: TiffLevelSelection, raster: RasterOptions) -> da.Array:
     """Require one integer YX plane while retaining singleton spatial axes."""
     for plane in selection.storage.planes:
         if plane.compression not in _MASK_CODECS:
-            raise ReaderFormatError(
-                context=_LABELS,
-                path=selection.path,
+            raise _LABELS.error(
+                selection.path,
                 found=f"{plane.path} IFD {plane.index} Compression={plane.compression}",
                 expected=f"a lossless mask compression in {_MASK_CODECS}",
             )
@@ -81,16 +79,12 @@ def _mask(selection: TiffLevelSelection, raster: RasterOptions) -> da.Array:
     try:
         labels = normalize_raster_axes(source.data, source.axes, target_axes=("y", "x"))
     except ValueError as error:
-        raise ReaderFormatError(
-            context=_LABELS,
-            path=selection.path,
-            found=str(error),
-            expected="2D axes YX with only singleton nonspatial axes",
+        raise _LABELS.error(
+            selection.path, found=str(error), expected="2D axes YX with only singleton nonspatial axes"
         ) from error
     if labels.dtype.kind not in {"i", "u"}:
-        raise ReaderFormatError(
-            context=_LABELS,
-            path=selection.path,
+        raise _LABELS.error(
+            selection.path,
             found=f"dtype {labels.dtype}",
             expected="integer label pixels with zero reserved for background",
         )
@@ -155,9 +149,8 @@ def read_rasters(
         source = read_tiff(image, context=_IMAGE, row_target=image.storage.row_target(raster.image_chunks(), data_axes))
         pixels, channels = normalize_cyx_image(source, data_axes, context=_IMAGE)
         if labels is not None and pixels.shape[-2:] != labels.shape:
-            raise ReaderFormatError(
-                context=_IMAGE,
-                path=image.path,
+            raise _IMAGE.error(
+                image.path,
                 found=f"image YX shape {pixels.shape[-2:]} and labels {labels_file} shape {labels.shape}",
                 expected="the same full-resolution pixel extent",
             )

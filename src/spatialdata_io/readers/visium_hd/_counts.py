@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Literal
 import pandas as pd
 
 from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers.visium_hd._schemas import validate_features, validate_probe_annotations
 
@@ -49,17 +49,14 @@ def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Li
     context = ReaderErrorContext("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
     counts, obs, var = read_10x_h5(path, context=context)
     if not len(obs) or not len(var):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"matrix dimensions {counts.shape}",
-            expected="positive observation and feature dimensions",
+        raise context.error(
+            path, found=f"matrix dimensions {counts.shape}", expected="positive observation and feature dimensions"
         )
     # Strict bytewise order proves uniqueness on raw grids without a Python
     # string hash table. Unordered populations still get exact duplicate checks.
     names = obs.index
     if not (names[1:] > names[:-1]).all() and not names.is_unique:
-        raise ReaderFormatError(context=context, path=path, found="duplicate barcodes", expected="unique barcodes")
+        raise context.error(path, found="duplicate barcodes", expected="unique barcodes")
 
     validate_features(var, path, context=context, probes=probe_counts)
     if probe_counts:
@@ -76,9 +73,8 @@ def validate_population(positions: pd.DataFrame, source: BinMatrix, path: Artifa
     if source.role == "filtered":
         outside = positions["in_tissue"] == 0
         if outside.any():
-            raise ReaderFormatError(
-                context=ReaderErrorContext("visium_hd", "filtered bin counts", version),
-                path=source.path,
+            raise ReaderErrorContext("visium_hd", "filtered bin counts", version).error(
+                source.path,
                 found=f"off-tissue barcodes {positions.index[outside][:5].tolist()} in {path}",
                 expected="in_tissue=1 for every filtered feature barcode",
             )

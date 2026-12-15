@@ -7,7 +7,7 @@ import zlib
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, override
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import add_reader_context
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Generator
@@ -103,9 +103,7 @@ def open_csv_stream(
     except (EOFError, zlib.error) as error:
         if not compressed:
             raise
-        raise ReaderFormatError(
-            context=context, path=path, found=f"invalid gzip data: {error}", expected="a readable gzip stream"
-        ) from error
+        raise context.error(path, found=f"invalid gzip data: {error}", expected="a readable gzip stream") from error
     except OSError as error:
         add_reader_context(error, context=context, path=path)
         raise

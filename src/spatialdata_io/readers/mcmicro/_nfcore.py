@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
@@ -48,9 +48,8 @@ def _one(root: DatasetRoot, directory: Path, names: set[str], expected: set[str]
     """Select the sole matching publication name or return None for an absent artifact."""
     matches = names & expected
     if len(matches) > 1:
-        raise ReaderFormatError(
-            context=_CONTEXT,
-            path=root.path / directory,
+        raise _CONTEXT.error(
+            root.path / directory,
             found=f"competing files {sorted(matches)}",
             expected="one published artifact per measurement",
         )
@@ -82,9 +81,8 @@ def _check_core_tokens(
     for name in sorted(names):
         match = composite.fullmatch(name)
         if match and match[1] != match[2] and selected.intersection(match.groups()):
-            raise ReaderFormatError(
-                context=_CONTEXT,
-                path=directory / name,
+            raise _CONTEXT.error(
+                directory / name,
                 found=f"image core {match[1]} and mask core {match[2]}",
                 expected="the same core in both MCQuant inputs",
             )
@@ -121,9 +119,8 @@ def nfcore_pairs(  # noqa: PLR0913, RUF100 - Explicit source identities and publ
             for other in other_ids:
                 other_masks, other_csvs = _candidates(method, other, None, corrected=corrected)
                 if (mask and mask.name in other_masks) or (csv and csv.name in other_csvs):
-                    raise ReaderFormatError(
-                        context=_CONTEXT,
-                        path=root.path,
+                    raise _CONTEXT.error(
+                        root.path,
                         found=f"{mask} or {csv} shared by {sample!r} and {other!r}",
                         expected="a unique sample for each published name",
                     )
@@ -131,9 +128,4 @@ def nfcore_pairs(  # noqa: PLR0913, RUF100 - Explicit source identities and publ
             if mask:
                 yield core, method, mask, csv
             elif csv:
-                raise ReaderFormatError(
-                    context=_CONTEXT,
-                    path=root.path / csv,
-                    found="orphan MCQuant file",
-                    expected=f"one of {sorted(images)}",
-                )
+                raise _CONTEXT.error(root.path / csv, found="orphan MCQuant file", expected=f"one of {sorted(images)}")

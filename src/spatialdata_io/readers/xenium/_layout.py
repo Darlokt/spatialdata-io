@@ -52,7 +52,7 @@ from spatialdata_io.readers._explorer._schemas import is_keypoint_header
 from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.xenium._metadata import read_experiment
@@ -221,31 +221,23 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
 
     compressed = root.optional_file(f"{stem}.csv.gz", context=context)
     if plain is not None and compressed is not None:
-        raise ReaderFormatError(
-            context=context,
-            path=root.path,
+        raise context.error(
+            root.path,
             found=f"both {stem}.csv and {stem}.csv.gz without {stem}.parquet",
             expected=f"{stem}.parquet or exactly one CSV twin",
         )
     if plain is not None:
         return TabularSource(plain, "csv", types)
-    if compressed is None:
-        if (
-            stem == "transcripts"
-            and (archive := root.optional_file("transcripts.zarr.zip", context=context)) is not None
-        ):
-            raise ReaderFormatError(
-                context=context,
-                path=archive,
-                found="only Explorer transcript events",
-                expected=(
-                    'Parquet, plain CSV or bounded gzip CSV for assignments, or transcripts_source="explorer" '
-                    "(--transcripts-source explorer) for events without assignments"
-                ),
-            )
-        return TabularSource(root.file(parquet_name, context=context), "parquet", types)
-
-    return TabularSource(compressed, "csv_gz", types)
+    if compressed is not None:
+        return TabularSource(compressed, "csv_gz", types)
+    if stem == "transcripts" and (archive := root.optional_file("transcripts.zarr.zip", context=context)) is not None:
+        raise context.error(
+            archive,
+            found="only Explorer transcript events",
+            expected='Parquet, plain CSV or bounded gzip CSV for assignments, or transcripts_source="explorer" '
+            "(--transcripts-source explorer) for events without assignments",
+        )
+    return TabularSource(root.file(parquet_name, context=context), "parquet", types)
 
 
 def _counts(root: DatasetRoot, context: ReaderErrorContext) -> CountSource:
@@ -273,9 +265,8 @@ def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: st
     context = experiment.context(purpose)
     declared = experiment.images.get(key)
     if declared is None:
-        raise ReaderFormatError(
-            context=context,
-            path=root.path / "experiment.xenium",
+        raise context.error(
+            root.path / "experiment.xenium",
             found=f"no images.{key} entry",
             expected=f"images.{key}; XOA 2.0+ bundles have no maximum-intensity projection"
             if key == "morphology_mip_filepath"
@@ -288,7 +279,8 @@ def _morphology(root: DatasetRoot, experiment: Experiment, key: str, purpose: st
 
     paths = [path for path in list_directory(entry.parent, context=context) if path.name.endswith(".ome.tif")]
     for path in paths:
-        root.file(path, context=context)
+        if path != entry:
+            root.file(path, context=context)
     return MorphologyImage(entry, name, frozenset(path.name for path in paths))
 
 
@@ -319,9 +311,8 @@ def _he_registration(
     sidecar = root.optional_file(sidecar_name, context=context)
     if sidecar is not None and _is_he_keypoints(sidecar, context=keypoint_context):
         if points is not None:
-            raise ReaderFormatError(
-                context=keypoint_context,
-                path=root.path / image_name,
+            raise keypoint_context.error(
+                root.path / image_name,
                 found=f"two H&E keypoint files, {keypoints_name!r} and {sidecar_name!r}",
                 expected="one H&E keypoint file",
             )
@@ -331,9 +322,8 @@ def _he_registration(
         preview_name = f"{sample}he_alignment.csv"
         preview = root.optional_file(preview_name, context=context)
         if sidecar is not None and preview is not None:
-            raise ReaderFormatError(
-                context=context,
-                path=root.path / image_name,
+            raise context.error(
+                root.path / image_name,
                 found=f"two H&E alignment matrices, {sidecar_name!r} and {preview_name!r}",
                 expected="one H&E alignment matrix",
             )
@@ -345,9 +335,8 @@ def _he_registration(
         return AlignmentKeypoints(points, automatic=True) if mode == "auto" else AlignmentKeypoints(points, model=mode)
     if mode == "auto":
         return None
-    raise ReaderFormatError(
-        context=keypoint_context,
-        path=root.path / image_name,
+    raise keypoint_context.error(
+        root.path / image_name,
         found="no matching H&E keypoints",
         expected=f"landmark columns in {keypoints_name!r} or {sidecar_name!r} for he_alignment={mode!r}",
     )
@@ -378,16 +367,14 @@ def _aligned(
 
         matches = [path for path in entries if path.name.endswith(suffix)]
         if len(matches) > 1:
-            raise ReaderFormatError(
-                context=context,
-                path=root.path,
+            raise context.error(
+                root.path,
                 found=f"{len(matches)} {kind.upper()} images {[path.name for path in matches]}",
                 expected=f"at most one *{suffix}; read others with xenium_aligned_image",
             )
         if not matches and (elements is not None or (kind == "he" and he_alignment != "auto")):
-            raise ReaderFormatError(
-                context=context,
-                path=root.path,
+            raise context.error(
+                root.path,
                 found="no H&E image" if kind == "he" else "no IF image",
                 expected=f"one *{suffix} for {kind}_image",
             )

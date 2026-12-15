@@ -6,8 +6,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
-
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -33,16 +31,12 @@ def scale_regionprops_centroids(
         nonzero = physical != 0
         physical *= spacing_xy_um
     if not np.isfinite(physical).all():
-        raise ReaderFormatError(
-            context=context,
-            path=path,
-            found=f"nonfinite physical positions in {frame!r}",
-            expected="finite float64 physical XY",
+        raise context.error(
+            path, found=f"nonfinite physical positions in {frame!r}", expected="finite float64 physical XY"
         )
     if np.any((physical == 0) & nonzero):
-        raise ReaderFormatError(
-            context=context,
-            path=path,
+        raise context.error(
+            path,
             found="nonzero shifted pixel coordinates becoming zero physical positions",
             expected="nonzero float64 physical XY for nonzero shifted pixel coordinates",
         )

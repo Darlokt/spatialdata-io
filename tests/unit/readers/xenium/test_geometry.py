@@ -96,6 +96,16 @@ class TestReadPolygons:
             ring = np.asarray(rect.ring(), dtype=np.float32).astype(np.float64)
             assert shapely.equals_exact(geometry, shapely.Polygon(ring), tolerance=0)
 
+    def test_cells_without_labels_reject_disjoint_runs_for_one_id(self, tmp_path: Path) -> None:
+        bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_9)
+        path = bundle.root / "cell_boundaries.parquet"
+        vertices = pq.read_table(path)
+        first_ring = vertices.slice(0, len(fx.CELL_RECTS[0].ring()))
+        pq.write_table(pa.concat_tables([vertices, first_ring]), path)
+
+        with pytest.raises(ReaderFormatError, match="interleaved polygon rows"):
+            read_polygons(_source(bundle, "cell"), "hex_ids", "cell", None, context=CONTEXT)
+
     @pytest.mark.parametrize("suffix", ["parquet", "csv.gz"])
     def test_boundary_label_uint32_maximum_is_preserved(self, tmp_path: Path, suffix: str) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)

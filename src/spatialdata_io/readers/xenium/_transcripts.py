@@ -47,7 +47,6 @@ from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.points import (
     categorize_features,
     require_known_categories,
@@ -101,11 +100,6 @@ class _Partitioning:
     context: ReaderErrorContext
 
 
-def _empty(spec: _Partitioning) -> pa.Table:
-    """Build a zero-row table with the projected transcript types for Dask metadata."""
-    return pa.table({name: pa.array([], type=kind) for name, kind in spec.types})
-
-
 def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
     """Validate one projected partition and return its output columns.
 
@@ -126,18 +120,22 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
             categories = categorize_features(names, spec.features)
             if categories is None:
                 unknown = pd.Index(names.unique()).difference(spec.features, sort=False)[:5].tolist()
-                raise ReaderFormatError(
-                    context=spec.context,
-                    path=path,
-                    found=f"unknown {name} values {unknown!r}",
-                    expected=f"{name} values from the count matrix",
+                raise spec.context.error(
+                    path, found=f"unknown {name} values {unknown!r}", expected=f"{name} values from the count matrix"
                 )
             columns[name] = categories
 
         elif name == CELL_ID:
-            ids = arrow_series(normalize_ids(column, kind, path=path, context=spec.context))
+            if spec.source.kind != "parquet" and pa.types.is_integer(kind):
+                assignments = decimal_ids(column, kind, path=path, context=spec.context)
+            else:
+                assignments = normalize_ids(column, kind, path=path, context=spec.context)
+            ids = arrow_series(assignments)
             # The sentinel is a valid assignment status but has no corresponding cell row.
-            validate_membership(ids[ids != spec.unassigned], spec.cells, name, path=path, context=spec.context)
+            distinct = pd.Index(ids.unique())
+            validate_membership(
+                distinct[distinct != spec.unassigned], spec.cells, name, path=path, context=spec.context
+            )
             columns[name] = ids
         elif pa.types.is_string(kind):
             columns[name] = arrow_series(normalize_text(column, name, path=path, context=spec.context))
@@ -145,19 +143,15 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
         else:
             values = cast_column(column, kind, name, path=path, context=spec.context)
             if name == "overlaps_nucleus" and (values.to_numpy() > 1).any():
-                raise ReaderFormatError(
-                    context=spec.context, path=path, found="nonbinary overlaps_nucleus", expected="0 or 1"
-                )
+                raise spec.context.error(path, found="nonbinary overlaps_nucleus", expected="0 or 1")
 
-            if name in _COORDINATES:
-                # Reuse the required NumPy coordinate vector for validation and PointsModel.
-                coordinates = values.to_numpy()
-                require_finite(coordinates, name, path=path, context=spec.context)
-                columns[_COORDINATES[name]] = coordinates
-            else:
-                if pa.types.is_floating(kind):
-                    require_finite(values.to_numpy(), name, path=path, context=spec.context)
-                columns[name] = arrow_series(values)
+            if pa.types.is_floating(kind):
+                numbers = values.to_numpy()
+                require_finite(numbers, name, path=path, context=spec.context)
+                if name in _COORDINATES:
+                    columns[_COORDINATES[name]] = numbers
+                    continue
+            columns[name] = arrow_series(values)
 
     return pd.DataFrame(columns)
 
@@ -174,11 +168,6 @@ def _normalize_block(block: pd.DataFrame, spec: _Partitioning) -> pd.DataFrame:
     """Normalize the CSV fields and retain the source block's row labels."""
     # Arrow-backed columns convert without copying; a thread pool would only add start-up time.
     table = pa.Table.from_pandas(block, preserve_index=False, nthreads=1)
-    kind = dict(spec.types)[CELL_ID]
-    if pa.types.is_integer(kind):
-        ids = decimal_ids(table[CELL_ID], kind, path=spec.source.file, context=spec.context)
-        table = table.set_column(table.column_names.index(CELL_ID), CELL_ID, ids)
-
     frame = _normalize(table, spec)
     frame.index = block.index
     return frame
@@ -189,9 +178,7 @@ def _gzip_header(path: ArtifactFile, context: ReaderErrorContext) -> tuple[str, 
     with open_csv_stream(path, context=context, compressed=True) as stream:
         header = stream.readline(_GZIP_HEADER_BYTES + 1)
     if len(header) > _GZIP_HEADER_BYTES:
-        raise ReaderFormatError(
-            context=context, path=path, found="oversized transcript header", expected="a gzip CSV header up to 64 KiB"
-        )
+        raise context.error(path, found="oversized transcript header", expected="a gzip CSV header up to 64 KiB")
     with io.BytesIO(header) as source:
         return csv_header(path, context=context, source=source)
 
@@ -203,19 +190,13 @@ def _gzip_partition(spec: _Partitioning, names: tuple[str, ...], schema: pa.Sche
         header = stream.readline(_GZIP_HEADER_BYTES + 1)
         with io.BytesIO(header) as source:
             if len(header) > _GZIP_HEADER_BYTES or csv_header(path, context=spec.context, source=source) != names:
-                raise ReaderFormatError(
-                    context=spec.context,
-                    path=path,
-                    found="changed transcript header",
-                    expected="the original CSV header",
-                )
+                raise spec.context.error(path, found="changed transcript header", expected="the original CSV header")
         remaining = _GZIP_BYTES - len(header)
         block = bytearray()
         while chunk := stream.read(min(1024 * 1024, remaining - len(block) + 1)):
             if len(block) + len(chunk) > remaining:
-                raise ReaderFormatError(
-                    context=spec.context,
-                    path=path,
+                raise spec.context.error(
+                    path,
                     found="more than 128 MiB of decoded transcripts",
                     expected="Parquet or a decompressed CSV (stage with python -m gzip -d transcripts.csv.gz)",
                 )
@@ -286,8 +267,10 @@ def _partitions(
     spec = _Partitioning(
         source, tuple(types.items()), features, cells, -1 if family == "integer_ids" else "UNASSIGNED", context
     )
-    meta = _normalize(_empty(spec), spec)
-    # One graph node holds the vocabularies that every partition task references.
+    # Read CSV integer assignments as text to reject hexadecimal spellings of the signed sentinel.
+    schema = pa.schema(types if source.kind == "parquet" else types | {CELL_ID: STRING})
+    meta = _normalize(schema.empty_table(), spec)
+    # Share the vocabularies so workers do not receive a copy with every partition task.
     shared = dask.delayed(spec, pure=True)
 
     if source.kind == "parquet":
@@ -302,17 +285,8 @@ def _partitions(
         divisions = (*offsets[:-1], offsets[-1] - 1)
         return dd.from_delayed(parts, meta=meta, divisions=divisions)
 
-    # Integer cell IDs are read as text: Arrow would wrap hexadecimal in their signed type.
-    csv_schema = pa.schema(types | {CELL_ID: STRING})
     if source.kind == "csv_gz":
-        partition = dask.delayed(_gzip_partition)(shared, names, csv_schema)
+        partition = dask.delayed(_gzip_partition)(shared, names, schema)
         return dd.from_delayed([partition], meta=meta)
-    blocks = read_csv_blocks(
-        path,
-        header=names,
-        schema=csv_schema,
-        context=context,
-        block_bytes=_BLOCK_BYTES,
-    ).to_delayed()
-    parts = [dask.delayed(_normalize_block)(block, shared) for block in blocks]
-    return dd.from_delayed(parts, meta=meta)
+    blocks = read_csv_blocks(path, header=names, schema=schema, context=context, block_bytes=_BLOCK_BYTES)
+    return blocks.map_partitions(_normalize_block, shared, meta=meta)
