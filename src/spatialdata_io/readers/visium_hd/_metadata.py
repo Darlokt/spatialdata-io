@@ -37,9 +37,12 @@ inverses. The declared ``bin_size_um`` must match its directory, and
 ``bin_size_um / spot_diameter_fullres`` must agree with ``microns_per_pixel``
 to relative tolerance 1e-12. Preserve that nominal microscope pitch in
 metadata. The manufactured 2 µm grid calibrates the slide frame.
-With native calibration, validate each selected declaration independently.
-For deposits, including explicit source points, require the same nominal
-pixel size across the selected grids and publish their preview scales.
+Space Ranger scales the bin size and full-resolution diameter by the
+same binning factor. The reader therefore requires each selected grid
+to match the nominal pixel size of the 2 µm calibration grid within the
+same relative tolerance. For deposits, including explicit source points,
+the finest selected grid supplies the reference. The reader also publishes
+the preview scales for each deposited grid.
 All declarations are read eagerly and their files closed before grid scans.
 
 ``feature_slice.h5`` (``hd_feature_slice.h5`` in 3.0) holds a JSON
@@ -66,6 +69,8 @@ References
 ----------
 - `10x Genomics, Space Ranger spatial outputs
   <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger bin scale-factor calculation
+  <https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L308-L319>`_
 - `10x Genomics, Space Ranger feature-barcode matrices
   <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/space-ranger-feature-barcode-matrices>`_
 """

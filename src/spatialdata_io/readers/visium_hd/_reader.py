@@ -173,7 +173,9 @@ def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFacto
 
     scales = read_bin_scale_factors(layout.base_scale_factors, 2, version=version)
     for source in layout.coarse:
-        read_bin_scale_factors(source.scale_factors, source.size_um, version=version)
+        read_bin_scale_factors(
+            source.scale_factors, source.size_um, version=version, reference_pixel_size=scales.microns_per_pixel
+        )
 
     return metadata, scales, cytassist
 
@@ -385,7 +387,9 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
         boundaries and uses the cell population without requiring cell polygons.
     bin_sizes
         Distinct positive even sizes in micrometres, or ``"all"`` for all
-        stored sizes. Output sizes are ordered numerically.
+        stored sizes. Output sizes are ordered numerically. Selected grids
+        must agree on ``microns_per_pixel``, including the 2 µm grid when
+        used only for calibration.
     fullres_image_file
         Original TIFF, BigTIFF, BTF, PNG or JPEG used by Space Ranger.
         Relative paths such as ``tissue_image.tif`` or ``microscope_image/slide.tif``

@@ -14,8 +14,15 @@ from spatialdata.models import get_table_keys
 from xarray import DataArray
 
 from spatialdata_io._cli.commands.visium_hd import visium_hd_command
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
-from tests.integration.readers.visium_hd._fixtures import PROBE_COUNTS, PROBE_IDS, write_bundle, write_probe_counts
+from tests.integration.readers.visium_hd._fixtures import (
+    PROBE_COUNTS,
+    PROBE_IDS,
+    double_pixel_size,
+    write_bundle,
+    write_probe_counts,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,6 +30,19 @@ if TYPE_CHECKING:
 
 class TestVisiumHDCommand:
     """Exercise the real command, reader and Zarr writer together."""
+
+    def test_bin_scale_conflicts_with_native_reference(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path / "outs", sizes=(2, 16), segmented=False)
+        path = double_pixel_size(bundle.root, 16)
+        output = tmp_path / "result.zarr"
+        invoked = CliRunner().invoke(
+            visium_hd_command, ["-i", str(bundle.root), "-o", str(output), "--bin-sizes", "16"]
+        )
+        assert invoked.exit_code == 1
+        assert isinstance(invoked.exception, ReaderFormatError)
+        assert invoked.exception.path == path
+        assert "same microns_per_pixel" in str(invoked.exception)
+        assert not output.exists()
 
     def test_auto_coarse_labels(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path / "outs", sizes=(6, 16), segmented=False)

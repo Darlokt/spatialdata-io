@@ -402,6 +402,14 @@ See the [Space Ranger bin-position implementation](https://github.com/10XGenomic
 The source pixel columns are preserved; physical geometry uses nominal grid
 centres and extents.
 
+[Space Ranger scales the bin size and diameter by the same factor](https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L308-L319).
+The reader checks that `microns_per_pixel` agrees across selected grids
+to a relative tolerance of `1e-12`. For example, `--bin-sizes 16` raises
+`ReaderFormatError` if the 16 µm grid disagrees with the 2 µm grid used
+for calibration, even when the 2 µm table is omitted. Unselected coarse
+grids are ignored. Reduced deposits and explicit `source_points` use the
+finest selected grid as the reference.
+
 Squares have the exact nominal physical side length, including the last partial
 row or column. They can extend beyond the captured barcodes (for example 4 µm
 at the 16 µm edge of a 3350-square grid). Labels encode the same nominal squares:

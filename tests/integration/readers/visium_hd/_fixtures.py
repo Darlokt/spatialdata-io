@@ -298,6 +298,16 @@ def _write_bins(
     return raw, selected
 
 
+def double_pixel_size(root: Path, size_um: int) -> Path:
+    """Keep the bin's declared diameter consistent with a different microscope pixel size."""
+    path = root / f"binned_outputs/square_{size_um:03d}um/spatial/scalefactors_json.json"
+    values = json.loads(path.read_text())
+    values["microns_per_pixel"] *= 2
+    values["spot_diameter_fullres"] /= 2
+    path.write_text(json.dumps(values))
+    return path
+
+
 def invalidate_polygons(root: Path, kind: Literal["cell", "nucleus"], ids: tuple[int, ...]) -> None:
     path = root / f"segmented_outputs/{kind}_segmentations.geojson"
     document = json.loads(path.read_text())

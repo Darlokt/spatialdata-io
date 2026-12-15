@@ -73,7 +73,10 @@ if TYPE_CHECKING:
     show_default=True,
     callback=bin_sizes_callback,
     metavar="INTEGER|all",
-    help="Repeat positive even sizes in micrometres, or use all on its own.",
+    help=(
+        "Repeat positive even sizes in micrometres, or use all on its own. "
+        "Selected grids and any calibration grid must agree on microns_per_pixel."
+    ),
 )
 @click.option(
     "--fullres-image-file",

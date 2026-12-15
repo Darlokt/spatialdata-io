@@ -33,7 +33,9 @@ from tests.integration._elements import check_all_products
 from tests.integration.readers.visium_hd._fixtures import (
     CELL_IDS,
     HOMOGRAPHY,
+    MICRONS_PER_PIXEL,
     _write_png,
+    double_pixel_size,
     invalidate_polygons,
     write_bundle,
     write_counts,
@@ -149,19 +151,6 @@ class TestSourcePoints:
         assert list(pixels.points) == ["square_006um", "square_016um"]
         rows = [0] if problem == "extent" else bundle.filtered_rows[16]
         assert_array_equal(pixels.points["square_016um"].compute()["x"], source["pxl_col_in_fullres"].take(rows))
-
-    def test_auto_requires_consistent_scales(self, tmp_path: Path) -> None:
-        write_bundle(tmp_path, sizes=(8, 16), segmented=False)
-        path = tmp_path / "binned_outputs/square_016um/spatial/scalefactors_json.json"
-        values = json.loads(path.read_text())
-        values["microns_per_pixel"] *= 2
-        values["spot_diameter_fullres"] /= 2
-        path.write_text(json.dumps(values))
-
-        with pytest.raises(ReaderFormatError, match="same microns_per_pixel") as error:
-            visium_hd(tmp_path)
-        assert error.value.path == path
-        assert error.value.context == ReaderErrorContext("visium_hd", "scale factors", "4.1.0")
 
     def test_auto_preserves_required_products(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(16,), segmented=False)
@@ -689,6 +678,28 @@ class TestSegmentation:
 
 
 class TestRegistration:
+    @pytest.mark.parametrize(
+        ("sizes", "geometry"), [((8, 16), "auto"), ((2, 8, 16), "auto"), ((2, 8, 16), "source_points")]
+    )
+    def test_selected_grids_require_consistent_scales(
+        self, tmp_path: Path, sizes: tuple[int, ...], geometry: Literal["auto", "source_points"]
+    ) -> None:
+        write_bundle(tmp_path, sizes=sizes, segmented=False)
+        path = double_pixel_size(tmp_path, 16)
+
+        with pytest.raises(ReaderFormatError, match="same microns_per_pixel") as error:
+            visium_hd(tmp_path, bin_sizes=(8, 16), bin_geometry=geometry)
+        assert error.value.path == path
+        assert error.value.context == ReaderErrorContext("visium_hd", "scale factors", "4.1.0")
+
+    def test_unselected_grid_can_disagree_with_native_scale(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2, 8, 16), segmented=False)
+        double_pixel_size(tmp_path, 16)
+
+        result = visium_hd(tmp_path, bin_sizes=(8,))
+        assert list(result.labels) == ["square_008um"]
+        assert json_object(result.attrs, "visium_hd")["microns_per_pixel"] == MICRONS_PER_PIXEL
+
     @pytest.mark.parametrize("geometry", ["auto", "source_points"])
     def test_reads_only_required_scales_once(
         self, tmp_path: Path, mocker: MockerFixture, geometry: Literal["auto", "source_points"]
