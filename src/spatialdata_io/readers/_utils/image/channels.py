@@ -92,7 +92,10 @@ def channel_source(declared: Sequence[str], source: Sequence[str]) -> ChannelSou
     the samples, and an added singleton channel is one OME channel only when
     the file has no channel or samples axis at all.
     """
-    channel = next((axis for axis, role in zip(declared, source, strict=True) if role in {"c", "s"}), None)
+    if len(declared) != len(source):
+        message = f"Declared and source axes must have the same length, got {declared!r} and {source!r}."
+        raise ValueError(message)
+    channel = next((declared[i] for i, role in enumerate(source) if role in {"c", "s"}), None)
     if channel is None:
         return "positional" if {"c", "s"}.intersection(declared) else "ome_channels"
     if channel == "c":

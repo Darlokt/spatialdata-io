@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pickle
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import imagecodecs
@@ -17,11 +16,10 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.image.raster import LazyRaster
+from spatialdata_io.readers._utils.image.raster import LazyRaster, image_format
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium._images import (
     ImageOptions,
-    image_kind,
     make_image_options,
     read_fullres,
 )
@@ -29,16 +27,17 @@ from spatialdata_io.readers.visium._layout import Original
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from pytest_mock import MockerFixture
 
-    from spatialdata_io.readers.visium._images import ImageKind
+    from spatialdata_io.readers._utils.image.raster import ImageFormat
 
 _FULLRES_CONTEXT = ReaderErrorContext("visium", "full-resolution image", "2.1.0")
 
 
 def _options(
-    kind: ImageKind | None = "tiff",
+    kind: ImageFormat | None = "tiff",
     *,
     scale_factors: Sequence[int] | Literal["auto"] = DEFAULT_SCALE_FACTORS,
     chunks: int | tuple[int, int, int] = DEFAULT_CHUNKS,
@@ -51,7 +50,7 @@ def _options(
 
 
 def _read(fullres: Path, options: ImageOptions | None = None) -> DataArray | DataTree:
-    kind = image_kind(fullres)
+    kind = image_format(fullres)
     image, _, _ = read_fullres(
         Original(ArtifactFile(fullres), kind),
         frame="sample_pixels",
@@ -74,31 +73,6 @@ def _fake_tiff(root: Path, mocker: MockerFixture, shape: tuple[int, ...], axes: 
     )
     mocker.patch("spatialdata_io.readers.visium._images.read_tiff", return_value=raster)
     return path
-
-
-class TestImageKind:
-    """Select the decoder from the caller's suffix before any I/O."""
-
-    @pytest.mark.parametrize(
-        ("name", "expected"),
-        [
-            ("full.tif", "tiff"),
-            ("full.TIFF", "tiff"),
-            ("full.btf", "tiff"),
-            ("full.ome.tif", "tiff"),
-            ("full.png", "png"),
-            ("full.JPG", "jpeg"),
-            ("full.jpeg", "jpeg"),
-        ],
-    )
-    def test_maps_suffixes(self, name: str, expected: str) -> None:
-        assert image_kind(Path("dir") / name) == expected
-        assert image_kind(name) == expected
-
-    @pytest.mark.parametrize("name", ["full.bmp", "full", "full.tif.gz"])
-    def test_rejects_unsupported_suffixes(self, name: str) -> None:
-        with pytest.raises(ValueError, match="fullres_image_file must be a TIFF/BigTIFF"):
-            image_kind(name)
 
 
 class TestMakeImageOptions:

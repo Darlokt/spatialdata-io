@@ -69,8 +69,8 @@ from spatialdata_io.readers.visium._metadata import read_count_metadata
 from spatialdata_io.readers.visium._schemas import classify_position_row
 
 if TYPE_CHECKING:
+    from spatialdata_io.readers._utils.image.raster import ImageFormat
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, PathPolicy
-    from spatialdata_io.readers.visium._images import ImageKind
     from spatialdata_io.readers.visium._metadata import CountMetadata
     from spatialdata_io.readers.visium._schemas import PositionFormat
 
@@ -122,7 +122,7 @@ class Original:
     """A validated file and its format from the caller's spelling."""
 
     path: ArtifactFile
-    kind: ImageKind
+    kind: ImageFormat
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,7 +309,7 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     elements: frozenset[Element] | Literal["all"] | None = None,
     dataset_id: str | None = None,
     counts_source: str | Path | None = None,
-    original: tuple[str | Path, ImageKind] | None = None,
+    original: tuple[str | Path, ImageFormat] | None = None,
     path_policy: PathPolicy = "strict",
 ) -> VisiumLayout:
     """Resolve spot and preview dependencies, or the original alone without a scale file."""

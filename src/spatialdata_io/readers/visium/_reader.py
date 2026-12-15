@@ -22,10 +22,11 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.names import validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.visium._geometry import CIRCLES, Grid, pixel_frame
-from spatialdata_io.readers.visium._images import image_kind, make_image_options, read_fullres, read_previews
+from spatialdata_io.readers.visium._images import make_image_options, read_fullres, read_previews
 from spatialdata_io.readers.visium._layout import Element, SpatialLayout, discover_layout
 from spatialdata_io.readers.visium._metadata import dataset_metadata, read_scale_factors
 from spatialdata_io.readers.visium._tables import build_spots
@@ -179,7 +180,11 @@ def visium(  # noqa: PLR0913 - Explicit format choices.
             message = "Select fullres_image and supply fullres_image_file together."
             raise ValueError(message)
 
-    original = None if fullres_image_file is None else (fullres_image_file, image_kind(fullres_image_file))
+    original = (
+        None
+        if fullres_image_file is None
+        else (fullres_image_file, image_format(fullres_image_file, parameter="fullres_image_file"))
+    )
     options = make_image_options(
         original[1] if original else None,
         data_axes=data_axes,

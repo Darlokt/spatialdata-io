@@ -14,23 +14,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
+    from spatialdata_io.readers._utils.image.raster import ImageFormat
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 Element = Literal["spots", "tissue_image"]
-ImageKind = Literal["tiff", "png", "jpeg"]
-_IMAGE_FORMATS: dict[str, ImageKind] = {
-    ".tif": "tiff",
-    ".tiff": "tiff",
-    ".btf": "tiff",
-    ".png": "png",
-    ".jpg": "jpeg",
-    ".jpeg": "jpeg",
-}
 _DEFAULT_IMAGE = "tissue_lowres_image.png"
 _LAYOUT_CONTEXT = ReaderErrorContext("dbit", "dataset layout")
 TABLE_CONTEXT = ReaderErrorContext("dbit", "expression table")
@@ -43,7 +36,7 @@ class ImageSource:
     """Image file and encoding selected by its logical name."""
 
     path: ArtifactFile
-    kind: ImageKind
+    kind: ImageFormat
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +61,7 @@ class ImageOnlyLayout:
 
 def validate_overrides(
     table_file: str | Path | None, barcode_positions_file: str | Path | None, tissue_image_file: str | Path | None
-) -> tuple[str | Path, ImageKind] | None:
+) -> tuple[str | Path, ImageFormat] | None:
     """Check caller types and choose the logical image codec before opening the root."""
     for name, value in (
         ("table_file", table_file),
@@ -81,11 +74,7 @@ def validate_overrides(
 
     if tissue_image_file is None:
         return None
-    suffix = Path(tissue_image_file).suffix.lower()
-    if suffix not in _IMAGE_FORMATS:
-        message = f"tissue_image_file must name a TIFF/BTF, PNG or JPEG image, got suffix {suffix!r}."
-        raise ValueError(message)
-    return tissue_image_file, _IMAGE_FORMATS[suffix]
+    return tissue_image_file, image_format(tissue_image_file, parameter="tissue_image_file")
 
 
 def _table(root: DatasetRoot, table_file: str | Path | None, *, optional: bool) -> ArtifactFile | None:
@@ -109,7 +98,7 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
     dataset_id: str | None,
     table_file: str | Path | None,
     barcode_positions_file: str | Path | None,
-    image_override: tuple[str | Path, ImageKind] | None,
+    image_override: tuple[str | Path, ImageFormat] | None,
     path_policy: PathPolicy,
 ) -> SpotsLayout | ImageOnlyLayout:
     """Resolve required products and use the canonical directory name as the default frame ID.

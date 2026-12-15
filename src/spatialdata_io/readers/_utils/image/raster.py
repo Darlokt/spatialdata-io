@@ -1,8 +1,9 @@
-"""Lazy raster result and declared sample colours."""
+"""Image formats, lazy raster results and declared sample colours."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -10,10 +11,30 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
+type ImageFormat = Literal["tiff", "png", "jpeg"]
+_FORMATS: dict[str, ImageFormat] = {
+    ".tif": "tiff",
+    ".tiff": "tiff",
+    ".btf": "tiff",
+    ".png": "png",
+    ".jpg": "jpeg",
+    ".jpeg": "jpeg",
+}
+
 # The colour model a source declares for its interleaved samples axis: red,
 # green and blue samples, optionally followed by one alpha sample. Each letter
 # names one sample in order.
 type SampleColor = Literal["rgb", "rgba"]
+
+
+def image_format(path: str | Path, /, *, parameter: str = "path") -> ImageFormat:
+    """Select a decoder by the caller's filename before resolving staged links."""
+    suffix = Path(path).suffix.lower()
+    kind = _FORMATS.get(suffix)
+    if kind is None:
+        message = f"Unsupported image suffix {suffix!r} for {parameter}. Expected one of {tuple(_FORMATS)}."
+        raise ValueError(message)
+    return kind
 
 
 @dataclass(frozen=True, slots=True)

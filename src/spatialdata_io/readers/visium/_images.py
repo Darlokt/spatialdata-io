@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isclose, isfinite
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata.models import Image2DModel
@@ -51,19 +50,10 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
+    from spatialdata_io.readers._utils.image.raster import ImageFormat
     from spatialdata_io.readers.visium._geometry import Grid
     from spatialdata_io.readers.visium._layout import Original, SpatialLayout
 
-type ImageKind = Literal["tiff", "png", "jpeg"]
-
-_IMAGE_KINDS: dict[str, ImageKind] = {
-    ".btf": "tiff",
-    ".tif": "tiff",
-    ".tiff": "tiff",
-    ".png": "png",
-    ".jpeg": "jpeg",
-    ".jpg": "jpeg",
-}
 _IMAGE_AXES = ("c", "y", "x")
 
 
@@ -76,20 +66,8 @@ class ImageOptions:
     tiff_series: int | None
 
 
-def image_kind(path: str | Path) -> ImageKind:
-    """Return the decoder of a full-resolution image from its suffix."""
-    suffix = Path(path).suffix.lower()
-    if suffix not in _IMAGE_KINDS:
-        message = (
-            "fullres_image_file must be a TIFF/BigTIFF (.tif, .tiff, .btf), PNG or JPEG (.jpg, .jpeg) file; "
-            f"found suffix {suffix!r}."
-        )
-        raise ValueError(message)
-    return _IMAGE_KINDS[suffix]
-
-
 def make_image_options(
-    fullres_kind: ImageKind | None,
+    fullres_kind: ImageFormat | None,
     *,
     data_axes: str | None,
     tiff_series: int | None,

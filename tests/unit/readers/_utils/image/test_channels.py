@@ -158,6 +158,7 @@ class TestChannelSource:
     def test_volumes_and_channels_beside_samples(self, declared: str, source: str, expected: ChannelSource) -> None:
         assert channel_source(tuple(declared), tuple(source)) == expected
 
-    def test_rejects_axes_of_different_lengths(self) -> None:
-        with pytest.raises(ValueError, match="zip"):
-            channel_source(("c", "y", "x"), ("y", "x"))
+    @pytest.mark.parametrize(("declared", "source"), [("cyx", "yx"), ("cyx", "cy"), ("cy", "cyx")])
+    def test_rejects_axes_of_different_lengths(self, declared: str, source: str) -> None:
+        with pytest.raises(ValueError, match="same length"):
+            channel_source(tuple(declared), tuple(source))

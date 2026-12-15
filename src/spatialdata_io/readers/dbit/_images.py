@@ -27,7 +27,8 @@ if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers.dbit._layout import ImageKind, ImageSource
+    from spatialdata_io.readers._utils.image.raster import ImageFormat
+    from spatialdata_io.readers.dbit._layout import ImageSource
 
 _IMAGE_AXES = ("c", "y", "x")
 
@@ -43,7 +44,7 @@ class ImageGrid:
 
 
 def validate_image_options(
-    data_axes: str | None, tiff_series: int | None, tiff_level: int, *, kind: ImageKind | None
+    data_axes: str | None, tiff_series: int | None, tiff_level: int, *, kind: ImageFormat | None
 ) -> None:
     """Validate the caller's source axes and TIFF selections before any I/O.
 

@@ -12,6 +12,7 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
+from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.dbit._images import read_image
@@ -29,8 +30,7 @@ _RASTER_CONTEXT = ReaderErrorContext("test", "raster")
 
 
 def _image(path: Path) -> ImageSource:
-    kind = "png" if path.suffix == ".png" else "jpeg" if path.suffix == ".jpg" else "tiff"
-    return ImageSource(ArtifactFile(path), kind)
+    return ImageSource(ArtifactFile(path), image_format(path))
 
 
 class TestReadImage:

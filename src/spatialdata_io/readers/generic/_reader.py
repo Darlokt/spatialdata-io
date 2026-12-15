@@ -238,7 +238,7 @@ def image(  # noqa: PLR0913, RUF100
     """
     _validate_frame(coordinate_system)
     source = prepare_image(
-        Path(path).suffix.lower(),
+        path,
         coordinate_system=coordinate_system,
         data_axes=data_axes,
         tiff_series=tiff_series,
@@ -374,9 +374,7 @@ def prepare_input(  # noqa: PLR0913
     inspecting a conversion destination.
     """
     _validate_frame(coordinate_system)
-    suffix = Path(path).suffix.lower()
-
-    if suffix == ".geojson":
+    if Path(path).suffix.lower() == ".geojson":
         # Validate types first because False compares equal to the default TIFF level zero.
         validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
         validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
@@ -405,7 +403,7 @@ def prepare_input(  # noqa: PLR0913
         raise ValueError(message)
 
     return prepare_image(
-        suffix,
+        path,
         coordinate_system=coordinate_system,
         data_axes=data_axes,
         tiff_series=tiff_series,

@@ -159,6 +159,12 @@ inputs and supplies the model with axes, channels, transforms and options.
 | PNG or JPEG | `png.read_png()` and `jpeg.read_jpeg()` defer decoding until computation. Document that even a crop decodes the whole frame. |
 | Local Zarr directory or ZIP | Inspect the chosen array while its store is open. Build a `zarr.ZarrArraySource` and call `zarr.read_zarr()` for a lazy array in storage order. |
 
+For inputs that accept all six image suffixes, call
+`raster.image_format(path, parameter="fullres_image_file")` before resolving
+links. It maps `.tif`, `.tiff`, `.btf`, `.png`, `.jpg` and `.jpeg` to
+`"tiff"`, `"png"` or `"jpeg"`, ignoring case. Keep narrower format lists
+and signature-based detection in the reader.
+
 TIFF tasks reopen the source and read tiles or row bands. Pass the intended
 row size via `row_target` where applicable, then set the output chunks on
 the model. A compressed strip may require decoding the entire strip.

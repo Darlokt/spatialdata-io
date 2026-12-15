@@ -18,6 +18,7 @@ class TestVisium:
             ({"elements": ["spots", "spots"]}, ValueError, "elements"),
             ({"elements": ["table"]}, ValueError, "table"),
             ({"elements": ["fullres_image"]}, ValueError, "fullres_image_file"),
+            ({"fullres_image_file": "slide.bmp"}, ValueError, "fullres_image_file"),
             ({"elements": ["spots"], "fullres_image_file": "a.tif"}, ValueError, "fullres_image"),
             ({"elements": ["hires_image"], "counts_source": "matrix.h5"}, ValueError, "spots"),
             ({"elements": ["lowres_image"], "make_var_names_unique": False}, ValueError, "spots"),

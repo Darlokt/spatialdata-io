@@ -25,6 +25,7 @@ from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.png import read_png
+from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import (
@@ -36,23 +37,14 @@ from spatialdata_io.readers._utils.image.tiff.selection import (
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from pathlib import Path
 
     from xarray import DataArray, DataTree
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
-    from spatialdata_io.readers._utils.image.raster import LazyRaster
+    from spatialdata_io.readers._utils.image.raster import ImageFormat, LazyRaster
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-type _ImageFormat = Literal["tiff", "png", "jpeg"]
-
-_FORMATS: dict[str, _ImageFormat] = {
-    ".btf": "tiff",
-    ".tif": "tiff",
-    ".tiff": "tiff",
-    ".png": "png",
-    ".jpeg": "jpeg",
-    ".jpg": "jpeg",
-}
 _VOLUME_AXES = ("c", "z", "y", "x")
 _CANONICAL_AXES: dict[frozenset[str], tuple[str, ...]] = {
     frozenset("yx"): ("c", "y", "x"),
@@ -78,7 +70,7 @@ def _source_axes(data_axes: str) -> tuple[str, ...]:
 
 
 def prepare_image(  # noqa: PLR0913
-    suffix: str,
+    path: str | Path,
     *,
     coordinate_system: str,
     data_axes: str | None,
@@ -88,10 +80,7 @@ def prepare_image(  # noqa: PLR0913
     chunks: int | tuple[int, int, int] | tuple[int, int, int, int] | None,
 ) -> ImageInput:
     """Validate the selected decoder, axes, indices and rank-specific options before I/O."""
-    image_format = _FORMATS.get(suffix)
-    if image_format is None:
-        message = f"Unsupported image suffix {suffix!r}. Expected one of {tuple(_FORMATS)}."
-        raise ValueError(message)
+    kind = image_format(path)
     if data_axes is None:
         message = "data_axes must be provided for image inputs."
         raise ValueError(message)
@@ -99,7 +88,7 @@ def prepare_image(  # noqa: PLR0913
 
     validate_tiff_index(tiff_series, parameter="tiff_series", optional=True)
     validate_tiff_index(tiff_level, parameter="tiff_level", optional=False)
-    if image_format != "tiff" and (tiff_series is not None or tiff_level != 0):
+    if kind != "tiff" and (tiff_series is not None or tiff_level != 0):
         message = "tiff_series and tiff_level can only select TIFF-family inputs."
         raise ValueError(message)
 
@@ -108,7 +97,7 @@ def prepare_image(  # noqa: PLR0913
         raise ValueError(message)
     return ImageInput(
         coordinate_system,
-        image_format,
+        kind,
         axes,
         tiff_series,
         tiff_level,
@@ -160,7 +149,7 @@ class ImageInput:
     """
 
     coordinate_system: str
-    image_format: _ImageFormat
+    kind: ImageFormat
     axes: tuple[str, ...]
     series: int | None
     level: int
@@ -169,11 +158,11 @@ class ImageInput:
 
     def _read_raster(self, file: ArtifactFile, chunks: Mapping[str, int]) -> LazyRaster | TiffRaster:
         """Choose the lazy decoder and size TIFF row reads in the caller's storage axes."""
-        if self.image_format == "tiff":
+        if self.kind == "tiff":
             metadata = inspect_tiff(file, context=_CONTEXT)
             selection = select_level(metadata, self.series, self.level, context=_CONTEXT, option="tiff_series")
             return read_tiff(selection, context=_CONTEXT, row_target=selection.storage.row_target(chunks, self.axes))
-        if self.image_format == "png":
+        if self.kind == "png":
             return read_png(file, context=_CONTEXT)
         return read_jpeg(file, context=_CONTEXT)
 
