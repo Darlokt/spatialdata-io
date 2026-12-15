@@ -512,6 +512,32 @@ class TestNucleusCounts:
 
 
 class TestSegmentation:
+    def test_default_raw_cell_population(self, tmp_path: Path) -> None:
+        bundle = write_bundle(tmp_path, sizes=(2,))
+        result = visium_hd(tmp_path, cell_counts="raw")
+        cells = result.tables["cell_table"]
+        assert cells.obs_names.tolist() == list(CELL_IDS)
+        assert isinstance(cells.X, csr_array)
+        assert_array_equal(cells.X.toarray(), bundle.cells)
+        assert "nucleus_table" not in result.tables
+
+        matrix = tmp_path / "segmented_outputs/raw_feature_cell_matrix.h5"
+        matrix.unlink()
+        with pytest.raises(FileNotFoundError) as error:
+            visium_hd(tmp_path, cell_counts="raw")
+        assert error.value.errno == errno.ENOENT
+        assert error.value.filename == str(matrix)
+
+    def test_raw_cell_counts_require_linked_nuclei_without_cell_polygons(self, tmp_path: Path) -> None:
+        write_bundle(tmp_path, sizes=(2,))
+        (tmp_path / "segmented_outputs/cell_segmentations.geojson").unlink()
+        with pytest.raises(ValueError, match="cell_counts requires cell_table or nucleus_table"):
+            visium_hd(tmp_path, cell_counts="raw")
+
+        result = visium_hd(tmp_path, elements="all", cell_counts="raw")
+        assert "cell_table" not in result.tables
+        assert result.tables["nucleus_table"].obs_names.tolist() == list(CELL_IDS)
+
     def test_unlinked_nuclei_follow_file_order_and_source_owners(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,))
         path = tmp_path / "segmented_outputs/nucleus_segmentations.geojson"

@@ -353,6 +353,13 @@ the selected cell matrix, nucleus polygons, raw 2 µm feature counts and barcode
 mappings. Add `"cell_table"` to read cell polygons and return the cell table too.
 Selecting `"nucleus_boundaries"` alone reads the source polygons without a matrix.
 
+With the default elements, `visium_hd("outs", cell_counts="raw")` requires
+cell polygons and `raw_feature_cell_matrix.h5`. On a bins-only native export
+or one with only unlinked nuclei, this raises `ValueError`. Omit `cell_counts`
+to read those products, or select `"nucleus_table"` when its inputs are
+available. If cell polygons are present and the requested raw matrix is
+missing, the reader raises `FileNotFoundError` with the matrix path.
+
 ### Original microscope image
 
 Supply the exact image used for registration with `fullres_image_file`.

@@ -403,6 +403,8 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
         or raw probes with ``bin_sizes=(2,)``.
     cell_counts
         Filtered or raw cell matrix defining both linked segmentation populations.
+        Choosing ``"raw"`` requires a cell or nucleus table. With default
+        elements this requires a cell table because nuclei are unlinked.
     make_var_names_unique
         Append numeric suffixes to repeated feature names in ``var_names``.
         Select individual genes after reading using ``var["gene_ids"]``.

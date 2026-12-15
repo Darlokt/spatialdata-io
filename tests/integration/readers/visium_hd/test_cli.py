@@ -150,14 +150,23 @@ class TestVisiumHDCommand:
         assert table.obs["filtered_barcodes"].tolist() == [False, True, True]
         assert table.obs["instance_id"].tolist() == restored.shapes["square_002um"].index.tolist()
 
-    def test_missing_requested_image(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("options", "error", "message"),
+        [
+            (["--elements", "hires_image"], FileNotFoundError, "tissue_hires_image.png"),
+            (["--cell-counts", "raw"], ValueError, "cell_counts requires cell_table or nucleus_table"),
+        ],
+    )
+    def test_unavailable_product(
+        self, tmp_path: Path, options: list[str], error: type[Exception], message: str
+    ) -> None:
         bundle = write_bundle(tmp_path / "outs", sizes=(2,), segmented=False)
         output = tmp_path / "result.zarr"
         invoked = CliRunner().invoke(
             visium_hd_command,
-            ["--input", str(bundle.root), "--output", str(output), "--elements", "hires_image"],
+            ["--input", str(bundle.root), "--output", str(output), *options],
         )
         assert invoked.exit_code == 1
-        assert isinstance(invoked.exception, FileNotFoundError)
-        assert "tissue_hires_image.png" in str(invoked.exception)
+        assert isinstance(invoked.exception, error)
+        assert message in str(invoked.exception)
         assert not output.exists()

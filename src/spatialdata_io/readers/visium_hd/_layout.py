@@ -564,8 +564,8 @@ def _validate_products(
     *,
     has_bins: bool,
 ) -> None:
-    """Reject discovery options without a matching product."""
-    if selection.elements != "all":
+    """Check defaults and "all" once discovery establishes the available products."""
+    if selection.explicit_elements is not None:
         return
     if selection.cell_counts != "filtered" and not isinstance(segmentation, Cells | NucleusTable):
         message = "cell_counts requires cell_table or nucleus_table."

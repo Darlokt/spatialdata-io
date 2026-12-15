@@ -100,7 +100,7 @@ if TYPE_CHECKING:
     type=click.Choice(["filtered", "raw"]),
     default="filtered",
     show_default=True,
-    help="Select the cell matrix population.",
+    help="Select the cell matrix population. Raw requires a cell or nucleus table.",
 )
 @click.option(
     "--make-var-names-unique/--no-make-var-names-unique",
