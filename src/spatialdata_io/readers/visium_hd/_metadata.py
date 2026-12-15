@@ -37,6 +37,10 @@ inverses. The declared ``bin_size_um`` must match its directory, and
 ``bin_size_um / spot_diameter_fullres`` must agree with ``microns_per_pixel``
 to relative tolerance 1e-12. Preserve that nominal microscope pitch in
 metadata. The manufactured 2 µm grid calibrates the slide frame.
+With native calibration, validate each selected declaration independently.
+For deposits, including explicit source points, require the same nominal
+pixel size across the selected grids and publish their preview scales.
+All declarations are read eagerly and their files closed before grid scans.
 
 ``feature_slice.h5`` (``hd_feature_slice.h5`` in 3.0) holds a JSON
 ``metadata_json`` attribute, of which the reader consumes::
@@ -112,10 +116,9 @@ class ScaleFactors:
 
 @dataclass(frozen=True, slots=True)
 class SourceMetadata:
-    """Grid dimensions and forward maps retained after closing the feature slice."""
+    """Grid shape in row, column order and forward maps retained after closing the feature slice."""
 
-    nrows: int
-    ncols: int
+    shape: tuple[int, int]
     microscope: NDArray[np.float64] | None
     cytassist: NDArray[np.float64] | None
 
@@ -129,7 +132,9 @@ def _positive(values: dict[str, object], name: str, *, path: ArtifactFile, conte
     return float(value)
 
 
-def read_bin_scale_factors(path: ArtifactFile, size_um: int, *, version: str | None) -> ScaleFactors:
+def read_bin_scale_factors(
+    path: ArtifactFile, size_um: int, *, version: str | None, reference_pixel_size: float | None = None
+) -> ScaleFactors:
     """Read raster scales and validate the expected bin's nominal calibration."""
     context = ReaderErrorContext("visium_hd", "scale factors", version)
     values = read_json_object(path, context=context)
@@ -152,6 +157,14 @@ def read_bin_scale_factors(path: ArtifactFile, size_um: int, *, version: str | N
             expected="bin_size_um / spot_diameter_fullres = microns_per_pixel",
         )
 
+    if reference_pixel_size is not None and not math.isclose(
+        factors.microns_per_pixel, reference_pixel_size, rel_tol=1e-12
+    ):
+        raise context.error(
+            path,
+            found=f"microns_per_pixel={factors.microns_per_pixel}",
+            expected=f"the same microns_per_pixel={reference_pixel_size} across selected grids",
+        )
     return factors
 
 
@@ -351,31 +364,22 @@ def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMe
     if pitch != SPOT_PITCH_UM:
         raise context.error(path, found=f"spot_pitch={pitch!r}", expected="the supported 2 micrometre HD grid pitch")
 
-    return SourceMetadata(
-        _dimension(values, "nrows", path=path, context=context),
-        _dimension(values, "ncols", path=path, context=context),
-        microscope,
-        cytassist,
-    )
+    rows = _dimension(values, "nrows", path=path, context=context)
+    cols = _dimension(values, "ncols", path=path, context=context)
+    return SourceMetadata((rows, cols), microscope, cytassist)
 
 
 def deposited_metadata(layout: DepositedBins) -> dict[str, JsonValue]:
-    """Require one pixel scale across grids before combining their stored positions."""
+    """Publish preview scales for grids that share the finest grid's nominal pixel size."""
     version = layout.identity.spaceranger_version
     bins: dict[str, JsonValue] = {}
     pixel_size = None
-
     for source in layout.bins:
-        scales = read_bin_scale_factors(source.scale_factors, source.size_um, version=version)
+        scales = read_bin_scale_factors(
+            source.scale_factors, source.size_um, version=version, reference_pixel_size=pixel_size
+        )
         if pixel_size is None:
             pixel_size = scales.microns_per_pixel
-        elif not math.isclose(scales.microns_per_pixel, pixel_size, rel_tol=1e-12):
-            raise ReaderErrorContext("visium_hd", "scale factors", version).error(
-                source.scale_factors,
-                found=f"microns_per_pixel={scales.microns_per_pixel}",
-                expected=f"the same microns_per_pixel={pixel_size} across selected grids",
-            )
-
         bins[f"square_{source.size_um:03d}um"] = {
             "bin_size_um": source.size_um,
             "tissue_hires_scalef": scales.hires,

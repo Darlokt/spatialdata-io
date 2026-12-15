@@ -17,6 +17,8 @@ errors in micrometres recorded on each image. Previews first scale by
 a preview changes its dimensions but never this scale.
 
 The CytAssist camera has a separate projective map in the feature slice.
+The reader pairs a selected TIFF with its validated map before scanning
+positions. Only lazy image tasks need the file after construction.
 Resample it lazily onto an axis-aligned physical grid using bilinear
 interpolation and attach a scale and translation into ``global``.
 
@@ -57,7 +59,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.visium_hd._layout import FullresImageSource, ImageLayout
-    from spatialdata_io.readers.visium_hd._metadata import ScaleFactors, SourceMetadata
+    from spatialdata_io.readers.visium_hd._metadata import ScaleFactors
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
 _AXES = ("c", "y", "x")
@@ -70,6 +72,14 @@ class ImageOptions:
     raster: RasterOptions
     data_axes: str | None
     tiff_series: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class CytAssistImage:
+    """Selected CytAssist TIFF and its validated spot-to-camera homography."""
+
+    path: ArtifactFile
+    spot_to_image: NDArray[np.float64]
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,20 +156,11 @@ def _parse(
     )
 
 
-def _registration_attrs(frame: SlideFrame, scales: ScaleFactors) -> dict[str, float]:
-    """Record the fitted microscope affine residuals and nominal source calibration."""
-    return {
-        "registration_max_residual_um": frame.max_residual_um,
-        "registration_rms_residual_um": frame.rms_residual_um,
-        "space_ranger_microns_per_pixel": scales.microns_per_pixel,
-    }
-
-
 def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calibration, options and version.
     layout: ImageLayout,
     frame: SlideFrame,
     scales: ScaleFactors,
-    source: SourceMetadata | None,
+    cytassist: CytAssistImage | None,
     options: ImageOptions,
     *,
     version: str | None,
@@ -204,29 +205,26 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
     if fullres is not None:
         images["fullres_image"] = _parse(fullres, frame.image_pixels_to_global, options.raster)
 
+    # Only microscope images use the fitted affine and the nominal source calibration.
     for image in images.values():
-        image.attrs.update(_registration_attrs(frame, scales))
+        image.attrs.update(
+            registration_max_residual_um=frame.max_residual_um,
+            registration_rms_residual_um=frame.rms_residual_um,
+            space_ranger_microns_per_pixel=scales.microns_per_pixel,
+        )
 
-    if layout.cytassist is not None:
-        images["cytassist_image"] = _cytassist_image(layout.cytassist, frame, source, options.raster, version=version)
+    if cytassist is not None:
+        images["cytassist_image"] = _cytassist_image(cytassist, frame, options.raster, version=version)
 
     return images
 
 
 def _cytassist_image(
-    path: ArtifactFile,
-    frame: SlideFrame,
-    source: SourceMetadata | None,
-    options: RasterOptions,
-    *,
-    version: str | None,
+    source: CytAssistImage, frame: SlideFrame, options: RasterOptions, *, version: str | None
 ) -> DataArray | DataTree:
     """Register native CytAssist pixels in the slide frame by lazy bilinear resampling."""
     registration = ReaderErrorContext("visium_hd", "CytAssist registration", version)
-    if source is None or source.cytassist is None:
-        message = "CytAssist registration was not resolved during metadata validation."
-        raise RuntimeError(message)
-
+    path = source.path
     context = ReaderErrorContext("visium_hd", "CytAssist image", version)
     metadata = inspect_tiff(path, context=context)
     selection = select_level(metadata, None, 0, context=context)
@@ -234,7 +232,7 @@ def _cytassist_image(
     pixels, channels = normalize_cyx_image(raster, None, context=context)
 
     try:
-        warped, matrix = warp_cytassist(pixels, frame, source.cytassist, options, context=registration)
+        warped, matrix = warp_cytassist(pixels, frame, source.spot_to_image, options, context=registration)
     except ReaderFormatError as error:
         raise registration.error(path, found=error.found, expected=error.expected) from error
     parsed = _parse(_Image(warped, channels), matrix, options)

@@ -10,6 +10,11 @@ The slide is a manufactured continuous grid of 2 x 2 µm squares, so grid
 micrometres are ``2 * (index + 0.5)`` at a square's centre. Space Ranger
 registers the grid to the microscope image with one homography ``H``
 (spot -> image pixels), declared by the feature slice or fitted from the 2 µm positions.
+When only coarser bins are available, undo Space Ranger's constant
+pixel offset to recover the native map from the finest selected grid.
+The positions reader supplies landmarks and affine fit parameters from
+bounded batches. These numerical operations use in-memory arrays and
+leave the input matrices unchanged.
 
 ``global`` is grid micrometres, rigidly rotated (and, if the image is mirrored
 relative to the slide, reflected) so that the tissue appears as in the
@@ -25,6 +30,8 @@ References
 ----------
 - `10x Genomics, Space Ranger spatial outputs
   <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/spatial-outputs>`_
+- `10x Genomics, Space Ranger bin position calculation
+  <https://github.com/10XGenomics/spaceranger/blob/0bc95c49e1c4db6247a97ed57998f7fe3719e2fa/lib/rust/spatial/src/stages/bin_count_matrix.rs#L99-L124>`_
 - `10x Genomics, Space Ranger segmented outputs
   <https://www.10xgenomics.com/support/software/space-ranger/latest/analysis/outputs/segmented-outputs>`_
 """
@@ -40,6 +47,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 SPOT_PITCH_UM = 2.0
 _PROJECTIVE_COEFFICIENTS = 8
@@ -60,7 +68,13 @@ class SlideFrame:
     rms_residual_um: float
 
 
-def check_footprint(matrix: NDArray[np.float64], corners: NDArray[np.float64], *, context: ReaderErrorContext) -> None:
+def check_footprint(
+    matrix: NDArray[np.float64],
+    corners: NDArray[np.float64],
+    *,
+    context: ReaderErrorContext,
+    path: ArtifactFile | None = None,
+) -> None:
     """Reject horizons between sampled sites, including the outer half-pitch.
 
     The homogeneous denominator is affine. Its extrema on a rectangle
@@ -70,6 +84,7 @@ def check_footprint(matrix: NDArray[np.float64], corners: NDArray[np.float64], *
         values = corners @ matrix[2, :2] + matrix[2, 2]
     if not np.isfinite(values).all() or values.min() <= 0 <= values.max():
         raise context.error(
+            path,
             found="projective horizon intersects the image or slide",
             expected="a finite continuous registration over the entire footprint",
         )
@@ -130,9 +145,9 @@ def fit_homography(
 ) -> NDArray[np.float64]:
     """Fit a normalized projective map from well-spread validated correspondences.
 
-    Pair native (column, row) sites with full-resolution image (x, y)
+    Pair reference grid (column, row) sites with full-resolution image (x, y)
     pixels. Normalize both axes for the least-squares solve and return the
-    map in the original units. Reject degenerate samples and singular maps.
+    read-only map in the original units. Reject degenerate samples and singular maps.
     """
     source_mean, target_mean = source.mean(axis=0), target.mean(axis=0)
     source_scale, target_scale = source.std(axis=0), target.std(axis=0)
@@ -166,4 +181,49 @@ def fit_homography(
         raise context.error(found="singular fitted homography", expected="an invertible two-dimensional registration")
 
     matrix = target_denormalizer @ normalized_matrix @ source_normalizer
-    return matrix / matrix[2, 2]
+    matrix = matrix / matrix[2, 2]
+    matrix.flags.writeable = False
+    return matrix
+
+
+def native_map(coarse: NDArray[np.float64], factor: int, context: ReaderErrorContext) -> NDArray[np.float64]:
+    """Recover the native homography from the producer's fixed coarse-bin offset.
+
+    For C(u) = H(k u) + d, the offset d cancels in
+    (C((k-1)/k, (k-1)/k) - C(0, 0)) / 2. Undo it before predicting
+    positions at other resolutions. No native edge count is needed.
+    """
+    if factor == 1:
+        return coarse
+    t = (factor - 1) / factor
+    corners = apply_projective(coarse, np.array([[0, 0], [t, t]]), context=context)
+
+    translation = np.eye(3)
+    translation[:2, 2] = (corners[0] - corners[1]) / 2
+
+    native = translation @ coarse @ np.diag([1 / factor, 1 / factor, 1])
+    native.flags.writeable = False
+    return native
+
+
+def orient_frame(
+    linear: NDArray[np.float64], origin: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Orient the physical grid like the image, retaining any reflection and all slide distances.
+
+    The fit maps image pixels to manufactured grid micrometres. Return
+    the rigid grid-to-global map and the corresponding image-to-global
+    affine. Both place the fitted image origin at zero.
+    """
+    left, _, right = np.linalg.svd(linear)
+    # Keep reflections: changing the determinant would mirror the tissue relative to its image.
+    orthogonal = left @ right
+
+    rigid = np.eye(3)
+    rigid[:2, :2] = orthogonal.T
+    rigid[:2, 2] = -orthogonal.T @ origin
+
+    affine = np.eye(3)
+    affine[:2, :2] = orthogonal.T @ linear
+    rigid.flags.writeable = affine.flags.writeable = False
+    return rigid, affine

@@ -61,6 +61,8 @@ from spatialdata_io.readers.visium_hd._transforms import (
     apply_projective,
     check_footprint,
     fit_homography,
+    native_map,
+    orient_frame,
 )
 
 if TYPE_CHECKING:
@@ -108,31 +110,33 @@ def read_grid_shape(positions: ArtifactFile, *, version: str | None) -> tuple[in
         if source.metadata.num_rows == 0:
             raise _context(version).error(positions, found="zero position rows", expected="a nonempty rectangular grid")
 
+        # Parquet statistics use leaf indices, including leaves of unrelated nested fields.
         indices = [
             next(i for i in range(source.metadata.num_columns) if source.schema.column(i).path == name)
             for name in ("array_row", "array_col")
         ]
         maxima = [-1, -1]
-        have_statistics = True
         for i in range(source.metadata.num_row_groups):
             group = source.metadata.row_group(i)
             for axis, column in enumerate(indices):
                 statistics = group.column(column).statistics
                 if statistics is None or not statistics.has_min_max:
-                    have_statistics = False
-                    break
+                    return _scan_grid_shape(source, positions, version=version)
                 maxima[axis] = max(maxima[axis], int(statistics.max))
-
-        if not have_statistics:
-            maxima = [-1, -1]
-            for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=["array_row", "array_col"]):
-                for axis, name in enumerate(("array_row", "array_col")):
-                    column = batch.column(name)
-                    if column.null_count:
-                        raise _context(version).error(positions, found=f"null {name}", expected="nonnull grid indices")
-                    maxima[axis] = max(maxima[axis], int(column.to_numpy().max(initial=0)))
-
         return maxima[0] + 1, maxima[1] + 1
+
+
+def _scan_grid_shape(source: pq.ParquetFile, positions: ArtifactFile, *, version: str | None) -> tuple[int, int]:
+    """Project just the grid indices if any row group lacks usable statistics."""
+    columns = ["array_row", "array_col"]
+    maxima = [-1, -1]
+    for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=columns):
+        for axis, name in enumerate(columns):
+            column = batch.column(name)
+            if column.null_count:
+                raise _context(version).error(positions, found=f"null {name}", expected="nonnull grid indices")
+            maxima[axis] = max(maxima[axis], int(column.to_numpy().max(initial=0)))
+    return maxima[0] + 1, maxima[1] + 1
 
 
 def _check_grid_size(
@@ -269,14 +273,13 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
     selected = _PositionSelection(matrix_path, shape, names, size_um, version=version)
     registration = ReaderErrorContext("visium_hd", f"{size_um} micrometre positions", version)
     factor = size_um // 2
+    offset = None
     if frame is not None:
         # Space Ranger offsets coarse centres by half the image span of the first block of native sites.
         corners = apply_projective(
             frame.spot_to_image, np.array([[0, 0], [factor - 1, factor - 1]], dtype=np.float64), context=registration
         )
         offset = (corners[1] - corners[0]) / 2
-    else:
-        offset = None
 
     # Verify the entire observed grid, including positions outside the matrix.
     with _open(positions, version=version) as source:
@@ -287,8 +290,8 @@ def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, 
                     frame.spot_to_image,
                     factor * _grid(batch),
                     _pixels(batch) - offset,
-                    positions=positions,
-                    registration=registration,
+                    positions,
+                    registration,
                     description="cross-bin",
                 )
             selected.add(batch, indices)
@@ -299,9 +302,9 @@ def _check_registration(  # noqa: PLR0913, RUF100 - Explicit native registration
     matrix: NDArray[np.float64],
     grid: NDArray[np.float64],
     pixels: NDArray[np.float64],
-    *,
     positions: ArtifactFile,
     registration: ReaderErrorContext,
+    *,
     description: str,
 ) -> None:
     """Check every supplied pixel centre against its projective position."""
@@ -375,20 +378,6 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
     return frame, selected.to_frame() if selected is not None else None
 
 
-def _check_domain(
-    homography: NDArray[np.float64], shape: tuple[int, int], path: ArtifactFile, context: ReaderErrorContext
-) -> None:
-    """Reject a projective horizon anywhere in the slide, including the outer half-pitch."""
-    # Native coordinates name centres. The continuous slide extends half
-    # a pitch beyond the first and last centres, including at the edges.
-    height, width = shape
-    corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64) - 0.5
-    try:
-        check_footprint(homography, corners, context=context)
-    except ReaderFormatError as error:
-        raise context.error(path, found=error.found, expected=error.expected) from error
-
-
 def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     source: pq.ParquetFile,
     positions: ArtifactFile,
@@ -408,8 +397,9 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     in micrometres and checks any inferred homography against every site.
     """
     version = registration.detected_version
-    sample_rows = np.unique([0, shape[0] // 2, shape[0] - 1])
-    sample_cols = np.unique([0, shape[1] // 2, shape[1] - 1])
+    height, width = shape
+    sample_rows = (0, height // 2, height - 1)
+    sample_cols = (0, width // 2, width - 1)
     sample_source: list[NDArray[np.float64]] = []
     sample_target: list[NDArray[np.float64]] = []
 
@@ -426,14 +416,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
             sample_source.append(grid[sample])
             sample_target.append(pixels[sample])
         else:
-            _check_registration(
-                microscope,
-                grid,
-                pixels,
-                positions=positions,
-                registration=registration,
-                description="declared microscope",
-            )
+            _check_registration(microscope, grid, pixels, positions, registration, description="declared microscope")
 
         # Fit image pixels to manufactured bin centres in micrometres.
         values = np.column_stack((pixels, size_um * (grid + 0.5)))
@@ -450,15 +433,16 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     homography = microscope
     if homography is None:
         homography = fit_homography(np.concatenate(sample_source), np.concatenate(sample_target), context=registration)
-        homography.flags.writeable = False
-
     path = registration_path if microscope is not None and registration_path is not None else positions
-    _check_domain(homography, shape, path, registration)
+
+    # Grid indices denote centres. The continuous slide extends half a pitch beyond them.
+    corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64) - 0.5
+    check_footprint(homography, corners, context=registration, path=path)
     linear = np.linalg.solve(covariance[:2, :2], covariance[:2, 2:]).T
     if not np.isfinite(linear).all() or np.linalg.matrix_rank(linear) < linear.shape[0]:
         raise registration.error(positions, found="singular affine fit", expected="a finite full-rank registration")
     origin = mean[2:] - linear @ mean[:2]
-    rigid, affine = _orient_frame(linear, origin)
+    rigid, affine = orient_frame(linear, origin)
 
     maximum = 0.0
     squared_sum = 0.0
@@ -466,9 +450,7 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
     for batch in source.iter_batches(batch_size=POSITION_BATCH_SIZE, columns=_COORDINATE_COLUMNS):
         grid, pixels = _grid(batch), _pixels(batch)
         if microscope is None:
-            _check_registration(
-                homography, grid, pixels, positions=positions, registration=registration, description="fitted"
-            )
+            _check_registration(homography, grid, pixels, positions, registration, description="fitted")
 
         residual = pixels @ linear.T + origin - size_um * (grid + 0.5)
         squared = np.einsum("ij,ij->i", residual, residual)
@@ -477,50 +459,6 @@ def _fit(  # noqa: PLR0913 - Calibration inputs and the two artifact contexts.
 
     if not np.isfinite(squared_sum):
         raise registration.error(positions, found="nonfinite residual", expected="finite affine residuals")
-    for matrix in (rigid, affine):
-        matrix.flags.writeable = False
     return SlideFrame(
-        _native_map(homography, size_um // 2, registration), rigid, affine, maximum, float(np.sqrt(squared_sum / count))
+        native_map(homography, size_um // 2, registration), rigid, affine, maximum, float(np.sqrt(squared_sum / count))
     )
-
-
-def _native_map(coarse: NDArray[np.float64], factor: int, context: ReaderErrorContext) -> NDArray[np.float64]:
-    """Recover the native homography from the producer's fixed coarse-bin offset.
-
-    For C(u) = H(k u) + d, the offset d cancels in
-    (C((k-1)/k, (k-1)/k) - C(0, 0)) / 2. Undo it before predicting
-    positions at other resolutions. No native edge count is needed.
-    """
-    if factor == 1:
-        return coarse
-    t = (factor - 1) / factor
-    corners = apply_projective(coarse, np.array([[0, 0], [t, t]]), context=context)
-
-    translation = np.eye(3)
-    translation[:2, 2] = (corners[0] - corners[1]) / 2
-
-    native = translation @ coarse @ np.diag([1 / factor, 1 / factor, 1])
-    native.flags.writeable = False
-    return native
-
-
-def _orient_frame(
-    linear: NDArray[np.float64], origin: NDArray[np.float64]
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Orient the physical grid like the image, retaining any reflection and all slide distances.
-
-    The fit maps image pixels to manufactured grid micrometres. Return
-    the rigid grid-to-global map and the corresponding image-to-global
-    affine. Both place the fitted image origin at zero.
-    """
-    left, _, right = np.linalg.svd(linear)
-    # Keep reflections: changing the determinant would mirror the tissue relative to its image.
-    orthogonal = left @ right
-
-    rigid = np.eye(3)
-    rigid[:2, :2] = orthogonal.T
-    rigid[:2, 2] = -orthogonal.T @ origin
-
-    affine = np.eye(3)
-    affine[:2, :2] = orthogonal.T @ linear
-    return rigid, affine

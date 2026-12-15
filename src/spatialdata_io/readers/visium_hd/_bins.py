@@ -3,7 +3,12 @@
 Matrix order determines instance identifiers. Native reads reuse positions
 from slide calibration. For deposits, the finest selected grid supplies
 the common registration and each additional grid independently checks it.
-An explicit source-points request bypasses physical registration.
+When that grid has too few independent sites, automatic selection falls
+back to the stored pixel positions. An explicit source-points request
+bypasses physical registration. Both paths reuse the reference shape,
+which can require a scan of the grid indices if Parquet statistics are
+missing. Each remaining grid is read and aligned in turn. Tables and
+square geometries are eager, while label pixels remain lazy.
 
 References
 ----------
@@ -79,8 +84,10 @@ def aligned_bins(
         yield size, grid, counts, aligned
 
 
-def _source_points(layout: DepositedBins, attrs: dict[str, JsonValue], *, make_var_names_unique: bool) -> SpatialData:
-    """Read each deposited grid independently without projecting a slide extent."""
+def _source_points(
+    layout: DepositedBins, shape: tuple[int, int], attrs: dict[str, JsonValue], *, make_var_names_unique: bool
+) -> SpatialData:
+    """Reuse the first grid's shape and read the rest without projecting a slide extent."""
     attrs.update(
         bin_geometry="source_points",
         registration_source="unregistered",
@@ -92,8 +99,8 @@ def _source_points(layout: DepositedBins, attrs: dict[str, JsonValue], *, make_v
     points: dict[str, dd.DataFrame] = {}
     tables: dict[str, AnnData] = {}
 
-    for source in layout.bins:
-        grid = read_grid_shape(source.positions, version=version)
+    for index, source in enumerate(layout.bins):
+        grid = shape if index == 0 else read_grid_shape(source.positions, version=version)
         counts, aligned = _read_bin(source, grid, None, version=version)
 
         name, target, table = make_source_points(
@@ -180,26 +187,24 @@ def read_deposited_bins(
 ) -> SpatialData:
     """Use the finest selected grid as the common registration witness for a reduced deposit."""
     attrs = {**dataset_metadata(layout.identity), **deposited_metadata(layout)}
-    if bin_geometry == "source_points":
-        return _source_points(layout, attrs, make_var_names_unique=make_var_names_unique)
-
-    # Four points can determine a homography without testing its predictions.
     reference = layout.bins[0]
     version = layout.identity.spaceranger_version
     size = reference.size_um
     shape = read_grid_shape(reference.positions, version=version)
 
-    if min(shape) == 1 or shape == (2, 2):
-        if bin_geometry != "auto":
+    # Four points can determine a homography without testing its predictions.
+    if bin_geometry == "source_points" or min(shape) == 1 or shape == (2, 2):
+        if bin_geometry in ("labels", "squares"):
             raise ReaderErrorContext("visium_hd", "coarse registration", version).error(
                 reference.positions, found=f"grid {shape}", expected="a two-dimensional grid with more than four sites"
             )
 
-        result = _source_points(layout, attrs, make_var_names_unique=make_var_names_unique)
-        warn_user(
-            f"visium_hd: no native 2 µm grid and too few independent sites in {shape} for registration. "
-            "Returning only bin points and linked tables in fullres_pixels without global calibration."
-        )
+        result = _source_points(layout, shape, attrs, make_var_names_unique=make_var_names_unique)
+        if bin_geometry == "auto":
+            warn_user(
+                f"visium_hd: no native 2 µm grid and too few independent sites in {shape} for registration. "
+                "Returning only bin points and linked tables in fullres_pixels without global calibration."
+            )
         return result
 
     counts = read_counts(reference.matrix.path, role=reference.matrix.role, version=version)

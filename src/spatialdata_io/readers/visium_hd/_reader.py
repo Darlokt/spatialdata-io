@@ -38,7 +38,7 @@ from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.visium_hd._bins import aligned_bins, bin_products, read_deposited_bins
 from spatialdata_io.readers.visium_hd._cells import read_segmentations
 from spatialdata_io.readers.visium_hd._counts import read_counts, validate_population
-from spatialdata_io.readers.visium_hd._images import make_image_options, read_images
+from spatialdata_io.readers.visium_hd._images import CytAssistImage, make_image_options, read_images
 from spatialdata_io.readers.visium_hd._layout import (
     BinCounts,
     BinGeometry,
@@ -106,31 +106,25 @@ def _choice(value: object, *, parameter: str, choices: tuple[str, ...]) -> None:
         raise ValueError(message)
 
 
-def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFactors, tuple[int, int]]:
+def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFactors, CytAssistImage | None]:
     """Check selected calibrations and registration prerequisites before a grid scan."""
     version = layout.identity.spaceranger_version
     metadata = None if layout.feature_slice is None else read_source_metadata(layout.feature_slice, version=version)
-    if (
-        layout.images is not None
-        and layout.images.cytassist is not None
-        and (metadata is None or metadata.cytassist is None)
-    ):
-        raise ReaderErrorContext("visium_hd", "CytAssist registration", version).error(
-            layout.feature_slice,
-            found="null CytAssist transform matrices",
-            expected="a non-null CytAssist matrix pair for requested image placement",
-        )
+    cytassist = None
+    if layout.images is not None and layout.images.cytassist is not None:
+        if metadata is None or metadata.cytassist is None:
+            raise ReaderErrorContext("visium_hd", "CytAssist registration", version).error(
+                layout.feature_slice,
+                found="null CytAssist transform matrices",
+                expected="a non-null CytAssist matrix pair for requested image placement",
+            )
+        cytassist = CytAssistImage(layout.images.cytassist, metadata.cytassist)
 
     scales = read_bin_scale_factors(layout.base_scale_factors, 2, version=version)
     for source in layout.coarse:
         read_bin_scale_factors(source.scale_factors, source.size_um, version=version)
 
-    shape = (
-        read_grid_shape(layout.base_positions, version=version)
-        if metadata is None
-        else (metadata.nrows, metadata.ncols)
-    )
-    return metadata, scales, shape
+    return metadata, scales, cytassist
 
 
 def _raw_for_nuclei(layout: VisiumHDLayout, native: Counts | None, shape: tuple[int, int]) -> Counts | None:
@@ -370,7 +364,8 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
         )
 
     version = layout.identity.spaceranger_version
-    metadata, scales, shape = _metadata(layout)
+    metadata, scales, cytassist = _metadata(layout)
+    shape = metadata.shape if metadata is not None else read_grid_shape(layout.base_positions, version=version)
 
     native = read_counts(layout.native.path, role=layout.native.role, version=version) if layout.native else None
     frame, positions = fit_slide_frame(
@@ -408,7 +403,7 @@ def visium_hd(  # noqa: PLR0913 - Explicit format choices.
     tables.update(bin_tables)
 
     images = (
-        {} if layout.images is None else read_images(layout.images, frame, scales, metadata, options, version=version)
+        {} if layout.images is None else read_images(layout.images, frame, scales, cytassist, options, version=version)
     )
 
     result = SpatialData(images=images, shapes=shapes, labels=labels, tables=tables)

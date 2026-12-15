@@ -25,7 +25,7 @@ from xarray import DataArray
 
 from spatialdata_io import visium_hd
 from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers.visium_hd import _reader
+from spatialdata_io.readers.visium_hd import _metadata, _reader
 from tests._assertions import json_object, numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
 from tests.integration._elements import check_all_products
@@ -89,18 +89,25 @@ class TestSourcePoints:
         assert_array_equal(matrix.toarray(), bundle.raw[16])
 
     @pytest.mark.parametrize("elements", [None, "all"])
-    def test_insufficient_landmarks(self, tmp_path: Path, elements: Literal["all"] | None) -> None:
+    def test_insufficient_landmarks(
+        self, tmp_path: Path, elements: Literal["all"] | None, mocker: MockerFixture
+    ) -> None:
         bundle = write_bundle(tmp_path, sizes=(16,), segmented=False)
         path = tmp_path / "binned_outputs/square_016um"
         positions = path / "spatial/tissue_positions.parquet"
         subset = pq.read_table(positions).take([0, 1, 3, 4])
-        pq.write_table(subset, positions)
+        pq.write_table(subset, positions, write_statistics=False)
         write_counts(
             path / "filtered_feature_bc_matrix.h5", bundle.raw[16][[0]], subset["barcode"][:1].to_pylist(), "4.1.0"
         )
 
+        reads = mocker.spy(pq.ParquetFile, "iter_batches")
         with pytest.warns(UserWarning, match="too few independent sites.*fullres_pixels"):
             result = visium_hd(tmp_path, elements=elements)
+        assert [call.kwargs["columns"] for call in reads.call_args_list] == [
+            ["array_row", "array_col"],
+            ["barcode", "in_tissue", "array_row", "array_col", "pxl_row_in_fullres", "pxl_col_in_fullres"],
+        ]
         assert list(result.points) == ["square_016um"]
         assert json_object(result.attrs, "visium_hd")["registration_source"] == "unregistered"
 
@@ -133,8 +140,10 @@ class TestSourcePoints:
         values["spot_diameter_fullres"] /= 2
         path.write_text(json.dumps(values))
 
-        with pytest.raises(ReaderFormatError, match="same microns_per_pixel"):
+        with pytest.raises(ReaderFormatError, match="same microns_per_pixel") as error:
             visium_hd(tmp_path)
+        assert error.value.path == path
+        assert error.value.context == ReaderErrorContext("visium_hd", "scale factors", "4.1.0")
 
     def test_auto_preserves_required_products(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(16,), segmented=False)
@@ -574,6 +583,18 @@ class TestSegmentation:
 
 
 class TestRegistration:
+    @pytest.mark.parametrize("geometry", ["auto", "source_points"])
+    def test_reads_only_required_scales_once(
+        self, tmp_path: Path, mocker: MockerFixture, geometry: Literal["auto", "source_points"]
+    ) -> None:
+        write_bundle(tmp_path, sizes=(2, 6, 8, 16), segmented=False)
+        reads = mocker.spy(_metadata, "read_json_object")
+        visium_hd(tmp_path, bin_sizes=(8, 16), bin_geometry=geometry)
+        sizes = (2, 8, 16) if geometry == "auto" else (8, 16)
+        assert [call.args[0] for call in reads.call_args_list] == [
+            tmp_path / f"binned_outputs/square_{size:03d}um/spatial/scalefactors_json.json" for size in sizes
+        ]
+
     def test_native_bins_align_during_calibration(self, tmp_path: Path, mocker: MockerFixture) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
         reads = mocker.spy(pq.ParquetFile, "iter_batches")
@@ -664,12 +685,15 @@ class TestRegistration:
             visium_hd(tmp_path, bin_sizes=(8,))
         assert str(native) in str(error.value)
 
-    def test_null_cytassist_transform(self, tmp_path: Path) -> None:
+    def test_null_cytassist_transform(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path, sizes=(2,), images=True, null_pair="cytassist")
         result = visium_hd(tmp_path, elements=("hires_image",))
         assert set(result.images) == {"hires_image"}
+        reads = mocker.spy(pq.ParquetFile, "iter_batches")
         with pytest.raises(ReaderFormatError, match="null CytAssist") as error:
             visium_hd(tmp_path, elements=("cytassist_image",))
+        reads.assert_not_called()
+        assert error.value.context == ReaderErrorContext("visium_hd", "CytAssist registration", "4.1.0")
         assert error.value.path == tmp_path / "feature_slice.h5"
 
 

@@ -62,13 +62,17 @@ class TestReadGridShape:
 
     def test_footer_statistics(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
+        path = _positions(tmp_path)
+        table = pq.read_table(path).slice(0, 51)
+        nested = pa.array([{"a": 90, "b": 91}] * len(table))
+        pq.write_table(table.add_column(0, "extra", nested), path, row_group_size=12)
         mocker.patch.object(pq.ParquetFile, "iter_batches", side_effect=AssertionError("unexpected positions decoding"))
-        assert read_grid_shape(_positions(tmp_path), version=VERSION) == (17, 17)
+        assert read_grid_shape(path, version=VERSION) == (3, 17)
 
     def test_projected_fallback(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
         path = _positions(tmp_path)
-        pq.write_table(pq.read_table(path), path, write_statistics=False)
+        pq.write_table(pq.read_table(path), path, write_statistics=["array_row"], row_group_size=32)
         assert read_grid_shape(path, version=VERSION) == (17, 17)
 
     @pytest.mark.parametrize("invalid", ["empty", "null"])
@@ -332,7 +336,8 @@ class TestFitSlideFrame:
         assert frame.max_residual_um == fallback.max_residual_um
         assert frame.rms_residual_um == fallback.rms_residual_um
 
-    def test_horizon_beyond_last_centre_inside_slide(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("declared", [False, True])
+    def test_horizon_beyond_last_centre_inside_slide(self, tmp_path: Path, *, declared: bool) -> None:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
         path = _positions(tmp_path)
         table = pq.read_table(path)
@@ -345,9 +350,13 @@ class TestFitSlideFrame:
             values = table[f"array_{axis}"].to_numpy() / denominator
             table = table.set_column(table.column_names.index(field), field, pa.array(values))
         pq.write_table(table, path)
+        feature = ArtifactFile(tmp_path / "feature_slice.h5")
         with pytest.raises(ReaderFormatError, match="horizon") as error:
-            fit_slide_frame(path, GRID_SHAPE, version=VERSION, microscope=h)
-        assert error.value.path == path
+            fit_slide_frame(
+                path, GRID_SHAPE, version=VERSION, microscope=h if declared else None, registration_path=feature
+            )
+        assert error.value.path == (feature if declared else path)
+        assert error.value.context == ReaderErrorContext("visium_hd", "2 micrometre positions", VERSION)
 
     def test_one_dimensional_calibration(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,), segmented=False)

@@ -19,6 +19,7 @@ from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderForma
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._images import (
+    CytAssistImage,
     ImageOptions,
     _read_fullres,
     make_image_options,
@@ -33,7 +34,6 @@ from spatialdata_io.readers.visium_hd._layout import (
 )
 from spatialdata_io.readers.visium_hd._metadata import (
     ScaleFactors,
-    SourceMetadata,
     read_bin_scale_factors,
     read_source_metadata,
 )
@@ -57,7 +57,7 @@ def _identity_frame() -> SlideFrame:
     return SlideFrame(np.eye(3), np.eye(3), np.eye(3), 0.03, 0.01)
 
 
-def _bundle(root: Path) -> tuple[ImageLayout, SlideFrame, ScaleFactors, SourceMetadata]:
+def _bundle(root: Path) -> tuple[ImageLayout, SlideFrame, ScaleFactors, CytAssistImage]:
     write_bundle(root, images=True, fullres="root")
     selection = Selection(
         elements=frozenset({"bins", "fullres_image", "hires_image", "lowres_image", "cytassist_image"}),
@@ -67,11 +67,14 @@ def _bundle(root: Path) -> tuple[ImageLayout, SlideFrame, ScaleFactors, SourceMe
     assert isinstance(layout, VisiumHDLayout)
     assert layout.images is not None
     assert layout.feature_slice is not None
+    assert layout.images.cytassist is not None
+    registration = read_source_metadata(layout.feature_slice, version=VERSION).cytassist
+    assert registration is not None
     return (
         layout.images,
         fit_slide_frame(layout.base_positions, (17, 17), version=VERSION)[0],
         read_bin_scale_factors(layout.base_scale_factors, 2, version=VERSION),
-        read_source_metadata(layout.feature_slice, version=VERSION),
+        CytAssistImage(layout.images.cytassist, registration),
     )
 
 
@@ -296,9 +299,8 @@ class TestChannelNames:
 
     def test_fluorescence_cytassist_is_not_rgb(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
-        assert layout.cytassist is not None
         tifffile.imwrite(
-            layout.cytassist, np.zeros((3, 48, 48), dtype=np.uint16), photometric="minisblack", metadata={"axes": "CYX"}
+            source.path, np.zeros((3, 48, 48), dtype=np.uint16), photometric="minisblack", metadata={"axes": "CYX"}
         )
         images = read_images(replace(layout, fullres=None), frame, scales, source, _options(), version=VERSION)
         assert _channels(images["cytassist_image"]) == [0, 1, 2]
@@ -398,8 +400,7 @@ class TestReadImages:
 
     def test_ambiguous_cytassist_series(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
-        assert layout.cytassist is not None
-        with tifffile.TiffWriter(layout.cytassist) as writer:
+        with tifffile.TiffWriter(source.path) as writer:
             writer.write(np.ones((8, 9), np.uint8))
             writer.write(np.ones((5, 6), np.uint8))
         with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series") as error:

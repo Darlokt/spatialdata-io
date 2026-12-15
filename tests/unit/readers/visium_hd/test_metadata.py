@@ -57,7 +57,7 @@ class TestReadSourceMetadata:
                 values["transform_matrices"][f"{null}_colrow_to_spot_colrow"] = None
                 handle.attrs["metadata_json"] = json.dumps(values)
         result = metadata.read_source_metadata(_source(tmp_path), version=VERSION)
-        assert (result.nrows, result.ncols) == (17, 17)
+        assert result.shape == (17, 17)
         assert (result.microscope is None) == (null == "microscope")
         if result.microscope is not None:
             assert not result.microscope.flags.writeable
@@ -141,7 +141,7 @@ class TestReadSourceMetadata:
         values["hd_layout_json"] = "not JSON"
         _replace_metadata(path, json.dumps(values))
         result = metadata.read_source_metadata(path, version=VERSION)
-        assert result.nrows == 17
+        assert result.shape == (17, 17)
         np.testing.assert_array_equal(result.microscope, HOMOGRAPHY)
 
     @pytest.mark.parametrize("value", [np.bytes_(b"\xff"), b"\xff"], ids=["fixed-length", "variable-length"])
