@@ -26,7 +26,7 @@ import anndata as ad
 import pandas as pd
 import pyarrow as pa
 
-from spatialdata_io._positions import POSITIONS_KEY
+from spatialdata_io._positions import POSITIONS_KEY, set_position_metadata
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     import numpy.typing as npt
     from scipy.sparse import csr_array
 
-    from spatialdata_io._positions import FixedFrame, PositionsMetadata
+    from spatialdata_io._positions import FixedFrame
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
@@ -139,13 +139,9 @@ def finalize_positions(  # noqa: PLR0913 - position meaning and error context ar
         "frame": "source_grid",
         "position": position,
     }
-    metadata: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {"spatial": physical_description, "spatial_grid": native_description},
-    }
     table.obsm["spatial_grid"] = table.obsm["spatial"]
     table.obsm["spatial"] = physical
-    table.uns[POSITIONS_KEY] = metadata
+    set_position_metadata(table, {"spatial": physical_description, "spatial_grid": native_description})
 
 
 def link_table(  # noqa: PLR0913 - Target, IDs and source context are shared, only H5ADs carry palettes.

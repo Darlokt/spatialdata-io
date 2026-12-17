@@ -16,7 +16,7 @@ from spatialdata import SpatialData, read_zarr
 from spatialdata.models import PointsModel, TableModel, get_table_keys
 from spatialdata.transformations import Identity, Translation, get_transformation, set_transformation
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import POSITIONS_KEY, PositionDescriptions, set_position_metadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -35,15 +35,12 @@ def _table(*, row_frames: bool) -> ad.AnnData:
         {"region": pd.Categorical(regions), "instance": np.asarray(instances, dtype=np.int64)},
         index=pd.Index(["a1", "a2", "b1", "b2"]),
     )
-    metadata: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial_grid": {
-                "axes": ["x", "y"],
-                "units": "grid",
-                "frame": "source_grid",
-                "position": "source_bin_reference_position",
-            },
+    descriptions: PositionDescriptions = {
+        "spatial_grid": {
+            "axes": ["x", "y"],
+            "units": "grid",
+            "frame": "source_grid",
+            "position": "source_bin_reference_position",
         },
     }
     if row_frames:
@@ -51,7 +48,7 @@ def _table(*, row_frames: bool) -> ad.AnnData:
             ["sample-a", "sample-a", "sample-b", "sample-b"],
             categories=["sample-b", "sample-a"],
         )
-        metadata["coordinates"]["spatial"] = {
+        descriptions["spatial"] = {
             "axes": ["x", "y"],
             "units": "micrometer",
             "frame_key": "spatial_frame",
@@ -62,7 +59,7 @@ def _table(*, row_frames: bool) -> ad.AnnData:
             },
         }
     else:
-        metadata["coordinates"]["spatial"] = {
+        descriptions["spatial"] = {
             "axes": ["x", "y"],
             "units": "micrometer",
             "frame": "global",
@@ -82,7 +79,7 @@ def _table(*, row_frames: bool) -> ad.AnnData:
     table.obsm["spatial"] = physical
     # Unproved imported dimensions and integers retain their exact representation.
     table.obsm["spatial_source"] = np.asarray([[2**53 + 1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]], dtype=np.int64)
-    table.uns[POSITIONS_KEY] = metadata
+    set_position_metadata(table, descriptions)
     expected = {region: pd.Index(obs.loc[obs["region"] == region, "instance"]) for region in dict.fromkeys(regions)}
     return parse_linked_table(
         table,

@@ -39,7 +39,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 from scipy import sparse
 
-from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
+from spatialdata_io._positions import PositionDescriptions, set_position_metadata
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
@@ -218,14 +218,14 @@ def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnD
     )
 
     expression = sparse.vstack([block for measurement in measurements for block in measurement.blocks], format="csr")
-    embeddings, declaration = _positions(obs, spatial, measurements)
+    embeddings, descriptions = _positions(obs, spatial, measurements)
     table = ad.AnnData(
         X=expression,
         obs=prepare_anndata_dataframe(obs, context=_TABLE_CONTEXT, allow_float_nulls=True),
         var=prepare_anndata_dataframe(var, context=MARKERS_CONTEXT),
-        uns={POSITIONS_KEY: declaration},
     )
     table.obsm.update(embeddings)
+    set_position_metadata(table, descriptions)
     return parse_linked_table(table, TableLinkage(tuple(regions), REGION_KEY, CELL_ID), context=_TABLE_CONTEXT)
 
 
@@ -260,7 +260,7 @@ def _positions(
     obs: pd.DataFrame,
     native: np.ndarray[tuple[int, int], np.dtype[np.float64]],
     measurements: list[Measurements],
-) -> tuple[dict[str, np.ndarray], PositionsMetadata]:
+) -> tuple[dict[str, np.ndarray], PositionDescriptions]:
     """Return XY embeddings and record their frames on the owned observations.
 
     Preserve native regionprops indices for every row. Independent cores
@@ -270,7 +270,7 @@ def _positions(
     embeddings = {"spatial_pixels": native}
     grids = [m.source.grid for m in measurements]
     names = pd.Index(list(dict.fromkeys(grid.name for grid in grids)))
-    descriptions: dict[str, FixedFrame | RowFrames] = {}
+    descriptions: PositionDescriptions = {}
 
     codes = None
     if len(names) > 1:
@@ -320,5 +320,4 @@ def _positions(
                 "calibration": evidence,
             }
 
-    declaration: PositionsMetadata = {"schema_version": 1, "coordinates": descriptions}
-    return embeddings, declaration
+    return embeddings, descriptions

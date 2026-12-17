@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 from anndata import AnnData
 from anndata.utils import make_index_unique
 
-from spatialdata_io._positions import POSITIONS_KEY
+from spatialdata_io._positions import set_position_metadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from scipy.sparse import csr_array
 
-    from spatialdata_io._positions import FixedFrame, PositionsMetadata
+    from spatialdata_io._positions import FixedFrame
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
@@ -85,9 +85,8 @@ def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and
         }
         if not pixel_frame:
             description["calibration"] = {"global": "Space Ranger manufactured bin grid and validated slide fit"}
-        positions: PositionsMetadata = {"schema_version": 1, "coordinates": {key: description}}
         table.obsm[key] = centres
-        table.uns[POSITIONS_KEY] = positions
+        set_position_metadata(table, {key: description})
 
     return parse_linked_table(
         table,

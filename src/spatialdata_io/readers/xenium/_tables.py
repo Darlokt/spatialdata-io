@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from spatialdata_io._positions import POSITIONS_KEY
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -50,7 +50,6 @@ if TYPE_CHECKING:
     from geopandas import GeoDataFrame
     from numpy.typing import NDArray
 
-    from spatialdata_io._positions import PositionsMetadata
     from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers.xenium._analysis import Analysis
     from spatialdata_io.readers.xenium._cells import CellStore
@@ -243,19 +242,14 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
 
     table = ad.AnnData(X=matrix, obs=obs, var=counts.var)
     table.obsm["spatial"] = obs[["x_centroid", "y_centroid"]].to_numpy(dtype=np.float64)
-    positions: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial": {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "frame": "global",
-                "position": "vendor cell centroid",
-                "calibration": {"global": "Xenium cells x_centroid/y_centroid in micrometres"},
-            }
-        },
+    description: FixedFrame = {
+        "axes": ["x", "y"],
+        "units": "micrometer",
+        "frame": "global",
+        "position": "vendor cell centroid",
+        "calibration": {"global": "Xenium cells x_centroid/y_centroid in micrometres"},
     }
-    table.uns[POSITIONS_KEY] = positions
+    set_position_metadata(table, {"spatial": description})
 
     if analysis is not None:
         _add_analysis(table, analysis, path, context, keep)

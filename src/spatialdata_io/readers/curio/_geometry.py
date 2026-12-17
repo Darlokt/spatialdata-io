@@ -21,7 +21,7 @@ import numpy as np
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import set_position_metadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.owned import is_numpy_array
 
@@ -89,9 +89,9 @@ def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integ
     table.obsm["spatial_pixels"] = table.obsm.pop("X_spatial")
     table.obsm["spatial"] = np.multiply(xy, _MICROMETRES_PER_PIXEL, dtype=np.float64)
 
-    description: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
+    set_position_metadata(
+        table,
+        {
             "spatial_pixels": {
                 "axes": ["x", "y"],
                 "units": "pixel",
@@ -111,8 +111,7 @@ def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integ
                 },
             },
         },
-    }
-    table.uns[POSITIONS_KEY] = description
+    )
     return xy
 
 

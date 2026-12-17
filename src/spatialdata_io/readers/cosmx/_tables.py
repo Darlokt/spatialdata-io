@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.csv as pacsv
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import PositionDescriptions, set_position_metadata
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
@@ -117,19 +117,16 @@ def read_metadata(source: ProjectedCsv) -> CellMetadata:
 
 def _positions(
     metadata: CellMetadata, pixel_size_um: float | None
-) -> tuple[dict[str, npt.NDArray[np.float64]], PositionsMetadata]:
+) -> tuple[dict[str, npt.NDArray[np.float64]], PositionDescriptions]:
     """Return the observation coordinates and their declaration, scaling global pixels when calibrated."""
     arrays = {"spatial_pixels": metadata.local, "spatial_global_pixels": metadata.global_}
-    descriptions: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial_pixels": {"axes": ["x", "y"], "units": "pixel", "position": "cell center", "frame_key": FRAME_KEY},
-            "spatial_global_pixels": {
-                "axes": ["x", "y"],
-                "units": "pixel",
-                "position": "cell center",
-                "frame": GLOBAL_PIXELS,
-            },
+    descriptions: PositionDescriptions = {
+        "spatial_pixels": {"axes": ["x", "y"], "units": "pixel", "position": "cell center", "frame_key": FRAME_KEY},
+        "spatial_global_pixels": {
+            "axes": ["x", "y"],
+            "units": "pixel",
+            "position": "cell center",
+            "frame": GLOBAL_PIXELS,
         },
     }
     if pixel_size_um is None:
@@ -141,7 +138,7 @@ def _positions(
         msg = "pixel_size_um produces nonfinite physical cell coordinates."
         raise ValueError(msg)
     arrays["spatial"] = physical
-    descriptions["coordinates"]["spatial"] = {
+    descriptions["spatial"] = {
         "axes": ["x", "y"],
         "units": "micrometer",
         "position": "cell center",
@@ -206,7 +203,7 @@ def build_table(
 
     for key, array in arrays.items():
         table.obsm[key] = array
-    table.uns[POSITIONS_KEY] = descriptions
+    set_position_metadata(table, descriptions)
     if regions:
         return parse_linked_table(table, TableLinkage(regions, REGION_KEY, CELL_ID), context=_TABLE_CONTEXT)
     return table

@@ -31,7 +31,7 @@ from anndata import AnnData
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.experimental.pyxa._schemas import (
     CELL_ID,
     MICRON_COLUMNS,
@@ -175,19 +175,14 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
     for name, coordinates in obsm.items():
         table.obsm[name] = coordinates
 
-    position_metadata: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial": {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "frame": "global",
-                "position": "vendor cell centroid",
-                "calibration": {"global": "Pyxa cell_metadata X_um and Y_um in micrometres"},
-            },
-        },
+    description: FixedFrame = {
+        "axes": ["x", "y"],
+        "units": "micrometer",
+        "frame": "global",
+        "position": "vendor cell centroid",
+        "calibration": {"global": "Pyxa cell_metadata X_um and Y_um in micrometres"},
     }
-    table.uns[POSITIONS_KEY] = position_metadata
+    set_position_metadata(table, {"spatial": description})
 
     linked = parse_linked_table(
         table,

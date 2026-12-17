@@ -31,7 +31,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 from scipy import sparse
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
@@ -164,19 +164,6 @@ def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
         gene_counts = expression[:, ~is_blank]
         blank_counts = expression[:, is_blank]
 
-    positions: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial": {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "frame": "global",
-                "position": "vendor cell centroid",
-                "calibration": {"global": "Vizgen cell_metadata center_x/center_y in micrometres"},
-            }
-        },
-    }
-
     spatial = observations[["center_x", "center_y"]].to_numpy(dtype=np.float64)
     for name, value in cells.annotations.items():
         observations[name] = constant_categorical(value, len(observations))
@@ -186,10 +173,18 @@ def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
         X=gene_counts,
         obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
         var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(genes)), context=_TABLE_CONTEXT),
-        uns={POSITIONS_KEY: positions, "blank_names": blanks},
     )
     table.obsm["blank"] = blank_counts
     table.obsm["spatial"] = spatial
+    description: FixedFrame = {
+        "axes": ["x", "y"],
+        "units": "micrometer",
+        "frame": "global",
+        "position": "vendor cell centroid",
+        "calibration": {"global": "Vizgen cell_metadata center_x/center_y in micrometres"},
+    }
+    set_position_metadata(table, {"spatial": description})
+    table.uns["blank_names"] = blanks
 
     if footprints is None:
         return table

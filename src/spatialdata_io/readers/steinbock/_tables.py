@@ -23,7 +23,7 @@ import pandas as pd
 import pyarrow as pa
 from spatialdata.models import TableModel
 
-from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
+from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, RowFrames, set_position_metadata
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
 from spatialdata_io.readers._utils.errors import warn_user
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
@@ -234,8 +234,7 @@ def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row grou
             position="source_regionprops_centroid_in_raster_corner_frame",
         )
         descriptions["spatial"]["calibration"] = evidence
-    declaration: PositionsMetadata = {"schema_version": 1, "coordinates": descriptions}
-    table.uns[POSITIONS_KEY] = declaration
+    set_position_metadata(table, descriptions)
 
 
 def _describe_frames(

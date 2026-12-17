@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 from anndata import AnnData
 
-from spatialdata_io._positions import POSITIONS_KEY
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -58,7 +58,6 @@ if TYPE_CHECKING:
     import zarr
     from numpy.typing import NDArray
 
-    from spatialdata_io._positions import PositionsMetadata
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.atera._cells import Cells
     from spatialdata_io.readers.atera._counts import Axis, Counts
@@ -181,22 +180,15 @@ def _centroids(obs: pd.DataFrame, artifact: ArtifactFile) -> NDArray[np.float64]
 
 def _add_centroids(table: AnnData, coords: NDArray[np.float64]) -> None:
     """Attach physical XY coordinates and their units to the owned table."""
-    positions: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial": {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "frame": "global",
-                "position": "vendor cell centroid",
-                "calibration": {
-                    "global": "Atera cell_feature_matrix obs/centroid_column and obs/centroid_row in micrometres"
-                },
-            }
-        },
+    description: FixedFrame = {
+        "axes": ["x", "y"],
+        "units": "micrometer",
+        "frame": "global",
+        "position": "vendor cell centroid",
+        "calibration": {"global": "Atera cell_feature_matrix obs/centroid_column and obs/centroid_row in micrometres"},
     }
     table.obsm["spatial"] = coords
-    table.uns[POSITIONS_KEY] = positions
+    set_position_metadata(table, {"spatial": description})
 
 
 def _select_rows(ids: pd.Index, selected_cells: pd.Index | None) -> NDArray[np.intp] | None:

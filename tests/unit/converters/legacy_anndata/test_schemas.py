@@ -179,7 +179,7 @@ class TestCoordinateArray:
 class TestParsePositions:
     def test_absent_metadata_stays_absent(self) -> None:
         table = _table()
-        assert parse_positions(table) == {"schema_version": 1, "coordinates": {}}
+        assert parse_positions(table) == {}
         assert POSITIONS_KEY not in table.uns
 
     def test_normalizes_persisted_metadata_without_mutating_caller(self) -> None:
@@ -188,11 +188,13 @@ class TestParsePositions:
         axes = np.array(["x", "y"])
         table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["axes"] = axes
 
-        actual = parse_positions(table)
+        descriptions = parse_positions(table)
+        destination = table.copy()
+        store_positions(destination, descriptions)
 
+        actual = destination.uns[POSITIONS_KEY]
         assert actual == {"schema_version": 1, "coordinates": {"spatial": _description()}}
         assert type(actual["schema_version"]) is int
-        assert actual["coordinates"]["spatial"]["axes"] == ["x", "y"]
         assert table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["axes"] is axes
         actual["coordinates"]["spatial"]["calibration"]["sample"] = "modified output"
         assert table.uns[POSITIONS_KEY]["coordinates"]["spatial"]["calibration"]["sample"] != "modified output"
@@ -204,7 +206,7 @@ class TestParsePositions:
         description["units"] = units
         description.pop("calibration")
         table.obsm["spatial"] = np.array([[2**53 + 1, 0], [3, 4]], dtype=np.uint64)
-        assert parse_positions(table)["coordinates"]["spatial"]["units"] == units
+        assert parse_positions(table)["spatial"]["units"] == units
 
     def test_validates_observed_row_frames_and_allows_unused_calibrations(self) -> None:
         table = _declared()
@@ -214,12 +216,12 @@ class TestParsePositions:
         description["frame_key"] = "frames"
         description["calibration"] = {"a": "calibration a", "b": "calibration b", "extra": "sliced away"}
         metadata = parse_positions(table)
-        assert observed_frames(table, metadata["coordinates"]["spatial"]) == ("b", "a")
+        assert observed_frames(table, metadata["spatial"]) == ("b", "a")
 
     def test_accepts_empty_physical_fixed_frame(self) -> None:
         table = _declared()[:0].copy()
         actual = parse_positions(table)
-        assert observed_frames(table, actual["coordinates"]["spatial"]) == ("sample",)
+        assert observed_frames(table, actual["spatial"]) == ("sample",)
 
     def test_accepts_empty_physical_row_frames_without_inventing_a_frame(self) -> None:
         table = _declared()[:0].copy()
@@ -228,8 +230,8 @@ class TestParsePositions:
         description.pop("frame")
         description["frame_key"] = "frames"
         metadata = parse_positions(table)
-        assert observed_frames(table, metadata["coordinates"]["spatial"]) == ()
-        assert "frame" not in metadata["coordinates"]["spatial"]
+        assert observed_frames(table, metadata["spatial"]) == ()
+        assert "frame" not in metadata["spatial"]
 
     @pytest.mark.parametrize("value", [True, np.bool_(1), 0, 2, "1", 1.0, None])
     def test_rejects_unsupported_versions(self, value: object) -> None:
@@ -416,7 +418,7 @@ class TestStorePositions:
         assert numeric_array(table.obsm["spatial"]).dtype == np.float64
         np.testing.assert_array_equal(table.obsm["spatial"], physical)
         assert table.obsm["spatial_pixels"] is native
-        assert table.uns[POSITIONS_KEY] is metadata
+        assert table.uns[POSITIONS_KEY]["coordinates"] is metadata
 
     def test_does_not_promote_other_physical_embeddings(self) -> None:
         table = _declared()

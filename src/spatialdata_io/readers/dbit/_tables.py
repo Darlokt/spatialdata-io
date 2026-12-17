@@ -14,7 +14,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
@@ -124,18 +124,13 @@ def read_spots(
     if "spatial" in table.obsm:
         table.obsm["spatial_source"] = table.obsm.pop("spatial")
     table.obsm["spatial_grid"] = centres
-    positions: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial_grid": {
-                "axes": ["x", "y"],
-                "units": "grid",
-                "frame": frame,
-                "position": "spot centres (B - 0.5, A - 0.5)",
-            }
-        },
+    description: FixedFrame = {
+        "axes": ["x", "y"],
+        "units": "grid",
+        "frame": frame,
+        "position": "spot centres (B - 0.5, A - 0.5)",
     }
-    table.uns[POSITIONS_KEY] = positions
+    set_position_metadata(table, {"spatial_grid": description})
 
     prepare_anndata_dataframe(obs, context=TABLE_CONTEXT)
     prepare_anndata_dataframe(var, context=TABLE_CONTEXT)

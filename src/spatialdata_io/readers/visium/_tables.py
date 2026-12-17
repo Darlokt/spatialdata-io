@@ -44,7 +44,7 @@ import pyarrow.csv as pacsv
 from anndata import AnnData
 from anndata.utils import make_index_unique
 
-from spatialdata_io._positions import POSITIONS_KEY
+from spatialdata_io._positions import PositionDescriptions, set_position_metadata
 from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
 from spatialdata_io.readers._utils.counts.mtx import read_10x_mtx
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
@@ -71,7 +71,6 @@ if TYPE_CHECKING:
     from geopandas import GeoDataFrame
     from numpy.typing import NDArray
 
-    from spatialdata_io._positions import PositionsMetadata
     from spatialdata_io.readers.visium._geometry import Grid
     from spatialdata_io.readers.visium._layout import SpotSource
 
@@ -161,16 +160,13 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
     """
     table.obsm["spatial_pixels"] = pixel_centres
     microns_per_pixel = grid.microns_per_pixel
-    description: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial_pixels": {
-                "axes": ["x", "y"],
-                "units": "pixel",
-                "frame": pixel_frame(grid.dataset_id),
-                "position": "full-resolution spot centre",
-            }
-        },
+    descriptions: PositionDescriptions = {
+        "spatial_pixels": {
+            "axes": ["x", "y"],
+            "units": "pixel",
+            "frame": pixel_frame(grid.dataset_id),
+            "position": "full-resolution spot centre",
+        }
     }
 
     if microns_per_pixel is not None:
@@ -184,7 +180,7 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
             )
 
         table.obsm["spatial"] = physical_centres
-        description["coordinates"]["spatial"] = {
+        descriptions["spatial"] = {
             "axes": ["x", "y"],
             "units": "micrometer",
             "frame": "global",
@@ -192,7 +188,7 @@ def _set_positions(table: AnnData, pixel_centres: NDArray[np.float64], grid: Gri
             "calibration": {"global": "Full-resolution TIFF OME PhysicalSizeX and PhysicalSizeY"},
         }
 
-    table.uns[POSITIONS_KEY] = description
+    set_position_metadata(table, descriptions)
 
 
 def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) -> tuple[GeoDataFrame, AnnData]:

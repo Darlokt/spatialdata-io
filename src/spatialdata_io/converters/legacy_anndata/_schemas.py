@@ -1,7 +1,7 @@
 """Validate eager AnnData inputs and explicit coordinate descriptions.
 
-Borrow aligned arrays during validation. Rebuild the versioned position
-declarations independently so the converter can move them with their XY.
+Borrow aligned arrays during validation. Rebuild position descriptions
+independently so the converter can move them with their XY.
 Validate region membership and IDs on the original population. Normalize
 physical coordinates only on an owned table.
 """
@@ -17,7 +17,7 @@ import pandas as pd
 from scipy import sparse
 from spatialdata.models import get_table_keys
 
-from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionsMetadata, RowFrames
+from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, PositionDescriptions, RowFrames, set_position_metadata
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import is_numpy_array
 
@@ -99,10 +99,10 @@ def coordinate_array(table: AnnData, key: str) -> npt.NDArray[np.number]:
     return cast("npt.NDArray[np.number]", values)
 
 
-def parse_positions(table: AnnData) -> PositionsMetadata:
+def parse_positions(table: AnnData) -> PositionDescriptions:
     """Validate external coordinate metadata and return an owned typed description."""
     if POSITIONS_KEY not in table.uns:
-        return {"schema_version": 1, "coordinates": {}}
+        return {}
     metadata = _mapping(table.uns[POSITIONS_KEY], label=POSITIONS_KEY)
     _fields(metadata, required={"schema_version", "coordinates"}, optional=set(), label=POSITIONS_KEY)
     version = metadata["schema_version"]
@@ -110,7 +110,7 @@ def parse_positions(table: AnnData) -> PositionsMetadata:
         msg = f"{POSITIONS_KEY} requires schema_version 1; found {version!r}."
         raise ValueError(msg)
     coordinates = _mapping(metadata["coordinates"], label=f"{POSITIONS_KEY}.coordinates")
-    result: PositionsMetadata = {"schema_version": 1, "coordinates": {}}
+    result: PositionDescriptions = {}
     for key, value in coordinates.items():
         if not key:
             msg = "Coordinate description keys must be nonempty strings."
@@ -124,7 +124,7 @@ def parse_positions(table: AnnData) -> PositionsMetadata:
             if missing:
                 msg = f"Physical obsm[{key!r}] requires calibration for frames {sorted(missing)!r}."
                 raise ValueError(msg)
-        result["coordinates"][key] = description
+        result[key] = description
     return result
 
 
@@ -310,19 +310,15 @@ def _exact_float64(values: npt.NDArray[np.number], *, key: str) -> npt.NDArray[n
     return result
 
 
-def store_positions(table: AnnData, metadata: PositionsMetadata) -> None:
+def store_positions(table: AnnData, descriptions: PositionDescriptions) -> None:
     """Finalize physical XY precision and declarations on the independent copy."""
-    descriptions = metadata["coordinates"]
     for key, description in descriptions.items():
         if description["units"] == "micrometer":
             # The input schema already proved that each declared embedding is numeric XY.
             values = cast("npt.NDArray[np.number]", table.obsm[key])
             table.obsm[key] = _exact_float64(values, key=key)
 
-    if descriptions:
-        table.uns[POSITIONS_KEY] = metadata
-    else:
-        table.uns.pop(POSITIONS_KEY, None)
+    set_position_metadata(table, descriptions)
 
 
 def _mapping(value: object, *, label: str) -> Mapping[str, object]:

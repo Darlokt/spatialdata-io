@@ -20,7 +20,7 @@ import pandas as pd
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -66,19 +66,14 @@ def _set_positions(
         raise ValueError(message)
 
     table.obsm["spatial"] = physical
-    descriptions: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial": {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "position": "source cell position",
-                "frame": frame,
-                "calibration": {frame: f"{calibration} Resolved pixel size: {pixel_size_um} micrometres."},
-            }
-        },
+    description: FixedFrame = {
+        "axes": ["x", "y"],
+        "units": "micrometer",
+        "position": "source cell position",
+        "frame": frame,
+        "calibration": {frame: f"{calibration} Resolved pixel size: {pixel_size_um} micrometres."},
     }
-    table.uns[POSITIONS_KEY] = descriptions
+    set_position_metadata(table, {"spatial": description})
 
 
 def read_population(

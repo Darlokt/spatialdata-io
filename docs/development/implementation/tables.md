@@ -192,8 +192,11 @@ not prove a pixel exists. Check known source pixels in the fixture.
 
 ## Write an AnnData position declaration
 
-Use `spatialdata_io._positions.PositionsMetadata` and `POSITIONS_KEY` when
-constructing an owned reader table. Align coordinate rows to the **final**
+Use `spatialdata_io._positions.set_position_metadata()` to attach the complete
+set of coordinate descriptions to an owned table. The helper owns the
+`uns["spatialdata_io_positions"]` key and schema version. It replaces the
+previous declaration and removes it if the mapping is empty. The reader owns
+the meaning of each array. Align coordinate rows to the **final**
 `obs` order. Canonical `obsm["spatial"]` requires finite float64 XY micrometres,
 the source definition of the position, and an established frame for every row.
 For example, Xenium records the vendor cell centroid in a single frame.
@@ -202,24 +205,19 @@ in `table.obsm["spatial"]`. The declaration describes that array and does
 not transform its values.
 
 ```python
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 
-positions: PositionsMetadata = {
-    "schema_version": 1,
-    "coordinates": {
-        "spatial": {
-            "axes": ["x", "y"],
-            "units": "micrometer",
-            "position": "vendor cell centroid",
-            "frame": "global",
-            "calibration": {"global": "Xenium cells x_centroid/y_centroid in micrometres"},
-        }
-    },
+description: FixedFrame = {
+    "axes": ["x", "y"],
+    "units": "micrometer",
+    "position": "vendor cell centroid",
+    "frame": "global",
+    "calibration": {"global": "Xenium cells x_centroid/y_centroid in micrometres"},
 }
-table.uns[POSITIONS_KEY] = positions
+set_position_metadata(table, {"spatial": description})
 ```
 
-For row-specific frames, supply `frame_key` in place of `frame`. It names a
+For row-specific frames, use `RowFrames` with `frame_key` in place of `frame`. It names a
 categorical string observation column. Key physical calibration evidence by
 frame. Keep pixel or grid positions under their respective native keys, or in
 documented source columns. Preserve an unverified imported `spatial` array

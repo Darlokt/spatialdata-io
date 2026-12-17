@@ -46,7 +46,7 @@ from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from spatialdata_io._positions import FixedFrame, PositionsMetadata, RowFrames
+    from spatialdata_io._positions import FixedFrame, PositionDescriptions, RowFrames
     from spatialdata_io.converters.legacy_anndata._images import LegacyLibrary
     from spatialdata_io.readers._utils.table.membership import TableLinkage
 
@@ -142,17 +142,17 @@ def from_legacy_anndata(
         raise ValueError(msg)
 
     validate_in_memory(adata)
-    metadata = parse_positions(adata)
+    descriptions = parse_positions(adata)
     library = select_library(adata, library_id=library_id, library_key=library_key)
-    ids = _import_ids(adata, metadata, library.rows)
+    ids = _import_ids(adata, descriptions, library.rows)
     selected = adata if library.rows is None else adata[library.rows]
-    frame = _import_frame(selected, library, metadata, coordinate_system_units)
+    frame = _import_frame(selected, library, descriptions, coordinate_system_units)
 
     table = _own_library(selected, library.name)
     table.uns.pop(TableModel.ATTRS_KEY, None)
-    if "spatial" in table.obsm and metadata["coordinates"]["spatial"]["units"] == "pixel":
-        _move(table, metadata, "spatial", "spatial_pixels")
-    store_positions(table, metadata)
+    if "spatial" in table.obsm and descriptions["spatial"]["units"] == "pixel":
+        _move(table, descriptions, "spatial", "spatial_pixels")
+    store_positions(table, descriptions)
     images = read_images(table, library, frame=frame, rgb=rgb)
 
     context = ReaderErrorContext("from_legacy_anndata", "table")
@@ -279,12 +279,12 @@ def to_legacy_anndata(
 
     source = _table(sdata, table_name)
     validate_in_memory(source)
-    metadata = parse_positions(source)
+    descriptions = parse_positions(source)
     centroids = position_source == "centroids"
     selection = _frame_selection(
-        source, metadata, coordinate_system, units=coordinate_system_units, centroids=centroids
+        source, descriptions, coordinate_system, units=coordinate_system_units, centroids=centroids
     )
-    return _export_table(sdata, source, metadata, selection, centroids=centroids)
+    return _export_table(sdata, source, descriptions, selection, centroids=centroids)
 
 
 def _own_library(selected: AnnData, name: str | None) -> AnnData:
@@ -338,7 +338,7 @@ def _legacy_position(prefix: str, units: Literal["micrometer", "pixel"] | None, 
 def _import_frame(
     selected: AnnData,
     library: LegacyLibrary,
-    metadata: PositionsMetadata,
+    descriptions: PositionDescriptions,
     units: Literal["micrometer", "pixel"] | None,
 ) -> str:
     """Establish one frame from the selected rows, a legacy preview grid or explicit units."""
@@ -349,11 +349,11 @@ def _import_frame(
             raise ValueError(msg)
         return f"{prefix}_pixels"
 
-    description = metadata["coordinates"].get("spatial")
+    description = descriptions.get("spatial")
     if description is None:
         coordinate_array(selected, "spatial")
         description = _legacy_position(prefix, units, has_images=bool(library.images))
-        metadata["coordinates"]["spatial"] = description
+        descriptions["spatial"] = description
     elif units is not None and description["units"] != units:
         msg = "coordinate_system_units conflicts with the declared spatial units."
         raise ValueError(msg)
@@ -377,7 +377,7 @@ def _import_frame(
 
 
 def _import_ids(
-    source: AnnData, metadata: PositionsMetadata, rows: NDArray[np.int64] | None
+    source: AnnData, descriptions: PositionDescriptions, rows: NDArray[np.int64] | None
 ) -> NDArray[np.int64] | None:
     """Validate original location IDs before subsetting or use original row ordinals."""
     if not source.n_obs or "spatial" not in source.obsm:
@@ -388,7 +388,7 @@ def _import_ids(
         attrs.get("region_key") == LOCATIONS.region_key or attrs.get("instance_key") == LOCATIONS.instance_key
     )
     if reserved_link or LOCATIONS.region_key in source.obs or LOCATIONS.instance_key in source.obs:
-        if TableModel.ATTRS_KEY not in source.uns or "spatial" not in metadata["coordinates"]:
+        if TableModel.ATTRS_KEY not in source.uns or "spatial" not in descriptions:
             msg = "Reserved spatialdata_region/spatialdata_instance_id columns are occupied."
             raise ValueError(msg)
         ids = location_ids(source, table_linkage(source))
@@ -418,7 +418,7 @@ def _default_frame(frames: dict[str, tuple[str, ...]]) -> str | None:
 
 def _frame_selection(
     table: AnnData,
-    metadata: PositionsMetadata,
+    descriptions: PositionDescriptions,
     frame: str | None,
     *,
     units: Literal["micrometer", "pixel", "grid"] | None,
@@ -430,7 +430,6 @@ def _frame_selection(
     all declared snapshots must agree on one frame. Centroids need that
     population but do not require a choice between stored measurements.
     """
-    descriptions = metadata["coordinates"]
     frames = {key: observed_frames(table, desc) for key, desc in descriptions.items()}
     frame = frame if frame is not None else _default_frame(frames)
     if frame is None:
@@ -458,7 +457,7 @@ def _frame_selection(
 
 def _declared_frame(
     table: AnnData,
-    matches: dict[str, FixedFrame | RowFrames],
+    matches: PositionDescriptions,
     frame: str,
     units: Literal["micrometer", "pixel", "grid"] | None,
     key: str | None,
@@ -501,12 +500,11 @@ def _table(sdata: SpatialData, name: str | None) -> AnnData:
 
 
 def _validate_overlay(
-    table: AnnData, metadata: PositionsMetadata, selection: FrameSelection | None, link: TableLinkage | None
+    table: AnnData, descriptions: PositionDescriptions, selection: FrameSelection | None, link: TableLinkage | None
 ) -> None:
     """Require a single pixel measurement linking the selected rows to the embedded previews."""
     if not has_embedded_images(table):
         return
-    descriptions = metadata["coordinates"]
     if selection is None and "spatial" not in table.obsm and not descriptions and link is None:
         return
 
@@ -529,11 +527,13 @@ def _require_free(table: AnnData, key: str) -> None:
         raise ValueError(msg)
 
 
-def _preservation_key(table: AnnData, metadata: PositionsMetadata, selection: FrameSelection | None) -> str | None:
+def _preservation_key(
+    table: AnnData, descriptions: PositionDescriptions, selection: FrameSelection | None
+) -> str | None:
     """Choose where to retain an existing basis when the export changes its meaning."""
     if "spatial" not in table.obsm:
         return None
-    primary = metadata["coordinates"].get("spatial")
+    primary = descriptions.get("spatial")
     if primary is None or primary["units"] == "unknown":
         return "spatial_source"
     if primary["units"] == "grid":
@@ -543,16 +543,19 @@ def _preservation_key(table: AnnData, metadata: PositionsMetadata, selection: Fr
     return "spatial_original"
 
 
-def _move(table: AnnData, metadata: PositionsMetadata, source: str, destination: str) -> None:
+def _move(table: AnnData, descriptions: PositionDescriptions, source: str, destination: str) -> None:
     """Move a snapshot together with its declaration on the owned table."""
     table.obsm[destination] = table.obsm.pop(source)
-    descriptions = metadata["coordinates"]
     if source in descriptions:
         descriptions[destination] = descriptions.pop(source)
 
 
 def _derive_positions(
-    sdata: SpatialData, table: AnnData, metadata: PositionsMetadata, selection: FrameSelection, link: TableLinkage
+    sdata: SpatialData,
+    table: AnnData,
+    descriptions: PositionDescriptions,
+    selection: FrameSelection,
+    link: TableLinkage,
 ) -> None:
     """Measure linked targets in table order and record the origin of the new snapshot."""
     targets = linked_targets(sdata, table, link)
@@ -567,7 +570,7 @@ def _derive_positions(
     if selection.calibration is not None:
         derived["calibration"] = {selection.frame: selection.calibration}
     table.obsm[destination] = coordinates
-    metadata["coordinates"][destination] = derived
+    descriptions[destination] = derived
 
 
 def _finalize_link(table: AnnData, link: TableLinkage | None) -> None:
@@ -585,7 +588,7 @@ def _finalize_link(table: AnnData, link: TableLinkage | None) -> None:
 def _export_table(
     sdata: SpatialData,
     source: AnnData,
-    metadata: PositionsMetadata,
+    descriptions: PositionDescriptions,
     selection: FrameSelection | None,
     *,
     centroids: bool,
@@ -594,9 +597,9 @@ def _export_table(
     link = table_linkage(source) if TableModel.ATTRS_KEY in source.uns else None
     if link == LOCATIONS:
         location_ids(source, link)
-    _validate_overlay(source, metadata, selection, link)
+    _validate_overlay(source, descriptions, selection, link)
 
-    preserve = _preservation_key(source, metadata, selection)
+    preserve = _preservation_key(source, descriptions, selection)
     if preserve is not None:
         _require_free(source, preserve)
     if centroids:
@@ -612,14 +615,14 @@ def _export_table(
     rows = selection.rows if selection is not None else None
     table = source.copy() if rows is None else source[rows].copy()
     if preserve is not None:
-        _move(table, metadata, "spatial", preserve)
+        _move(table, descriptions, "spatial", preserve)
     if centroids and selection is not None and link is not None:
-        _derive_positions(sdata, table, metadata, selection, link)
+        _derive_positions(sdata, table, descriptions, selection, link)
     elif (
         selection is not None and selection.units in ("pixel", "micrometer") and selection.key not in (None, "spatial")
     ):
-        _move(table, metadata, selection.key, "spatial")
+        _move(table, descriptions, selection.key, "spatial")
 
-    store_positions(table, metadata)
+    store_positions(table, descriptions)
     _finalize_link(table, link)
     return normalize_owned_anndata(table)

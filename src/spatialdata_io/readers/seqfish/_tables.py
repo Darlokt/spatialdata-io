@@ -37,7 +37,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 from scipy import sparse
 
-from spatialdata_io._positions import POSITIONS_KEY, PositionsMetadata
+from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderErrorContext
@@ -184,26 +184,21 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
         observations["region"] = constant_categorical(region, len(observations))
     observations["instance_id"] = cells.index.array
     variables = pd.DataFrame(index=pd.Index(counts.features))
-    positions: PositionsMetadata = {
-        "schema_version": 1,
-        "coordinates": {
-            "spatial": {
-                "axes": ["x", "y"],
-                "units": "micrometer",
-                "frame": frame,
-                "position": "vendor cell centroid",
-                "calibration": {frame: "Spatial Genomics CellCoordinates center_x/center_y in micrometres"},
-            }
-        },
-    }
 
     table = ad.AnnData(
         X=expression,
         obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
         var=prepare_anndata_dataframe(variables, context=_TABLE_CONTEXT),
-        uns={POSITIONS_KEY: positions},
     )
     table.obsm["spatial"] = xy
+    description: FixedFrame = {
+        "axes": ["x", "y"],
+        "units": "micrometer",
+        "frame": frame,
+        "position": "vendor cell centroid",
+        "calibration": {frame: "Spatial Genomics CellCoordinates center_x/center_y in micrometres"},
+    }
+    set_position_metadata(table, {"spatial": description})
 
     if region is None:
         return table
