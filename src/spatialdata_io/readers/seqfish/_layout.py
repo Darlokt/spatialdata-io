@@ -109,6 +109,7 @@ def discover_layout(
     """
     with reading(_CONTEXT):
         root = DatasetRoot.open(path, path_policy=path_policy)
+        entries = {entry.name for entry in list_directory(root.path)}
     suffixes = {
         suffix
         for kind in (_PRIMARY if rois is not None or elements == "all" else elements)
@@ -118,7 +119,6 @@ def discover_layout(
     if elements == "all" and rois is None:
         suffixes.discard(_COUNTS)
 
-    entries = {entry.name for entry in list_directory(root.path)}
     prefixes = {name.removesuffix(suffix) for name in entries for suffix in suffixes if name.endswith(suffix)}
 
     if rois is None:

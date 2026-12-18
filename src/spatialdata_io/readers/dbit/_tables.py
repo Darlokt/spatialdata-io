@@ -81,7 +81,7 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
                 raise ReaderFormatError(message)
             batches.append(batch)
 
-    return decode_barcodes(pa.Table.from_batches(batches, schema=BARCODE_TYPES), path)
+        return decode_barcodes(pa.Table.from_batches(batches, schema=BARCODE_TYPES))
 
 
 def read_spots(
@@ -102,20 +102,20 @@ def read_spots(
     path = layout.table
     with reading(TABLE_CONTEXT, path):
         table = ad.read_h5ad(path)
-        obs, var = validate_table(table, path, side)
+        obs, var = validate_table(table, side)
 
         palettes = CategoricalPalettes.capture(table)
         obs.columns = sanitize_column_names(list(obs.columns), source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
         var.columns = sanitize_column_names(list(var.columns), source="dbit: the H5AD var")
         sanitize_uns_keys(table, source="dbit: the H5AD uns", reserved=UNS_KEYS)
 
-        ordinals = spot_ordinals(obs.index, barcodes, path, layout.barcode_positions)
+        ordinals = spot_ordinals(obs.index, barcodes, layout.barcode_positions)
         obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
         obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))
         obs["region"] = constant_categorical(SQUARES, len(obs))
 
-        validate_index_name(obs, "obs", path)
-        validate_index_name(var, "var", path)
+        validate_index_name(obs, "obs")
+        validate_index_name(var, "var")
         palettes.validate(table)
 
         frame = f"dbit_{layout.dataset_id}_grid"

@@ -40,8 +40,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.experimental.pyxa._schemas import BoundarySource
-    from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SamplingGrid, SegmentationCalibration
+    from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SamplingGrid
 
 _CHUNKS = (8, 256, 256)
 _LABEL_DTYPE = np.dtype(np.uint32)
@@ -167,10 +166,10 @@ def _label_array(builder: LabelTileBuilder, excluded: NDArray[np.bool_]) -> Arra
 
 
 def label_candidates(
-    grid: MosaicGrid, calibration: SegmentationCalibration, source: BoundarySource, ranks: NDArray[np.uint32]
+    grid: MosaicGrid, scale: tuple[float, float, float], ranks: NDArray[np.uint32]
 ) -> LabelTileBuilder:
     """Use fixed native sampling tiles independently of output chunking."""
-    return LabelTileBuilder(sampling_grid(grid, calibration, source), _CHUNKS, ranks=ranks)
+    return LabelTileBuilder(sampling_grid(grid, scale), _CHUNKS, ranks=ranks)
 
 
 def make_labels(

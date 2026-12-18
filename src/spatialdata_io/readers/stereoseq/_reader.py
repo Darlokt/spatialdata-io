@@ -447,9 +447,10 @@ def _raw_elements(
                 points[target] = make_points(product.coordinates, index, transformations=frame)
             else:
                 target = name + "_boundaries"
-                geometry = make_polygons(
-                    product.coordinates, product.borders, index, path=source.file, policy=policy, transformations=frame
-                )
+                with reading(SourceIdentity("stereoseq", "cell borders", source.version), source.file):
+                    geometry = make_polygons(
+                        product.coordinates, product.borders, index, policy=policy, transformations=frame
+                    )
                 shapes[target] = geometry
                 index = geometry.index
                 with reading(context, source.file):

@@ -42,7 +42,7 @@ from spatialdata_io.readers._utils.names import colliding_element_names, contain
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
-from spatialdata_io.readers.atera._archive import array, group_at
+from spatialdata_io.readers.atera._archive import array, group_at, reading_arrays
 from spatialdata_io.readers.atera._counts import project_counts, read_column
 from spatialdata_io.readers.atera._metadata import analysis_descriptors
 from spatialdata_io.readers.atera._schemas import (
@@ -253,17 +253,17 @@ def read_table(counts: Counts, cells: Cells | None) -> AnnData:
     target = counts.query.target
     rows, expected = _table_rows(counts, cells)
     root, csr = counts.root, counts.csr.artifact
-    obs, obs_colors = _frame(counts.obs, rows)
-    var, var_colors = _frame(counts.var, counts.columns)
-    if colliding_element_names((*obs_colors, *var_colors)):
-        message = "Expected unique table color keys. Found conflicting obs and var color keys."
-        raise ReaderFormatError(message)
+    with reading_arrays(counts.context, csr):
+        obs, obs_colors = _frame(counts.obs, rows)
+        var, var_colors = _frame(counts.var, counts.columns)
+        if colliding_element_names((*obs_colors, *var_colors)):
+            message = "Expected unique table color keys. Found conflicting obs and var color keys."
+            raise ReaderFormatError(message)
 
-    coords = _centroids(obs)
-    obsm = _embeddings(root, "obsm", len(counts.cells), rows)
-    varm = _embeddings(root, "varm", counts.csr.shape[1], counts.columns)
-    with reading(counts.context, csr):
-        descriptors = analysis_descriptors(root, csr)
+        coords = _centroids(obs)
+        obsm = _embeddings(root, "obsm", len(counts.cells), rows)
+        varm = _embeddings(root, "varm", counts.csr.shape[1], counts.columns)
+        descriptors = analysis_descriptors(root)
 
         instance = "cell_id"
         if target is not None:
@@ -275,7 +275,10 @@ def read_table(counts: Counts, cells: Cells | None) -> AnnData:
 
         prepare_anndata_dataframe(obs)
         prepare_anndata_dataframe(var)
-        table = AnnData(X=project_counts(counts, rows), obs=obs, var=var, uns={**obs_colors, **var_colors})
+
+    expression = project_counts(counts, rows)
+    with reading(counts.context, csr):
+        table = AnnData(X=expression, obs=obs, var=var, uns={**obs_colors, **var_colors})
         table.obsm.update(obsm)
         table.varm.update(varm)
         if descriptors:

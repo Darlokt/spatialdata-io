@@ -9,11 +9,10 @@ import pandas as pd
 import pytest
 from numpy.testing import assert_array_equal
 
-from spatialdata_io.experimental.pyxa._schemas import BoundarySource
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SegmentationCalibration, calibrate, sampling_grid
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
+from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, DatasetRoot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -73,13 +72,9 @@ class TestSamplingGrid:
             dtype=np.dtype("uint8"),
         )
 
-    def test_native_centres_use_absolute_indices_independently_per_axis(
-        self, tmp_path: Path, array: ZarrArraySource
-    ) -> None:
+    def test_native_centres_use_absolute_indices_independently_per_axis(self, array: ZarrArraySource) -> None:
         mosaic = MosaicGrid(array, spacing=(0.5, 1, 2), origin=(-0.5, -2, 1))
-        grid = sampling_grid(
-            mosaic, SegmentationCalibration(1.0, 0.5, 1.0), BoundarySource(ArtifactFile(tmp_path / "geometry"))
-        )
+        grid = sampling_grid(mosaic, (1.0, 0.5, 1.0))
         assert_array_equal(grid.centres(0, 0, 4), [-0.5, 0, 0.5, 1])
         assert_array_equal(np.floor(grid.centres(0, 0, 4)), [-1, 0, 0, 1])
         assert_array_equal(grid.extent(1), [-4, -2])
@@ -98,7 +93,6 @@ class TestSamplingGrid:
     )
     def test_unrepresentable_grid_is_rejected(
         self,
-        tmp_path: Path,
         array: ZarrArraySource,
         calibration: SegmentationCalibration,
         z_origin: float,
@@ -106,15 +100,12 @@ class TestSamplingGrid:
     ) -> None:
         mosaic = MosaicGrid(array, spacing=(1, 1, 1), origin=(z_origin, 0, 0))
         with pytest.raises(ReaderFormatError, match=message):
-            sampling_grid(mosaic, calibration, BoundarySource(ArtifactFile(tmp_path / "geometry")))
+            sampling_grid(mosaic, calibration.zyx_scale())
 
     @pytest.mark.parametrize("axis", ["x", "y"])
-    def test_scaled_xy_extents_must_be_finite(self, tmp_path: Path, array: ZarrArraySource, axis: str) -> None:
+    def test_scaled_xy_extents_must_be_finite(self, array: ZarrArraySource, axis: str) -> None:
         calibration = SegmentationCalibration(1e-308 if axis == "x" else 1.0, 1e-308 if axis == "y" else 1.0, 1.0)
         mosaic = MosaicGrid(array, spacing=(1, 1, 1), origin=(0, 10, 10))
-        path = ArtifactFile(tmp_path / "geometry")
 
-        with pytest.raises(ReaderFormatError, match="outside the native coordinate range") as caught:
-            sampling_grid(mosaic, calibration, BoundarySource(path))
-
-        assert any(str(path) in note for note in caught.value.__notes__)
+        with pytest.raises(ReaderFormatError, match="outside the native coordinate range"):
+            sampling_grid(mosaic, calibration.zyx_scale())

@@ -22,7 +22,7 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io._positions import set_position_metadata
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.owned import is_numpy_array
 
 if TYPE_CHECKING:
@@ -30,13 +30,11 @@ if TYPE_CHECKING:
     import pandas as pd
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 CIRCLES = "spot_circles"
 _MICROMETRES_PER_PIXEL = 0.647
 _RADIUS_PIXELS = 5.0 / _MICROMETRES_PER_PIXEL
 _EXACT_INTEGER_LIMIT = 2**53
-_COORDINATES = SourceIdentity("curio", "spatial coordinates")
 
 
 def _xy(table: ad.AnnData, key: str) -> NDArray[np.integer | np.floating]:
@@ -64,7 +62,7 @@ def _xy(table: ad.AnnData, key: str) -> NDArray[np.integer | np.floating]:
     raise ReaderFormatError(message)
 
 
-def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integer | np.floating]:
+def prepare_positions(table: ad.AnnData) -> NDArray[np.integer | np.floating]:
     """Preserve native XY under ``spatial_pixels`` and put micrometres in ``spatial``.
 
     The owned table may contain a second native array named ``spatial``.
@@ -73,18 +71,17 @@ def prepare_positions(table: ad.AnnData, path: ArtifactFile) -> NDArray[np.integ
     the calibrated table refer to the same bead centres.
     """
     conflicts = {"spatial_pixels", "X_SPATIAL"}.intersection(table.obsm)
-    with reading(_COORDINATES, path):
-        if conflicts:
-            message = (
-                f"Expected primary X_spatial with optional agreeing spatial and a free spatial_pixels destination. "
-                f"Found unexpected obsm keys {sorted(conflicts)}."
-            )
-            raise ReaderFormatError(message)
+    if conflicts:
+        message = (
+            f"Expected primary X_spatial with optional agreeing spatial and a free spatial_pixels destination. "
+            f"Found unexpected obsm keys {sorted(conflicts)}."
+        )
+        raise ReaderFormatError(message)
 
-        xy = _xy(table, "X_spatial")
-        if "spatial" in table.obsm and not np.array_equal(xy, _xy(table, "spatial")):
-            message = "Expected exactly equal native pixel coordinates. Found disagreeing X_spatial and spatial."
-            raise ReaderFormatError(message)
+    xy = _xy(table, "X_spatial")
+    if "spatial" in table.obsm and not np.array_equal(xy, _xy(table, "spatial")):
+        message = "Expected exactly equal native pixel coordinates. Found disagreeing X_spatial and spatial."
+        raise ReaderFormatError(message)
 
     table.obsm["spatial_pixels"] = table.obsm.pop("X_spatial")
     table.obsm["spatial"] = np.multiply(xy, _MICROMETRES_PER_PIXEL, dtype=np.float64)

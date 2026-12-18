@@ -19,7 +19,6 @@ from xarray import DataArray
 
 from spatialdata_io.experimental.pyxa import _geometry, _labels
 from spatialdata_io.experimental.pyxa._labels import _Tile, label_candidates, make_labels
-from spatialdata_io.experimental.pyxa._schemas import BoundarySource
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
@@ -42,10 +41,9 @@ _BOWTIE = shapely.Polygon([(0, 0), (1, 1), (0, 1), (1, 0), (0, 0)])
 
 def _label_array(path: ArtifactFile, grid: MosaicGrid, *, policy: InvalidGeometryPolicy = "keep") -> DataArray:
     """Read only the native label volume and verify its single-element contract."""
-    source = BoundarySource(path)
-    builder = label_candidates(grid, _CALIBRATION, source, np.array([1, 2, 3], dtype=np.uint32))
+    builder = label_candidates(grid, _CALIBRATION.zyx_scale(), np.array([1, 2, 3], dtype=np.uint32))
     shapes, excluded = _geometry.read_segmentation(
-        source,
+        path,
         cell_ids=_CELL_IDS,
         calibration=_CALIBRATION,
         planes=False,
@@ -235,10 +233,8 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
             [("Region_2", -1, _BOX), ("Region_10", -1, _BOX), ("Region_2", 100, _BOWTIE)],
         )
 
-        with pytest.raises(ReaderFormatError, match=r"invalid_geometries='drop'.*Region_2") as caught:
+        with pytest.raises(ReaderFormatError, match=r"invalid_geometries='drop'.*Region_2"):
             _label_array(path, grid, policy=policy)
-
-        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_dropped_off_grid_slice_removes_the_entire_cell(
         self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture
@@ -263,7 +259,5 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
             [("Region_10", 99, _BOX), ("Region_2", -1, _BOX), ("Region_10", 99, _BOX)],
         )
 
-        with pytest.raises(ReaderFormatError, match=r"duplicate .*\('Region_10', 99\)") as caught:
+        with pytest.raises(ReaderFormatError, match=r"duplicate .*\('Region_10', 99\)"):
             _label_array(path, grid)
-
-        assert any(str(path) in note for note in caught.value.__notes__)

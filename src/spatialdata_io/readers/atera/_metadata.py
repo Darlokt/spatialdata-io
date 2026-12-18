@@ -121,8 +121,7 @@ def read_manifest(path: ArtifactFile) -> Manifest:
     context = SourceIdentity("atera", "experiment.spatial")
     with reading(context, path):
         fields = read_json_object(path, max_bytes=_MANIFEST_LIMIT)
-
-    version = native_version(fields.get("major_version"), fields.get("minor_version"), artifact=path)
+        version = native_version(fields.get("major_version"), fields.get("minor_version"))
     context = SourceIdentity("atera", "experiment.spatial", version)
     chemistry = fields.get("chemistry_version")
     if not isinstance(chemistry, str) or chemistry.split(maxsplit=1)[:1] != ["Atera"]:
@@ -170,7 +169,6 @@ def _descriptor(
     value: JSON,
     *,
     fields: tuple[str, ...],
-    artifact: ArtifactFile,
 ) -> dict[str, object]:
     """Project only known scientific fields, including inside embedded parameter JSON.
 
@@ -197,12 +195,11 @@ def _descriptor(
                 _descriptor(
                     level,
                     fields=("level_name", "level_prefix", "cell_type_names", "cell_type_prefixes", "diffexp"),
-                    artifact=artifact,
                 )
                 for level in item
             ]
         elif key == "diffexp":
-            result[key] = _descriptor(item, fields=("method",), artifact=artifact)
+            result[key] = _descriptor(item, fields=("method",))
         elif key == "hyperparameters":
             result[key] = _hyperparameters(item)
         elif _valid_field(key, item):
@@ -213,7 +210,7 @@ def _descriptor(
     return result
 
 
-def analysis_descriptors(root: Group, artifact: ArtifactFile) -> dict[str, str]:
+def analysis_descriptors(root: Group) -> dict[str, str]:
     """Publish recognized analysis descriptors as portable JSON strings.
 
     Keep clustering and annotation metadata in source order. Discard
@@ -245,7 +242,7 @@ def analysis_descriptors(root: Group, artifact: ArtifactFile) -> dict[str, str]:
             raise ReaderFormatError(message)
 
         result[key] = json.dumps(
-            [_descriptor(d, fields=fields, artifact=artifact) for d in value],
+            [_descriptor(d, fields=fields) for d in value],
             ensure_ascii=False,
             allow_nan=False,
         )

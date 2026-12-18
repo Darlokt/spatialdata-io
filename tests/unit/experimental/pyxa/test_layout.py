@@ -186,8 +186,7 @@ class TestDiscoverLayout:
         layout = _rna(root, "cell_labels")
         assert layout.mosaic is not None
         assert layout.mosaic.path == root / "mosaic_3d.ome.zarr.zip"
-        assert layout.geometry is not None
-        assert layout.geometry.context.version == "v1"
+        assert layout.geometry == root / "segmentation_geometries_v1.parquet"
 
     def test_external_instrument_parent_uses_logical_names(self, tmp_path: Path) -> None:
         source = write_export(tmp_path / "blobs", split=True)

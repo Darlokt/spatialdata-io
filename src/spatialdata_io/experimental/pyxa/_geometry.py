@@ -49,11 +49,10 @@ from spatialdata.models import ShapesModel
 
 from spatialdata_io.experimental.pyxa import _footprints
 from spatialdata_io.experimental.pyxa._schemas import (
-    BoundarySource,
     boundary_columns,
     validate_boundary_batch,
 )
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
@@ -65,6 +64,7 @@ if TYPE_CHECKING:
     from spatialdata_io.experimental.pyxa._label_tiles import LabelTileBuilder
     from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
     from spatialdata_io.readers._utils.geometry.policy import InvalidGeometryPolicy
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _BATCH_ROWS = 8192
 _PARQUET_BUFFER_BYTES = 256 * 1024
@@ -128,21 +128,17 @@ def _validate_geoparquet(schema: pa.Schema) -> None:
 
 @contextmanager
 def open_boundary_batches(
-    artifact: BoundarySource, *, include_annotations: bool
+    path: ArtifactFile, *, include_annotations: bool
 ) -> Generator[tuple[int, Iterator[pa.RecordBatch]]]:
     """Open projected source batches within the Parquet owner."""
-    try:
-        with pq.ParquetFile(artifact.path, pre_buffer=False, buffer_size=_PARQUET_BUFFER_BYTES) as source:
-            schema = source.schema_arrow
-            columns = boundary_columns(schema, include_annotations=include_annotations)
-            _validate_geoparquet(schema)
-            yield (
-                source.metadata.num_rows,
-                source.iter_batches(batch_size=_BATCH_ROWS, columns=list(columns), use_threads=False),
-            )
-    except (OSError, pa.ArrowException) as error:
-        add_source_note(error, artifact.context, artifact.path)
-        raise
+    with pq.ParquetFile(path, pre_buffer=False, buffer_size=_PARQUET_BUFFER_BYTES) as source:
+        schema = source.schema_arrow
+        columns = boundary_columns(schema, include_annotations=include_annotations)
+        _validate_geoparquet(schema)
+        yield (
+            source.metadata.num_rows,
+            source.iter_batches(batch_size=_BATCH_ROWS, columns=list(columns), use_threads=False),
+        )
 
 
 def decode_boundary_batch(batch: pa.RecordBatch, cell_ids: pd.Index, *, classify_topology: bool) -> BoundaryBatch:
@@ -183,7 +179,6 @@ def _check_plane_pairs(
     codes: NDArray[np.intp],
     planes: NDArray[np.int64],
     cell_ids: pd.Index,
-    source: BoundarySource,
 ) -> None:
     """Check sorted cell-plane pairs without materializing another region-size index."""
     for start in range(1, len(order), _BATCH_ROWS):
@@ -192,18 +187,16 @@ def _check_plane_pairs(
         duplicate = (codes[previous] == codes[current]) & (planes[previous] == planes[current])
         if duplicate.any():
             row = current[int(duplicate.argmax())]
-            raise _duplicate_plane(cell_ids[codes[row]], int(planes[row]), source)
+            raise _duplicate_plane(cell_ids[codes[row]], int(planes[row]))
 
 
-def _duplicate_plane(cell_id: str, plane: int, source: BoundarySource) -> ReaderFormatError:
+def _duplicate_plane(cell_id: str, plane: int) -> ReaderFormatError:
     """Identify a repeated source key before whole-cell exclusions."""
     message = (
         f"Expected at most one source geometry for a cell on a plane. "
         f"Found duplicate (cell_id, ZIndex) pair ({cell_id!r}, {plane})."
     )
-    failure = ReaderFormatError(message)
-    add_source_note(failure, source.context, source.path)
-    return failure
+    return ReaderFormatError(message)
 
 
 def _plane_frame(
@@ -211,7 +204,6 @@ def _plane_frame(
     geometry: NDArray[np.object_],
     retained: NDArray[np.bool_],
     calibration: SegmentationCalibration,
-    source: BoundarySource,
 ) -> gpd.GeoDataFrame:
     """Pair retained native polygons with their annotations and calibrated plane centres."""
     frame = pa.Table.from_batches(annotations).to_pandas(types_mapper=pd.ArrowDtype, ignore_metadata=True)
@@ -223,9 +215,7 @@ def _plane_frame(
             z_um = (frame["ZIndex"].to_numpy(dtype=np.float64) + 0.5) * calibration.z
         if not np.isfinite(z_um).all():
             message = "Expected finite Z_um. Found overflowed Z plane centres."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, source.context, source.path)
-            raise failure
+            raise ReaderFormatError(message)
         frame["Z_um"] = pd.Series(z_um, index=frame.index, dtype=pd.ArrowDtype(pa.float64()))
 
     return gpd.GeoDataFrame(frame, geometry=geometry if len(frame) == len(geometry) else geometry[retained])
@@ -258,10 +248,9 @@ class _Planes:
         self.offset = stop
 
 
-def _memory_shapes(  # noqa: PLR0913 - validate keys even when neither shape is requested.
+def _memory_shapes(
     data: _Planes,
     cell_ids: pd.Index,
-    source: BoundarySource,
     excluded: NDArray[np.bool_],
     calibration: SegmentationCalibration,
     *,
@@ -274,29 +263,29 @@ def _memory_shapes(  # noqa: PLR0913 - validate keys even when neither shape is 
     cell. Only plane shapes need the original per-row annotations.
     """
     order = np.lexsort((data.slabs, data.codes))
-    _check_plane_pairs(order, data.codes, data.slabs, cell_ids, source)
+    _check_plane_pairs(order, data.codes, data.slabs, cell_ids)
     if data.geometry is None:
         return {}
 
     retained = ~excluded[data.codes]
     if not retained.any():
-        raise _footprints.no_retained_planes(source)
+        raise _footprints.no_retained_planes()
 
     transforms = calibration.xy_transformations()
     shapes = {}
     if data.annotations:
-        frame = _plane_frame(data.annotations, data.geometry, retained, calibration, source)
+        frame = _plane_frame(data.annotations, data.geometry, retained, calibration)
         shapes["cell_boundaries"] = ShapesModel.parse(frame, transformations=transforms)
     if footprints:
         groups = _footprints.memory_groups(order[retained[order]], data.codes, data.slabs, data.geometry)
         shapes["cell_footprints"] = ShapesModel.parse(
-            _footprints.footprints(groups, cell_ids, source), transformations=transforms
+            _footprints.footprints(groups, cell_ids), transformations=transforms
         )
     return shapes
 
 
 def read_segmentation(  # noqa: PLR0913 - three independent products share one projected source scan.
-    source: BoundarySource,
+    path: ArtifactFile,
     *,
     cell_ids: pd.Index,
     calibration: SegmentationCalibration,
@@ -319,10 +308,10 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
     require_valid_labels = label_tiles is not None and policy != "drop"
     excluded = np.zeros(len(cell_ids), dtype=bool)
 
-    with reading(source.context, source.path), ExitStack() as scratch:
-        with open_boundary_batches(source, include_annotations=planes) as (rows, records):
-            if footprints and not planes and _footprints.needs_staging(rows, source):
-                data = scratch.enter_context(_footprints.stage_planes(source))
+    with ExitStack() as scratch:
+        with open_boundary_batches(path, include_annotations=planes) as (rows, records):
+            if footprints and not planes and _footprints.needs_staging(rows, path):
+                data = scratch.enter_context(_footprints.stage_planes())
             else:
                 data = _Planes(
                     np.empty(rows, dtype=np.intp),
@@ -353,13 +342,13 @@ def read_segmentation(  # noqa: PLR0913 - three independent products share one p
         if policy == "raise":
             raise_invalid_geometries(excluded, cell_ids)
         if isinstance(data, _Planes):
-            return _memory_shapes(data, cell_ids, source, excluded, calibration, footprints=footprints), excluded
+            return _memory_shapes(data, cell_ids, excluded, calibration, footprints=footprints), excluded
 
         duplicate = _footprints.index_planes(data)
         if duplicate is not None:
             code, slab = duplicate
-            raise _duplicate_plane(cell_ids[code], slab, source)
+            raise _duplicate_plane(cell_ids[code], slab)
 
         groups = _footprints.staged_groups(data, excluded)
-        frame = _footprints.footprints(groups, cell_ids, source)
+        frame = _footprints.footprints(groups, cell_ids)
         return {"cell_footprints": ShapesModel.parse(frame, transformations=calibration.xy_transformations())}, excluded

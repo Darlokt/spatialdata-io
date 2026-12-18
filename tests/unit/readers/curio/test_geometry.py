@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -11,23 +9,19 @@ import pytest
 from spatialdata.transformations import Scale, get_transformation
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.curio._geometry import make_circles, prepare_positions
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class TestPreparePositions:
     @pytest.mark.parametrize(("native", "repeat"), [("int64", "float64"), ("float32", "float64"), ("uint64", "int64")])
-    def test_agreeing_mixed_repeat(self, tmp_path: Path, native: str, repeat: str) -> None:
+    def test_agreeing_mixed_repeat(self, native: str, repeat: str) -> None:
         xy = np.array([[2**53, 0], [1, 2]], dtype=native)
         if native == "int64":
             xy[1, 0] = -(2**53)
         table = ad.AnnData(np.ones((2, 1)))
         table.obsm["X_spatial"] = xy
         table.obsm["spatial"] = xy.astype(repeat)
-        assert prepare_positions(table, ArtifactFile(tmp_path / "test.h5ad")) is xy
+        assert prepare_positions(table) is xy
         assert table.obsm["spatial_pixels"] is xy
         assert "X_spatial" not in table.obsm
         np.testing.assert_array_equal(table.obsm["spatial"], xy.astype(np.float64) * 0.647, strict=True)
@@ -48,20 +42,20 @@ class TestPreparePositions:
             ("X_SPATIAL", np.ones((1, 2))),
         ],
     )
-    def test_conflict_or_invalid_pair(self, tmp_path: Path, key: str, value: np.ndarray) -> None:
+    def test_conflict_or_invalid_pair(self, key: str, value: np.ndarray) -> None:
         table = ad.AnnData(np.ones((1, 1)))
         table.obsm["X_spatial"] = np.ones((1, 2))
         table.obsm[key] = value
         with pytest.raises(ReaderFormatError, match=key):
-            prepare_positions(table, ArtifactFile(tmp_path / "test.h5ad"))
+            prepare_positions(table)
         assert table.obsm[key] is value
         assert "X_spatial" in table.obsm
 
-    def test_spatial_alone_does_not_establish_primary_pixels(self, tmp_path: Path) -> None:
+    def test_spatial_alone_does_not_establish_primary_pixels(self) -> None:
         table = ad.AnnData(np.ones((1, 1)))
         table.obsm["spatial"] = np.ones((1, 2))
         with pytest.raises(ReaderFormatError, match="X_spatial"):
-            prepare_positions(table, ArtifactFile(tmp_path / "test.h5ad"))
+            prepare_positions(table)
 
 
 def test_coincident_beads_have_independent_identity() -> None:

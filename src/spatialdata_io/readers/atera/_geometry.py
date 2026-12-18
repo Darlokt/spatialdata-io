@@ -36,9 +36,9 @@ from geopandas import GeoDataFrame
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Translation
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
-from spatialdata_io.readers.atera._archive import array, group_at
+from spatialdata_io.readers.atera._archive import array, group_at, reading_arrays
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -69,7 +69,7 @@ class BoundarySource:
     ) -> BoundarySource:
         """Read the root-level strings shared by selected boundary sets."""
         context = SourceIdentity("atera", "polygon sets", version)
-        with reading(context, artifact):
+        with reading_arrays(context, artifact):
             names = _unique_strings(group, "polygon_set_names")
             methods = _unique_strings(group, "segmentation_methods")
         return cls(artifact, version, names, methods, pixel_sizes)
@@ -188,7 +188,7 @@ def read_boundaries(
     nuclei may refer to a single packed cell ID.
     """
     context = SourceIdentity("atera", f"{kind} boundaries", source.version)
-    with reading(context, source.path):
+    with reading_arrays(context, source.path):
         polygons = _polygon_set(group, source, kind)
         arrays = _polygon_arrays(polygons)
         rows, width = arrays.vertices.shape

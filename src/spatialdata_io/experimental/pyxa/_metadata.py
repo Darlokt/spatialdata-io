@@ -34,7 +34,7 @@ import numpy as np
 from zarr.core.metadata import ArrayV3Metadata
 
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.image.units import NGFF_LENGTHS_UM, length_um
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
@@ -42,7 +42,6 @@ from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
 if TYPE_CHECKING:
     from fractions import Fraction
-    from pathlib import Path
 
     from zarr.core.common import JSON
 
@@ -72,41 +71,34 @@ class _Level:
     origin: tuple[float, float, float]
 
 
-def _invalid(path: Path, expected: str, found: str) -> ReaderFormatError:
-    """Bind a mosaic metadata violation to its source store."""
-    message = f"Expected {expected}. Found {found}."
-    failure = ReaderFormatError(message)
-    add_source_note(failure, MOSAIC_CONTEXT, path)
-    return failure
-
-
-def _spatial_factors(axes: object, path: Path) -> tuple[tuple[Fraction, Fraction, Fraction], tuple[str, ...]]:
+def _spatial_factors(axes: object) -> tuple[tuple[Fraction, Fraction, Fraction], tuple[str, ...]]:
     """Validate TCZYX order and resolve the three NGFF spatial units once per mosaic."""
     expected = "t,c,z,y,x axes with time, channel and three space dimensions"
     if not isinstance(axes, list) or len(axes) != len(_ARRAY_AXES):
-        raise _invalid(path, expected, repr(axes))
+        message = f"Expected {expected}. Found {axes!r}."
+        raise ReaderFormatError(message)
 
     missing = []
     factors = []
     kinds = ("time", "channel", "space", "space", "space")
     for axis, name, kind in zip(axes, _ARRAY_AXES, kinds, strict=True):
         if not isinstance(axis, dict) or axis.get("name") != name or axis.get("type") != kind:
-            raise _invalid(path, expected, repr(axes))
+            message = f"Expected {expected}. Found {axes!r}."
+            raise ReaderFormatError(message)
         if kind == "space":
             if "unit" not in axis:
                 missing.append(name)
             unit = axis.get("unit", "micrometer")
             if not isinstance(unit, str) or unit not in NGFF_LENGTHS_UM:
-                raise _invalid(path, f"an NGFF 0.5 spatial unit on axis {name}", repr(unit))
+                message = f"Expected an NGFF 0.5 spatial unit on axis {name}. Found {unit!r}."
+                raise ReaderFormatError(message)
             factors.append(NGFF_LENGTHS_UM[unit])
 
     z, y, x = factors
     return (z, y, x), tuple(missing)
 
 
-def _vector(
-    value: object, path: Path, factors: tuple[Fraction, Fraction, Fraction], *, scale: bool
-) -> tuple[float, float, float]:
+def _vector(value: object, factors: tuple[Fraction, Fraction, Fraction], *, scale: bool) -> tuple[float, float, float]:
     """Check neutral T and C entries and return ZYX spacing or origin in micrometres."""
     neutral = 1 if scale else 0
     if not (
@@ -116,15 +108,17 @@ def _vector(
         and all(type(v) in (float, int) for v in value)
         and (not scale or all(v > 0 for v in value))
     ):
-        raise _invalid(path, "a TCZYX numeric transform with neutral time/channel and positive scale", repr(value))
+        message = f"Expected a TCZYX numeric transform with neutral time/channel and positive scale. Found {value!r}."
+        raise ReaderFormatError(message)
     try:
         z, y, x = (length_um(v, factor) for v, factor in zip(value[2:], factors, strict=True))
     except (ValueError, OverflowError) as error:
-        raise _invalid(path, "a spatial transform representable in micrometres", repr(value)) from error
+        message = f"Expected a spatial transform representable in micrometres. Found {value!r}."
+        raise ReaderFormatError(message) from error
     return z, y, x
 
 
-def _channel_names(omero: object, path: Path) -> tuple[str, ...]:
+def _channel_names(omero: object) -> tuple[str, ...]:
     """Return unique OMERO channel labels in the declared image order."""
     records = omero.get("channels") if isinstance(omero, dict) else None
     if isinstance(records, list) and records:
@@ -132,7 +126,8 @@ def _channel_names(omero: object, path: Path) -> tuple[str, ...]:
         if all(isinstance(name, str) and name.strip() for name in names) and len(set(names)) == len(names):
             # The check above narrows every item to a nonempty string.
             return cast("tuple[str, ...]", names)
-    raise _invalid(path, "unique nonempty OMERO channel labels", "invalid or missing channel metadata")
+    message = "Expected unique nonempty OMERO channel labels. Found invalid or missing channel metadata."
+    raise ReaderFormatError(message)
 
 
 def _select(
@@ -152,37 +147,40 @@ def _select(
         or not isinstance(ome, dict)
         or ome.get("version") != "0.5"
     ):
-        raise _invalid(selected.path, "one NGFF 0.5 multiscale image in a Zarr v3 group", "incompatible metadata")
+        message = "Expected one NGFF 0.5 multiscale image in a Zarr v3 group. Found incompatible metadata."
+        raise ReaderFormatError(message)
 
     match ome:
         case {"multiscales": [dict() as multiscale]}:
             pass
         case _:
-            raise _invalid(selected.path, "one multiscale record", "incompatible image profile")
+            message = "Expected one multiscale record. Found incompatible image profile."
+            raise ReaderFormatError(message)
 
-    factors, assumed = _spatial_factors(multiscale.get("axes"), selected.path)
+    factors, assumed = _spatial_factors(multiscale.get("axes"))
     if "coordinateTransformations" in multiscale:
-        raise _invalid(
-            selected.path, "registration at each stored level", "additional multiscale coordinate transformations"
-        )
+        message = "Expected registration at each stored level. Found additional multiscale coordinate transformations."
+        raise ReaderFormatError(message)
 
     datasets = multiscale.get("datasets")
     if not isinstance(datasets, list):
-        raise _invalid(selected.path, "a list of native mosaic levels", "missing level list")
+        message = "Expected a list of native mosaic levels. Found missing level list."
+        raise ReaderFormatError(message)
 
     levels: dict[int, _Level] = {}
     for option, index in (("image_level", selected.image_level), ("label_level", selected.label_level)):
         if index is None or index in levels:
             continue
         if index >= len(datasets):
-            raise _invalid(selected.path, f"an entry for native {option} {index}", "missing level")
-        levels[index] = _level(datasets[index], selected.path, factors)
+            message = f"Expected an entry for native {option} {index}. Found missing level."
+            raise ReaderFormatError(message)
+        levels[index] = _level(datasets[index], factors)
 
-    channels = _channel_names(ome.get("omero"), selected.path) if selected.image_level is not None else ()
+    channels = _channel_names(ome.get("omero")) if selected.image_level is not None else ()
     return levels, channels, assumed
 
 
-def _level(entry: object, path: Path, factors: tuple[Fraction, Fraction, Fraction]) -> _Level:
+def _level(entry: object, factors: tuple[Fraction, Fraction, Fraction]) -> _Level:
     """Parse one contained array key and its ordered scale and translation."""
     if isinstance(entry, dict):
         match entry:
@@ -199,11 +197,11 @@ def _level(entry: object, path: Path, factors: tuple[Fraction, Fraction, Fractio
                     or "\\" in key
                     or any(part in {"", ".", ".."} for part in key.split("/"))
                 ):
-                    raise _invalid(path, "a relative array key inside the mosaic", repr(key))
-                return _Level(
-                    key, _vector(scale, path, factors, scale=True), _vector(translation, path, factors, scale=False)
-                )
-    raise _invalid(path, "a level with an array path, scale then translation", "unsupported level metadata")
+                    message = f"Expected a relative array key inside the mosaic. Found {key!r}."
+                    raise ReaderFormatError(message)
+                return _Level(key, _vector(scale, factors, scale=True), _vector(translation, factors, scale=False))
+    message = "Expected a level with an array path, scale then translation. Found unsupported level metadata."
+    raise ReaderFormatError(message)
 
 
 def _zip_grids(archive: ZipFile, selected: MosaicSource) -> MosaicGrids:
@@ -219,41 +217,43 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource) -> MosaicGrids:
         if p == "zarr.json" or (p.count("/") == 1 and p.endswith(".ome.zarr/zarr.json") and not p.startswith("__"))
     ]
     if len(roots) != 1:
-        raise _invalid(selected.path, "one root or wrapped .ome.zarr group", repr(roots))
+        message = f"Expected one root or wrapped .ome.zarr group. Found {roots!r}."
+        raise ReaderFormatError(message)
     root = roots[0]
 
     info = archive.getinfo(root)
     if info.compress_type != ZIP_STORED or info.flag_bits & 1:
-        raise _invalid(selected.path, "stored and unencrypted group metadata", root)
+        message = f"Expected stored and unencrypted group metadata. Found {root}."
+        raise ReaderFormatError(message)
     if info.file_size > _MAX_JSON:
-        raise _invalid(selected.path, "at most 1 MiB of group metadata", "oversized ZIP member")
+        message = "Expected at most 1 MiB of group metadata. Found oversized ZIP member."
+        raise ReaderFormatError(message)
 
-    with reading(MOSAIC_CONTEXT, selected.path):
-        levels, channels, assumed = _select(parse_json_object(archive.read(root)), selected)
-        wrapper = root.removesuffix("zarr.json")
-        keys = dict.fromkeys(level.key for level in levels.values())
+    levels, channels, assumed = _select(parse_json_object(archive.read(root)), selected)
+    wrapper = root.removesuffix("zarr.json")
+    keys = dict.fromkeys(level.key for level in levels.values())
 
-        # Range reads within a selected array require uncompressed, unencrypted
-        # ZIP members with unambiguous names, including its chunks and shards.
-        headers = {f"{wrapper}{key}/zarr.json" for key in keys}
-        pixels = f"{wrapper}{levels[selected.image_level].key}/" if selected.image_level is not None else None
-        seen: set[str] = set()
-        for member in archive.infolist():
-            if member.filename in headers or (pixels is not None and member.filename.startswith(pixels)):
-                if member.filename in seen or member.compress_type != ZIP_STORED or member.flag_bits & 1:
-                    raise _invalid(
-                        selected.path, "unique, stored and unencrypted selected ZIP members", member.filename
-                    )
-                seen.add(member.filename)
+    # Range reads within a selected array require uncompressed, unencrypted
+    # ZIP members with unambiguous names, including its chunks and shards.
+    headers = {f"{wrapper}{key}/zarr.json" for key in keys}
+    pixels = f"{wrapper}{levels[selected.image_level].key}/" if selected.image_level is not None else None
+    seen: set[str] = set()
+    for member in archive.infolist():
+        if member.filename in headers or (pixels is not None and member.filename.startswith(pixels)):
+            if member.filename in seen or member.compress_type != ZIP_STORED or member.flag_bits & 1:
+                message = f"Expected unique, stored and unencrypted selected ZIP members. Found {member.filename}."
+                raise ReaderFormatError(message)
+            seen.add(member.filename)
 
-        arrays: dict[str, ZarrArraySource] = {}
-        for key in keys:
-            internal = wrapper + key
-            leaf = f"{internal}/zarr.json"
-            if leaf not in seen or archive.getinfo(leaf).file_size > _MAX_JSON:
-                raise _invalid(selected.path, "a selected array with at most 1 MiB metadata", leaf)
-            header = parse_json_object(archive.read(leaf))
-            arrays[key] = _array_source(selected, internal, header)
+    arrays: dict[str, ZarrArraySource] = {}
+    for key in keys:
+        internal = wrapper + key
+        leaf = f"{internal}/zarr.json"
+        if leaf not in seen or archive.getinfo(leaf).file_size > _MAX_JSON:
+            message = f"Expected a selected array with at most 1 MiB metadata. Found {leaf}."
+            raise ReaderFormatError(message)
+        header = parse_json_object(archive.read(leaf))
+        arrays[key] = _array_source(selected, internal, header)
 
     return _grids(selected, arrays, levels, channels, assumed)
 
@@ -263,10 +263,12 @@ def _directory_grids(selected: MosaicSource, root: DatasetRoot) -> MosaicGrids:
 
     def header_at(key: str) -> dict[str, object]:
         """Open and read one contained metadata file up to the inspection limit."""
-        with reading(MOSAIC_CONTEXT):
-            file = root.file(key)
-        with reading(MOSAIC_CONTEXT, file):
+        file = root.file(key)
+        try:
             return read_json_object(file, max_bytes=_MAX_JSON)
+        except ReaderFormatError as error:
+            error.add_note(f"Reading metadata member {file}")
+            raise
 
     levels, channels, assumed = _select(header_at("zarr.json"), selected)
     arrays = {
@@ -286,7 +288,7 @@ def _grids(
 ) -> MosaicGrids:
     """Register each level, reusing shared array declarations."""
     grids = {
-        index: _grid(arrays[level.key], level, selected.path, channels if index == selected.image_level else ())
+        index: _grid(arrays[level.key], level, channels if index == selected.image_level else ())
         for index, level in levels.items()
     }
 
@@ -306,16 +308,19 @@ def _array_source(selected: MosaicSource, key: str, header: dict[str, object]) -
         or any(type(n) is not int or n <= 0 for n in shape)
         or shape[0] != 1
     ):
-        raise _invalid(selected.path, "a nonempty TCZYX volume with singleton time", repr(shape))
+        message = f"Expected a nonempty TCZYX volume with singleton time. Found {shape!r}."
+        raise ReaderFormatError(message)
     if header.get("dimension_names") != list(_ARRAY_AXES):
-        raise _invalid(selected.path, "an array with TCZYX dimension_names", key)
+        message = f"Expected an array with TCZYX dimension_names. Found {key}."
+        raise ReaderFormatError(message)
     try:
         # The strict JSON decoder returns only recursive JSON values.
         array = ArrayV3Metadata.from_dict(cast("dict[str, JSON]", header))
         chunks = array.chunks
         dtype = array.data_type.to_native_dtype()
     except (ValueError, KeyError, TypeError, NotImplementedError) as error:
-        raise _invalid(selected.path, "a valid regular Zarr v3 array", f"{key}: {error}") from error
+        message = f"Expected a valid regular Zarr v3 array. Found {key}: {error}."
+        raise ReaderFormatError(message) from error
 
     return ZarrArraySource(
         selected.store,
@@ -327,13 +332,15 @@ def _array_source(selected: MosaicSource, key: str, header: dict[str, object]) -
     )
 
 
-def _grid(array: ZarrArraySource, level: _Level, path: Path, channels: tuple[str, ...]) -> MosaicGrid:
+def _grid(array: ZarrArraySource, level: _Level, channels: tuple[str, ...]) -> MosaicGrid:
     """Validate physical extents and attach channel metadata for a requested image grid."""
     if channels:
         if len(channels) != array.shape[1]:
-            raise _invalid(path, f"{array.shape[1]} OMERO channel labels for {array.key}", f"{len(channels)} labels")
+            message = f"Expected {array.shape[1]} OMERO channel labels for {array.key}. Found {len(channels)} labels."
+            raise ReaderFormatError(message)
         if array.dtype.kind != "u":
-            raise _invalid(path, f"unsigned integer mosaic intensities at {array.key}", str(array.dtype))
+            message = f"Expected unsigned integer mosaic intensities at {array.key}. Found {array.dtype}."
+            raise ReaderFormatError(message)
 
     # Both the physical outer edges and the intrinsic-to-global transform must be representable.
     with np.errstate(over="ignore", invalid="ignore"):
@@ -341,7 +348,8 @@ def _grid(array: ZarrArraySource, level: _Level, path: Path, channels: tuple[str
         lower = np.asarray(level.origin) - 0.5 * spacing
         upper = lower + np.asarray(array.shape[2:]) * spacing
     if not np.isfinite(lower).all() or not np.isfinite(upper).all():
-        raise _invalid(path, "finite physical mosaic extents in micrometres", "overflowed registered grid")
+        message = "Expected finite physical mosaic extents in micrometres. Found overflowed registered grid."
+        raise ReaderFormatError(message)
     return MosaicGrid(array, level.spacing, level.origin, channels)
 
 
@@ -351,17 +359,16 @@ def inspect_mosaic(selected: MosaicSource) -> MosaicGrids:
     A shared image and label level needs one array inspection. Return
     only the metadata and validated paths needed after the archive closes.
     """
-    if isinstance(selected.store, DatasetRoot):
-        grids = _directory_grids(selected, selected.store)
-    else:
-        try:
-            with ZipFile(selected.store) as archive:
-                grids = _zip_grids(archive, selected)
-        except BadZipFile as error:
-            raise _invalid(selected.path, "a readable mosaic ZIP", str(error)) from error
-        except OSError as error:
-            add_source_note(error, MOSAIC_CONTEXT, selected.path)
-            raise
+    with reading(MOSAIC_CONTEXT, selected.path):
+        if isinstance(selected.store, DatasetRoot):
+            grids = _directory_grids(selected, selected.store)
+        else:
+            try:
+                with ZipFile(selected.store) as archive:
+                    grids = _zip_grids(archive, selected)
+            except BadZipFile as error:
+                message = f"Expected a readable mosaic ZIP. Found {error}."
+                raise ReaderFormatError(message) from error
 
     if grids.assumed_um_axes:
         warn_user(

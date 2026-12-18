@@ -27,6 +27,7 @@ from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.steinbock._layout import MaskSource
 from spatialdata_io.readers.steinbock._metadata import Grid, read_image_metadata
+from spatialdata_io.readers.steinbock._schemas import IMAGE_METADATA_CONTEXT
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -82,7 +83,8 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
 
         grid = Grid(acquisition, (int(data.shape[-2]), int(data.shape[-1])), len(layout.acquisitions) > 1)
         if metadata is not None and acquisition.name in records:
-            grid.add_metadata(records[acquisition.name], source="images.csv", path=metadata)
+            with reading(IMAGE_METADATA_CONTEXT, metadata):
+                grid.add_metadata(records[acquisition.name], source="images.csv")
 
         if not isinstance(acquisition, MaskSource):
             result[acquisition.name] = Rasters(grid, _image(acquisition, data, tiff, grid), None)
@@ -95,7 +97,7 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
             raise failure
         with reading(_MASK_CONTEXT, tiff.path):
             x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
-        grid.add_sizes((x, y), source="mask OME", path=acquisition.file)
+            grid.add_sizes((x, y), source="mask OME")
 
         paired = acquisition.image
         image = None
@@ -124,7 +126,7 @@ def _image(source: ImageSource, data: Array, tiff: TiffMetadata, grid: Grid) -> 
 
     with reading(_IMAGE_CONTEXT, tiff.path):
         x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
-    grid.add_sizes((x, y), source="image OME", path=source.file)
+        grid.add_sizes((x, y), source="image OME")
     # The shared helper falls back to unique IDs if any name is missing or repeated.
     named = channels == [c.name for c in tiff.ome.images[0].pixels.channels]
     return Image(source, data, channels, named)

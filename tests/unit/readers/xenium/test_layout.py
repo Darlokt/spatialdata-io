@@ -119,8 +119,9 @@ class TestDiscoverLayout:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv_gz"))
         (tmp_path / "cells.csv").write_bytes(b"cell_id\n")
 
-        with pytest.raises(ReaderFormatError, match=r"both cells.csv and cells.csv.gz"):
+        with pytest.raises(ReaderFormatError, match=r"both cells.csv and cells.csv.gz") as caught:
             discover_layout(tmp_path, frozenset({"table"}))
+        assert any("xenium" in note and "5.0.0" in note and str(tmp_path) in note for note in caught.value.__notes__)
 
         (tmp_path / "cells.csv").unlink()
         (tmp_path / "cells.csv.gz").unlink()

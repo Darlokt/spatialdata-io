@@ -148,10 +148,10 @@ class TestReadBoundaries:
 class TestMakeCircles:
     """Use owned physical centroids and positive square-micrometer areas."""
 
-    def test_exact_ids_centers_and_radii_without_table_mutation(self, tmp_path: Path) -> None:
+    def test_exact_ids_centers_and_radii_without_table_mutation(self) -> None:
         cells = pd.DataFrame({"area": [np.pi, 4 * np.pi, np.nextafter(0.0, 1.0)]}, index=[70001, 2, 3])
         xy = np.array([[1.5, 2.5], [4.5, 6.5], [1.0, 2.0]])
-        result = make_circles(cells, xy, frame="Roi1", path=ArtifactFile(tmp_path / "cells.csv"))
+        result = make_circles(cells, xy, frame="Roi1")
         assert result.index.tolist() == [70001, 2, 3]
         np.testing.assert_array_equal(result.geometry.x, xy[:, 0])
         np.testing.assert_array_equal(result.geometry.y, xy[:, 1])
@@ -160,13 +160,12 @@ class TestMakeCircles:
         assert get_transformation(result, to_coordinate_system="Roi1") == Identity()
 
     @pytest.mark.parametrize("areas", [[], [0.0]])
-    def test_circles_need_positive_areas(self, tmp_path: Path, areas: list[float]) -> None:
+    def test_circles_need_positive_areas(self, areas: list[float]) -> None:
         with pytest.raises(ReaderFormatError, match="nonpositive cell area"):
             make_circles(
                 pd.DataFrame({"area": areas}),
                 np.zeros((len(areas), 2)),
                 frame="global",
-                path=ArtifactFile(tmp_path / "cells.csv"),
             )
 
 
@@ -174,9 +173,9 @@ def test_invalid_topology_and_empty_survivors(tmp_path: Path) -> None:
     path = _write_boundaries(tmp_path / "polygons.geojson", [Polygon([(0, 0), (1, 1), (1, 0), (0, 1)])], ("1",))
     shapes = read_boundaries(path, instance_ids=None, align=False, scale=Scale([1, 1], axes=("x", "y")))
     with pytest.raises(ValueError, match="invalid"):
-        retained_rows(shapes, "raise", path)
+        retained_rows(shapes, "raise")
     with pytest.raises(ReaderFormatError, match="all boundaries dropped"):
-        retained_rows(shapes, "drop", path)
+        retained_rows(shapes, "drop")
 
 
 @pytest.mark.parametrize(

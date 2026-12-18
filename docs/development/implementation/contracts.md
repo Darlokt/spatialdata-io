@@ -96,18 +96,22 @@ already reports its filename. Do not copy it into its reason.
 
 For example, a Visium scale validator can raise
 `ReaderFormatError(f"{key} must be a finite positive number.")`.
-For this format violation the caller adds the release when known.
+The caller knows which file it selected and the release, if available.
+Use `reading()` at that boundary to add a note and re-raise the same exception.
 
 ```python
-try:
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
+
+with reading(SourceIdentity("visium", "scale factors", version), path):
     scales = read_scale_factors(path)
-except ReaderFormatError as error:
-    note = f"Reading Visium scale factors from {path}"
-    if version is not None:
-        note += f" (Space Ranger {version})"
-    error.add_note(note)
-    raise
 ```
+
+Keep `SourceIdentity` at the source or in a deferred task. A pure validator
+needs only the values it checks. If an existing handler already owns the
+failure, `add_source_note()` can annotate it directly. Give each source one
+owner so a traceback shows the file once. Keep the scope of `reading()`
+separate from the lifetime of an open resource when other inputs are read
+inside the same block.
 
 A broader handler can annotate other exceptions from the same operation
 if it re-raises each one unchanged. To change the exception type, catch

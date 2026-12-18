@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.stereoseq import _schemas
@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     import h5py
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.stereoseq._metadata import CellSource
 
 
@@ -71,7 +70,6 @@ def _read_expression(
     exons: h5py.Dataset | None,
     cell_indptr: npt.NDArray[np.int64],
     feature_count: int,
-    path: ArtifactFile,
 ) -> tuple[csr_array, csr_array | None]:
     """Decode cell counts and optional aligned exon counts into exact, canonical CSR arrays.
 
@@ -111,10 +109,9 @@ def _read_expression(
         exon_matrix.sort_indices()
         exon_matrix = as_csr_array(exon_matrix)
 
-    with reading(SourceIdentity("stereoseq", "cell counts"), path):
-        completed = finalize_count_arrays(
-            (matrix,) if exon_matrix is None else (matrix, exon_matrix),
-        )
+    completed = finalize_count_arrays(
+        (matrix,) if exon_matrix is None else (matrix, exon_matrix),
+    )
     return completed[0], None if exon_matrix is None else completed[1]
 
 
@@ -125,7 +122,6 @@ def _read_cells(handle: h5py.File, source: CellSource) -> CellCounts:
     cell IDs are sparse or out of order. Keep native centres and optional
     border offsets aligned with those rows for later geometry construction.
     """
-    path = source.file
     group = _schemas.require_group(handle, "cellBin")
     cells_dataset = _schemas.require_dataset(group, "cell")
     genes_dataset = _schemas.require_dataset(group, "gene")
@@ -158,7 +154,7 @@ def _read_cells(handle: h5py.File, source: CellSource) -> CellCounts:
         if summary is not None:
             frame[name] = arrow_column(summary[:])
 
-    matrix, exon_matrix = _read_expression(expression, exons, cell_indptr, len(genes), path)
+    matrix, exon_matrix = _read_expression(expression, exons, cell_indptr, len(genes))
     table = count_table(observations, annotations, matrix, exon_matrix, source.grid)
     names = _schemas.cell_type_names(group)
     if names is not None:

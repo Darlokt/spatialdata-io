@@ -29,18 +29,14 @@ class TestOpenGroup:
                 pass
             assert any(str(path) in note for note in exc.value.__notes__)
 
-    def test_node_kinds_and_error_context(self, tmp_path: Path) -> None:
+    def test_required_node_kinds(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "nodes.zip")
         with ZipStore(path, mode="w") as store:
             root = zarr.open_group(store, mode="w", zarr_format=2)
             root.create_group("nodes").create_array("a", data=np.arange(4))
-        with (
-            pytest.raises(ReaderFormatError, match="native array") as caught,
-            open_group(path, version="1.0") as (root, _),
-        ):
-            array(root, "nodes")
-        assert "nodes.zip" in " ".join(caught.value.__notes__)
         with open_group(path, version="1.0") as (root, _):
+            with pytest.raises(ReaderFormatError, match=r"native array.*nodes"):
+                array(root, "nodes")
             assert array(group_at(root, "nodes"), "a").shape == (4,)
             with pytest.raises(ReaderFormatError, match="native group"):
                 group_at(root, "nodes/a")

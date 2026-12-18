@@ -15,7 +15,7 @@ References
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, cast
 from zipfile import BadZipFile
 
@@ -26,7 +26,7 @@ from zarr.core.sync import sync
 from zarr.errors import ChunkNotFoundError, GroupNotFoundError
 from zarr.storage import ZipStore
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers.atera._version import store_version
 
 if TYPE_CHECKING:
@@ -49,7 +49,7 @@ def open_group(
     artifact: ArtifactFile,
     *,
     path: str | None = None,
-    version: str | Callable[[zarr.Group, ArtifactFile], str] = store_version,
+    version: str | Callable[[zarr.Group], str] = store_version,
 ) -> Generator[tuple[zarr.Group, str]]:
     """Bind the root version once, or reuse it when a task opens a subgroup.
 
@@ -58,26 +58,31 @@ def open_group(
     at discovery.
     """
     context = SourceIdentity("atera", artifact.name, version if isinstance(version, str) else None)
-    try:
-        # Zarr 3.2 cannot close a ZIP whose initial open failed.
-        with sync(ZipStore.open(artifact, mode="r")) as store:
-            root = zarr.open_group(store, mode="r", path=path, zarr_format=2, use_consolidated=False)
-            detected = version if isinstance(version, str) else version(root, artifact)
-            context = SourceIdentity("atera", artifact.name, detected)
-            yield root, detected
-    except ChunkNotFoundError as error:
-        message = f"Expected all selected chunks with undefined fill to exist. Found {error!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, artifact)
-        raise failure from error
-    except (BadZipFile, GroupNotFoundError) as error:
-        message = f"Expected a ZIP containing a native Zarr v2 group. Found {error!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, context, artifact)
-        raise failure from error
-    except (ValueError, KeyError, OSError) as error:
-        add_source_note(error, context, artifact)
-        raise
+    with ExitStack() as stack:
+        with reading(context, artifact):
+            try:
+                # Zarr 3.2 cannot close a ZIP whose initial open failed.
+                store = stack.enter_context(sync(ZipStore.open(artifact, mode="r")))
+                root = zarr.open_group(store, mode="r", path=path, zarr_format=2, use_consolidated=False)
+            except (BadZipFile, GroupNotFoundError) as error:
+                message = f"Expected a ZIP containing a native Zarr v2 group. Found {error!s}."
+                raise ReaderFormatError(message) from error
+            detected = version if isinstance(version, str) else version(root)
+        yield root, detected
+
+
+@contextmanager
+def reading_arrays(identity: SourceIdentity, artifact: ArtifactFile) -> Generator[None]:
+    """Report missing or damaged native chunks only while accessing their archive."""
+    with reading(identity, artifact):
+        try:
+            yield
+        except ChunkNotFoundError as error:
+            message = f"Expected all selected chunks with undefined fill to exist. Found {error!s}."
+            raise ReaderFormatError(message) from error
+        except BadZipFile as error:
+            message = f"Expected a readable native ZIP member. Found {error!s}."
+            raise ReaderFormatError(message) from error
 
 
 def validate_codecs(node: zarr.Array[ArrayMetadata]) -> None:
@@ -90,21 +95,17 @@ def validate_codecs(node: zarr.Array[ArrayMetadata]) -> None:
             return
     message = (
         "Expected a Zarr v2 numeric or vlen-utf8 array with supported lossless byte compression. "
-        "Found unsupported array encoding."
+        f"Found unsupported array encoding at {node.path!r}."
     )
-    failure = ReaderFormatError(message)
-    add_source_note(failure, SourceIdentity("atera", node.path))
-    raise failure
+    raise ReaderFormatError(message)
 
 
 def array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
     """Resolve a required array and its storage encoding before decoding values."""
     node = group.get(name)
     if not isinstance(node, zarr.Array):
-        message = f"Expected a native array. Found {type(node).__name__}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, SourceIdentity("atera", f"{group.path}/{name}"))
-        raise failure
+        message = f"Expected a native array at {group.path}/{name}. Found {type(node).__name__}."
+        raise ReaderFormatError(message)
     return checked_array(node)
 
 
@@ -121,10 +122,8 @@ def group_at(group: zarr.Group, name: str) -> zarr.Group:
     """Resolve a required native subgroup."""
     node = group.get(name)
     if not isinstance(node, zarr.Group):
-        message = f"Expected a native group. Found {type(node).__name__}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, SourceIdentity("atera", f"{group.path}/{name}"))
-        raise failure
+        message = f"Expected a native group at {group.path}/{name}. Found {type(node).__name__}."
+        raise ReaderFormatError(message)
     return node
 
 

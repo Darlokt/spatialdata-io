@@ -15,7 +15,6 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.stereoseq._geometry import make_points, make_polygons
 
 if TYPE_CHECKING:
-    from pathlib import Path
     from typing import Literal
 
     from numpy.typing import NDArray
@@ -51,13 +50,11 @@ class TestMakePoints:
 class TestMakePolygons:
     """Decode literal contours without independent component filtering or repair."""
 
-    def test_widens_before_adding_and_preserves_orientation(self, tmp_path: Path) -> None:
+    def test_widens_before_adding_and_preserves_orientation(self) -> None:
         centers = np.array([[2**32 - 1, -(2**31)]], dtype=np.int64)
         border = _border([(-2, -1), (3, -1), (3, 2), (-2, 2)])
 
-        shapes = make_polygons(
-            centers, border, pd.Index([800]), path=tmp_path / "cells.gef", policy="keep", transformations=FRAME
-        )
+        shapes = make_polygons(centers, border, pd.Index([800]), policy="keep", transformations=FRAME)
         expected = np.array(
             [
                 [2**32 - 3, -(2**31) - 1],
@@ -76,7 +73,7 @@ class TestMakePolygons:
 
     @pytest.mark.parametrize("case", ["single_component", "interior", "too_short"])
     @pytest.mark.parametrize("policy", ["keep", "drop", "raise"])
-    def test_malformed_padding(self, tmp_path: Path, case: str, policy: Literal["keep", "drop", "raise"]) -> None:
+    def test_malformed_padding(self, case: str, policy: Literal["keep", "drop", "raise"]) -> None:
         border = _border([(0, 0), (1, 0), (0, 1)])
         if case == "single_component":
             border[0, 2, 0] = 32767
@@ -90,7 +87,6 @@ class TestMakePolygons:
                 np.zeros((1, 2), dtype=np.int64),
                 border,
                 pd.Index([7]),
-                path=tmp_path / "cells.gef",
                 policy=policy,
                 transformations=FRAME,
             )
@@ -120,24 +116,22 @@ class TestMakePolygons:
             ],
         ],
     )
-    def test_invalid_topology(self, tmp_path: Path, vertices: list[tuple[int, int]]) -> None:
+    def test_invalid_topology(self, vertices: list[tuple[int, int]]) -> None:
         with pytest.raises(ReaderFormatError, match=r"invalid geometries.*55"):
             make_polygons(
                 np.array([[4802, 5360]], dtype=np.int64),
                 _border(vertices),
                 pd.Index([55]),
-                path=tmp_path / "cells.gef",
                 policy="raise",
                 transformations=FRAME,
             )
 
-    def test_keep_preserves_collinear_source_vertices(self, tmp_path: Path) -> None:
+    def test_keep_preserves_collinear_source_vertices(self) -> None:
         border = _border([(0, 0), (1, 1), (2, 2)])
         shapes = make_polygons(
             np.zeros((1, 2), dtype=np.int64),
             border,
             pd.Index([55]),
-            path=tmp_path / "cells.gef",
             policy="keep",
             transformations=FRAME,
         )
@@ -146,36 +140,33 @@ class TestMakePolygons:
         assert_array_equal(polygon.exterior.coords, [[0, 0], [1, 1], [2, 2], [0, 0]])
         assert not shapes.geometry.is_valid.iloc[0]
 
-    def test_drop_without_invalid_contours_keeps_every_cell(self, tmp_path: Path) -> None:
+    def test_drop_without_invalid_contours_keeps_every_cell(self) -> None:
         shapes = make_polygons(
             np.array([[10, 20], [30, 40]], dtype=np.int64),
             np.concatenate([_border([(-1, -1), (1, -1), (1, 1), (-1, 1)])] * 2),
             pd.Index([7, 3], dtype=np.uint64),
-            path=tmp_path / "cells.gef",
             policy="drop",
             transformations=FRAME,
         )
         assert shapes.index.tolist() == [7, 3]
         assert shapes.geometry.is_valid.all()
 
-    def test_all_dropped_fails(self, tmp_path: Path) -> None:
+    def test_all_dropped_fails(self) -> None:
         with pytest.raises(ReaderFormatError, match="all polygons dropped"):
             make_polygons(
                 np.zeros((1, 2), dtype=np.int64),
                 _border([(0, 0), (1, 1), (2, 2)]),
                 pd.Index([55]),
-                path=tmp_path / "cells.gef",
                 policy="drop",
                 transformations=FRAME,
             )
 
-    def test_empty(self, tmp_path: Path) -> None:
+    def test_empty(self) -> None:
         with pytest.raises(ReaderFormatError, match="empty cell population"):
             make_polygons(
                 np.empty((0, 2), dtype=np.int64),
                 np.empty((0, 32, 2), dtype=np.int16),
                 pd.Index([], dtype=np.uint64),
-                path=tmp_path / "cells.gef",
                 policy="keep",
                 transformations=FRAME,
             )

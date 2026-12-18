@@ -24,7 +24,7 @@ import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.ome import require_matching_pixel_sizes
 from spatialdata_io.readers.steinbock._schemas import (
     IMAGE_METADATA_CONTEXT,
@@ -36,9 +36,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.steinbock._layout import ImageSource, MaskSource
     from spatialdata_io.readers.steinbock._schemas import ImageMetadata
-
-
-_GRID = SourceIdentity("steinbock", "acquisition grid")
 
 
 def read_image_metadata(path: ArtifactFile, selected: set[str]) -> dict[str, ImageMetadata]:
@@ -90,7 +87,7 @@ class Grid:
             return f"pixels_{self.acquisition.token}"
         return f"um_{self.acquisition.token}" if self.multiple else "global"
 
-    def add_metadata(self, row: ImageMetadata, *, source: Literal["images.csv", "H5AD"], path: ArtifactFile) -> None:
+    def add_metadata(self, row: ImageMetadata, *, source: Literal["images.csv", "H5AD"]) -> None:
         """Compare input channel counts across declarations, allowing filtered OME planes."""
         if row.shape != self.shape or (self._count is not None and row.count != self._count):
             channels = f" and images.csv num_channels {self._count}" if self._count is not None else ""
@@ -98,19 +95,16 @@ class Grid:
                 f"Expected raster YX {self.shape}{channels}. "
                 f"Found {source} {self.acquisition.name} YX {row.shape}, num_channels {row.count}."
             )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _GRID, path)
-            raise failure
+            raise ReaderFormatError(message)
         self._count = row.count
         if row.spacing_um is not None:
-            self.add_sizes(row.spacing_um, source=source, path=path)
+            self.add_sizes(row.spacing_um, source=source)
 
     def add_sizes(
         self,
         sizes: tuple[float | None, float | None],
         *,
         source: Literal["mask OME", "image OME", "images.csv", "H5AD"],
-        path: ArtifactFile,
     ) -> None:
         """Compare overlapping axes and retain one complete XY spacing in micrometres.
 
@@ -118,12 +112,11 @@ class Grid:
         extents over rounded image OME spacing and the CSV over embedded extents.
         """
         for origin, reference in self._sizes.items():
-            with reading(SourceIdentity("steinbock", f"{source} and {origin}"), path):
-                require_matching_pixel_sizes(
-                    sizes,
-                    reference,
-                    axes="xy",
-                )
+            try:
+                require_matching_pixel_sizes(sizes, reference, axes="xy")
+            except ReaderFormatError as error:
+                error.add_note(f"Comparing {source} and {origin} for {self.acquisition.name}")
+                raise
 
         self._sizes[source] = sizes
         x, y = sizes
@@ -135,9 +128,7 @@ class Grid:
                     f"Expected positive finite first pixel centre and outer edge. "
                     f"Found {self.acquisition.name} {source} {axis} size {n}, spacing {s}."
                 )
-                failure = ReaderFormatError(message)
-                add_source_note(failure, _GRID, path)
-                raise failure
+                raise ReaderFormatError(message)
 
         # Prefer acquisition extents to OME rounding, with the CSV authoritative.
         if (

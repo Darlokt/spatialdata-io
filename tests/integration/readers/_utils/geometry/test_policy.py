@@ -68,7 +68,7 @@ def _borders(rings: tuple[list[tuple[int, int]], ...]) -> NDArray[np.int16]:
 class TestStereoseqConsumer:
     @pytest.mark.parametrize(("rings", "invalid"), [((VALID, VALID), ()), ((VALID, BOWTIE), (1,)), ((PINCHED,), (0,))])
     def test_shared_mask_matches_reader_rejection(
-        self, tmp_path: Path, rings: tuple[list[tuple[int, int]], ...], invalid: tuple[int, ...]
+        self, rings: tuple[list[tuple[int, int]], ...], invalid: tuple[int, ...]
     ) -> None:
         centers = np.array([[100, 200]] * len(rings), dtype=np.int64)
         index = pd.Index(range(55, 55 + len(rings)))
@@ -83,7 +83,6 @@ class TestStereoseqConsumer:
                     centers,
                     _borders(rings),
                     index,
-                    path=tmp_path / "cells.gef",
                     policy="raise",
                     transformations={"global": Identity()},
                 )
@@ -93,7 +92,6 @@ class TestStereoseqConsumer:
                 centers,
                 _borders(rings),
                 index,
-                path=tmp_path / "cells.gef",
                 policy="keep",
                 transformations={"global": Identity()},
             )

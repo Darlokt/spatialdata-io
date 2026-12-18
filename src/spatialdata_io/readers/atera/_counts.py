@@ -37,9 +37,16 @@ import pandas as pd
 import zarr
 from scipy.sparse import csc_array, csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
-from spatialdata_io.readers.atera._archive import array, array_values, checked_array, group_at, open_group
+from spatialdata_io.readers.atera._archive import (
+    array,
+    array_values,
+    checked_array,
+    group_at,
+    open_group,
+    reading_arrays,
+)
 from spatialdata_io.readers.atera._schemas import (
     ANNDATA_ENCODING,
     ARRAY_ENCODING,
@@ -363,12 +370,11 @@ def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, SourceId
     """Own the matrix ZIP while checking AnnData encoding and adding artifact context."""
     with open_group(artifact, version=matrix_version) as (root, version):
         context = SourceIdentity("atera", artifact.name, version)
-        encoding = anndata_encoding(root)
-        if encoding != ANNDATA_ENCODING:
-            message = f"Expected AnnData encoding {ANNDATA_ENCODING!r}. Found matrix encoding {encoding!r}."
-            failure = ReaderFormatError(message)
-            add_source_note(failure, context, artifact)
-            raise failure
+        with reading(context, artifact):
+            encoding = anndata_encoding(root)
+            if encoding != ANNDATA_ENCODING:
+                message = f"Expected AnnData encoding {ANNDATA_ENCODING!r}. Found matrix encoding {encoding!r}."
+                raise ReaderFormatError(message)
         yield root, context
 
 
@@ -484,13 +490,14 @@ def open_counts(source: CountSource) -> Generator[Counts]:
     """
     query = source.query
     with _open_matrix(source.csr) as (root, context):
-        obs = _axis(root, source.csr, "obs", TABLE_OBS_REQUIRED)
-        var = _axis(root, source.csr, "var", TABLE_VAR_REQUIRED)
-        cells = cell_index(obs.required["cell_id"])
-        for name in ("feature_name", "feature_type"):
-            validate_strings(pd.Index(var.required[name]), name, unique=False)
-        columns = _select_features(var.required, feature_types=query.feature_types, feature_ids=query.feature_ids)
-        csr = read_matrix_source(root, source.csr, (len(cells), len(var.required)), axis="cell")
+        with reading_arrays(context, source.csr):
+            obs = _axis(root, source.csr, "obs", TABLE_OBS_REQUIRED)
+            var = _axis(root, source.csr, "var", TABLE_VAR_REQUIRED)
+            cells = cell_index(obs.required["cell_id"])
+            for name in ("feature_name", "feature_type"):
+                validate_strings(pd.Index(var.required[name]), name, unique=False)
+            columns = _select_features(var.required, feature_types=query.feature_types, feature_ids=query.feature_ids)
+            csr = read_matrix_source(root, source.csr, (len(cells), len(var.required)), axis="cell")
         yield Counts(root, context, obs, var, cells, columns, csr, source.csc, query)
 
 
@@ -498,9 +505,10 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
     """Read selected counts, requiring the optional CSC to match the primary axes and dtype."""
     artifact = counts.csc
     if artifact is None:
-        return read_expression(counts.csr, counts.columns, rows=rows)
+        with reading_arrays(counts.context, counts.csr.artifact):
+            return read_expression(counts.csr, counts.columns, rows=rows)
 
-    with _open_matrix(artifact) as (root, context):
+    with _open_matrix(artifact) as (root, context), reading_arrays(context, artifact):
         obs = _axis(root, artifact, "obs", TABLE_OBS_REQUIRED)
         var = _axis(root, artifact, "var", ("feature_id",))
         for name, actual, expected in (
@@ -513,9 +521,7 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
                     f"Expected identical IDs and order to {counts.csr.artifact}. "
                     f"Found CSC {name} axis differs from CSR."
                 )
-                failure = ReaderFormatError(message)
-                add_source_note(failure, context, artifact)
-                raise failure
+                raise ReaderFormatError(message)
 
         source = read_matrix_source(root, artifact, counts.csr.shape, axis="feature")
         if source.dtype != counts.csr.dtype:

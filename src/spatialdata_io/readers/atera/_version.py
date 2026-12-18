@@ -24,38 +24,32 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from zarr import Group
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-
-def native_version(major_value: object, minor_value: object, *, artifact: ArtifactFile) -> str:
+def native_version(major_value: object, minor_value: object) -> str:
     """Validate nonnegative major and minor format numbers and return their dotted spelling."""
     if type(major_value) is not int or type(minor_value) is not int or major_value < 0 or minor_value < 0:
         message = (
             f"Expected nonnegative integer major and minor format version fields. "
             f"Found major={major_value!r}, minor={minor_value!r}."
         )
-        failure = ReaderFormatError(message)
-        add_source_note(failure, SourceIdentity("atera", artifact.name), artifact)
-        raise failure
+        raise ReaderFormatError(message)
     return f"{major_value}.{minor_value}"
 
 
-def store_version(root: Group, artifact: ArtifactFile) -> str:
+def store_version(root: Group) -> str:
     """Read the top-level version fields used by native cells and transcripts."""
-    return native_version(root.attrs.get("major_version"), root.attrs.get("minor_version"), artifact=artifact)
+    return native_version(root.attrs.get("major_version"), root.attrs.get("minor_version"))
 
 
-def matrix_version(root: Group, artifact: ArtifactFile) -> str:
+def matrix_version(root: Group) -> str:
     """Validate the native version mapping of one count archive."""
     version = root.attrs.get("version")
     if not isinstance(version, dict):
         message = f"Expected matrix version mapping with major and minor. Found matrix version {version!r}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, SourceIdentity("atera", artifact.name), artifact)
-        raise failure
-    return native_version(version.get("major"), version.get("minor"), artifact=artifact)
+        raise ReaderFormatError(message)
+    return native_version(version.get("major"), version.get("minor"))

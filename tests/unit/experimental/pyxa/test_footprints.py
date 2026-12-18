@@ -14,7 +14,6 @@ from numpy.testing import assert_array_equal
 from spatialdata.transformations import Scale, get_transformation
 
 from spatialdata_io.experimental.pyxa._geometry import read_segmentation
-from spatialdata_io.experimental.pyxa._schemas import BoundarySource
 from spatialdata_io.experimental.pyxa._transforms import SegmentationCalibration
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.experimental.pyxa._fixtures import write_planes
@@ -55,7 +54,7 @@ class TestFootprints:
         )
         cell_ids = pd.Index(["7", "unrepresented", "007"], name="cell_id")
         eager, _ = read_segmentation(
-            BoundarySource(path),
+            path,
             cell_ids=cell_ids,
             calibration=_CALIBRATED,
             planes=True,
@@ -63,7 +62,7 @@ class TestFootprints:
             policy="keep",
         )
         staged, _ = read_segmentation(
-            BoundarySource(path),
+            path,
             cell_ids=cell_ids,
             calibration=_CALIBRATED,
             planes=False,
@@ -86,7 +85,7 @@ class TestFootprints:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID), ("b", 0, _VALID), ("a", 1, _BOWTIE)])
         cell_ids = pd.Index(["a", "b"])
         dropped, _ = read_segmentation(
-            BoundarySource(path),
+            path,
             cell_ids=cell_ids,
             calibration=_CALIBRATED,
             planes=False,
@@ -96,7 +95,7 @@ class TestFootprints:
         assert dropped["cell_footprints"].index.tolist() == ["b"]
         with pytest.raises(ReaderFormatError, match=r"invalid geometries .*'a'"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=cell_ids,
                 calibration=_CALIBRATED,
                 planes=False,
@@ -105,7 +104,7 @@ class TestFootprints:
             )
         with pytest.raises(ReaderFormatError, match=r"invalid XY union for 'a' from ZIndex \[0, 1\]"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=cell_ids,
                 calibration=_CALIBRATED,
                 planes=False,
@@ -119,7 +118,7 @@ class TestFootprints:
         path = write_planes(tmp_path / "geometry.parquet", [("a", -3, _BOWTIE), ("a", 0, _VALID)])
         with pytest.raises(ReaderFormatError, match="no retained source planes"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
                 planes=False,
@@ -131,23 +130,22 @@ class TestFootprints:
         self, tmp_path: Path, footprint_workdir: Path
     ) -> None:
         path = write_planes(tmp_path / "geometry.parquet", [("a", -3, _BOWTIE), ("b", 0, _VALID), ("a", -3, _VALID)])
-        with pytest.raises(ReaderFormatError, match=r"duplicate .*\('a', -3\)") as caught:
+        with pytest.raises(ReaderFormatError, match=r"duplicate .*\('a', -3\)"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a", "b"]),
                 calibration=_CALIBRATED,
                 planes=False,
                 footprints=True,
                 policy="drop",
             )
-        assert any(str(path) in note for note in caught.value.__notes__)
         assert not list(footprint_workdir.iterdir())
 
     def test_disk_footprints_cleans_up_after_structural_error(self, tmp_path: Path, footprint_workdir: Path) -> None:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID), ("a", 1, b"broken WKB")])
         with pytest.raises(ReaderFormatError, match="malformed WKB"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
                 planes=False,
@@ -160,7 +158,7 @@ class TestFootprints:
         path = write_planes(tmp_path / "geometry.parquet", [("b", 0, _BOWTIE), ("a", 0, _BOWTIE)])
         with pytest.raises(ReaderFormatError, match=r"invalid XY union for 'a'"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a", "b"]),
                 calibration=_CALIBRATED,
                 planes=False,
@@ -169,21 +167,20 @@ class TestFootprints:
             )
         assert not list(footprint_workdir.iterdir())
 
-    def test_disk_footprint_store_error_has_context(
+    def test_disk_footprint_store_error_preserves_sqlite_failure(
         self, tmp_path: Path, footprint_workdir: Path, mocker: MockerFixture
     ) -> None:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, _VALID), ("a", 1, _VALID)])
         mocker.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("disk is full"))
-        with pytest.raises(sqlite3.OperationalError, match="disk is full") as caught:
+        with pytest.raises(sqlite3.OperationalError, match="disk is full"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
                 planes=False,
                 footprints=True,
                 policy="keep",
             )
-        assert str(path) in caught.value.__notes__[0]
         assert not list(footprint_workdir.iterdir())
 
     def test_large_file_uses_disk_footprints_for_few_records(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -191,7 +188,7 @@ class TestFootprints:
         mocker.patch("spatialdata_io.experimental.pyxa._footprints._IN_MEMORY_FOOTPRINT_BYTES", 1)
         store = mocker.spy(sqlite3, "connect")
         result, _ = read_segmentation(
-            BoundarySource(path),
+            path,
             cell_ids=pd.Index(["a"]),
             calibration=_CALIBRATED,
             planes=False,
@@ -205,7 +202,7 @@ class TestFootprints:
         path = write_planes(tmp_path / "geometry.parquet", [("a", -10, _BOWTIE)])
         with pytest.raises(ReaderFormatError, match=r"invalid XY union for 'a' from ZIndex \[-10\]"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
                 planes=False,
@@ -218,7 +215,7 @@ class TestFootprints:
         mocker.patch.object(shapely, "union", side_effect=shapely.errors.GEOSException("test native union"))
         with pytest.raises(ReaderFormatError, match=r"invalid XY union for 'a'") as caught:
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
                 planes=False,
@@ -238,7 +235,7 @@ class TestFootprints:
         path = write_planes(tmp_path / "geometry.parquet", [("a", 0, ring), ("a", 1, parts[-1])])
         mocker.patch.object(shapely, "union", return_value=[collection])
         data, _ = read_segmentation(
-            BoundarySource(path),
+            path,
             cell_ids=pd.Index(["a"]),
             calibration=_CALIBRATED,
             planes=False,
@@ -252,7 +249,7 @@ class TestFootprints:
         mocker.patch.object(shapely, "union", return_value=[shapely.Polygon()])
         with pytest.raises(ReaderFormatError, match="finite positive area"):
             read_segmentation(
-                BoundarySource(path),
+                path,
                 cell_ids=pd.Index(["a"]),
                 calibration=_CALIBRATED,
                 planes=False,
@@ -266,7 +263,7 @@ class TestFootprints:
         path = write_planes(tmp_path / "geometry.parquet", [("a", -1, left), ("a", 0, right)])
         mocker.patch.object(shapely, "union", side_effect=[shapely.errors.GEOSException("overlay"), expected])
         data, _ = read_segmentation(
-            BoundarySource(path),
+            path,
             cell_ids=pd.Index(["a"]),
             calibration=_CALIBRATED,
             planes=False,

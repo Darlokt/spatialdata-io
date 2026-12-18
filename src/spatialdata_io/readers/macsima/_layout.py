@@ -129,8 +129,8 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
     """
     with reading(_CONTEXT):
         root = DatasetRoot.open(path, path_policy=path_policy)
-    multiple = layout == "multiple_regions"
-    entries = [p for p in list_directory(root.path) if _visible(p) and p.is_dir()] if multiple else [root.path]
+        multiple = layout == "multiple_regions"
+        entries = [p for p in list_directory(root.path) if _visible(p) and p.is_dir()] if multiple else [root.path]
     if regions and (missing := regions.difference(p.name for p in entries)):
         message = f"macsima: unknown regions {sorted(missing)} under {root.path}."
         raise ValueError(message)
@@ -141,7 +141,7 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
             continue
         with reading(_CONTEXT):
             directory = root.directory(entry) if multiple else root.path
-        files = _candidates(directory)
+            files = _candidates(directory)
         if not files and multiple and regions is None:
             warn_user(f"macsima: skipping empty region {entry} without TIFF files.")
             continue

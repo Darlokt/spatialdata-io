@@ -39,7 +39,7 @@ def _table(path: ArtifactFile, coordinates: ArtifactFile, *, region: str | None 
     counts = read_counts(path, "matrix")
     cells = read_cells(coordinates, ids=counts.ids, align=True)
     xy = cells[["center_x", "center_y"]].to_numpy(dtype=np.float64)
-    return make_table(counts, cells, xy, path=path, frame="global", keep=None, region=region, target=None)
+    return make_table(counts, cells, xy, frame="global", keep=None, region=region, target=None)
 
 
 class TestReadTable:

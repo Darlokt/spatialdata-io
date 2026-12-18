@@ -106,8 +106,12 @@ def test_final_index_namespace(tmp_path: Path, axis: str) -> None:
     else:
         table.var.index.name = "feature_id"
     layout = _layout(tmp_path, table)
-    with pytest.warns(UserWarning, match=r"feature id"), pytest.raises(ReaderFormatError, match=f"{axis} index name"):
+    with (
+        pytest.warns(UserWarning, match=r"feature id"),
+        pytest.raises(ReaderFormatError, match=f"{axis} index name") as caught,
+    ):
         read_spots(layout, spot_inset=0, aligned_image=None)
+    assert sum(str(layout.table) in note for note in caught.value.__notes__) == 1
 
 
 def test_single_observation_dense_expression_and_named_indexes(tmp_path: Path) -> None:

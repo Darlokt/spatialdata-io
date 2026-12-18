@@ -43,9 +43,9 @@ from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._explorer.transforms import mask_spacing
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, read_zarr
-from spatialdata_io.readers.atera._archive import array, open_group
+from spatialdata_io.readers.atera._archive import array, open_group, reading_arrays
 from spatialdata_io.readers.atera._geometry import BoundarySource, box_overlap, read_boundaries
 from spatialdata_io.readers.atera._gridded import read_gridded_cells
 from spatialdata_io.readers.atera._layout import BOUNDARIES, Segmentation
@@ -213,28 +213,27 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
         boundaries = not elements.isdisjoint(BOUNDARIES)
         if discover_all and grid is None and "polygon_set_names" not in group.attrs and "polygon_sets" not in group:
             boundaries = False
-        with reading(context, artifact):
+        with reading_arrays(context, artifact):
             count = _number_cells(group)
-        need_ids = boundaries or not elements.isdisjoint(("table", "transcripts"))
-        with reading(context, artifact):
+            need_ids = boundaries or not elements.isdisjoint(("table", "transcripts"))
             ids = _read_ids(group, count) if need_ids else None
         positions = match_cells(counts, ids, artifact) if counts is not None and ids is not None else None
 
         selected = boxes = None
         if ids is not None:
             window = counts.query.bbox if counts is not None else None
-            with reading(context, artifact):
+            with reading_arrays(context, artifact):
                 selected, boxes = _read_boxes(group, ids, window, retain=grid is not None)
         if not isinstance(source, Segmentation):
             return Cells({}, {}, ids, selected, positions)
 
-        with reading(context, artifact):
+        with reading_arrays(context, artifact):
             spacing = _mask_spacing(group, source.pixel_size)
-        masks = {
-            name: _mask_source(group, artifact, key)
-            for name, key in (("cell_labels", "masks/1"), ("nucleus_labels", "masks/0"))
-            if name in elements and (not discover_all or key in group)
-        }
+            masks = {
+                name: _mask_source(group, artifact, key)
+                for name, key in (("cell_labels", "masks/1"), ("nucleus_labels", "masks/0"))
+                if name in elements and (not discover_all or key in group)
+            }
         grids = {mask.shape for mask in masks.values()}
         if len(grids) > 1:
             message = f"Expected cell and nucleus masks on the same YX grid. Found mask shapes {sorted(grids)}."

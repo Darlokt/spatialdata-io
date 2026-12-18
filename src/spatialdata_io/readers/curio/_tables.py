@@ -85,9 +85,9 @@ def _read_metrics(path: ArtifactFile) -> pd.DataFrame:
     """Keep the three named metric columns in report order, including empty values."""
     with reading(METRICS, path):
         columns = csv_header(path)
-        data = _read_report(path, metric_types(columns, path), dialect="csv")
-    frame = data.select(METRIC_COLUMNS).to_pandas(types_mapper=pd.ArrowDtype)
-    validate_metrics(frame, path)
+        data = _read_report(path, metric_types(columns), dialect="csv")
+        frame = data.select(METRIC_COLUMNS).to_pandas(types_mapper=pd.ArrowDtype)
+        validate_metrics(frame)
     return frame
 
 
@@ -95,8 +95,8 @@ def _read_cluster_features(path: ArtifactFile) -> pd.DataFrame:
     """Keep all report columns as text and interpret empty fields as missing."""
     with reading(CLUSTER_FEATURES, path):
         columns = csv_header(path, delimiter="\t")
-        data = _read_report(path, cluster_feature_types(columns, path), nullable=True)
-    return data.to_pandas(types_mapper=pd.ArrowDtype)
+        data = _read_report(path, cluster_feature_types(columns), nullable=True)
+        return data.to_pandas(types_mapper=pd.ArrowDtype)
 
 
 def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
@@ -105,7 +105,7 @@ def _cluster_labels(beads: pd.Index, path: ArtifactFile) -> pd.Categorical:
         data = _read_report(path, CLUSTER_TYPES, dialect="headerless_tsv")
         frame = data.to_pandas(types_mapper=pd.ArrowDtype)
         ids = pd.Index(frame["bead_id"])
-        validate_clusters(ids, frame["cluster"], path)
+        validate_clusters(ids, frame["cluster"])
 
         order = ids.get_indexer(beads)
         if len(ids) != len(beads) or (order < 0).any():
@@ -129,7 +129,7 @@ def _add_moran(var: pd.DataFrame, original_columns: pd.Index, path: ArtifactFile
     """
     with reading(MORAN, path):
         columns = csv_header(path, delimiter="\t")
-        data = _read_report(path, moran_types(columns, path))
+        data = _read_report(path, moran_types(columns))
         report = data.to_pandas(types_mapper=pd.ArrowDtype)
         stats = report.set_index(report.columns[0])
         ids = stats.index
@@ -169,30 +169,30 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
     path = layout.h5ad
     with reading(H5AD, path):
         table = ad.read_h5ad(path)
-    validate_h5ad(table, path)
-    reports = layout.analysis
-    obs_keys = (*LINK_COLUMNS, "cluster") if reports else LINK_COLUMNS
-    uns_keys = (*LINK_METADATA, METRICS_KEY, FEATURES_KEY) if reports else LINK_METADATA
-    validate_destinations(table, obs_keys, uns_keys, path)
+        validate_h5ad(table)
+        reports = layout.analysis
+        obs_keys = (*LINK_COLUMNS, "cluster") if reports else LINK_COLUMNS
+        uns_keys = (*LINK_METADATA, METRICS_KEY, FEATURES_KEY) if reports else LINK_METADATA
+        validate_destinations(table, obs_keys, uns_keys)
 
-    # Eager read_h5ad excludes the backed Dataset2D alternative in AnnData's annotations.
-    obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
-    palettes = CategoricalPalettes.capture(table)
-    original_columns = var.columns
-    for slot, frame, reserved in (("obs", obs, obs_keys), ("var", var, ())):
-        names = sanitize_column_names(list(frame.columns), source=f"curio: H5AD {slot}", reserved=reserved)
-        validate_index_name(frame, names, slot, path)
-        frame.columns = names
-    sanitize_uns_keys(table, source="curio: H5AD uns", reserved=uns_keys)
-    xy = prepare_positions(table, path)
+        # Eager read_h5ad excludes the backed Dataset2D alternative in AnnData's annotations.
+        obs, var = cast("pd.DataFrame", table.obs), cast("pd.DataFrame", table.var)
+        palettes = CategoricalPalettes.capture(table)
+        original_columns = var.columns
+        for slot, frame, reserved in (("obs", obs, obs_keys), ("var", var, ())):
+            names = sanitize_column_names(list(frame.columns), source=f"curio: H5AD {slot}", reserved=reserved)
+            validate_index_name(frame, names, slot)
+            frame.columns = names
+        sanitize_uns_keys(table, source="curio: H5AD uns", reserved=uns_keys)
+        xy = prepare_positions(table)
 
     if reports:
         obs["cluster"] = _cluster_labels(table.obs_names, reports.clusters)
         metrics = _read_metrics(reports.metrics)
-        with reading(METRICS):
+        with reading(METRICS, reports.metrics):
             table.uns[METRICS_KEY] = prepare_anndata_dataframe(metrics)
         features = _read_cluster_features(reports.cluster_features)
-        with reading(CLUSTER_FEATURES):
+        with reading(CLUSTER_FEATURES, reports.cluster_features):
             table.uns[FEATURES_KEY] = prepare_anndata_dataframe(features)
         _add_moran(var, original_columns, reports.moran)
 
@@ -203,15 +203,12 @@ def build_beads(layout: CurioLayout) -> tuple[ad.AnnData, GeoDataFrame, list[Spa
 
     with reading(H5AD, path):
         palettes.validate(table)
-    with reading(H5AD):
         prepare_anndata_dataframe(obs)
         prepare_anndata_dataframe(var, allow_float_nulls=reports is not None)
 
-    duplicates: list[SparseDuplicateSummary] = []
-    with reading(H5AD, path):
+        duplicates: list[SparseDuplicateSummary] = []
         normalize_owned_anndata(table, duplicate_sums=duplicates)
 
-    with reading(H5AD, path):
         linked = parse_linked_table(
             table,
             TableLinkage((CIRCLES,), *LINK_COLUMNS),

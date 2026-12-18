@@ -152,6 +152,18 @@ def test_reserved_categories_without_matrix(tmp_path: Path) -> None:
     assert not tasks
 
 
+def test_malformed_array_metadata_preserves_parser_cause(tmp_path: Path) -> None:
+    original = fx.write_explorer(tmp_path)
+    broken = tmp_path / "broken.zip"
+    with zipfile.ZipFile(original) as src, zipfile.ZipFile(broken, "w") as out:
+        for key in src.namelist():
+            out.writestr(key, b"{" if key.endswith("location/.zarray") else src.read(key))
+    with pytest.raises(ReaderFormatError) as caught:
+        _read(broken)
+    assert isinstance(caught.value.__cause__, json.JSONDecodeError)
+    assert sum(str(broken) in note for note in caught.value.__notes__) == 1
+
+
 def test_duplicate_payload(tmp_path: Path) -> None:
     path = fx.write_explorer(tmp_path)
     with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
@@ -167,3 +179,27 @@ def test_event_errors_are_lazy(tmp_path: Path, defect: str, expected: str) -> No
     points, _ = _read(fx.write_explorer(tmp_path, defect=defect))
     with pytest.raises(ReaderFormatError, match=expected):
         points.compute(scheduler="synchronous")
+
+
+def test_missing_archive_preserves_native_failure(tmp_path: Path) -> None:
+    path = fx.write_explorer(tmp_path)
+    points, _ = _read(path)
+    path.unlink()
+    with pytest.raises(FileNotFoundError) as eager:
+        _read(path)
+    with pytest.raises(FileNotFoundError) as lazy:
+        points.compute(scheduler="synchronous")
+    for failure in (eager.value, lazy.value):
+        assert failure.filename == str(path)
+        assert any("Explorer transcripts" in note for note in failure.__notes__)
+
+
+def test_unexpected_worker_failure_propagates(tmp_path: Path, mocker: MockerFixture) -> None:
+    path = fx.write_explorer(tmp_path)
+    points, _ = _read(path)
+    fault = RuntimeError("unexpected failure")
+    mocker.patch.object(explorer, "_events", side_effect=fault)
+    with pytest.raises(RuntimeError) as caught:
+        points.compute(scheduler="synchronous")
+    assert caught.value is fault
+    assert any(str(path) in note for note in fault.__notes__)

@@ -503,10 +503,11 @@ def _images(
 
 def _grid_files(root: DatasetRoot, directory: ArtifactDirectory) -> tuple[ArtifactFile, ArtifactFile]:
     """Bind each grid to its own positions and scale declarations, even without counts."""
-    return (
-        root.file(directory / "spatial/tissue_positions.parquet"),
-        root.file(directory / "spatial/scalefactors_json.json"),
-    )
+    with reading(_context("tissue positions")):
+        positions = root.file(directory / "spatial/tissue_positions.parquet")
+    with reading(_context("scale factors")):
+        scales = root.file(directory / "spatial/scalefactors_json.json")
+    return positions, scales
 
 
 def _require_bins_only(
@@ -605,8 +606,6 @@ def discover_layout(
     """
     with reading(_context("dataset root")):
         root = DatasetRoot.open(path, path_policy=path_policy)
-
-    with reading(_context("dataset root")):
         entries = list_directory(root.path)
     parent, bin_entries = _bin_entries(root, entries)
     base, directories = _bin_directories(root, parent, bin_entries, selection)

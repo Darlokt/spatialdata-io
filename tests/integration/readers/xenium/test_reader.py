@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
     from anndata import AnnData
     from numpy.typing import NDArray
+    from pytest_mock import MockerFixture
     from spatialdata import SpatialData
 
     from tests.integration._docstrings import RunDocstring
@@ -189,6 +190,38 @@ class TestXenium:
             xenium(tmp_path, elements=("transcripts",))
         assert not tasks
         assert any(str(path) in note for note in error.value.__notes__)
+
+    @pytest.mark.parametrize("kind", ["mtx", "mtx_archive"])
+    def test_duplicate_barcode_reports_original_source(
+        self, tmp_path: Path, mocker: MockerFixture, kind: fx.CountFormat
+    ) -> None:
+        mocker.patch.object(fx, "HEX_IDS", (fx.HEX_IDS[1], *fx.HEX_IDS[1:]))
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=(kind,)))
+        if kind == "mtx":
+            expected = tmp_path / "cell_feature_matrix" / "barcodes.tsv.gz"
+        else:
+            expected = tmp_path / "cell_feature_matrix.tar.gz"
+        with pytest.raises(ReaderFormatError, match="repeated barcodes") as error:
+            xenium(tmp_path, elements=("transcripts",))
+        assert any(str(expected) in note for note in error.value.__notes__)
+
+    @pytest.mark.parametrize(
+        ("kind", "relative"),
+        [
+            ("h5", "cell_feature_matrix.h5"),
+            ("mtx", "cell_feature_matrix/features.tsv.gz"),
+            ("mtx_archive", "cell_feature_matrix.tar.gz"),
+        ],
+    )
+    def test_malformed_transcript_axes_identify_source(
+        self, tmp_path: Path, kind: fx.CountFormat, relative: str
+    ) -> None:
+        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=(kind,)))
+        path = tmp_path / relative
+        path.write_bytes(b"corrupt")
+        with pytest.raises(OSError if kind == "h5" else ReaderFormatError) as caught:
+            xenium(tmp_path, elements=("transcripts",))
+        assert sum(str(path) in note for note in caught.value.__notes__) == 1
 
     def test_legacy_gzip_transcripts(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_1_0, fx.Options(transcripts="csv"))

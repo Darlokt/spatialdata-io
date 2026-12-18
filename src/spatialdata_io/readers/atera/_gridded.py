@@ -31,8 +31,8 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import shapely
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
-from spatialdata_io.readers.atera._archive import array, group_at
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
+from spatialdata_io.readers.atera._archive import array, group_at, reading_arrays
 from spatialdata_io.readers.atera._geometry import box_overlap, cell_shapes, check_cell_order
 
 if TYPE_CHECKING:
@@ -105,7 +105,6 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
     *,
     policy: Literal["keep", "drop", "raise"],
     count: int,
-    source: BoundarySource,
 ) -> tuple[NDArray[np.uint32], NDArray[np.object_]] | None:
     """Check all owners against earlier tiles before decoding selected nonempty rings.
 
@@ -114,45 +113,43 @@ def _decode_tile(  # noqa: PLR0913 - Native tile metadata and shared owner state
     vertex reads. Return source owner rows and polygons, or ``None``
     when no selected ring can be built.
     """
-    context = SourceIdentity("atera", group.path, source.version)
     owner_source = array(group, "cell_index")
-    with reading(context, source.path):
-        if owner_source.shape != (count,) or owner_source.dtype != np.uint32:
-            message = f"Expected {count} owners in uint32 cell_index. Found {owner_source.shape} {owner_source.dtype}."
-            raise ReaderFormatError(message)
+    if owner_source.shape != (count,) or owner_source.dtype != np.uint32:
+        message = f"Expected {count} owners in uint32 cell_index. Found {owner_source.shape} {owner_source.dtype}."
+        raise ReaderFormatError(message)
 
-        owners = np.asarray(owner_source[:], dtype=np.uint32)
-        if (owners >= len(boxes)).any() or (seen[owners]).any() or len(np.unique(owners)) != len(owners):
-            message = "Expected unique valid cell owners across tiles. Found duplicate or invalid owner."
-            raise ReaderFormatError(message)
-        seen[owners] = True
+    owners = np.asarray(owner_source[:], dtype=np.uint32)
+    if (owners >= len(boxes)).any() or (seen[owners]).any() or len(np.unique(owners)) != len(owners):
+        message = "Expected unique valid cell owners across tiles. Found duplicate or invalid owner."
+        raise ReaderFormatError(message)
+    seen[owners] = True
 
-        selected = candidates[owners]
-        if not selected.any():
-            return None
+    selected = candidates[owners]
+    if not selected.any():
+        return None
 
-        count_source = array(group, "num_vertices")
-        vertices = array(group, "relative_vertices")
-        if (
-            count_source.shape != owners.shape
-            or count_source.dtype != np.int32
-            or vertices.ndim != 1
-            or vertices.dtype != np.uint8
-        ):
-            message = "Expected int32 counts and flat uint8 XY pairs. Found incompatible vertex arrays."
-            raise ReaderFormatError(message)
+    count_source = array(group, "num_vertices")
+    vertices = array(group, "relative_vertices")
+    if (
+        count_source.shape != owners.shape
+        or count_source.dtype != np.int32
+        or vertices.ndim != 1
+        or vertices.dtype != np.uint8
+    ):
+        message = "Expected int32 counts and flat uint8 XY pairs. Found incompatible vertex arrays."
+        raise ReaderFormatError(message)
 
-        counts = np.asarray(count_source[:], dtype=np.int32)
-        offsets = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(2 * counts.astype(np.int64))))
-        if (counts < 0).any() or offsets[-1] != vertices.size:
-            message = "Expected counts partitioning the complete vertex array into XY pairs. Found invalid counts."
-            raise ReaderFormatError(message)
+    counts = np.asarray(count_source[:], dtype=np.int32)
+    offsets = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(2 * counts.astype(np.int64))))
+    if (counts < 0).any() or offsets[-1] != vertices.size:
+        message = "Expected counts partitioning the complete vertex array into XY pairs. Found invalid counts."
+        raise ReaderFormatError(message)
 
-        active = selected & (counts > 0)
-        short = active & (counts < _MIN_VERTICES)
-        if short.any() and policy != "drop":
-            message = "Expected at least three vertices in each nonempty ring. Found unbuildable cell polygon."
-            raise ReaderFormatError(message)
+    active = selected & (counts > 0)
+    short = active & (counts < _MIN_VERTICES)
+    if short.any() and policy != "drop":
+        message = "Expected at least three vertices in each nonempty ring. Found unbuildable cell polygon."
+        raise ReaderFormatError(message)
     rows = np.flatnonzero(active & ~short)
     if not len(rows):
         return None
@@ -211,7 +208,7 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
     with no selected outlines.
     """
     context = SourceIdentity("atera", "gridded cell boundaries", source.version)
-    with reading(context, source.path):
+    with reading_arrays(context, source.path):
         if "cell" not in source.names:
             message = f"Expected a cell polygon set. Found {source.names!r}."
             raise ReaderFormatError(message)
@@ -251,9 +248,7 @@ def read_gridded_cells(  # noqa: PLR0913 - Shared box grid and identity axis are
         seen = np.zeros(len(cell_ids), dtype=bool)
         tiles = []
         for key, count in directory.items():
-            decoded = _decode_tile(
-                group_at(detail, key), candidates, boxes, seen, policy=policy, count=count, source=source
-            )
+            decoded = _decode_tile(group_at(detail, key), candidates, boxes, seen, policy=policy, count=count)
             if decoded is not None:
                 tiles.append(decoded)
 

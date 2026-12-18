@@ -319,11 +319,11 @@ def discover_layout(  # noqa: PLR0913 - Only normalized product and source choic
         with reading(_TRANSCRIPT_CONTEXT):
             current = root.file(name) if vpt_directory is None else analysis.optional_file(name)
         if current is None:
-            transcripts = TranscriptSource(
-                root.file(name),
-                root.file("cell_by_gene.csv"),
-                "original",
-            )
+            with reading(_TRANSCRIPT_CONTEXT):
+                original = root.file(name)
+            with reading(_COUNTS_CONTEXT):
+                vocabulary = root.file("cell_by_gene.csv")
+            transcripts = TranscriptSource(original, vocabulary, "original")
         else:
             with reading(_COUNTS_CONTEXT):
                 vocabulary = tables.counts if tables is not None else analysis.file("cell_by_gene.csv")

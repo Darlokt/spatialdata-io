@@ -158,11 +158,11 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
         if path is None:
             continue
         context = SourceIdentity("visium_hd", f"{name} image", version)
-        with reading(context):
-            image = _Image(*normalize_cyx_image(read_png(path, identity=context), None))
-        height, width = (int(size) for size in image.pixels.shape[1:])
-        shape = (width, height)
+        preview = read_png(path, identity=context)
         with reading(context, path):
+            image = _Image(*normalize_cyx_image(preview, None))
+            height, width = (int(size) for size in image.pixels.shape[1:])
+            shape = (width, height)
             validate_preview_grid(shape, scale, reference=reference)
         if reference is None:
             reference = PreviewReference(shape, f"{name} image", scale)

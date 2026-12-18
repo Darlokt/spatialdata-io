@@ -85,10 +85,7 @@ def check_footprint(matrix: NDArray[np.float64], corners: NDArray[np.float64]) -
 
 
 def apply_projective(matrix: NDArray[np.float64], xy: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Evaluate a validated homogeneous map on an N-by-2 coordinate array.
-
-    ``context`` names the artifact whose coordinates are transformed.
-    """
+    """Evaluate a validated homogeneous map on an N-by-2 coordinate array."""
     denominator = xy @ matrix[2, :2] + matrix[2, 2]
     if np.any(denominator == 0) or not np.all(np.isfinite(denominator)):
         message = (

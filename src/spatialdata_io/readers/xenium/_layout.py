@@ -432,6 +432,26 @@ def _available(
     return frozenset(products)
 
 
+def _expression(
+    root: DatasetRoot, experiment: Experiment, transcripts: TabularSource | None, *, table: bool, analysis: bool
+) -> TableSource | PointsSource | None:
+    """Bind the full table inputs or just the matrix needed for transcript axes."""
+    context = experiment.context
+    if table:
+        with reading(context("cells table"), root.path):
+            cells = _tabular(root, "cells", cell_types(experiment.family))
+        with reading(context("cell-feature matrix"), root.path):
+            matrix = _counts(root)
+        with reading(context("analysis"), root.path):
+            reports = _analysis(root) if analysis else None
+        return TableSource(cells, matrix, reports, transcripts)
+
+    if transcripts is None:
+        return None
+    with reading(context("cell-feature matrix"), root.path):
+        return PointsSource(_counts(root), transcripts)
+
+
 def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a distinct source.
     path: str | Path,
     elements: frozenset[Element] | Literal["all"] | None,
@@ -483,27 +503,15 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
             with reading(context("transcripts")):
                 transcripts = _tabular(root, "transcripts", transcript_types(family))
 
-    matrix_context = context("cell-feature matrix")
-    expression: TableSource | PointsSource | None = None
+    expression = _expression(root, experiment, transcripts, table="table" in requested, analysis=analysis)
     circle_cells = None
-    if "table" in requested:
-        expression = TableSource(
-            _tabular(root, "cells", cell_types(family)),
-            _counts(root),
-            _analysis(root) if analysis else None,
-            transcripts,
-        )
-    else:
-        if transcripts is not None:
-            with reading(matrix_context):
-                expression = PointsSource(_counts(root), transcripts)
-        if "cell_circles" in requested:
-            with reading(context("cells table")):
-                circle_cells = _tabular(root, "cells", cell_types(family))
+    if "cell_circles" in requested and "table" not in requested:
+        with reading(context("cells table"), root.path):
+            circle_cells = _tabular(root, "cells", cell_types(family))
 
     def boundaries(name: Literal["cell_boundaries", "nucleus_boundaries"]) -> TabularSource | None:
         artifact = context(name.replace("_", " "))
-        with reading(artifact):
+        with reading(artifact, root.path):
             return _tabular(root, name, boundary_types(family)) if name in requested else None
 
     cell_boundaries = boundaries("cell_boundaries")
@@ -512,6 +520,10 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
     mip = _morphology(root, experiment, "morphology_mip", requested)
     with reading(context("post-Xenium images"), root.path):
         aligned = _aligned(root, he_alignment, None if elements == "all" else elements, entries)
+
+    def optional_metadata(name: str) -> ArtifactFile | None:
+        with reading(context(name)):
+            return root.optional_file(name)
 
     return XeniumLayout(
         root=root,
@@ -527,7 +539,7 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         aligned=aligned,
         requested=requested,
         discover_all=elements == "all",
-        metrics=root.optional_file("metrics_summary.csv"),
-        gene_panel=root.optional_file("gene_panel.json"),
-        protein_panel=root.optional_file("protein_panel.json"),
+        metrics=optional_metadata("metrics_summary.csv"),
+        gene_panel=optional_metadata("gene_panel.json"),
+        protein_panel=optional_metadata("protein_panel.json"),
     )

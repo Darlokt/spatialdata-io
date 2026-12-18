@@ -25,7 +25,7 @@ def _document(second: str, version: str = "2016-06") -> str:
 def test_channel_identity_precedes_model_repair(second: str) -> None:
     for _ in range(2):
         with pytest.raises(RasterFormatError, match="OME Channel ID"):
-            parse_ome_xml(Path("markers.ome.tif"), _document(second))
+            parse_ome_xml(_document(second))
 
 
 @pytest.mark.parametrize("version", ["2015-01", "2016-06"])
@@ -33,10 +33,10 @@ def test_accepts_lsid_in_normalized_xml(version: str) -> None:
     identifier = "urn:lsid:example.org:Channel:marker-2"
     if version == "2015-01" and find_spec("lxml") is None:
         with pytest.raises(RasterFormatError, match="Cannot parse OME") as caught:
-            parse_ome_xml(Path("markers.ome.tif"), _document(f'ID="{identifier}"', version))
+            parse_ome_xml(_document(f'ID="{identifier}"', version))
         assert isinstance(caught.value.__cause__, ImportError)
         return
-    ome = parse_ome_xml(Path("markers.ome.tif"), _document(f'ID="{identifier}"', version))
+    ome = parse_ome_xml(_document(f'ID="{identifier}"', version))
     assert ome is not None
     assert ome.images[1].pixels.channels[0].id == identifier
 

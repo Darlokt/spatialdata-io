@@ -20,7 +20,7 @@ from spatialdata_io.experimental import pyxa
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object
 from tests.integration._elements import check_all_products
-from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic
+from tests.integration.experimental.pyxa._fixtures import write_export, write_mosaic, write_planes
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -40,6 +40,26 @@ class TestPyxa:
         assert isinstance(image, DataArray)
         with pytest.raises(ReaderFormatError, match="Zarr member"):
             image.isel(z=0, y=0, x=1).to_numpy()
+
+    def test_duplicate_plane_identifies_geometry_once(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path)
+        path = root / "segmentation_geometries_v1.parquet"
+        plane = ("cell_007", 1, shapely.box(0, 0, 4, 4))
+        write_planes(path, [plane, plane])
+        with pytest.raises(ReaderFormatError, match="duplicate") as caught:
+            pyxa(root, elements=("cell_footprints",))
+        assert sum(str(path) in note for note in caught.value.__notes__) == 1
+        assert any("v1" in note for note in caught.value.__notes__)
+
+    def test_incomplete_label_calibration_identifies_metadata(self, tmp_path: Path) -> None:
+        root = write_export(tmp_path)
+        path = root / "cell_metadata_v1.csv"
+        # A constant X axis cannot establish an independent pixel scale.
+        path.write_text(path.read_text().replace("6,2,3,7,3,1,3", "2,2,3,7,1,1,3"))
+        with pytest.raises(ReaderFormatError, match="incomplete centroid calibration") as caught:
+            pyxa(root, elements=("cell_labels",))
+        assert any(str(path) in note for note in caught.value.__notes__)
+        assert all("segmentation_geometries" not in note for note in caught.value.__notes__)
 
     def test_minimal_export(self, tmp_path: Path) -> None:
         data = pyxa(write_export(tmp_path, complete=False))

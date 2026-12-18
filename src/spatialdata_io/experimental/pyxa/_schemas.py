@@ -32,12 +32,11 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-BOUNDARY_CONTEXT = SourceIdentity("pyxa", "segmentation geometries")
 _INVALID_TEXT = pc.MatchSubstringOptions(r"^$|\x00")
 
 CELL_ID = "cell_id"
@@ -113,14 +112,6 @@ class TabularSource:
     path: ArtifactFile
     header: tuple[str, ...]
     schema: pa.Schema
-
-
-@dataclass(frozen=True, slots=True)
-class BoundarySource:
-    """One validated Parquet file and its RNA revision for diagnostics."""
-
-    path: ArtifactFile
-    context: SourceIdentity = BOUNDARY_CONTEXT
 
 
 def bind_counts(path: ArtifactFile) -> TabularSource:

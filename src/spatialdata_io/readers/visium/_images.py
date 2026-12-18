@@ -181,12 +181,11 @@ def read_previews(
             continue
 
         context = SourceIdentity("visium", f"{name} image", version)
-        with reading(context):
-            image, channels = normalize_cyx_image(read_png(path, identity=context), None)
-        height, width = (int(size) for size in image.shape[1:])
-        shape = (width, height)
-
+        preview = read_png(path, identity=context)
         with reading(context, path):
+            image, channels = normalize_cyx_image(preview, None)
+            height, width = (int(size) for size in image.shape[1:])
+            shape = (width, height)
             validate_preview_grid(shape, scale, reference=reference)
         if reference is None:
             reference = PreviewReference(shape, context.artifact, scale)

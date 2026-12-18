@@ -30,7 +30,7 @@ from spatialdata_io.experimental.pyxa._geometry import read_segmentation
 from spatialdata_io.experimental.pyxa._images import read_image
 from spatialdata_io.experimental.pyxa._labels import label_candidates, make_labels
 from spatialdata_io.experimental.pyxa._layout import SEGMENTATION, Element, FullCounts, RnaRegion, discover_layout
-from spatialdata_io.experimental.pyxa._metadata import MosaicGrids, inspect_mosaic
+from spatialdata_io.experimental.pyxa._metadata import MOSAIC_CONTEXT, MosaicGrids, inspect_mosaic
 from spatialdata_io.experimental.pyxa._tables import align_cells, build_cells, label_ranks, read_metadata, read_studio
 from spatialdata_io.experimental.pyxa._transcripts import read_transcripts
 from spatialdata_io.experimental.pyxa._transforms import calibrate
@@ -372,21 +372,24 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
     if layout.geometry is not None:
         with reading(metadata_source, layout.metadata.path):
             calibration = calibrate(metadata)
-            if grid is not None:
-                ranks = label_ranks(metadata.index)
         builder = None
-        if grid is not None and ranks is not None:
-            builder = label_candidates(grid, calibration, layout.geometry, ranks)
+        if grid is not None and layout.mosaic is not None:
+            with reading(metadata_source, layout.metadata.path):
+                ranks = label_ranks(metadata.index)
+                scale = calibration.zyx_scale()
+            with reading(MOSAIC_CONTEXT, layout.mosaic.path):
+                builder = label_candidates(grid, scale, ranks)
 
-        shapes, excluded = read_segmentation(
-            layout.geometry,
-            cell_ids=metadata.index,
-            calibration=calibration,
-            planes="cell_boundaries" in selected,
-            footprints="cell_footprints" in selected,
-            policy=policy,
-            label_tiles=builder,
-        )
+        with reading(SourceIdentity("pyxa", "segmentation geometries", version), layout.geometry):
+            shapes, excluded = read_segmentation(
+                layout.geometry,
+                cell_ids=metadata.index,
+                calibration=calibration,
+                planes="cell_boundaries" in selected,
+                footprints="cell_footprints" in selected,
+                policy=policy,
+                label_tiles=builder,
+            )
 
         if builder is not None and grid is not None:
             labels["cell_labels"] = make_labels(

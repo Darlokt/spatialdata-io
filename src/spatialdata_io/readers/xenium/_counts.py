@@ -35,7 +35,7 @@ import pyarrow as pa
 
 from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5, read_10x_h5_axes
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember, read_10x_mtx, read_10x_mtx_fields
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.paths.artifacts import require_directory, require_file
@@ -46,7 +46,6 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from scipy import sparse
 
-    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
     from spatialdata_io.readers.xenium._layout import CountSource
@@ -100,7 +99,8 @@ def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource) -> Featur
         if not values.is_unique or values.hasnans or (values == "").any():
             message = f"Expected unique nonempty feature names and barcodes. Found empty or repeated {name}."
             failure = ReaderFormatError(message)
-            failure.add_note(f"Checking {path}")
+            if isinstance(source, MtxFiles):
+                failure.add_note(f"Checking {path}")
             raise failure
     return FeatureIndex(features, barcodes, barcode_path, feature_path)
 
@@ -280,7 +280,6 @@ def read_counts(
     path = _source_path(source)
     with reading(context, None if isinstance(source, MtxFiles) else path):
         matrix, source_obs, var = _read_matrix(source)
-    with reading(context):
         axes = _axes(var.index, source_obs.index, source)
     feature_ids = pd.Index(var["gene_ids"])
     selected_types = var["feature_types"].to_numpy(dtype=np.str_)
@@ -332,8 +331,10 @@ def _mtx_feature_index(
     barcodes: MtxMember,
 ) -> tuple[pd.Index, pd.Index]:
     """Project the feature symbols and barcodes needed by a transcript-only read."""
-    names = read_10x_mtx_fields(features, {"symbol": 1})
-    ids = read_10x_mtx_fields(barcodes, {"barcode": 0})
+    with reading(SourceIdentity("10x", "MEX features"), features.file):
+        names = read_10x_mtx_fields(features, {"symbol": 1})
+    with reading(SourceIdentity("10x", "MEX barcodes"), barcodes.file):
+        ids = read_10x_mtx_fields(barcodes, {"barcode": 0})
     return pd.Index(names["symbol"].array, dtype="str"), pd.Index(ids["barcode"].array, dtype="str")
 
 

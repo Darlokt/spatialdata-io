@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Literal
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
@@ -197,8 +198,18 @@ class TestParseOmeXml:
         )
         tifffile.imwrite(path, np.zeros((2, 3), dtype=np.uint8), description=description, metadata=None)
 
-        with pytest.raises(RasterFormatError, match="Cannot parse OME metadata"):
+        with pytest.raises(RasterFormatError, match="Cannot parse OME metadata") as caught:
             inspect_tiff(ArtifactFile(path))
+        assert isinstance(caught.value.__cause__, (ValueError, ET.ParseError))
+
+    def test_unexpected_parser_failure_propagates(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        path = tmp_path / "image.ome.tif"
+        tifffile.imwrite(path, np.zeros((2, 3), dtype=np.uint8), ome=True)
+        fault = RuntimeError("unexpected failure")
+        mocker.patch("spatialdata_io.readers._utils.image.tiff._ome.from_xml", side_effect=fault)
+        with pytest.raises(RuntimeError) as caught:
+            inspect_tiff(ArtifactFile(path))
+        assert caught.value is fault
 
 
 class TestValidateOmeImages:

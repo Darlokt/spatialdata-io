@@ -48,7 +48,7 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.points import parse_transcript_points
-from spatialdata_io.readers.atera._archive import array, group_at, open_group
+from spatialdata_io.readers.atera._archive import array, group_at, open_group, reading_arrays
 from spatialdata_io.readers.atera._schemas import (
     TRANSCRIPT_ARRAYS,
     pack_ids,
@@ -554,11 +554,18 @@ def _read_partition(
     archive: _Archive, slices: tuple[_TileSlice, ...], vocabulary: _Vocabulary, cell_ids: pd.Index | None
 ) -> pd.DataFrame:
     """Reopen the ZIP once for a planned partition and close it after decoding its tile slices."""
+    identity = SourceIdentity("atera", "transcripts", archive.version)
     if len(slices) == 1:
         selection = slices[0]
-        with open_group(archive.path, version=archive.version, path=f"grid/{selection.tile}") as (tile, _):
+        with (
+            open_group(archive.path, version=archive.version, path=f"grid/{selection.tile}") as (tile, _),
+            reading_arrays(identity, archive.path),
+        ):
             return _read_tile(tile, selection, vocabulary, cell_ids)
-    with open_group(archive.path, version=archive.version, path="grid") as (grid, _):
+    with (
+        open_group(archive.path, version=archive.version, path="grid") as (grid, _),
+        reading_arrays(identity, archive.path),
+    ):
         frames = [_read_tile(group_at(grid, part.tile), part, vocabulary, cell_ids) for part in slices]
     return pd.concat(frames)
 
@@ -594,7 +601,10 @@ def read_transcripts(
     row can require larger source chunks. Codes, coordinates, quality,
     assignments and overlap flags are checked when the rows are computed.
     """
-    with open_group(artifact) as (root, version):
+    with (
+        open_group(artifact) as (root, version),
+        reading_arrays(SourceIdentity("atera", "transcripts", version), artifact),
+    ):
         archive = _Archive(artifact, version)
         vocabulary = _read_vocabulary(root, features)
         grid = group_at(root, "grid")
@@ -626,7 +636,10 @@ def transcript_batches(artifact: ArtifactFile) -> Generator[tuple[str, pd.DataFr
     Native bundles can omit molecule IDs. Use archive-wide ordinals unless
     every populated tile declares the optional uint64 ID array.
     """
-    with open_group(artifact) as (root, _):
+    with (
+        open_group(artifact) as (root, version),
+        reading_arrays(SourceIdentity("atera", "transcripts", version), artifact),
+    ):
         vocabulary = _read_vocabulary(root, None)
         grid = group_at(root, "grid")
         directory = _tile_directory(root, grid)

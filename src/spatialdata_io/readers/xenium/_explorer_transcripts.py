@@ -17,6 +17,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+from json import JSONDecodeError
 from typing import TYPE_CHECKING, cast
 from zipfile import BadZipFile, ZipFile
 
@@ -27,9 +28,10 @@ import pandas as pd
 import pyarrow as pa
 import zarr
 from spatialdata.transformations import Identity
+from zarr.errors import GroupNotFoundError, MetadataValidationError
 from zarr.storage import ZipStore
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers._utils.points import parse_transcript_points
 from spatialdata_io.readers.xenium._schemas import explorer_arrays
@@ -69,7 +71,7 @@ def _names(value: object, field: str) -> tuple[str, ...]:
         or len(set(value)) != len(value)
     ):
         message = f"expected distinct nonempty names in {field}"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
     return tuple(value)
 
 
@@ -80,29 +82,29 @@ def _declarations(
     for field in ("major_version", "minor_version", "number_genes", "codeword_count"):
         if type(root[field]) is not int:
             message = f"expected integer {field}"
-            raise ValueError(message)
+            raise ReaderFormatError(message)
 
     version = f"{root['major_version']}.{root['minor_version']}"
     if version not in ("4.2", "5.0", "5.2"):
         message = f"unsupported archive version {version}, expected 4.2, 5.0 or 5.2"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
     if root["spatial_units"] != "micron" or root["coordinate_space"] != "refined-final_global_micron":
         message = "expected spatial_units micron and coordinate_space refined-final_global_micron"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
 
     genes = pd.Index(_names(root["gene_names"], "gene_names"))
     fovs = _names(root["fov_names"], "fov_names")
     if features is not None and not genes.isin(features).all():
         message = "gene_names outside the full matrix feature names"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
 
     mapping = root["codeword_gene_mapping"]
     if not isinstance(mapping, list) or not mapping or not all(type(i) is int and 0 <= i < len(genes) for i in mapping):
         message = "invalid codeword_gene_mapping"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
     if len(genes) != root["number_genes"] or len(mapping) != root["codeword_count"]:
         message = "number_genes or codeword_count disagrees with vocabularies"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
 
     # The strict JSON decoder supplies only JSON values. _tiles validates the RNA count.
     facts: dict[str, JsonValue] = {
@@ -116,7 +118,7 @@ def _declarations(
             r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", identifier
         ):
             message = "invalid dataset_uuid"
-            raise ValueError(message)
+            raise ReaderFormatError(message)
         facts["dataset_uuid"] = identifier
 
     return _Archive(path, context, genes, pa.array(fovs, type=pa.string()), pa.array(mapping, type=pa.uint32())), facts
@@ -134,13 +136,13 @@ def _tiles(grids: dict[str, object], total: object) -> tuple[tuple[str, int], ..
         or not isinstance(counts[0], list)
     ):
         message = "missing level-zero grid_keys or grid_number_objects"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
 
     names = _names(keys[0], "grid_keys")
     sizes = counts[0]
     if not all(re.fullmatch(r"[0-9]+,[0-9]+", name) for name in names):
         message = "expected numeric grid_keys"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
     if (
         type(total) is not int
         or len(names) != len(sizes)
@@ -148,7 +150,7 @@ def _tiles(grids: dict[str, object], total: object) -> tuple[tuple[str, int], ..
         or sum(sizes) != total
     ):
         message = "expected positive tile counts summing to number_rnas"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
 
     return tuple(zip(names, sizes, strict=True))
 
@@ -160,7 +162,7 @@ def _chunk_alignment(group: zarr.Group, members: Counter[str], rows: int, arrays
         array = _array(group, name)
         if array.shape != (rows, width) or np.dtype(array.dtype) != np.dtype(dtype):
             message = f"expected {group.path}/{name} shape {(rows, width)} with dtype {dtype}"
-            raise ValueError(message)
+            raise ReaderFormatError(message)
 
         height, columns = array.chunks
         alignment = math.lcm(alignment, height)
@@ -171,7 +173,7 @@ def _chunk_alignment(group: zarr.Group, members: Counter[str], rows: int, arrays
                 key = f"{array.path}/{array.metadata.encode_chunk_key((i, j))}"
                 if members[key] != 1:
                     message = f"expected one chunk {key}, found {members[key]}"
-                    raise ValueError(message)
+                    raise ReaderFormatError(message)
     return alignment
 
 
@@ -183,12 +185,12 @@ def _inspect(
     for name, count in members.items():
         if count > 1 and name != "grids/.zattrs":
             message = f"duplicate ZIP member {name}"
-            raise ValueError(message)
+            raise ReaderFormatError(message)
 
     keys = {match[1] for name in members if (match := re.fullmatch(r"grids/0/([^/]+)/\.zgroup", name))}
     if keys != set(dict(tiles)):
         message = "level-zero grid_keys disagree with stored tiles"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
 
     arrays = explorer_arrays(version)
     target = _TARGET_BYTES // sum(width * np.dtype(dtype).itemsize for width, dtype in arrays.values())
@@ -200,13 +202,13 @@ def _inspect(
         group = zarr.open_group(store=store, path="grids", mode="r", zarr_format=2, use_consolidated=False)
         if group.attrs.asdict() != grids:
             message = "ZIP store must expose the final grids/.zattrs revision"
-            raise ValueError(message)
+            raise ReaderFormatError(message)
 
         for key, rows in tiles:
             tile = group[f"0/{key}"]
             if not isinstance(tile, zarr.Group):
                 message = f"expected tile group {key}"
-                raise TypeError(message)
+                raise ReaderFormatError(message)
 
             alignment = _chunk_alignment(tile, members, rows, arrays)
             step = max(1, target // alignment) * alignment
@@ -227,7 +229,7 @@ def _array(group: zarr.Group, name: str) -> zarr.Array[ArrayMetadata]:
     array = group[name]
     if not isinstance(array, zarr.Array):
         message = f"expected array {group.path}/{name}"
-        raise TypeError(message)
+        raise ReaderFormatError(message)
     return array
 
 
@@ -236,7 +238,7 @@ def _events(group: zarr.Group, part: _Slice, spec: _Archive) -> pd.DataFrame:
     tile = group[part.key]
     if not isinstance(tile, zarr.Group):
         message = f"missing group {part.key}"
-        raise TypeError(message)
+        raise ReaderFormatError(message)
 
     rows = slice(part.start, part.stop)
     xyz = np.asarray(_array(tile, "location")[rows, :])
@@ -248,13 +250,13 @@ def _events(group: zarr.Group, part: _Slice, spec: _Archive) -> pd.DataFrame:
 
     if not np.isfinite(xyz).all() or not np.isfinite(quality).all():
         message = f"nonfinite location or quality_score in {part.key}"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
     if (fovs >= len(spec.fovs)).any() or (codes >= len(spec.mapping)).any() or (genes >= len(spec.genes)).any():
         message = f"out-of-range FOV, gene or codeword in {part.key}"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
     if not np.array_equal(spec.mapping.take(codes).to_numpy(), genes):
         message = f"codeword and gene disagree in {part.key}"
-        raise ValueError(message)
+        raise ReaderFormatError(message)
 
     ids = (words[:, 1].astype(np.uint64) << 32) | words[:, 0]
     return pd.DataFrame(
@@ -273,15 +275,15 @@ def _events(group: zarr.Group, part: _Slice, spec: _Archive) -> pd.DataFrame:
 
 def _partition(spec: _Archive, batch: tuple[_Slice, ...], offset: int) -> pd.DataFrame:
     """Open the archive for one batch and assign consecutive row indices from the supplied offset."""
-    try:
-        with ZipStore(spec.path, read_only=True) as store:
-            group = zarr.open_group(store=store, path="grids/0", mode="r", zarr_format=2, use_consolidated=False)
-            frame = pd.concat([_events(group, part, spec) for part in batch], ignore_index=True)
-    except (BadZipFile, KeyError, ValueError, OSError, TypeError, RuntimeError) as error:
-        message = f"Expected valid Explorer event arrays. Found {error!s}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, spec.context, spec.path)
-        raise failure from error
+    with reading(spec.context, spec.path):
+        try:
+            with ZipStore(spec.path, read_only=True) as store:
+                group = zarr.open_group(store=store, path="grids/0", mode="r", zarr_format=2, use_consolidated=False)
+                frames = [_events(group, part, spec) for part in batch]
+        except (BadZipFile, KeyError, JSONDecodeError, GroupNotFoundError, MetadataValidationError) as error:
+            message = f"Expected valid Explorer event arrays. Found {error!s}."
+            raise ReaderFormatError(message) from error
+        frame = pd.concat(frames, ignore_index=True)
 
     frame.index = pd.RangeIndex(offset, offset + len(frame))
     return frame
@@ -299,9 +301,7 @@ def read_explorer_transcripts(
                 spec, facts = _declarations(path, context, root, features)
                 tiles = _tiles(grids, root["number_rnas"])
                 batches = _inspect(spec, archive, tiles, grids, str(facts["archive_version"]))
-        except ReaderFormatError:
-            raise
-        except (BadZipFile, KeyError, ValueError, OSError, TypeError) as error:
+        except (BadZipFile, KeyError, JSONDecodeError, GroupNotFoundError, MetadataValidationError) as error:
             message = f"Expected valid level-zero Explorer transcript archive. Found {error!s}."
             raise ReaderFormatError(message) from error
 

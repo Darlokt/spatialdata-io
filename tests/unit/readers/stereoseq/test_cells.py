@@ -364,7 +364,7 @@ class TestReadExpression:
                 ),
             )
             exons = handle.create_dataset("cellExpExon", data=np.array([7, 4, 6], dtype=f"{exon_order}u{width}"))
-            matrix, exon_matrix = _cells._read_expression(expression, exons, np.array([0, 2, 3]), 2, path)
+            matrix, exon_matrix = _cells._read_expression(expression, exons, np.array([0, 2, 3]), 2)
         assert_array_equal(matrix.data, [12, 11, 22])
         assert exon_matrix is not None
         assert_array_equal(exon_matrix.data, [4, 7, 6])

@@ -83,7 +83,7 @@ class TestReports:
         mocker.patch.object(_tables.pacsv, "read_csv", side_effect=OSError("interrupted"))
         with pytest.raises(OSError, match="interrupted") as error:
             _cluster_labels(pd.Index(["a"]), path)
-        assert any("cluster assignments" in note and str(path) in note for note in error.value.__notes__)
+        assert sum("cluster assignments" in note and str(path) in note for note in error.value.__notes__) == 1
         assert all(stream.closed for stream in opened.spy_return_list)
 
     def test_header_only_defining_features(self, tmp_path: Path) -> None:

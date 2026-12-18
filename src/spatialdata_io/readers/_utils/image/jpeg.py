@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_source_note
+from spatialdata_io.readers._utils.errors import RasterFormatError, reading
 from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
 
 if TYPE_CHECKING:
@@ -61,17 +61,17 @@ def _next_marker(stream: BinaryIO) -> int:
     return marker[0]
 
 
-def _sof_metadata(path: Path, marker: int, payload: bytes) -> _EncodedHeader:
+def _sof_metadata(marker: int, payload: bytes) -> _EncodedHeader:
     """Predict the decoded array from a supported JPEG start-of-frame segment.
 
     Accept one grayscale or three colour components at 8 bits per sample.
     Describe the expected three-component output as interleaved RGB.
     """
     if marker not in _SUPPORTED_SOF:
-        message = f"JPEG {path} uses unsupported SOF marker 0xFF{marker:02X}."
+        message = f"JPEG uses unsupported SOF marker 0xFF{marker:02X}."
         raise RasterFormatError(message)
     if len(payload) < _SOF_FIXED_BYTES:
-        message = f"JPEG {path} has a truncated SOF segment."
+        message = "JPEG has a truncated SOF segment."
         raise RasterFormatError(message)
 
     precision = payload[0]
@@ -80,13 +80,13 @@ def _sof_metadata(path: Path, marker: int, payload: bytes) -> _EncodedHeader:
     components = payload[5]
 
     if precision != _SUPPORTED_PRECISION:
-        message = f"JPEG {path} has unsupported sample precision {precision}; expected {_SUPPORTED_PRECISION}."
+        message = f"JPEG has unsupported sample precision {precision}; expected {_SUPPORTED_PRECISION}."
         raise RasterFormatError(message)
     if components not in {1, 3}:
-        message = f"JPEG {path} has unsupported component count {components}; expected 1 or 3."
+        message = f"JPEG has unsupported component count {components}; expected 1 or 3."
         raise RasterFormatError(message)
     if len(payload) != _SOF_FIXED_BYTES + 3 * components:
-        message = f"JPEG {path} has inconsistent SOF component metadata."
+        message = "JPEG has inconsistent SOF component metadata."
         raise RasterFormatError(message)
 
     if components == 1:
@@ -103,24 +103,24 @@ def inspect_jpeg_header(path: Path) -> _EncodedHeader:
     """Inspect JPEG frame metadata without decoding pixels or retaining ancillary data."""
     with path.open("rb") as stream:
         if _read_exact(stream, 2, field="SOI") != b"\xff\xd8":
-            message = f"File does not contain a JPEG SOI marker: {path}"
+            message = "File does not contain a JPEG SOI marker."
             raise RasterFormatError(message)
         while True:
             marker = _next_marker(stream)
             if marker in _STANDALONE_MARKERS:
                 continue
             if marker in {0xD8, 0xD9, 0xDA}:
-                message = f"JPEG {path} reached marker 0xFF{marker:02X} before a supported SOF marker."
+                message = f"JPEG reached marker 0xFF{marker:02X} before a supported SOF marker."
                 raise RasterFormatError(message)
 
             length = int.from_bytes(_read_exact(stream, _SEGMENT_LENGTH_BYTES, field="segment length"), "big")
             if length < _SEGMENT_LENGTH_BYTES:
-                message = f"JPEG {path} has invalid segment length {length} at marker 0xFF{marker:02X}."
+                message = f"JPEG has invalid segment length {length} at marker 0xFF{marker:02X}."
                 raise RasterFormatError(message)
             payload_size = length - _SEGMENT_LENGTH_BYTES
             if marker in _ALL_SOF:
                 payload = _read_exact(stream, payload_size, field=f"0xFF{marker:02X} segment")
-                return _sof_metadata(path, marker, payload)
+                return _sof_metadata(marker, payload)
             stream.seek(payload_size, 1)
 
 
@@ -157,9 +157,6 @@ def read_jpeg(path: ArtifactFile, /, *, identity: SourceIdentity) -> LazyRaster:
     Inspection and decoding failures keep their type and gain a note naming ``identity``
     and ``path``.
     """
-    try:
+    with reading(identity, path):
         header = inspect_jpeg_header(path)
-    except (OSError, ValueError) as error:
-        add_source_note(error, identity, path)
-        raise
     return encoded_result(path, "jpeg", header, identity=identity)

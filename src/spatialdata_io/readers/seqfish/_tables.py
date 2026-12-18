@@ -40,7 +40,7 @@ from scipy import sparse
 from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr, finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_TABLE_CONTEXT = SourceIdentity("seqfish", "table")
+
 # A native batch can span the current block and the preceding partial record.
 # At two source bytes per count, its uint64 value payload is at most eight
 # times this block target; parser allocations, dense copies and CSR are extra.
@@ -155,7 +155,6 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
     cells: pd.DataFrame,
     xy: NDArray[np.float64],
     *,
-    path: ArtifactFile,
     frame: str,
     keep: NDArray[np.bool_] | None,
     region: str | None,
@@ -176,8 +175,7 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
     rows = np.arange(expression.shape[0])
     if keep is not None:
         rows = rows[keep]
-        with reading(COUNTS_CONTEXT, path):
-            (expression,) = finalize_count_arrays((expression[keep],))
+        (expression,) = finalize_count_arrays((expression[keep],))
 
     observations = pd.DataFrame({"area": cells["area"].array}, index=pd.Index(rows.astype(str)))
     if region is not None:
@@ -185,12 +183,11 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
     observations["instance_id"] = cells.index.array
     variables = pd.DataFrame(index=pd.Index(counts.features))
 
-    with reading(_TABLE_CONTEXT):
-        table = ad.AnnData(
-            X=expression,
-            obs=prepare_anndata_dataframe(observations),
-            var=prepare_anndata_dataframe(variables),
-        )
+    table = ad.AnnData(
+        X=expression,
+        obs=prepare_anndata_dataframe(observations),
+        var=prepare_anndata_dataframe(variables),
+    )
     table.obsm["spatial"] = xy
     description: FixedFrame = {
         "axes": ["x", "y"],
@@ -203,9 +200,8 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
 
     if region is None:
         return table
-    with reading(_TABLE_CONTEXT, path):
-        return parse_linked_table(
-            table,
-            TableLinkage((region,), "region", "instance_id"),
-            expected_instance_ids={region: target} if target is not None else None,
-        )
+    return parse_linked_table(
+        table,
+        TableLinkage((region,), "region", "instance_id"),
+        expected_instance_ids={region: target} if target is not None else None,
+    )

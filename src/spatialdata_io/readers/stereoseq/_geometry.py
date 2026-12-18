@@ -27,12 +27,11 @@ import pandas as pd
 import shapely
 from spatialdata.models import PointsModel, ShapesModel
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
 
     import dask.dataframe as dd
     from numpy.typing import NDArray
@@ -55,12 +54,11 @@ def make_points(
     )
 
 
-def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame are separate inputs.
+def make_polygons(
     coordinates: NDArray[np.int64],
     borders: NDArray[np.int16],
     index: pd.Index,
     *,
-    path: Path,
     policy: InvalidGeometryPolicy,
     transformations: Mapping[str, BaseTransformation],
 ) -> gpd.GeoDataFrame:
@@ -71,49 +69,45 @@ def make_polygons(  # noqa: PLR0913 - contour arrays, identity, policy and frame
     vertices fail under every policy. A drop retains the surviving
     source IDs for the corresponding count table.
     """
-    context = SourceIdentity("stereoseq", "cell borders")
-    with reading(context, path):
-        if index.empty:
-            message = (
-                "Expected a nonempty polygon target (SpatialData requires nonempty shapes). "
-                "Found empty cell population."
-            )
-            raise ReaderFormatError(message)
-
-        padding_components = borders == _PADDING
-        paired_padding = padding_components[:, :, 0] & padding_components[:, :, 1]
-        vertex_counts = np.count_nonzero(~paired_padding, axis=1)
-        malformed = (
-            np.any(padding_components[:, :, 0] != padding_components[:, :, 1], axis=1)
-            | np.any(np.maximum.accumulate(paired_padding, axis=1) != paired_padding, axis=1)
-            | (vertex_counts < _MIN_VERTICES)
+    if index.empty:
+        message = (
+            "Expected a nonempty polygon target (SpatialData requires nonempty shapes). Found empty cell population."
         )
-        if malformed.any():
-            message = (
-                f"Expected at least three paired vertices followed only by paired (32767, 32767) padding. "
-                f"Found malformed paired padding/vertex counts for cells {index[malformed][:5].tolist()}."
-            )
-            raise ReaderFormatError(message)
+        raise ReaderFormatError(message)
 
-        # Widen signed offsets before addition. uint32 centers plus int16 offsets
-        # fit exactly in int64 and in Shapely's float64 coordinate representation.
-        vertices = (borders.astype(np.int64) + coordinates[:, None, :])[~paired_padding]
-        ring_offsets = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(vertex_counts, dtype=np.int64)))
-        polygons = shapely.from_ragged_array(
-            shapely.GeometryType.POLYGON, vertices, (ring_offsets, np.arange(len(index) + 1, dtype=np.int64))
+    padding_components = borders == _PADDING
+    paired_padding = padding_components[:, :, 0] & padding_components[:, :, 1]
+    vertex_counts = np.count_nonzero(~paired_padding, axis=1)
+    malformed = (
+        np.any(padding_components[:, :, 0] != padding_components[:, :, 1], axis=1)
+        | np.any(np.maximum.accumulate(paired_padding, axis=1) != paired_padding, axis=1)
+        | (vertex_counts < _MIN_VERTICES)
+    )
+    if malformed.any():
+        message = (
+            f"Expected at least three paired vertices followed only by paired (32767, 32767) padding. "
+            f"Found malformed paired padding/vertex counts for cells {index[malformed][:5].tolist()}."
         )
+        raise ReaderFormatError(message)
 
-        if policy != "keep":
-            invalid = invalid_geometry_mask(polygons)
-            if policy == "raise":
-                raise_invalid_geometries(invalid, index)
-            elif invalid.any():
-                polygons, index = polygons[~invalid], index[~invalid]
-                if index.empty:
-                    message = (
-                        "Expected at least one retained cell contour. "
-                        "Found all polygons dropped, leaving an empty element."
-                    )
-                    raise ReaderFormatError(message)
+    # Widen signed offsets before addition. uint32 centers plus int16 offsets
+    # fit exactly in int64 and in Shapely's float64 coordinate representation.
+    vertices = (borders.astype(np.int64) + coordinates[:, None, :])[~paired_padding]
+    ring_offsets = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(vertex_counts, dtype=np.int64)))
+    polygons = shapely.from_ragged_array(
+        shapely.GeometryType.POLYGON, vertices, (ring_offsets, np.arange(len(index) + 1, dtype=np.int64))
+    )
+
+    if policy != "keep":
+        invalid = invalid_geometry_mask(polygons)
+        if policy == "raise":
+            raise_invalid_geometries(invalid, index)
+        elif invalid.any():
+            polygons, index = polygons[~invalid], index[~invalid]
+            if index.empty:
+                message = (
+                    "Expected at least one retained cell contour. Found all polygons dropped, leaving an empty element."
+                )
+                raise ReaderFormatError(message)
 
     return ShapesModel.parse(gpd.GeoDataFrame(geometry=polygons, index=index), transformations=dict(transformations))

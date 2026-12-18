@@ -209,11 +209,12 @@ def _fov_files(
     context = SourceIdentity("cosmx", artifact)
     with reading(context):
         directory = root.directory(name) if required else root.optional_directory(name)
-    if directory is None:
-        return None
+        if directory is None:
+            return None
+        entries = list_directory(directory)
 
     files: dict[int, FovFile] = {}
-    for entry in list_directory(directory):
+    for entry in entries:
         if entry.name.startswith("."):
             continue
         match = _FOV_FILE.fullmatch(entry.name)
@@ -280,7 +281,7 @@ def discover_layout(
     """
     with reading(_ROOT_CONTEXT):
         root = DatasetRoot.open(path, path_policy=path_policy)
-    names = [entry.name for entry in list_directory(root.path)]
+        names = [entry.name for entry in list_directory(root.path)]
     files: dict[tuple[str, str], list[str]] = {}
     for name in names:
         if match := _FLAT_NAME.fullmatch(name):

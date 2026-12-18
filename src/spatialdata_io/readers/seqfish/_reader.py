@@ -21,12 +21,14 @@ from spatialdata.models import ShapesModel
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.seqfish._geometry import make_circles, read_boundaries, retained_rows
 from spatialdata_io.readers.seqfish._layout import DEFAULT_ELEMENTS, Element, TableFiles, discover_layout
 from spatialdata_io.readers.seqfish._rasters import inspect_dapi, inspect_labels, read_image, read_labels
+from spatialdata_io.readers.seqfish._schemas import BOUNDARIES_CONTEXT, CELLS_CONTEXT
 from spatialdata_io.readers.seqfish._tables import make_table, read_cells, read_counts
 from spatialdata_io.readers.seqfish._transcripts import inspect_transcripts, read_transcripts
 
@@ -322,7 +324,8 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
             pixels.boundaries, instance_ids=original_ids, scale=grid.scale, align=cells is not None
         )
         original_ids = shapes.index
-        keep = retained_rows(shapes, policy, pixels.boundaries)
+        with reading(BOUNDARIES_CONTEXT, pixels.boundaries):
+            keep = retained_rows(shapes, policy)
         shapes = shapes if keep is None else shapes.loc[keep]
         output.shapes[roi.key("cell_boundaries")] = ShapesModel.parse(shapes, transformations={roi.frame: grid.scale})
 
@@ -339,14 +342,16 @@ def _read_roi(  # noqa: PLR0913 - One acquisition and its requested products.
         cells = cells if keep is None else cells.loc[keep]
         xy = cells[["center_x", "center_y"]].to_numpy(dtype=np.float64)
         if "cell_circles" in selected:
-            output.shapes[roi.key("cell_circles")] = make_circles(cells, xy, frame=roi.frame, path=cell_path)
+            with reading(CELLS_CONTEXT, cell_path):
+                output.shapes[roi.key("cell_circles")] = make_circles(cells, xy, frame=roi.frame)
 
         if isinstance(files, TableFiles) and counts is not None:
             region = roi.key(table_target) if table_target is not None else None
             target = output.shapes[region].index if region is not None and region in output.shapes else None
-            output.tables[roi.key("table")] = make_table(
-                counts, cells, xy, path=files.counts, frame=roi.frame, keep=keep, region=region, target=target
-            )
+            with reading(SourceIdentity("seqfish", "table"), files.counts):
+                output.tables[roi.key("table")] = make_table(
+                    counts, cells, xy, frame=roi.frame, keep=keep, region=region, target=target
+                )
 
     return counts.features if counts is not None and "transcripts" in selected else None
 

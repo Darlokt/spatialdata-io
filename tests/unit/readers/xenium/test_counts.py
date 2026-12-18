@@ -326,22 +326,6 @@ class TestReadCounts:
 class TestReadFeatureIndex:
     """Every count source yields the same features and barcodes."""
 
-    @pytest.mark.parametrize("kind", ["mtx", "mtx_archive"])
-    def test_duplicate_barcode_reports_original_source(
-        self, tmp_path: Path, mocker: MockerFixture, kind: fx.CountFormat
-    ) -> None:
-        mocker.patch.object(fx, "HEX_IDS", (fx.HEX_IDS[1], *fx.HEX_IDS[1:]))
-        fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=(kind,)))
-        if kind == "mtx":
-            source = _mtx(tmp_path / "cell_feature_matrix")
-            expected = tmp_path / "cell_feature_matrix" / "barcodes.tsv.gz"
-        else:
-            expected = tmp_path / "cell_feature_matrix.tar.gz"
-            source = MtxArchive(ArtifactFile(expected))
-        with pytest.raises(ReaderFormatError, match="repeated barcodes") as error:
-            read_feature_index(source)
-        assert any(str(expected) in note for note in error.value.__notes__)
-
     @pytest.mark.parametrize("member", ["features.tsv.gz", "barcodes.tsv.gz", "matrix.mtx.gz"])
     def test_repeated_required_archive_members_raise(self, tmp_path: Path, member: str) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("mtx_archive",)))

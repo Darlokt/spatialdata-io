@@ -105,8 +105,9 @@ def test_backsub_composite_and_duplicate_publications(tmp_path: Path) -> None:
 
 def test_competing_parameters_require_one_coherent_family(tmp_path: Path) -> None:
     root = _run(tmp_path, "qc/params.yml")
-    with pytest.raises(ReaderFormatError, match="params"):
+    with pytest.raises(ReaderFormatError, match="params") as caught:
         discover_layout(root)
+    assert sum("mcmicro" in note and str(root) in note for note in caught.value.__notes__) == 1
     registration = discover_layout(root, pipeline="nf_core").registration
     assert registration is not None
     assert registration.panel_format == "prelude"

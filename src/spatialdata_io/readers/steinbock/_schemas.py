@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 
 CELL_TABLE = SourceIdentity("steinbock", "cell table")
 IMAGE_METADATA_CONTEXT = SourceIdentity("steinbock", "images.csv")
-POSITIONS_CONTEXT = SourceIdentity("steinbock", "positions")
 _DIMENSIONS = ("width_px", "height_px", "num_channels")
 _EXTENTS = ("acquisition_width_um", "acquisition_height_um")
 _TYPES = {"image": pa.string(), **dict.fromkeys(_DIMENSIONS, pa.uint64()), **dict.fromkeys(_EXTENTS, pa.float64())}

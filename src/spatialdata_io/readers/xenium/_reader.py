@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.counts.mtx import MtxFiles
 from spatialdata_io.readers._utils.elements import select_elements
 from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
@@ -418,7 +419,9 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         if counts.protein is not None:
             attrs["protein"] = counts.protein
     elif isinstance(source, PointsSource):
-        with reading(context("cell-feature matrix")):
+        with reading(
+            context("cell-feature matrix"), None if isinstance(source.matrix, MtxFiles) else source.matrix.file
+        ):
             axes = read_feature_index(source.matrix)
     if layout.circle_cells is not None:
         with reading(context("cells table"), layout.circle_cells.file):

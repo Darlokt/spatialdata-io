@@ -209,8 +209,7 @@ class TestReadTable:
         rewrite_member(csr, member, json.dumps(original | {"encoding-version": "7.0.0"}))
         with pytest.raises(ReaderFormatError, match=match) as exc:
             _read(require_file(csr), None, feature_types="all", feature_ids=None)
-        context = [str(exc.value), *exc.value.__notes__]
-        assert any(f"{version[0]}.{version[1]}" in note for note in context)
+        assert sum(str(csr) in note and f"{version[0]}.{version[1]}" in note for note in exc.value.__notes__) == 1
 
     @pytest.mark.parametrize(
         ("member", "attrs", "message"),

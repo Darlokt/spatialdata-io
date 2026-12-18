@@ -425,9 +425,8 @@ def inspect_tiff(
         include_imagej_labels=include_imagej_labels,
     )
     if metadata is None:
-        message = f"File does not contain a classic TIFF or BigTIFF signature: {path}"
-        error = RasterFormatError(message)
-        raise error
+        message = "File does not contain a classic TIFF or BigTIFF signature."
+        raise RasterFormatError(message)
     return metadata
 
 
@@ -464,7 +463,7 @@ def _inspect(
     close before the returned metadata can enter a lazy task.
     """
     with tifffile.TiffFile(path) as tiff, ExitStack() as members:
-        ome = parse_ome_xml(path, tiff.ome_metadata)
+        ome = parse_ome_xml(tiff.ome_metadata)
         if ome is not None:
             validate_ome_mappings(path, tiff, ome)
             if len(ome.images) != len(tiff.series):

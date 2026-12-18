@@ -26,7 +26,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     import pandas as pd
     from numpy.typing import NDArray
 
-    from spatialdata_io.experimental.pyxa._schemas import BoundarySource
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 # The small manufacturer crop has 166,453 planes. Keeping that crop in memory
 # saves a second WKB decode, while the full-region export exceeds 17 million.
@@ -44,29 +44,25 @@ _PARALLEL_FOOTPRINT_CELLS = 32
 _FOOTPRINT_WORKERS = 8
 
 
-def needs_staging(rows: int, source: BoundarySource) -> bool:
+def needs_staging(rows: int, path: ArtifactFile) -> bool:
     """Choose disk grouping when source row count or file size exceeds the in-memory limit."""
-    return rows > _IN_MEMORY_FOOTPRINT_ROWS or source.path.stat().st_size > _IN_MEMORY_FOOTPRINT_BYTES
+    return rows > _IN_MEMORY_FOOTPRINT_ROWS or path.stat().st_size > _IN_MEMORY_FOOTPRINT_BYTES
 
 
 @contextmanager
-def stage_planes(source: BoundarySource) -> Generator[sqlite3.Connection]:
+def stage_planes() -> Generator[sqlite3.Connection]:
     """Own a temporary SQLite database for grouping large, out-of-order cell slices."""
-    try:
-        with (
-            TemporaryDirectory(prefix="spatialdata-pyxa-") as work,
-            closing(sqlite3.connect(Path(work) / "planes.sqlite")) as store,
-        ):
-            # This private scratch database is discarded on any failure.
-            store.execute("PRAGMA journal_mode = OFF")
-            store.execute("PRAGMA synchronous = OFF")
-            store.execute("PRAGMA temp_store = FILE")
-            store.execute("CREATE TABLE planes (cell INTEGER, plane INTEGER, wkb BLOB)")
+    with (
+        TemporaryDirectory(prefix="spatialdata-pyxa-") as work,
+        closing(sqlite3.connect(Path(work) / "planes.sqlite")) as store,
+    ):
+        # This private scratch database is discarded on any failure.
+        store.execute("PRAGMA journal_mode = OFF")
+        store.execute("PRAGMA synchronous = OFF")
+        store.execute("PRAGMA temp_store = FILE")
+        store.execute("CREATE TABLE planes (cell INTEGER, plane INTEGER, wkb BLOB)")
 
-            yield store
-    except sqlite3.Error as error:
-        add_source_note(error, source.context, source.path)
-        raise
+        yield store
 
 
 def stage_batch(
@@ -110,7 +106,7 @@ def memory_groups(
         yield int(codes[rows[0]]), int(rows[0]), planes[rows], geometry[rows]
 
 
-def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySource) -> gpd.GeoDataFrame:
+def footprints(groups: Iterator[_Group], cell_ids: pd.Index) -> gpd.GeoDataFrame:
     """Union each retained cell independently and order the footprints by first source row.
 
     Groups can contain decoded shapes or staged WKB. Unions are independent
@@ -122,7 +118,7 @@ def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySou
         """Decode staged bytes in the worker that owns the union."""
         code, first, planes, values = group
         geometry = shapely.from_wkb(values) if isinstance(values, list) else values
-        return code, first, _union_footprint(geometry, cell_ids[code], planes, source)
+        return code, first, _union_footprint(geometry, cell_ids[code], planes)
 
     polygons = np.empty(len(cell_ids), dtype=object)
     first_rows = np.full(len(cell_ids), -1, dtype=np.int64)
@@ -132,21 +128,19 @@ def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySou
         polygons[code] = polygon
     represented = np.flatnonzero(first_rows >= 0)
     if not len(represented):
-        raise no_retained_planes(source)
+        raise no_retained_planes()
     order = represented[np.argsort(first_rows[represented])]
     return gpd.GeoDataFrame(geometry=polygons[order], index=cell_ids.take(order))
 
 
-def no_retained_planes(source: BoundarySource) -> ReaderFormatError:
+def no_retained_planes() -> ReaderFormatError:
     """Report a boundary selection that has no shapes to return."""
     message = "Expected at least one shape after applying the invalid-geometry policy. Found no retained source planes."
-    failure = ReaderFormatError(message)
-    add_source_note(failure, source.context, source.path)
-    return failure
+    return ReaderFormatError(message)
 
 
 def _union_footprint(
-    geometry: NDArray[np.object_], cell_id: str, planes: NDArray[np.int64] | list[int], source: BoundarySource
+    geometry: NDArray[np.object_], cell_id: str, planes: NDArray[np.int64] | list[int]
 ) -> shapely.Polygon | shapely.MultiPolygon:
     """Project one cell to XY, retrying GEOS overlay with a different grouping if needed."""
     try:
@@ -161,9 +155,9 @@ def _union_footprint(
     try:
         footprint = _polygonal_footprint(reduce(shapely.union, geometry))
     except shapely.errors.GEOSException as error:
-        raise _footprint_error(cell_id, planes, source) from error
+        raise _footprint_error(cell_id, planes) from error
     if footprint is None:
-        raise _footprint_error(cell_id, planes, source)
+        raise _footprint_error(cell_id, planes)
     return footprint
 
 
@@ -205,16 +199,14 @@ def _polygon_members(geometry: shapely.Geometry) -> Iterator[shapely.Polygon]:
             yield from _polygon_members(component)
 
 
-def _footprint_error(cell_id: str, planes: NDArray[np.int64] | list[int], source: BoundarySource) -> ReaderFormatError:
+def _footprint_error(cell_id: str, planes: NDArray[np.int64] | list[int]) -> ReaderFormatError:
     """Identify the cell and native planes that failed to produce a usable union."""
     message = (
         f"Expected a valid polygonal footprint with finite positive area. "
         f"Found invalid XY union for {cell_id!r} from ZIndex "
         f"{(planes if isinstance(planes, list) else planes.tolist())}."
     )
-    failure = ReaderFormatError(message)
-    add_source_note(failure, source.context, source.path)
-    return failure
+    return ReaderFormatError(message)
 
 
 def _ordered_unions[Group, Result](

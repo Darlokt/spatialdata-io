@@ -29,7 +29,7 @@ import yaml
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.mcmicro._schemas import (
     MARKERS_CONTEXT,
@@ -64,45 +64,35 @@ def _yaml(path: ArtifactFile) -> yaml.Node:
     try:
         with path.open(encoding="utf-8-sig") as source:
             node = yaml.compose(source, Loader=yaml.SafeLoader)
-    except OSError as error:
-        add_source_note(error, _CONTEXT, path)
-        raise
     except UnicodeDecodeError as error:
         message = "Expected UTF-8 YAML. Found invalid UTF-8."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, path)
-        raise failure from error
+        raise ReaderFormatError(message) from error
     except (yaml.YAMLError, RecursionError) as error:
         message = f"Expected one YAML document. Found malformed YAML: {error}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, path)
-        raise failure from error
+        raise ReaderFormatError(message) from error
     if node is None:
         message = "Expected a mapping. Found an empty document."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, path)
-        raise failure
+        raise ReaderFormatError(message)
     return node
 
 
-def _member(node: yaml.Node | None, key: str, path: ArtifactFile, *, required: bool = False) -> yaml.Node | None:
+def _member(node: yaml.Node | None, key: str, *, required: bool = False) -> yaml.Node | None:
     """Reject duplicate declarations before interpreting a selected workflow key."""
     if node is None and not required:
         return None
-    with reading(_CONTEXT, path):
-        if not isinstance(node, yaml.MappingNode):
-            message = f"Expected a mapping. Found non-mapping for {key!r}."
-            raise ReaderFormatError(message)
-        values = [v for k, v in node.value if isinstance(k, yaml.ScalarNode) and k.value == key]
-        if len(values) > 1 or (required and not values):
-            message = f"Expected exactly one {key!r} entry. Found {len(values)} {key!r} entries."
-            raise ReaderFormatError(message)
+    if not isinstance(node, yaml.MappingNode):
+        message = f"Expected a mapping. Found non-mapping for {key!r}."
+        raise ReaderFormatError(message)
+    values = [v for k, v in node.value if isinstance(k, yaml.ScalarNode) and k.value == key]
+    if len(values) > 1 or (required and not values):
+        message = f"Expected exactly one {key!r} entry. Found {len(values)} {key!r} entries."
+        raise ReaderFormatError(message)
     return values[0] if values else None
 
 
-def _flag(node: yaml.Node | None, key: str, path: ArtifactFile) -> bool:
+def _flag(node: yaml.Node | None, key: str) -> bool:
     """Require a YAML boolean for TMA mode and treat omitted optional flags as false."""
-    flag = _member(node, key, path, required=key == "tma")
+    flag = _member(node, key, required=key == "tma")
     if flag is None:
         return False
     if isinstance(flag, yaml.ScalarNode) and flag.tag == "tag:yaml.org,2002:bool":
@@ -110,21 +100,17 @@ def _flag(node: yaml.Node | None, key: str, path: ArtifactFile) -> bool:
         if value is not None:
             return value
     message = f"Expected a boolean workflow.{key}. Found workflow.{key} tagged {flag.tag}."
-    failure = ReaderFormatError(message)
-    add_source_note(failure, _CONTEXT, path)
-    raise failure
+    raise ReaderFormatError(message)
 
 
-def _text(node: yaml.Node | None, key: str, path: ArtifactFile) -> str:
+def _text(node: yaml.Node | None, key: str) -> str:
     """Return an optional scalar tool setting verbatim, using empty text when absent."""
-    value = _member(node, key, path)
+    value = _member(node, key)
     if value is None:
         return ""
     if not isinstance(value, yaml.ScalarNode):
         message = f"Expected a literal option string. Found {key} tagged {value.tag}."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, path)
-        raise failure
+        raise ReaderFormatError(message)
     return value.value
 
 
@@ -142,33 +128,32 @@ def read_workflow(
     identify generated columns. Keep only a portable release identifier
     from the optional run metadata.
     """
-    root = _yaml(path)
-    workflow = _member(root, "workflow", path, required=True)
-    tma = _flag(workflow, "tma", path)
-    correction = (
-        (_text(workflow, "background-method", path) or "backsub") if _flag(workflow, "background", path) else None
-    )
-    options = _member(root, "options", path) if masks or table or (tma and cores) else None
-    if tma and cores and "--outputChan" in _text(options, "coreograph", path):
-        message = "Expected an all-channel core. Found Coreograph --outputChan."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, _CONTEXT, path)
-        raise failure
+    with reading(_CONTEXT, path):
+        root = _yaml(path)
+        workflow = _member(root, "workflow", required=True)
+        tma = _flag(workflow, "tma")
+        correction = (_text(workflow, "background-method") or "backsub") if _flag(workflow, "background") else None
+        options = _member(root, "options") if masks or table or (tma and cores) else None
+        if tma and cores and "--outputChan" in _text(options, "coreograph"):
+            message = "Expected an all-channel core. Found Coreograph --outputChan."
+            raise ReaderFormatError(message)
 
-    mode = None
-    if masks:
-        args = _text(options, "s3seg", path)
-        match = re.search(r"(?:^|\s)--segmentCytoplasm[= ]+(\w+)", args)
-        if match:
-            mode = match[1]
-        elif "--segmentCytoplasm" not in args:
-            watershed = _member(_member(root, "modules", path), "watershed", path)
-            if _text(watershed, "name", path) == "s3seg" and _text(watershed, "version", path) == "1.5.6":
-                mode = "ignoreCytoplasm"
+        mode = None
+        if masks:
+            args = _text(options, "s3seg")
+            match = re.search(r"(?:^|\s)--segmentCytoplasm[= ]+(\w+)", args)
+            if match:
+                mode = match[1]
+            elif "--segmentCytoplasm" not in args:
+                watershed = _member(_member(root, "modules"), "watershed")
+                if _text(watershed, "name") == "s3seg" and _text(watershed, "version") == "1.5.6":
+                    mode = "ignoreCytoplasm"
+        quantification = _text(options, "mcquant") if table else ""
 
     revision = None
     if metadata is not None:
-        candidate = _text(_yaml(metadata), "githubTag", metadata)
+        with reading(_CONTEXT, metadata):
+            candidate = _text(_yaml(metadata), "githubTag")
         if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", candidate) and candidate.lower() not in {
             "null",
             "none",
@@ -181,7 +166,7 @@ def read_workflow(
         tma,
         correction,
         cytoplasm=mode,
-        quantification=_text(options, "mcquant", path) if table else "",
+        quantification=quantification,
         revision=revision,
     )
 
@@ -229,8 +214,7 @@ def read_markers(path: ArtifactFile, *, panel_format: PanelFormat = "markers") -
         )
 
     frame = table.to_pandas(types_mapper=pd.ArrowDtype)
-    if report:
-        with reading(MARKERS_CONTEXT, path):
-            frame = report_panel(frame)
     with reading(MARKERS_CONTEXT, path):
+        if report:
+            frame = report_panel(frame)
         return normalize_markers(frame, panel_format=panel_format)

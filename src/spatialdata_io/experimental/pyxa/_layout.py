@@ -23,7 +23,6 @@ from spatialdata_io.experimental.pyxa._schemas import (
     METADATA_TYPES,
     STUDIO_TYPES,
     TRANSCRIPT_TYPES,
-    BoundarySource,
     bind_counts,
     bind_projected,
 )
@@ -91,7 +90,7 @@ class RnaRegion:
     format_version: str
     metadata: TabularSource
     expression: FullCounts | AxesOnly | None
-    geometry: BoundarySource | None
+    geometry: ArtifactFile | None
     mosaic: MosaicSource | None
 
 
@@ -286,11 +285,7 @@ def _bind_region(rna: _RnaFiles, mosaic: MosaicSource | None, *, cells: bool, an
     """Bind the minimal metadata and count projections for the resolved products."""
     version, files = rna.version, rna.files
 
-    geometry = None
-    if "segmentation_geometries" in files:
-        geometry = BoundarySource(
-            files["segmentation_geometries"], SourceIdentity("pyxa", "segmentation geometries", version)
-        )
+    geometry = files.get("segmentation_geometries")
 
     # Segmentation needs coordinates for calibration. Transcript assignments
     # only need IDs. A cell table always takes the full annotation set.

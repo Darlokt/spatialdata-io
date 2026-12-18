@@ -23,7 +23,7 @@ from xarray import DataArray, DataTree
 
 from spatialdata_io import __version__
 from spatialdata_io._cli.commands.visium import visium_command
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers.visium import visium
 from tests._assertions import numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
@@ -372,7 +372,11 @@ class TestProductSelection:
 
     def test_spots_validate_unused_grid_sites(self, tmp_path: Path) -> None:
         write_spots(tmp_path)
-        (tmp_path / "spatial/tissue_hires_image.png").write_bytes(b"broken")
+        preview = tmp_path / "spatial/tissue_hires_image.png"
+        preview.write_bytes(b"broken PNG")
+        with pytest.raises(RasterFormatError) as caught:
+            visium(tmp_path, elements=("hires_image",))
+        assert sum(str(preview) in detail for detail in (str(caught.value), *caught.value.__notes__)) == 1
         result = visium(tmp_path, elements=("spots",))
         assert not result.images
         _assert_table_contract(result)

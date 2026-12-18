@@ -27,14 +27,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.transformations import Identity, Scale, Sequence, Translation
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     import pandas as pd
     from numpy.typing import NDArray
     from spatialdata.transformations import BaseTransformation
 
-    from spatialdata_io.experimental.pyxa._schemas import BoundarySource
     from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 
 
@@ -69,6 +68,13 @@ class SegmentationCalibration:
     x: float | None
     y: float | None
     z: float | None
+
+    def zyx_scale(self) -> tuple[float, float, float]:
+        """Require complete calibration for sampling labels on a volume."""
+        if self.z is None or self.y is None or self.x is None:
+            message = "Expected positive X, Y and Z segmentation scales. Found incomplete centroid calibration."
+            raise ReaderFormatError(message)
+        return self.z, self.y, self.x
 
     def xy_transformations(self) -> dict[str, BaseTransformation]:
         """Register native XY globally only when both segmentation scales are known."""
@@ -135,24 +141,16 @@ class SamplingGrid:
         return (self.origin[axis] + self.spacing[axis] * indices.astype(np.float64)) / self.scale[axis]
 
 
-def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, source: BoundarySource) -> SamplingGrid:
-    """Require three calibrated axes, finite XY and Z slab indices within the int64 range."""
-    with reading(source.context, source.path):
-        if calibration.z is None or calibration.y is None or calibration.x is None:
-            message = (
-                "Expected verified positive segmentation scales along X, Y, and Z. "
-                "Found incomplete centroid calibration."
-            )
-            raise ReaderFormatError(message)
+def sampling_grid(grid: MosaicGrid, scale: tuple[float, float, float]) -> SamplingGrid:
+    """Require finite XY and Z slab indices within the int64 range."""
+    result = SamplingGrid(grid.shape, grid.spacing, grid.origin, scale)
+    with np.errstate(over="ignore", invalid="ignore"):
+        z, y, x = (result.extent(axis) for axis in range(3))
 
-        result = SamplingGrid(grid.shape, grid.spacing, grid.origin, (calibration.z, calibration.y, calibration.x))
-        with np.errstate(over="ignore", invalid="ignore"):
-            z, y, x = (result.extent(axis) for axis in range(3))
-
-        if any(not np.isfinite(axis).all() for axis in (z, y, x)) or z[0] < -(2**63) or z[-1] >= 2**63:
-            message = (
-                "Expected finite segmentation XY and signed int64 source slabs. "
-                "Found mosaic centres outside the native coordinate range."
-            )
-            raise ReaderFormatError(message)
+    if any(not np.isfinite(axis).all() for axis in (z, y, x)) or z[0] < -(2**63) or z[-1] >= 2**63:
+        message = (
+            "Expected finite segmentation XY and signed int64 source slabs. "
+            "Found mosaic centres outside the native coordinate range."
+        )
+        raise ReaderFormatError(message)
     return result

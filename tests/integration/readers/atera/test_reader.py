@@ -739,11 +739,28 @@ def test_lazy_assignment_checks_the_complete_population(tmp_path: Path, *, count
 
 def test_all_ids_use_selected_column_index_even_without_reduction(tmp_path: Path) -> None:
     write_manifest(tmp_path)
-    write_matrices(tmp_path, csc_cell_ids=MATRIX_CELL_IDS[::-1], include_optional_annotations=False)
+    csr, csc = write_matrices(tmp_path, csc_cell_ids=MATRIX_CELL_IDS[::-1], include_optional_annotations=False)
+    assert csc is not None
     unlinked = atera(tmp_path, elements=["table"], table_target=None, feature_types="all")
     assert unlinked.tables["table"].var_names.tolist() == list(FEATURE_IDS)
-    with pytest.raises(ReaderFormatError, match="CSC cell_id"):
+    with pytest.raises(ReaderFormatError, match="CSC cell_id") as caught:
         atera(tmp_path, elements=["table"], table_target=None, feature_ids=FEATURE_IDS)
+    assert sum(str(csc) in note for note in caught.value.__notes__) == 1
+    assert all(str(csr) not in note for note in caught.value.__notes__)
+    assert str(csr) in str(caught.value)
+
+
+def test_cells_error_does_not_blame_open_matrix(tmp_path: Path) -> None:
+    write_manifest(tmp_path)
+    csr, _ = write_matrices(tmp_path)
+    cells = tmp_path / "cells.zarr.zip"
+    write_cells(cells, invalid_cell=True)
+    with pytest.raises(ReaderFormatError) as caught:
+        atera(
+            tmp_path, elements=["table", "cell_boundaries"], table_target="cell_boundaries", invalid_geometries="raise"
+        )
+    assert sum(str(cells) in note for note in caught.value.__notes__) == 1
+    assert all(str(csr) not in note for note in caught.value.__notes__)
 
 
 def test_single_stain_needs_no_pitch_or_other_image(tmp_path: Path) -> None:

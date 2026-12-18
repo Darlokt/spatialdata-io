@@ -31,13 +31,12 @@ import numpy as np
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.seqfish._schemas import (
     BOUNDARIES_CONTEXT,
-    CELLS_CONTEXT,
     boundary_features,
     boundary_properties,
 )
@@ -84,32 +83,27 @@ def read_boundaries(
     return shapes
 
 
-def retained_rows(
-    shapes: gpd.GeoDataFrame, policy: InvalidGeometryPolicy, path: ArtifactFile
-) -> NDArray[np.bool_] | None:
+def retained_rows(shapes: gpd.GeoDataFrame, policy: InvalidGeometryPolicy) -> NDArray[np.bool_] | None:
     """Return a common filter for polygons, circles and table rows, or ``None`` to keep all."""
     if policy == "keep":
         return None
     invalid = invalid_geometry_mask(shapes.geometry.to_numpy())
-    with reading(BOUNDARIES_CONTEXT, path):
-        if policy == "raise":
-            raise_invalid_geometries(invalid, shapes.index)
-        if invalid.all():
-            message = (
-                "Expected at least one retained cell boundary. Found all boundaries dropped, leaving an empty element."
-            )
-            raise ReaderFormatError(message)
+    if policy == "raise":
+        raise_invalid_geometries(invalid, shapes.index)
+    if invalid.all():
+        message = (
+            "Expected at least one retained cell boundary. Found all boundaries dropped, leaving an empty element."
+        )
+        raise ReaderFormatError(message)
     return ~invalid if invalid.any() else None
 
 
-def make_circles(cells: pd.DataFrame, xy: NDArray[np.float64], *, frame: str, path: ArtifactFile) -> gpd.GeoDataFrame:
+def make_circles(cells: pd.DataFrame, xy: NDArray[np.float64], *, frame: str) -> gpd.GeoDataFrame:
     """Use physical centroids and square-micrometre areas of surviving cells."""
     areas = cells["area"].to_numpy(dtype=np.float64)
     if not len(areas) or (areas <= 0).any():
         message = "Expected positive cell areas for centroid circles. Found empty population or nonpositive cell area."
-        failure = ReaderFormatError(message)
-        add_source_note(failure, CELLS_CONTEXT, path)
-        raise failure
+        raise ReaderFormatError(message)
     # Keep even the smallest positive float64 area representable.
     radii = np.sqrt(areas / np.pi)
     tiny = areas < np.finfo(np.float64).tiny * np.pi

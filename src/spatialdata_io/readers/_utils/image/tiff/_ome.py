@@ -59,7 +59,7 @@ def _validate_channel_ids(tree: AnyElementTree) -> AnyElementTree:
     return tree
 
 
-def parse_ome_xml(path: Path, ome_xml: str | None) -> OME | None:
+def parse_ome_xml(ome_xml: str | None) -> OME | None:
     """Parse optional OME metadata and report malformed XML."""
     if ome_xml is None:
         return None
@@ -67,8 +67,8 @@ def parse_ome_xml(path: Path, ome_xml: str | None) -> OME | None:
         return from_xml(ome_xml, validate=False, transformations=(_validate_channel_ids,))
     except RasterFormatError:
         raise
-    except Exception as error:
-        message = f"Cannot parse OME metadata from TIFF source: {path}"
+    except (ValueError, ET.ParseError, ImportError) as error:
+        message = "Cannot parse OME metadata from TIFF source."
         raise RasterFormatError(message) from error
 
 

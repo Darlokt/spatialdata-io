@@ -69,7 +69,7 @@ class Selection:
     cores: tuple[int, ...] = ()
     methods: tuple[str, ...] = ()
 
-    def require(self, groups: set[tuple[int | None, str]], path: Path, product: str) -> None:
+    def require(self, groups: set[tuple[int | None, str]], product: str) -> None:
         """Require only the dimensions named by the caller, including every explicit pair."""
         observed = {(core if self.cores else None, method if self.methods else None) for core, method in groups}
         missing = [(c, m) for c in self.cores or (None,) for m in self.methods or (None,) if (c, m) not in observed]
@@ -78,9 +78,7 @@ class Selection:
                 f"Expected nonempty {product} for every requested group. "
                 f"Found missing or empty {product} for core/method {missing}."
             )
-            failure = ReaderFormatError(message)
-            add_source_note(failure, _CONTEXT, path)
-            raise failure
+            raise ReaderFormatError(message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,35 +153,45 @@ def _entries(root: DatasetRoot, name: str, *, required: bool = False) -> list[st
     """List visible published names, treating an absent optional directory as empty."""
     with reading(_CONTEXT):
         directory = root.directory(name) if required else root.optional_directory(name)
-    return [] if directory is None else [p.name for p in list_directory(directory) if not p.name.startswith(".")]
+        return [] if directory is None else [p.name for p in list_directory(directory) if not p.name.startswith(".")]
 
 
 def _workflow(root: DatasetRoot, pipeline: str | None, selected: set[Element]) -> Workflow:
     """Select one parameter declaration and read only the tool options needed for this request."""
-    with reading(_CONTEXT, root.path):
-        labs = root.optional_file("qc/params.yml") if pipeline != "nf_core" and root.optional_directory("qc") else None
-        reports = (
-            [p for p in _entries(root, "pipeline_info") if p.startswith("params_") and p.endswith(".json")]
-            if pipeline != "labsyspharm"
-            else []
-        )
+    labs = None
+    if pipeline != "nf_core":
+        with reading(_CONTEXT):
+            if root.optional_directory("qc"):
+                labs = root.optional_file("qc/params.yml")
 
-        masks = bool(selected & {"segmentations", "table"})
-        if labs and not reports:
-            return read_workflow(
-                labs,
-                masks=masks,
-                table="table" in selected,
-                cores=masks or "core_images" in selected,
-                metadata=root.optional_file("qc/metadata.yml"),
-            )
-        if not labs and len(reports) == 1:
-            return read_nfcore(root.file(Path("pipeline_info") / reports[0]), masks=masks)
-        message = (
-            f"Expected one qc/params.yml or pipeline_info/params_*.json for the selected pipeline. "
-            f"Found qc/params.yml present={bool(labs)}, nf-core reports {reports}."
+    reports: list[str] = []
+    if pipeline != "labsyspharm":
+        reports = [
+            name for name in _entries(root, "pipeline_info") if name.startswith("params_") and name.endswith(".json")
+        ]
+
+    masks = bool(selected & {"segmentations", "table"})
+    if labs and not reports:
+        with reading(_CONTEXT):
+            metadata = root.optional_file("qc/metadata.yml")
+        return read_workflow(
+            labs,
+            masks=masks,
+            table="table" in selected,
+            cores=masks or "core_images" in selected,
+            metadata=metadata,
         )
-    raise ReaderFormatError(message)
+    if not labs and len(reports) == 1:
+        with reading(_CONTEXT):
+            report = root.file(Path("pipeline_info") / reports[0])
+        return read_nfcore(report, masks=masks)
+    message = (
+        f"Expected one qc/params.yml or pipeline_info/params_*.json for the selected pipeline. "
+        f"Found qc/params.yml present={bool(labs)}, nf-core reports {reports}."
+    )
+    failure = ReaderFormatError(message)
+    add_source_note(failure, _CONTEXT, root.path)
+    raise failure
 
 
 def _sample(root: DatasetRoot, workflow: Workflow, dataset_id: str | None, *, cores: bool) -> Registration:
@@ -405,18 +413,17 @@ def _sources(
         raise failure
 
     grouped = _masks(root, workflow, registration, cores or (None,), selection)
-    if wants_masks and ((defaults and selection.methods) or (not defaults and "segmentations" in selected)):
-        selection.require(
-            {(c, m.method) for c, group in grouped.items() for m in group},
-            root.path / sample,
-            "segmentations",
-        )
-    if not defaults and "table" in selected:
-        selection.require(
-            {(c, m.method) for c, group in grouped.items() for m in group if m.csv},
-            root.path / sample,
-            "table",
-        )
+    with reading(_CONTEXT, root.path / sample):
+        if wants_masks and ((defaults and selection.methods) or (not defaults and "segmentations" in selected)):
+            selection.require(
+                {(c, m.method) for c, group in grouped.items() for m in group},
+                "segmentations",
+            )
+        if not defaults and "table" in selected:
+            selection.require(
+                {(c, m.method) for c, group in grouped.items() for m in group if m.csv},
+                "table",
+            )
 
     if not workflow.tma:
         return WholeSlide(tuple(grouped[None]))

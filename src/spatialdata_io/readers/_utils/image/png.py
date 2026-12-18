@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_source_note
+from spatialdata_io.readers._utils.errors import RasterFormatError, reading
 from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
 
 if TYPE_CHECKING:
@@ -85,7 +85,6 @@ def _validate_transparency(color_type: int, payload_size: int, palette_entries: 
 
 
 def _png_output_metadata(
-    path: Path,
     ihdr: tuple[int, int, int, int],
     *,
     has_palette: bool,
@@ -99,10 +98,10 @@ def _png_output_metadata(
     width, height, bit_depth, color_type = ihdr
     valid_depths = _VALID_DEPTHS.get(color_type)
     if valid_depths is None or bit_depth not in valid_depths:
-        message = f"PNG {path} has unsupported color type {color_type} and bit depth {bit_depth}."
+        message = f"PNG has unsupported color type {color_type} and bit depth {bit_depth}."
         raise RasterFormatError(message)
     if color_type == _INDEXED and not has_palette:
-        message = f"Indexed PNG {path} has no PLTE chunk before image data."
+        message = "Indexed PNG has no PLTE chunk before image data."
         raise RasterFormatError(message)
 
     channels = _BASE_CHANNELS[color_type]
@@ -123,20 +122,19 @@ def _png_output_metadata(
     return metadata
 
 
-def _parse_ihdr(path: Path, payload: bytes) -> tuple[int, int, int, int]:
+def _parse_ihdr(payload: bytes) -> tuple[int, int, int, int]:
     """Unpack the ``IHDR`` payload into width, height, bit depth and color type.
 
     The compression and filter methods must be 0 and the interlace method 0 or 1.
     """
     width, height, bit_depth, color_type, compression, filtering, interlace = struct.unpack(">IIBBBBB", payload)
     if compression != 0 or filtering != 0 or interlace not in {0, 1}:
-        message = f"PNG {path} uses unsupported IHDR methods."
+        message = "PNG uses unsupported IHDR methods."
         raise RasterFormatError(message)
     return width, height, bit_depth, color_type
 
 
 def _parse_optional_chunk(
-    path: Path,
     chunk_type: bytes,
     length: int,
     ihdr: tuple[int, int, int, int],
@@ -150,13 +148,13 @@ def _parse_optional_chunk(
     """
     palette_entries, has_transparency = state
     if any(byte not in _ASCII_LETTERS for byte in chunk_type):
-        message = f"PNG {path} contains an invalid chunk type {chunk_type!r}."
+        message = f"PNG contains an invalid chunk type {chunk_type!r}."
         raise RasterFormatError(message)
     if chunk_type[2] & 0x20:
-        message = f"PNG {path} contains a chunk with a lowercase reserved type byte."
+        message = "PNG contains a chunk with a lowercase reserved type byte."
         raise RasterFormatError(message)
     if chunk_type == b"IHDR":
-        message = f"PNG {path} contains more than one IHDR chunk."
+        message = "PNG contains more than one IHDR chunk."
         raise RasterFormatError(message)
 
     if chunk_type == b"PLTE":
@@ -169,17 +167,17 @@ def _parse_optional_chunk(
             or length % 3
             or length > maximum_palette_size
         ):
-            message = f"PNG {path} has an invalid PLTE chunk length {length}."
+            message = f"PNG has an invalid PLTE chunk length {length}."
             raise RasterFormatError(message)
         palette_entries = length // 3
     elif chunk_type == b"tRNS":
         if has_transparency:
-            message = f"PNG {path} contains more than one tRNS chunk."
+            message = "PNG contains more than one tRNS chunk."
             raise RasterFormatError(message)
         _validate_transparency(ihdr[3], length, palette_entries)
         has_transparency = True
     elif not chunk_type[0] & 0x20:
-        message = f"PNG {path} contains unsupported critical chunk {chunk_type!r}."
+        message = f"PNG contains unsupported critical chunk {chunk_type!r}."
         raise RasterFormatError(message)
 
     return palette_entries, has_transparency
@@ -194,21 +192,21 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
     """
     with path.open("rb") as stream:
         if _read_exact(stream, len(_PNG_SIGNATURE), field="signature") != _PNG_SIGNATURE:
-            message = f"File does not contain a PNG signature: {path}"
+            message = "File does not contain a PNG signature."
             raise RasterFormatError(message)
 
         header = _read_exact(stream, 8, field="IHDR chunk header")
         length, chunk_type = struct.unpack(">I4s", header)
         if chunk_type != b"IHDR":
-            message = f"PNG {path} does not start with an IHDR chunk."
+            message = "PNG does not start with an IHDR chunk."
             raise RasterFormatError(message)
         if length != _IHDR_SIZE:
-            message = f"PNG {path} has an invalid IHDR chunk length {length}."
+            message = f"PNG has an invalid IHDR chunk length {length}."
             raise RasterFormatError(message)
 
         payload = _read_exact(stream, _IHDR_SIZE, field="IHDR payload")
         _read_exact(stream, 4, field="chunk CRC")
-        ihdr = _parse_ihdr(path, payload)
+        ihdr = _parse_ihdr(payload)
 
         palette_entries = 0
         has_transparency = False
@@ -218,11 +216,10 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
             if chunk_type == b"IDAT":
                 break
             if chunk_type == b"IEND":
-                message = f"PNG {path} ended before its first IDAT chunk."
+                message = "PNG ended before its first IDAT chunk."
                 raise RasterFormatError(message)
 
             palette_entries, has_transparency = _parse_optional_chunk(
-                path,
                 chunk_type,
                 length,
                 ihdr,
@@ -232,7 +229,6 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
             _read_exact(stream, 4, field="chunk CRC")
 
     return _png_output_metadata(
-        path,
         ihdr,
         has_palette=palette_entries > 0,
         has_transparency=has_transparency,
@@ -272,9 +268,6 @@ def read_png(path: ArtifactFile, /, *, identity: SourceIdentity) -> LazyRaster:
     Inspection and decoding failures keep their type and gain a note naming ``identity``
     and ``path``.
     """
-    try:
+    with reading(identity, path):
         header = inspect_png_header(path)
-    except (OSError, ValueError) as error:
-        add_source_note(error, identity, path)
-        raise
     return encoded_result(path, "png", header, identity=identity)

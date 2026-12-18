@@ -82,10 +82,11 @@ def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy
 
     reports = None
     if analysis:
-        reports = AnalysisFiles(
-            clusters=root.file(f"{sample_id}_cluster_assignment.txt"),
-            metrics=root.file(f"{sample_id}_Metrics.csv"),
-            cluster_features=root.file(f"{sample_id}_variable_features_clusters.txt"),
-            moran=root.file(f"{sample_id}_variable_features_spatial_moransi.txt"),
-        )
+        with reading(SourceIdentity("curio", "analysis reports")):
+            reports = AnalysisFiles(
+                clusters=root.file(f"{sample_id}_cluster_assignment.txt"),
+                metrics=root.file(f"{sample_id}_Metrics.csv"),
+                cluster_features=root.file(f"{sample_id}_variable_features_clusters.txt"),
+                moran=root.file(f"{sample_id}_variable_features_spatial_moransi.txt"),
+            )
     return CurioLayout(root, sample_id, h5ad, reports)
