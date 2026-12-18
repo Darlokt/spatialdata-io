@@ -13,13 +13,10 @@ import math
 from typing import TYPE_CHECKING, Never, cast
 
 from spatialdata_io.readers._utils.errors import (
-    ReaderErrorContext,
-    add_reader_context,
+    ReaderFormatError,
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 # SpatialData stores reader attributes as JSON. Tuples and non-string keys
@@ -88,13 +85,7 @@ def _reject_nonstandard_constant(_value: str) -> Never:
     raise _JsonContentError(_NONSTANDARD_NUMBER)
 
 
-def parse_json_object(
-    text: str | bytes,
-    /,
-    *,
-    context: ReaderErrorContext,
-    path: Path,
-) -> dict[str, object]:
+def parse_json_object(text: str | bytes, /) -> dict[str, object]:
     """Parse JSON text as an owned JSON object.
 
     Use this for JSON embedded in another container, such as an HDF5
@@ -104,11 +95,6 @@ def parse_json_object(
     ----------
     text
         Decoded JSON text or strict UTF-8 bytes from the container.
-    context
-        Reader, artifact, and optional detected-version identity included in
-        content failures.
-    path
-        Artifact that stores the text, for content failures.
 
     Returns
     -------
@@ -132,7 +118,8 @@ def parse_json_object(
         try:
             text = text.decode("utf-8")
         except UnicodeDecodeError as error:
-            raise context.error(path, found="content that is not valid UTF-8", expected=_EXPECTED) from error
+            message = f"Expected {_EXPECTED}. Found content that is not valid UTF-8."
+            raise ReaderFormatError(message) from error
     try:
         parsed: object = json.loads(
             text,
@@ -142,19 +129,22 @@ def parse_json_object(
             parse_int=_finite_integer,
         )
     except _JsonContentError as error:
-        raise context.error(path, found=error.found, expected=_EXPECTED) from error
+        message = f"Expected {_EXPECTED}. Found {error.found}."
+        raise ReaderFormatError(message) from error
     except json.JSONDecodeError as error:
-        raise context.error(
-            path, found=f"malformed JSON at line {error.lineno}, column {error.colno}", expected=_EXPECTED
-        ) from error
+        message = f"Expected {_EXPECTED}. Found malformed JSON at line {error.lineno}, column {error.colno}."
+        raise ReaderFormatError(message) from error
     except RecursionError as error:
-        raise context.error(path, found="JSON nesting beyond the parser limit", expected=_EXPECTED) from error
+        message = f"Expected {_EXPECTED}. Found JSON nesting beyond the parser limit."
+        raise ReaderFormatError(message) from error
     except ValueError as error:
         # Python's integer-string conversion limit.
-        raise context.error(path, found="a JSON numeric value beyond the parser limit", expected=_EXPECTED) from error
+        message = f"Expected {_EXPECTED}. Found a JSON numeric value beyond the parser limit."
+        raise ReaderFormatError(message) from error
 
     if type(parsed) is not dict:
-        raise context.error(path, found=f"a top-level JSON {_JSON_VALUE_KINDS[type(parsed)]}", expected=_EXPECTED)
+        message = f"Expected {_EXPECTED}. Found a top-level JSON {_JSON_VALUE_KINDS[type(parsed)]}."
+        raise ReaderFormatError(message)
 
     # ``object_pairs_hook`` constructs every JSON object with this exact type;
     # typeshed necessarily types the dynamic decoder result as ``Any``.
@@ -165,7 +155,6 @@ def read_json_object(
     path: ArtifactFile,
     /,
     *,
-    context: ReaderErrorContext,
     max_bytes: int | None = None,
 ) -> dict[str, object]:
     """Read one validated regular file as an owned JSON object.
@@ -176,9 +165,6 @@ def read_json_object(
         Canonical regular file previously validated by the shared path
         boundary. The path is borrowed and is not resolved or kind-checked
         again.
-    context
-        Reader, artifact, and optional detected-version identity included in
-        content failures and added to I/O failures.
     max_bytes
         Optional positive file size limit including whitespace. Read at most
         one extra byte to detect overflow before UTF-8 decoding.
@@ -196,27 +182,24 @@ def read_json_object(
         :func:`parse_json_object`.
     OSError
         If opening, reading, or closing the file fails. The original exception
-        is preserved with reader context.
+        is preserved.
 
     Notes
     -----
     Parsing is eager because reader layout and version decisions need the
     metadata immediately. By default the whole file is read.
     """
-    return parse_json_object(_read_bytes(path, context, max_bytes), context=context, path=path)
+    return parse_json_object(_read_bytes(path, max_bytes))
 
 
-def _read_bytes(path: ArtifactFile, context: ReaderErrorContext, max_bytes: int | None) -> bytes:
+def _read_bytes(path: ArtifactFile, max_bytes: int | None) -> bytes:
     """Close the file and let the parser release the raw buffer before building the object."""
     if max_bytes is not None and max_bytes <= 0:
         message = "max_bytes must be positive"
         raise ValueError(message)
-    try:
-        with path.open("rb") as source:
-            data = source.read() if max_bytes is None else source.read(max_bytes + 1)
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
+    with path.open("rb") as source:
+        data = source.read() if max_bytes is None else source.read(max_bytes + 1)
     if max_bytes is not None and len(data) > max_bytes:
-        raise context.error(path, found="an oversized JSON document", expected=f"at most {max_bytes} bytes")
+        message = f"Expected at most {max_bytes} bytes. Found an oversized JSON document."
+        raise ReaderFormatError(message)
     return data

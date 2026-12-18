@@ -104,9 +104,7 @@ class TestReadAnalysis:
 
         with pytest.raises(OSError, match="Unable to") as caught:
             read_analysis(_source(path), counts={})
-        assert caught.value.__notes__ == [
-            f"While handling reader 'stereoseq', artifact 'analysis table', path '{path}'."
-        ]
+        assert any("analysis table" in note and str(path) in note for note in caught.value.__notes__)
 
     def test_square_id_annotation_is_not_a_semantic_cell_key(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.bin50_0.50.h5ad"
@@ -140,8 +138,7 @@ class TestReadAnalysis:
         with pytest.raises(ReaderFormatError, match="repeated square coordinates") as caught:
             read_analysis(source, counts=counts)
 
-        assert caught.value.path == source.file
-        assert caught.value.context.artifact == "analysis coordinates"
+        assert any(str(source.file) in note for note in caught.value.__notes__)
 
     def test_missing_semantic_cell_id_fails_before_coordinate_lookup(self, tmp_path: Path) -> None:
         path = tmp_path / "sample.cellbin_0.50.h5ad"

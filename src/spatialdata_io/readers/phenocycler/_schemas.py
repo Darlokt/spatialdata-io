@@ -30,11 +30,9 @@ from typing import TYPE_CHECKING, Literal
 import pyarrow as pa
 
 from spatialdata_io.readers._akoya._metadata import portable_text
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.metadata.json import JsonValue
 
 HUBMAP_CHANNEL_FIELDS = pa.schema(
@@ -47,9 +45,7 @@ HUBMAP_CHANNEL_FIELDS = pa.schema(
 )
 
 
-def channel_schema(
-    header: tuple[str, ...], *, context: ReaderErrorContext, path: Path
-) -> tuple[Literal["hubmap", "markers"], pa.Schema]:
+def channel_schema(header: tuple[str, ...]) -> tuple[Literal["hubmap", "markers"], pa.Schema]:
     """Return a panel dialect and an Arrow projection using the source field names.
 
     Match required fields after trimming whitespace and folding case.
@@ -69,31 +65,27 @@ def channel_schema(
                 if not hubmap
                 else f"one of each HuBMAP field {required.names!r}"
             )
-            raise context.error(path, found=f"{len(matches)} fields matching {field.name!r}", expected=expected)
+            message = f"Expected {expected}. Found {len(matches)} fields matching {field.name!r}."
+            raise ReaderFormatError(message)
         fields.append((matches[0], field.type))
     return ("hubmap" if hubmap else "markers"), pa.schema(fields)
 
 
-def hubmap_annotations(
-    rows: pa.Table, channel_count: int, *, context: ReaderErrorContext, path: Path
-) -> list[JsonValue]:
+def hubmap_annotations(rows: pa.Table, channel_count: int) -> list[JsonValue]:
     """Validate one annotation per measured channel and preserve the submitter's IDs.
 
     The submitted channel IDs may use a different convention from QPI biomarker
     names. Keep the source rows and their order as independent metadata.
     """
     if len(rows) != channel_count:
-        raise context.error(
-            path, found=f"{len(rows)} channel rows", expected=f"one row for each of the {channel_count} QPI channels"
-        )
+        message = f"Expected one row for each of the {channel_count} QPI channels. Found {len(rows)} channel rows."
+        raise ReaderFormatError(message)
     if any(column.null_count for column in rows.columns):
-        raise context.error(
-            path, found="null channel annotations", expected="a channel identifier and three Yes/No values in every row"
-        )
+        message = "Expected a channel identifier and three Yes/No values in every row. Found null channel annotations."
+        raise ReaderFormatError(message)
 
     identifiers = rows.column(0).to_pylist()
     if len(set(identifiers)) != channel_count or any(portable_text(name) is None for name in identifiers):
-        raise context.error(
-            path, found="empty, repeated or invalid channel IDs", expected="distinct nonempty channel identifiers"
-        )
+        message = "Expected distinct nonempty channel identifiers. Found empty, repeated or invalid channel IDs."
+        raise ReaderFormatError(message)
     return rows.rename_columns(HUBMAP_CHANNEL_FIELDS.names).to_pylist()

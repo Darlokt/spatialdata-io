@@ -15,7 +15,7 @@ from spatialdata_io.readers._explorer.transforms import (
     physical_transform,
     recover_pitch,
 )
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -25,9 +25,9 @@ pytestmark = [pytest.mark.atera, pytest.mark.xenium]
 
 class TestPitch:
     def test_mask_only(self, tmp_path: Path) -> None:
-        context = ReaderErrorContext("xenium", "calibration")
+        context = SourceIdentity("xenium", "calibration")
         gain = float(np.float32(1 / 0.2125))
-        spacing = mask_spacing(np.diag([gain, gain, 1, 1]), pixel_size=None, context=context, path=tmp_path)
+        spacing = mask_spacing(np.diag([gain, gain, 1, 1]), pixel_size=None)
         assert spacing == (1 / gain, 1 / gain)
 
         with pytest.warns(UserWarning, match="mask.*homogeneous_transform"):
@@ -45,15 +45,15 @@ class TestPitch:
         assert recover_pitch([], None, context=context, path=tmp_path) is None
 
     def test_reject_ambiguous_evidence(self, tmp_path: Path) -> None:
-        context = ReaderErrorContext("atera", "calibration")
+        context = SourceIdentity("atera", "calibration")
 
         for gains in ((0, 0), (-1, -1), (4, 5)):
             with pytest.raises(ReaderFormatError, match="diagonal"):
-                mask_spacing(np.diag([*gains, 1.0, 1.0]), pixel_size=None, context=context, path=tmp_path)
+                mask_spacing(np.diag([*gains, 1.0, 1.0]), pixel_size=None)
 
         for xy in ((None, 0.2), (0.2, None), (0.2, 0.3)):
             with pytest.raises(ReaderFormatError, match="isotropic"):
-                ome_pitch(*xy, context=context, path=tmp_path)
+                ome_pitch(*xy)
 
         for ome in ([0.2, 0.3], [0.3]):
             with pytest.raises(ReaderFormatError, match="one common"):

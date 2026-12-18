@@ -27,7 +27,7 @@ class TestOpenGroup:
             path.write_bytes(contents)
             with pytest.raises(ReaderFormatError, match="native Zarr v2") as exc, open_group(path):
                 pass
-            assert exc.value.path == path
+            assert any(str(path) in note for note in exc.value.__notes__)
 
     def test_node_kinds_and_error_context(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "nodes.zip")

@@ -21,17 +21,12 @@ reader.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import numpy as np
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 
-def decode_hdf5_text(value: object, /, *, attribute: str, context: ReaderErrorContext, path: Path) -> str:
+def decode_hdf5_text(value: object, /, *, attribute: str) -> str:
     """Return an HDF5 attribute value as strict, nonempty UTF-8 text.
 
     Parameters
@@ -41,10 +36,6 @@ def decode_hdf5_text(value: object, /, *, attribute: str, context: ReaderErrorCo
         ``str``, ``numpy.str_``, or a 0-d array of one of these.
     attribute
         Attribute name, used in error messages.
-    context
-        Owning reader and artifact for error messages.
-    path
-        HDF5 file that stores the attribute.
 
     Returns
     -------
@@ -59,26 +50,18 @@ def decode_hdf5_text(value: object, /, *, attribute: str, context: ReaderErrorCo
     """
     if isinstance(value, np.ndarray) and value.ndim == 0:
         value = value[()]
-    if isinstance(value, str | np.str_):
-        # Recover the stored bytes, so that invalid UTF-8 is not accepted as text.
-        try:
-            value = str(value).encode("utf-8", errors="surrogateescape")
-        except UnicodeEncodeError as error:
-            raise _not_utf8(attribute, context=context, path=path) from error
-    if not isinstance(value, bytes | np.bytes_):
-        raise context.error(
-            path, found=f"attribute {attribute!r} with value type {type(value).__name__}", expected="UTF-8 text"
-        )
-
     try:
-        text = bytes(value).decode("utf-8", errors="strict")
-    except UnicodeDecodeError as error:
-        raise _not_utf8(attribute, context=context, path=path) from error
+        if isinstance(value, str | np.str_):
+            # Recover stored bytes, including any invalid UTF-8 escaped by h5py.
+            value = str(value).encode("utf-8", errors="surrogateescape")
+        if not isinstance(value, bytes | np.bytes_):
+            message = f"Expected UTF-8 text. Found attribute {attribute!r} with value type {type(value).__name__}."
+            raise ReaderFormatError(message)
+        text = bytes(value).decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError) as error:
+        message = f"Expected UTF-8 text. Found non-UTF-8 bytes in attribute {attribute!r}."
+        raise ReaderFormatError(message) from error
     if not text:
-        raise context.error(path, found=f"empty attribute {attribute!r}", expected="nonempty text")
+        message = f"Expected nonempty text. Found empty attribute {attribute!r}."
+        raise ReaderFormatError(message)
     return text
-
-
-def _not_utf8(attribute: str, *, context: ReaderErrorContext, path: Path) -> ReaderFormatError:
-    """Describe an attribute whose stored bytes are not UTF-8."""
-    return context.error(path, found=f"non-UTF-8 bytes in attribute {attribute!r}", expected="UTF-8 text")

@@ -22,10 +22,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot, PathPolicy
 
-MASK = ReaderErrorContext("example", "cell_labels")
+MASK = SourceIdentity("example", "cell_labels")
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,10 +34,10 @@ class MaskLayout:
 
 
 def discover_layout(path: str | Path, *, cell_labels_file: str | Path | None, path_policy: PathPolicy) -> MaskLayout:
-    root = DatasetRoot.open(path, context=MASK, path_policy=path_policy)
+    root = DatasetRoot.open(path, path_policy=path_policy)
     if cell_labels_file is not None:
-        return MaskLayout(root.caller_file(cell_labels_file, context=MASK))
-    return MaskLayout(root.file("cells.tif", context=MASK))
+        return MaskLayout(root.caller_file(cell_labels_file))
+    return MaskLayout(root.file("cells.tif"))
 ```
 
 ### Build the labels
@@ -58,20 +58,19 @@ from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 
 def read_labels(path: ArtifactFile, raster: RasterOptions) -> DataArray | DataTree:
-    metadata = inspect_tiff(path, context=MASK, include_base_planes=True)
-    level = select_level(metadata, None, 0, context=MASK)
+    metadata = inspect_tiff(path, include_base_planes=True)
+    level = select_level(metadata, None, 0)
     grid = level.storage
     if grid.axes != ("Y", "X") or grid.dtype.name != "uint16":
-        raise MASK.error(path, found=f"{grid.axes} {grid.dtype}", expected="uint16 YX labels")
+        raise ReaderFormatError(f"Expected uint16 YX labels. Found {grid.axes} {grid.dtype}.")
     for plane in grid.planes:
         if plane.orientation not in (None, 1) or plane.compression != 1:
-            raise MASK.error(
-                path,
-                found=f"Orientation={plane.orientation}, Compression={plane.compression}",
-                expected="top-left (1 or absent), uncompressed (1)",
+            raise ReaderFormatError(
+                f"Expected top-left, uncompressed labels. Found orientation {plane.orientation} "
+                f"and compression {plane.compression}."
             )
     chunks = raster.label_chunks()
-    data = read_tiff(level, context=MASK, row_target=grid.row_target(chunks)).data
+    data = read_tiff(level, identity=MASK, row_target=grid.row_target(chunks)).data
     return Labels2DModel.parse(
         data,
         dims=("y", "x"),
@@ -111,8 +110,11 @@ def example(
         message = "cell_labels_file must be a string or Path."
         raise TypeError(message)
     raster = make_raster_options(scale_factors, chunks)
-    layout = discover_layout(path, cell_labels_file=cell_labels_file, path_policy=path_policy)
-    result = SpatialData(labels={"cell_labels": read_labels(layout.labels, raster)})
+    with reading(MASK):
+        layout = discover_layout(path, cell_labels_file=cell_labels_file, path_policy=path_policy)
+    with reading(MASK, layout.labels):
+        labels = read_labels(layout.labels, raster)
+    result = SpatialData(labels={"cell_labels": labels})
     set_reader_provenance(result.attrs, reader="example")
     return result
 ```

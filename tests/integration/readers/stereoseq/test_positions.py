@@ -157,8 +157,7 @@ class TestStereoseqPositions:
         source.write_h5ad(fixture.analysis)
         with pytest.raises(ReaderFormatError, match="reserved") as error:
             stereoseq(fixture.root, elements=("analyses",), analysis_files=(fixture.analysis,))
-        assert error.value.path == fixture.analysis.resolve()
-        assert error.value.context.artifact == "analysis table"
+        assert any(str(fixture.analysis.resolve()) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("storage", ["h5ad", "anndata-zarr", "spatialdata-zarr"])
     def test_actual_reader_persistence(self, tmp_path: Path, storage: str) -> None:

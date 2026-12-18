@@ -15,13 +15,12 @@ import pytest
 from scipy import sparse
 from spatialdata.models import get_table_keys
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._analysis import Analysis
 from spatialdata_io.readers.xenium._cells import read_cells_store
 from spatialdata_io.readers.xenium._counts import read_counts
 from spatialdata_io.readers.xenium._layout import H5Counts, TabularSource
-from spatialdata_io.readers.xenium._metadata import read_experiment
 from spatialdata_io.readers.xenium._schemas import cell_types
 from spatialdata_io.readers.xenium._tables import (
     build_table,
@@ -42,9 +41,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.xenium._layout import TableTarget
     from spatialdata_io.readers.xenium._version import Family
 
-COUNTS = ReaderErrorContext("xenium", "cell-feature matrix", "6.0.0")
-CELLS = ReaderErrorContext("xenium", "cells table", "6.0.0")
-TABLE = ReaderErrorContext("xenium", "table", "6.0.0")
+COUNTS = SourceIdentity("xenium", "cell-feature matrix", "6.0.0")
 
 
 def _h5(bundle: fx.XeniumFixture) -> H5Counts:
@@ -54,15 +51,14 @@ def _h5(bundle: fx.XeniumFixture) -> H5Counts:
 class TestReadCells:
     """Cell tables from parquet and CSV twins are typed, finite and identical."""
 
-    def test_invalid_parquet_footer_reports_the_source(self, tmp_path: Path) -> None:
+    def test_invalid_parquet_footer_preserves_parser_cause(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "cells.parquet")
         path.write_bytes(b"corrupt parquet file")
 
         with pytest.raises(ReaderFormatError, match="malformed Parquet") as caught:
-            read_cells(TabularSource(path, "parquet", cell_types("polygon_sets")), context=CELLS)
+            read_cells(TabularSource(path, "parquet", cell_types("polygon_sets")))
 
-        assert caught.value.context == CELLS
-        assert caught.value.path == path
+        assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
 
     @pytest.mark.parametrize("mode", ["missing", "physical_type"])
     def test_rejects_malformed_footer_before_reading_payload(
@@ -79,11 +75,10 @@ class TestReadCells:
         pq.write_table(table, path)
         payload = mocker.patch.object(pq.ParquetFile, "read", side_effect=AssertionError("read malformed payload"))
 
-        with pytest.raises(ReaderFormatError, match="x_centroid") as caught:
-            read_cells(TabularSource(path, "parquet", cell_types("polygon_sets")), context=CELLS)
+        with pytest.raises(ReaderFormatError, match="x_centroid"):
+            read_cells(TabularSource(path, "parquet", cell_types("polygon_sets")))
 
         payload.assert_not_called()
-        assert caught.value.path == path
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_3, fx.XOA_2_0, fx.XOA_4_0])
     def test_parquet_and_csv_twins_agree(self, tmp_path: Path, profile: fx.Profile) -> None:
@@ -91,11 +86,8 @@ class TestReadCells:
 
         parquet = read_cells(
             TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types(profile.family)),
-            context=CELLS,
         )
-        csv = read_cells(
-            TabularSource(ArtifactFile(tmp_path / "cells.csv.gz"), "csv_gz", cell_types(profile.family)), context=CELLS
-        )
+        csv = read_cells(TabularSource(ArtifactFile(tmp_path / "cells.csv.gz"), "csv_gz", cell_types(profile.family)))
 
         assert parquet.ids.tolist() == list(bundle.cell_ids)
         assert parquet.ids.dtype == pd.ArrowDtype(pa.uint64() if profile.family == "integer_ids" else pa.string())
@@ -116,23 +108,23 @@ class TestReadCells:
             pq.write_table(table, path)
         source = TabularSource(ArtifactFile(path), kind, cell_types("polygon_sets"))
 
-        cells = read_cells(source, context=CELLS, circles_only=True)
+        cells = read_cells(source, circles_only=True)
         assert list(cells.frame) == ["cell_id", "x_centroid", "y_centroid", "cell_area"]
         assert cells.ids.tolist() == list(bundle.cell_ids)
         with pytest.raises(ReaderFormatError, match=r"total_counts|malformed CSV"):
-            read_cells(source, context=CELLS)
+            read_cells(source)
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_0, fx.XOA_1_3, fx.XOA_2_0])
     def test_multichunk_floats_preserve_values_and_arrow_annotations(self, tmp_path: Path, profile: fx.Profile) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, profile)
         path = ArtifactFile(bundle.root / "cells.parquet")
         source = TabularSource(path, "parquet", cell_types(profile.family))
-        expected = read_cells(source, context=CELLS)
+        expected = read_cells(source)
         table = pq.read_table(path)
         pq.write_table(table, path, row_group_size=1)
         assert pq.read_table(path)["cell_area"].num_chunks == len(table)
 
-        result = read_cells(source, context=CELLS)
+        result = read_cells(source)
 
         pd.testing.assert_frame_equal(result.frame, expected.frame)
         pd.testing.assert_index_equal(result.ids, expected.ids)
@@ -152,7 +144,7 @@ class TestReadCells:
             pq.write_table(table, path)
         else:
             pacsv.write_csv(table, path)
-        cells = read_cells(TabularSource(ArtifactFile(path), kind, cell_types("integer_ids")), context=CELLS)
+        cells = read_cells(TabularSource(ArtifactFile(path), kind, cell_types("integer_ids")))
         assert cells.ids.tolist() == ids
         assert cells.frame["total_counts"].tolist() == counts
         assert cells.ids.dtype == pd.ArrowDtype(pa.uint64())
@@ -167,7 +159,7 @@ class TestReadCells:
         first[lines[0].replace('"', "").split(",").index("total_counts")] = value
         path.write_text("\n".join([lines[0], ",".join(first), *lines[2:]]) + "\n")
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
-            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")), context=CELLS)
+            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")))
 
     def test_null_nucleus_area_becomes_nan(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
@@ -180,7 +172,6 @@ class TestReadCells:
 
         cells = read_cells(
             TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types("polygon_sets")),
-            context=CELLS,
         )
 
         values = cells.frame["nucleus_area"].to_numpy(dtype=np.float64, na_value=np.nan)
@@ -214,18 +205,17 @@ class TestReadCells:
         with pytest.raises(ReaderFormatError, match=match):
             read_cells(
                 TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types("polygon_sets")),
-                context=CELLS,
             )
 
     def test_csv_header_contracts(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.csv"
         path.write_text("cell_id,cell_id\n")
         with pytest.raises(ReaderFormatError, match="repeated column names"):
-            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("hex_ids")), context=CELLS)
+            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("hex_ids")))
 
         path.write_text('"cell_id\n')
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
-            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("hex_ids")), context=CELLS)
+            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("hex_ids")))
 
     def test_padded_gzip_cells_equal_plain_csv(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv"))
@@ -234,23 +224,22 @@ class TestReadCells:
         compressed.write_bytes(gzip.compress(plain.read_bytes(), mtime=0) + b"\0" * 16)
         types = cell_types("polygon_sets")
 
-        reference = read_cells(TabularSource(ArtifactFile(plain), "csv", types), context=CELLS)
-        actual = read_cells(TabularSource(ArtifactFile(compressed), "csv_gz", types), context=CELLS)
+        reference = read_cells(TabularSource(ArtifactFile(plain), "csv", types))
+        actual = read_cells(TabularSource(ArtifactFile(compressed), "csv_gz", types))
 
         pd.testing.assert_frame_equal(actual.frame, reference.frame)
         pd.testing.assert_index_equal(actual.ids, reference.ids)
 
-    def test_truncated_gzip_cells_report_artifact_context(self, tmp_path: Path) -> None:
+    def test_truncated_gzip_cells_preserve_decoder_cause(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv_gz"))
         path = ArtifactFile(bundle.root / "cells.csv.gz")
         path.write_bytes(path.read_bytes()[:-4])
         source = TabularSource(path, "csv_gz", cell_types("polygon_sets"))
 
         with pytest.raises(ReaderFormatError, match="invalid gzip data") as caught:
-            read_cells(source, context=CELLS)
+            read_cells(source)
 
-        assert caught.value.context == CELLS
-        assert caught.value.path == path
+        assert isinstance(caught.value.__cause__, EOFError)
 
     def test_csv_missing_values_and_arrow_grammar(self, tmp_path: Path) -> None:
         """An empty typed field is missing, NaN text is NaN, other numbers follow Arrow's grammar."""
@@ -264,7 +253,7 @@ class TestReadCells:
         first[header.index("total_counts")] = " 0x10 "
         path.write_text("\n".join([lines[0], ",".join(first), *lines[2:]]) + "\n")
 
-        cells = read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")), context=CELLS)
+        cells = read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")))
 
         assert np.isnan(cells.frame["nucleus_area"].to_numpy(dtype=np.float64, na_value=0.0)[0])
         assert cells.frame["unassigned_codeword_counts"].isna().tolist() == [True, False, False, False]
@@ -281,9 +270,8 @@ class TestReadCells:
         path.write_text("\n".join([lines[0], ",".join(first), *lines[2:]]) + "\n")
 
         with pytest.raises(ReaderFormatError) as caught:
-            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")), context=CELLS)
-        assert found in caught.value.found
-        assert caught.value.path == path
+            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")))
+        assert found in str(caught.value)
 
     def test_csv_record_width(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(tables="csv"))
@@ -291,29 +279,27 @@ class TestReadCells:
         path.write_text(path.read_text() + "extra,1\n")
 
         with pytest.raises(ReaderFormatError, match="malformed CSV"):
-            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")), context=CELLS)
+            read_cells(TabularSource(ArtifactFile(path), "csv", cell_types("polygon_sets")))
 
 
 def _assemble(
     tmp_path: Path, profile: fx.Profile, options: fx.Options | None = None
 ) -> tuple[fx.XeniumFixture, ad.AnnData]:
     bundle = fx.write_xenium_bundle(tmp_path, profile, options)
-    cells = read_cells(
-        TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types(profile.family)), context=CELLS
-    )
+    cells = read_cells(TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types(profile.family)))
     store = read_cells_store(
         ArtifactFile(tmp_path / "cells.zarr.zip"),
         profile.family,
         pixel_size=fx.PIXEL_SIZE,
-        context=ReaderErrorContext("xenium", "cells.zarr.zip"),
+        context=SourceIdentity("xenium", "cells.zarr.zip"),
     ).cells
     assert store is not None
     counts = read_counts(_h5(bundle), None, None, context=COUNTS)
-    return bundle, build_table(cells, counts, store, None, context=CELLS)
+    return bundle, build_table(cells, counts, store, None)
 
 
 def _store(root: Path, family: Family) -> CellStore:
-    context = ReaderErrorContext("xenium", "cells.zarr.zip")
+    context = SourceIdentity("xenium", "cells.zarr.zip")
     store = read_cells_store(
         ArtifactFile(root / "cells.zarr.zip"), family, pixel_size=fx.PIXEL_SIZE, context=context
     ).cells
@@ -354,43 +340,40 @@ class TestBuildTable:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         cells = read_cells(
             TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types("polygon_sets")),
-            context=CELLS,
         )
         counts = read_counts(_h5(bundle), None, None, context=COUNTS)
         store = read_cells_store(
             ArtifactFile(tmp_path / "cells.zarr.zip"),
             "polygon_sets",
             pixel_size=fx.PIXEL_SIZE,
-            context=ReaderErrorContext("x", "y"),
+            context=SourceIdentity("x", "y"),
         ).cells
         assert store is not None
 
-        experiment = read_experiment(ArtifactFile(tmp_path / "experiment.xenium"))
         reordered = replace(cells, frame=cells.frame.iloc[::-1].reset_index(drop=True), ids=cells.ids[::-1])
         with pytest.raises(ReaderFormatError, match="differing from the count barcodes"):
-            reconcile_cells(reordered, counts.axes, None, experiment=experiment)
+            reconcile_cells(reordered, counts.axes, None, family="polygon_sets")
 
         shuffled_store = replace(store, cell_ids=store.cell_ids[::-1])
         with pytest.raises(ReaderFormatError, match=r"differing from cells\.zarr\.zip"):
-            reconcile_cells(cells, counts.axes, shuffled_store, experiment=experiment)
+            reconcile_cells(cells, counts.axes, shuffled_store, family="polygon_sets")
 
         truncated_store = replace(store, cell_ids=store.cell_ids[:-1])
         with pytest.raises(ReaderFormatError, match=r"differing from cells\.zarr\.zip"):
-            reconcile_cells(cells, counts.axes, truncated_store, experiment=experiment)
+            reconcile_cells(cells, counts.axes, truncated_store, family="polygon_sets")
 
         frame = cells.frame.assign(label_id=1)
         with pytest.raises(ReaderFormatError, match=r"reserved columns \['label_id'\]"):
-            build_table(replace(cells, frame=frame), counts, store, None, context=CELLS)
+            build_table(replace(cells, frame=frame), counts, store, None)
 
         frame = cells.frame.assign(segmentation_method="other")
         with pytest.raises(ReaderFormatError, match="segmentation_method differing"):
-            build_table(replace(cells, frame=frame), counts, store, None, context=CELLS)
+            build_table(replace(cells, frame=frame), counts, store, None)
 
     def test_unusable_column_names_are_renamed(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         cells = read_cells(
             TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types("polygon_sets")),
-            context=CELLS,
         )
         counts = read_counts(_h5(bundle), None, None, context=COUNTS)
         store = _store(tmp_path, "polygon_sets")
@@ -404,7 +387,7 @@ class TestBuildTable:
         )
 
         with pytest.warns(UserWarning, match=r"xenium: the cells table header has column names") as caught:
-            table = build_table(replace(cells, frame=frame), counts, store, None, context=CELLS)
+            table = build_table(replace(cells, frame=frame), counts, store, None)
 
         assert str(caught[0].message) == (
             "xenium: the cells table header has column names that a SpatialData table does not accept; using "
@@ -421,7 +404,6 @@ class TestBuildTable:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         cells = read_cells(
             TabularSource(ArtifactFile(tmp_path / "cells.parquet"), "parquet", cell_types("polygon_sets")),
-            context=CELLS,
         )
         counts = read_counts(_h5(bundle), None, None, context=COUNTS)
         clusters = pd.Categorical.from_codes([0, 1, 0, -1], categories=pd.Index(["1", "2"], dtype="str"))
@@ -429,7 +411,7 @@ class TestBuildTable:
         analysis = Analysis({"graphclust": clusters, "Region": clusters, "_index": clusters}, {"pca_m": projection}, {})
 
         with pytest.warns(UserWarning, match=r"'Region' -> 'Region_1', '_index' -> 'index'"):
-            table = build_table(cells, counts, None, analysis, context=CELLS)
+            table = build_table(cells, counts, None, analysis)
 
         obs = cast("pd.DataFrame", table.obs)
         assert list(obs.columns[-3:]) == ["graphclust", "Region_1", "index"]
@@ -437,11 +419,8 @@ class TestBuildTable:
         np.testing.assert_array_equal(table.obsm["pca_m"], projection)
 
         shadowing = Analysis({"cell_area": clusters}, {}, {})
-        with pytest.raises(
-            ReaderFormatError, match=r"clusterings \['cell_area'\] named like cell annotations"
-        ) as error:
-            build_table(cells, counts, None, shadowing, context=CELLS)
-        assert error.value.context == ReaderErrorContext("xenium", "analysis", "6.0.0")
+        with pytest.raises(ReaderFormatError, match=r"clusterings \['cell_area'\] named like cell annotations"):
+            build_table(cells, counts, None, shadowing)
 
     def test_integer_ids_compare_as_canonical_decimal(self, tmp_path: Path) -> None:
         _, table = _assemble(tmp_path, fx.XOA_1_0)
@@ -465,7 +444,7 @@ class TestLinkTable:
 
         native = table.obsm["spatial"]
         expression = table.X
-        linked = link_table(table, target, expected, context=TABLE)
+        linked = link_table(table, target, expected)
         assert linked is table
         assert linked.obsm["spatial"] is native
         assert linked.X is expression
@@ -478,7 +457,7 @@ class TestLinkTable:
     def test_unlinked(self, tmp_path: Path) -> None:
         _, table = _assemble(tmp_path, fx.XOA_3_0)
 
-        unlinked = link_table(table, None, None, context=TABLE)
+        unlinked = link_table(table, None, None)
 
         assert "spatialdata_attrs" not in unlinked.uns
         assert "region" not in unlinked.obs
@@ -487,4 +466,4 @@ class TestLinkTable:
         _, table = _assemble(tmp_path, fx.XOA_3_0)
 
         with pytest.raises(ReaderFormatError, match="exact target-instance membership"):
-            link_table(table, "cell_labels", pd.Index(np.arange(1, 4, dtype=np.uint32)), context=TABLE)
+            link_table(table, "cell_labels", pd.Index(np.arange(1, 4, dtype=np.uint32)))

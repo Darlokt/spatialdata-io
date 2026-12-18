@@ -30,7 +30,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from spatialdata_io.readers.atera._archive import array, group_at, matrix_error
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers.atera._archive import array, group_at
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -38,22 +39,19 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
-def cell_boxes(
-    group: zarr.Group, count: int, *, artifact: ArtifactFile, context: ReaderErrorContext
-) -> zarr.Array[ArrayMetadata]:
+def cell_boxes(group: zarr.Group, count: int) -> zarr.Array[ArrayMetadata]:
     """Resolve the packed float32 cell bounding boxes in physical XY order."""
     boxes = array(group, "bboxes")
     units = group.attrs.get("spatial_units")
     if units != "microns" or boxes.dtype != np.float32 or boxes.shape != (4 * count,):
-        raise context.error(
-            artifact,
-            expected="one flat float32 XY box in micrometres per cell",
-            found=f"bboxes shape {boxes.shape}, dtype {boxes.dtype}, units {units!r}",
+        message = (
+            f"Expected one flat float32 XY box in micrometres per cell. "
+            f"Found bboxes shape {boxes.shape}, dtype {boxes.dtype}, units {units!r}."
         )
+        raise ReaderFormatError(message)
     return boxes
 
 
@@ -134,44 +132,40 @@ def frame_source(root: zarr.Group, artifact: ArtifactFile, name: str, required: 
     header = group.attrs.get("column-order")
     encoding = anndata_encoding(group)
     if encoding != DATAFRAME_ENCODING or group.attrs.get("_index") != required[0]:
-        raise matrix_error(
-            artifact,
-            found=f"{name} encoding {encoding!r}, index {group.attrs.get('_index')!r}",
-            expected=f"AnnData encoding {DATAFRAME_ENCODING!r} and index {required[0]!r}",
+        message = (
+            f"Expected AnnData encoding {DATAFRAME_ENCODING!r} and index {required[0]!r}. "
+            f"Found {name} encoding {encoding!r}, index {group.attrs.get('_index')!r}."
         )
+        raise ReaderFormatError(message)
     if not isinstance(header, list) or not all(isinstance(item, str) and item for item in header):
-        raise matrix_error(artifact, found=f"invalid {name} column-order", expected="a list of nonempty column names")
+        message = f"Expected a list of nonempty column names. Found invalid {name} column-order."
+        raise ReaderFormatError(message)
 
     columns = tuple(item for item in header if isinstance(item, str))
     if not set(required).issubset(columns) or len(set(columns)) != len(columns):
-        raise matrix_error(
-            artifact, found=f"missing or repeated {name} columns", expected=f"distinct columns including {required!r}"
-        )
+        message = f"Expected distinct columns including {required!r}. Found missing or repeated {name} columns."
+        raise ReaderFormatError(message)
     return FrameSource(artifact, group, required[0], columns)
 
 
-def validate_strings(values: pd.Index, artifact: ArtifactFile, name: str, *, unique: bool = True) -> None:
+def validate_strings(values: pd.Index, name: str, *, unique: bool = True) -> None:
     """Require nonempty literal strings, optionally with unique values."""
     if not all(isinstance(value, str) and value for value in values) or (unique and values.has_duplicates):
-        raise matrix_error(
-            artifact, found=f"invalid {name} values", expected=f"{'unique ' if unique else ''}nonempty literal strings"
-        )
+        message = f"Expected {('unique ' if unique else '')}nonempty literal strings. Found invalid {name} values."
+        raise ReaderFormatError(message)
 
 
-def cell_index(values: pd.Series, artifact: ArtifactFile) -> pd.Index:
+def cell_index(values: pd.Series) -> pd.Index:
     """Check packed matrix cell identifiers for dtype, uniqueness and the reserved sentinel."""
     ids = pd.Index(values)
     if ids.dtype != np.dtype(np.int64) or ids.has_duplicates or -1 in ids:
-        raise matrix_error(
-            artifact, found="invalid obs cell_id", expected="unique packed int64 cell IDs without sentinel"
-        )
+        message = "Expected unique packed int64 cell IDs without sentinel. Found invalid obs cell_id."
+        raise ReaderFormatError(message)
 
     return ids
 
 
-def category_arrays(
-    node: zarr.Group, artifact: ArtifactFile
-) -> tuple[zarr.Array[ArrayMetadata], zarr.Array[ArrayMetadata], bool]:
+def category_arrays(node: zarr.Group) -> tuple[zarr.Array[ArrayMetadata], zarr.Array[ArrayMetadata], bool]:
     """Require the native AnnData encoding on categorical children."""
     codes = array(node, "codes")
     categories = array(node, "categories")
@@ -184,9 +178,9 @@ def category_arrays(
         or anndata_encoding(codes) != ARRAY_ENCODING
         or anndata_encoding(categories) not in (STRING_ARRAY_ENCODING, ARRAY_ENCODING)
     ):
-        raise matrix_error(
-            artifact,
-            found=f"invalid categorical encoding in {node.path}/codes or categories",
-            expected="integer array codes, categories and order",
+        message = (
+            f"Expected integer array codes, categories and order. "
+            f"Found invalid categorical encoding in {node.path}/codes or categories."
         )
+        raise ReaderFormatError(message)
     return codes, categories, order

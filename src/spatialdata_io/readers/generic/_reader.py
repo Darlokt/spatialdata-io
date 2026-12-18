@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
+from spatialdata_io.readers._utils.errors import reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
 from spatialdata_io.readers._utils.paths.artifacts import require_file
@@ -134,7 +135,8 @@ def generic(  # noqa: PLR0913, RUF100
         scale_factors=scale_factors,
         chunks=chunks,
     )
-    return source.read(require_file(path, context=source.context))
+    with reading(source.context):
+        return source.read(require_file(path))
 
 
 def image(  # noqa: PLR0913, RUF100
@@ -246,7 +248,8 @@ def image(  # noqa: PLR0913, RUF100
         scale_factors=scale_factors,
         chunks=chunks,
     )
-    return source.read(require_file(path, context=source.context))
+    with reading(source.context):
+        return source.read(require_file(path))
 
 
 def geojson(
@@ -332,7 +335,8 @@ def geojson(
     """
     _validate_frame(coordinate_system)
     source = _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)
-    return source.read(require_file(path, context=source.context))
+    with reading(source.context):
+        return source.read(require_file(path))
 
 
 def _validate_frame(coordinate_system: str) -> None:

@@ -23,7 +23,7 @@ from __future__ import annotations
 import gzip
 import tarfile
 import zlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
@@ -35,6 +35,7 @@ import pyarrow as pa
 
 from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5, read_10x_h5_axes
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember, read_10x_mtx, read_10x_mtx_fields
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.paths.artifacts import require_directory, require_file
@@ -45,7 +46,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from scipy import sparse
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile
     from spatialdata_io.readers.xenium._layout import CountSource
@@ -89,7 +90,7 @@ class FeatureIndex:
     feature_path: Path
 
 
-def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource, context: ReaderErrorContext) -> FeatureIndex:
+def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource) -> FeatureIndex:
     """Check both full axes before filtering or building a points graph."""
     if isinstance(source, MtxFiles):
         feature_path, barcode_path = source.features.file, source.barcodes.file
@@ -97,9 +98,10 @@ def _axes(features: pd.Index, barcodes: pd.Index, source: CountSource, context: 
         feature_path = barcode_path = source.file
     for name, values, path in (("features", features, feature_path), ("barcodes", barcodes, barcode_path)):
         if not values.is_unique or values.hasnans or (values == "").any():
-            raise context.error(
-                path, found=f"empty or repeated {name}", expected="unique nonempty feature names and barcodes"
-            )
+            message = f"Expected unique nonempty feature names and barcodes. Found empty or repeated {name}."
+            failure = ReaderFormatError(message)
+            failure.add_note(f"Checking {path}")
+            raise failure
     return FeatureIndex(features, barcodes, barcode_path, feature_path)
 
 
@@ -108,9 +110,7 @@ def _source_path(source: CountSource) -> Path:
     return source.matrix.file if isinstance(source, MtxFiles) else source.file
 
 
-def _extract_archive(
-    file: ArtifactFile, destination: Path, *, context: ReaderErrorContext, metadata_only: bool = False
-) -> ArtifactDirectory:
+def _extract_archive(file: ArtifactFile, destination: Path, *, metadata_only: bool = False) -> ArtifactDirectory:
     """Require all three MEX members and skip matrix extraction for transcript-only reads."""
     try:
         with tarfile.open(file, "r:gz") as archive:
@@ -126,11 +126,11 @@ def _extract_archive(
                 )
                 or any(not member.isfile() for member in members)
             ):
-                raise context.error(
-                    file,
-                    found=f"members {sorted(member.name for member in members)}",
-                    expected="exactly one MEX trio in cell_feature_matrix/, a single folder or the archive root",
+                message = (
+                    f"Expected exactly one MEX trio in cell_feature_matrix/, a single folder or the archive root. "
+                    f"Found members {sorted(member.name for member in members)}."
                 )
+                raise ReaderFormatError(message)
 
             # Never use a deposited parent name to construct a destination path.
             selected = [
@@ -140,72 +140,67 @@ def _extract_archive(
             ]
             archive.extractall(destination, members=selected, filter="data")
     except (tarfile.TarError, gzip.BadGzipFile, EOFError, zlib.error) as error:
-        raise context.error(file, found=str(error), expected="a readable gzip MEX archive") from error
-    return require_directory(destination / "cell_feature_matrix", context=context)
+        message = f"Expected a readable gzip MEX archive. Found {error!s}."
+        raise ReaderFormatError(message) from error
+    return require_directory(destination / "cell_feature_matrix")
 
 
 def _read_matrix(
-    source: CountSource, context: ReaderErrorContext
+    source: CountSource,
 ) -> tuple[sparse.csr_array, pd.DataFrame, pd.DataFrame]:
     """Read the count matrix and aligned frames into owned memory."""
     if isinstance(source, H5Counts):
-        return read_10x_h5(source.file, context=context)
+        return read_10x_h5(source.file)
     if isinstance(source, MtxFiles):
-        return read_10x_mtx(source, context=context)
+        return read_10x_mtx(source)
     with TemporaryDirectory(prefix="xenium-mtx-") as temporary:
-        directory = _extract_archive(source.file, Path(temporary), context=context)
+        directory = _extract_archive(source.file, Path(temporary))
         return read_10x_mtx(
             MtxFiles(
-                MtxMember(require_file(directory / "matrix.mtx.gz", context=context), compressed=True),
-                MtxMember(require_file(directory / "barcodes.tsv.gz", context=context), compressed=True),
-                MtxMember(require_file(directory / "features.tsv.gz", context=context), compressed=True),
+                MtxMember(require_file(directory / "matrix.mtx.gz"), compressed=True),
+                MtxMember(require_file(directory / "barcodes.tsv.gz"), compressed=True),
+                MtxMember(require_file(directory / "features.tsv.gz"), compressed=True),
             ),
-            context=context,
         )
 
 
-def _protein_scaling(source: CountSource, context: ReaderErrorContext) -> int:
+def _protein_scaling(source: CountSource) -> int:
     """Return the positive HDF5 divisor for the supported protein intensity metric."""
     if not isinstance(source, H5Counts):
-        raise context.error(
-            _source_path(source),
-            found="Protein Expression features in a MatrixMarket matrix without the scaling factor",
-            expected="cell_feature_matrix.h5, or feature_types without 'Protein Expression'",
+        message = (
+            "Expected cell_feature_matrix.h5, or feature_types without 'Protein Expression'. "
+            "Found Protein Expression features in a MatrixMarket matrix without the scaling factor."
         )
+        raise ReaderFormatError(message)
 
     with h5py.File(source.file, "r") as handle:
         factor: object = handle.attrs.get("protein_scaling_factor")
         metric: object = handle.attrs.get("protein_metric")
     if not isinstance(factor, int | np.integer) or isinstance(factor, bool) or factor <= 0:
-        raise context.error(
-            source.file,
-            found=f"protein_scaling_factor {factor!r}",
-            expected="a positive integer protein_scaling_factor",
-        )
-    metric = decode_hdf5_text(metric, attribute="protein_metric", context=context, path=source.file)
+        message = f"Expected a positive integer protein_scaling_factor. Found protein_scaling_factor {factor!r}."
+        raise ReaderFormatError(message)
+    metric = decode_hdf5_text(metric, attribute="protein_metric")
     if metric != _PROTEIN_METRIC:
-        raise context.error(source.file, found=f"protein_metric {metric!r}", expected=repr(_PROTEIN_METRIC))
+        message = f"Expected {_PROTEIN_METRIC!r}. Found protein_metric {metric!r}."
+        raise ReaderFormatError(message)
     return int(factor)
 
 
-def _protein_annotations(
-    var: pd.DataFrame, is_protein: NDArray[np.bool_], panel: ProteinPanel, path: Path, context: ReaderErrorContext
-) -> None:
+def _protein_annotations(var: pd.DataFrame, is_protein: NDArray[np.bool_], panel: ProteinPanel) -> None:
     """Add 1:1 protein panel annotations; other features stay missing."""
     conflicts = [name for name in _PANEL_COLUMNS if name in var]
     if conflicts:
-        raise context.error(
-            path,
-            found=f"reserved protein annotation columns {conflicts!r}",
-            expected="no source columns named long_name, clone or codeword_index when adding protein panel annotations",
+        message = (
+            f"Expected no source columns named long_name, clone or codeword_index when adding protein panel "
+            f"annotations. Found reserved protein annotation columns {conflicts!r}."
         )
+        raise ReaderFormatError(message)
 
     ids = var["gene_ids"]
     missing = [identifier for identifier in ids[is_protein] if identifier not in panel.targets]
     if missing:
-        raise replace(context, artifact="protein_panel.json").error(
-            path, found=f"no targets for {missing!r}", expected="one target per protein feature"
-        )
+        message = f"Expected one target per protein feature in protein_panel.json. Found no targets for {missing!r}."
+        raise ReaderFormatError(message)
 
     targets = [
         panel.targets[identifier] if protein else None for identifier, protein in zip(ids, is_protein, strict=True)
@@ -217,15 +212,15 @@ def _protein_annotations(
     )
 
 
-def _gene_annotations(var: pd.DataFrame, panel: GenePanel, path: Path, context: ReaderErrorContext) -> None:
+def _gene_annotations(var: pd.DataFrame, panel: GenePanel) -> None:
     """Add vendor coverage for the exact gene-feature ID and name, in matrix order."""
     conflicts = [name for name in _GENE_COVERAGE_COLUMNS if name in var]
     if conflicts:
-        raise context.error(
-            path,
-            found=f"reserved gene coverage columns {conflicts!r}",
-            expected="no source columns named gene_coverage_base or gene_coverage_current when adding gene coverage",
+        message = (
+            f"Expected no source columns named gene_coverage_base or gene_coverage_current when adding gene "
+            f"coverage. Found reserved gene coverage columns {conflicts!r}."
         )
+        raise ReaderFormatError(message)
     coverage = [
         panel.coverage.get((str(identifier), str(name))) if kind == _GENE_EXPRESSION else None
         for identifier, name, kind in zip(var["gene_ids"], var.index, var["feature_types"], strict=True)
@@ -238,7 +233,9 @@ def _gene_annotations(var: pd.DataFrame, panel: GenePanel, path: Path, context: 
 
 
 def _scale_proteins(
-    matrix: sparse.csr_array, is_protein: NDArray[np.bool_], factor: int, path: Path, context: ReaderErrorContext
+    matrix: sparse.csr_array,
+    is_protein: NDArray[np.bool_],
+    factor: int,
 ) -> None:
     """Convert scaled counts to mean stain intensity in the owned CSR array.
 
@@ -250,11 +247,10 @@ def _scale_proteins(
     entries = is_protein[matrix.indices]
     if int(matrix.dtype.type(factor)) != factor:
         if int(float(factor)) != factor:
-            raise context.error(
-                path,
-                found=f"protein_scaling_factor {factor}",
-                expected="an integer divisor exactly representable in float64",
+            message = (
+                f"Expected an integer divisor exactly representable in float64. Found protein_scaling_factor {factor}."
             )
+            raise ReaderFormatError(message)
         matrix.data = matrix.data.astype(np.float64)
 
     matrix.data[entries] /= float(factor)
@@ -265,7 +261,7 @@ def read_counts(
     feature_types: FeatureSelection,
     panel: ProteinPanel | None,
     *,
-    context: ReaderErrorContext,
+    context: SourceIdentity,
     gene_panel: GenePanel | None = None,
 ) -> Counts:
     """Select features in matrix order and scale only the protein entries.
@@ -281,9 +277,11 @@ def read_counts(
         without a valid HDF5 factor and metric, a supplied panel omits a protein,
         or source columns conflict with the added panel annotations.
     """
-    matrix, source_obs, var = _read_matrix(source, context)
     path = _source_path(source)
-    axes = _axes(var.index, source_obs.index, source, context)
+    with reading(context, None if isinstance(source, MtxFiles) else path):
+        matrix, source_obs, var = _read_matrix(source)
+    with reading(context):
+        axes = _axes(var.index, source_obs.index, source)
     feature_ids = pd.Index(var["gene_ids"])
     selected_types = var["feature_types"].to_numpy(dtype=np.str_)
     if feature_types is None:
@@ -291,9 +289,10 @@ def read_counts(
     elif feature_types != "all":
         available = dict.fromkeys(selected_types)
         if missing := [kind for kind in feature_types if kind not in available]:
-            raise context.error(
-                path, found=f"feature types {missing!r} absent", expected=f"feature_types from {list(available)!r}"
-            )
+            message = f"Expected feature_types from {list(available)!r}. Found feature types {missing!r} absent."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, path)
+            raise failure
     if feature_types != "all":
         selected = np.isin(selected_types, feature_types)
         if not selected.all():
@@ -311,30 +310,34 @@ def read_counts(
         reserved=(*_VAR_COLUMNS, *_GENE_COVERAGE_COLUMNS) if gene_panel is not None else _VAR_COLUMNS,
     )
     if gene_panel is not None:
-        _gene_annotations(var, gene_panel, path, context)
+        with reading(context, path):
+            _gene_annotations(var, gene_panel)
 
     protein: dict[str, JsonValue] | None = None
     is_protein = selected_types == _PROTEIN_EXPRESSION
     if is_protein.any():
-        factor = _protein_scaling(source, context)
-        _scale_proteins(matrix, is_protein, factor, path, context)
+        with reading(context, path):
+            factor = _protein_scaling(source)
+            _scale_proteins(matrix, is_protein, factor)
         protein = {"scaling_factor": factor, "metric": _PROTEIN_METRIC}
         if panel is not None:
-            _protein_annotations(var, is_protein, panel, path, context)
+            with reading(context, path):
+                _protein_annotations(var, is_protein, panel)
 
     return Counts(matrix, axes, feature_ids, var, protein)
 
 
 def _mtx_feature_index(
-    features: MtxMember, barcodes: MtxMember, context: ReaderErrorContext
+    features: MtxMember,
+    barcodes: MtxMember,
 ) -> tuple[pd.Index, pd.Index]:
     """Project the feature symbols and barcodes needed by a transcript-only read."""
-    names = read_10x_mtx_fields(features, {"symbol": 1}, context=context)
-    ids = read_10x_mtx_fields(barcodes, {"barcode": 0}, context=context)
+    names = read_10x_mtx_fields(features, {"symbol": 1})
+    ids = read_10x_mtx_fields(barcodes, {"barcode": 0})
     return pd.Index(names["symbol"].array, dtype="str"), pd.Index(ids["barcode"].array, dtype="str")
 
 
-def read_feature_index(source: CountSource, *, context: ReaderErrorContext) -> FeatureIndex:
+def read_feature_index(source: CountSource) -> FeatureIndex:
     """Read feature names and barcodes without the matrix values.
 
     Return both complete axes for lazy transcript validation. For an
@@ -342,15 +345,14 @@ def read_feature_index(source: CountSource, *, context: ReaderErrorContext) -> F
     the temporary directory.
     """
     if isinstance(source, H5Counts):
-        names, barcodes = read_10x_h5_axes(source.file, context=context)
+        names, barcodes = read_10x_h5_axes(source.file)
     elif isinstance(source, MtxFiles):
-        names, barcodes = _mtx_feature_index(source.features, source.barcodes, context)
+        names, barcodes = _mtx_feature_index(source.features, source.barcodes)
     else:
         with TemporaryDirectory(prefix="xenium-mtx-") as temporary:
-            directory = _extract_archive(source.file, Path(temporary), context=context, metadata_only=True)
+            directory = _extract_archive(source.file, Path(temporary), metadata_only=True)
             names, barcodes = _mtx_feature_index(
-                MtxMember(require_file(directory / "features.tsv.gz", context=context), compressed=True),
-                MtxMember(require_file(directory / "barcodes.tsv.gz", context=context), compressed=True),
-                context,
+                MtxMember(require_file(directory / "features.tsv.gz"), compressed=True),
+                MtxMember(require_file(directory / "barcodes.tsv.gz"), compressed=True),
             )
-    return _axes(names, barcodes, source, context)
+    return _axes(names, barcodes, source)

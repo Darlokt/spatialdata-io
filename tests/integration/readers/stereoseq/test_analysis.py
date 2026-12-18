@@ -38,7 +38,7 @@ def test_generated_region_cannot_claim_imported_palette(tmp_path: Path) -> None:
     table = ad.read_h5ad(path)
     table.uns["region_colors"] = ["red"]
     table.write_h5ad(path)
-    with pytest.raises(ReaderFormatError, match=r"sample.cellbin_0.5.h5ad.*region_colors"):
+    with pytest.raises(ReaderFormatError, match=r"(?s)region_colors.*sample.cellbin_0.5.h5ad"):
         stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
 
 
@@ -361,4 +361,4 @@ class TestStereoseqAnalysisAnnotations:
             stereoseq(tmp_path, elements=("analyses",), analysis_files=(path,))
         notes = caught.value.__notes__
         assert notes[0] == ("while normalizing adata.X" if slot == "X" else "while normalizing adata.layers['counts']")
-        assert notes[1] == f"While handling reader 'stereoseq', artifact 'analysis table', path '{path.resolve()}'."
+        assert any("analysis table" in note and str(path.resolve()) in note for note in notes)

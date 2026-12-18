@@ -20,6 +20,7 @@ from scipy import sparse
 
 from spatialdata_io.experimental.pyxa._schemas import CELL_ID, cell_index
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ def read_counts(source: TabularSource, *, expression: bool) -> tuple[sparse.csr_
     blocks: list[sparse.csr_array] = []
 
     with (
-        open_csv_stream(source.path, context=source.context) as handle,
+        open_csv_stream(source.path) as handle,
         pacsv.open_csv(
             handle,
             read_options=pacsv.ReadOptions(
@@ -60,11 +61,12 @@ def read_counts(source: TabularSource, *, expression: bool) -> tuple[sparse.csr_
             identifiers.append(batch.column(CELL_ID))
             if expression:
                 counts = batch.select(range(1, batch.num_columns))
-                blocks.append(count_batch_to_csr(counts, path=source.path, context=source.context))
+                blocks.append(count_batch_to_csr(counts))
 
     if not identifiers:
-        raise source.context.error(source.path, found="no count rows", expected="at least one cell")
-    index = cell_index(pa.chunked_array(identifiers, type=pa.string()), source.path, source.context)
+        message = "Expected at least one cell. Found no count rows."
+        raise ReaderFormatError(message)
+    index = cell_index(pa.chunked_array(identifiers, type=pa.string()))
     if not expression:
         return None, index
     return (blocks[0] if len(blocks) == 1 else sparse.vstack(blocks, format="csr")), index

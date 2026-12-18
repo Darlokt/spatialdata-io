@@ -9,7 +9,7 @@ import pytest
 import tifffile
 from tifffile.zarr import ZarrTiffStore
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from tests.integration.readers._utils.image.conftest import TiffFactory
 
 
-_RASTER_CONTEXT = ReaderErrorContext("test", "raster")
+_RASTER_CONTEXT = SourceIdentity("test", "raster")
 
 
 class TestInspectTiff:
@@ -61,9 +61,9 @@ class TestInspectTiff:
             )
         segment_spy = mocker.spy(tifffile.FileHandle, "read_segments")
 
-        default = inspect_tiff(path, context=_RASTER_CONTEXT)
+        default = inspect_tiff(path)
         assert default.pages is None
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT, include_pages=True)
+        metadata = inspect_tiff(path, include_pages=True)
 
         segment_spy.assert_not_called()
         assert metadata.pages is not None
@@ -95,15 +95,15 @@ class TestInspectTiff:
         data = np.ones((len(labels), 6, 8), dtype=np.uint16)
         tifffile.imwrite(path, data, imagej=True, metadata={"axes": "CYX", "Labels": labels})
 
-        assert inspect_tiff(path, context=_RASTER_CONTEXT).imagej_labels is None
-        assert inspect_tiff(path, context=_RASTER_CONTEXT, include_imagej_labels=True).imagej_labels == tuple(labels)
+        assert inspect_tiff(path).imagej_labels is None
+        assert inspect_tiff(path, include_imagej_labels=True).imagej_labels == tuple(labels)
 
     @pytest.mark.parametrize("imagej", [True, False])
     def test_preserves_absent_imagej_labels(self, tmp_path: Path, *, imagej: bool) -> None:
         path = ArtifactFile(tmp_path / "unnamed.tif")
         tifffile.imwrite(path, np.ones((6, 8), dtype=np.uint16), imagej=imagej)
 
-        assert inspect_tiff(path, context=_RASTER_CONTEXT, include_imagej_labels=True).imagej_labels is None
+        assert inspect_tiff(path, include_imagej_labels=True).imagej_labels is None
 
     def test_rejects_oversized_metadata_only_for_opt_in_imagej_labels(
         self, tmp_path: Path, mocker: MockerFixture
@@ -117,22 +117,18 @@ class TestInspectTiff:
         )
         mocker.patch("spatialdata_io.readers._utils.image.tiff._pages._MAX_IMAGEJ_METADATA_BYTES", 48)
 
-        assert inspect_tiff(path, context=_RASTER_CONTEXT).imagej_labels is None
-        with pytest.raises(RasterFormatError, match=r"ImageJ Labels.*IJMetadata.*48 bytes") as caught:
-            inspect_tiff(path, context=_RASTER_CONTEXT, include_imagej_labels=True)
-
-        assert caught.value.__notes__ == [f"While handling {_RASTER_CONTEXT.describe(path=path)}."]
+        assert inspect_tiff(path).imagej_labels is None
+        with pytest.raises(RasterFormatError, match=r"ImageJ Labels.*IJMetadata.*48 bytes"):
+            inspect_tiff(path, include_imagej_labels=True)
 
     def test_rejects_oversized_description_only_for_opt_in_pages(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactFile(tmp_path / "large-description.tif")
         tifffile.imwrite(path, np.ones((6, 8), dtype=np.uint8), description="some text longer than sixteen bytes")
         mocker.patch("spatialdata_io.readers._utils.image.tiff._pages._MAX_PAGE_TEXT_BYTES", 16)
 
-        assert inspect_tiff(path, context=_RASTER_CONTEXT).pages is None
-        with pytest.raises(RasterFormatError, match=r"IFD 0.*ImageDescription.*16 bytes") as caught:
-            inspect_tiff(path, context=_RASTER_CONTEXT, include_pages=True)
-
-        assert caught.value.__notes__ == [f"While handling {_RASTER_CONTEXT.describe(path=path)}."]
+        assert inspect_tiff(path).pages is None
+        with pytest.raises(RasterFormatError, match=r"IFD 0.*ImageDescription.*16 bytes"):
+            inspect_tiff(path, include_pages=True)
 
     @pytest.mark.parametrize(
         "storage",
@@ -157,7 +153,7 @@ class TestInspectTiff:
         )
         segment_spy = mocker.spy(tifffile.FileHandle, "read_segments")
 
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(path)
 
         level = metadata.series[0].levels[0]
         assert segment_spy.call_count == 0
@@ -191,7 +187,7 @@ class TestInspectTiff:
         mocker.patch.object(tifffile.FileHandle, "close", new=tracked_file_close)
         mocker.patch.object(ZarrTiffStore, "close", new=tracked_store_close)
 
-        inspect_tiff(path, context=_RASTER_CONTEXT)
+        inspect_tiff(path)
 
         assert len(closed_handles) == 1
         assert closed_handles[0].closed
@@ -208,7 +204,7 @@ class TestInspectTiff:
             ),
         )
 
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(path)
 
         assert metadata.series[0].levels[0].shape == cyx_data.shape
 
@@ -217,7 +213,7 @@ class TestInspectTiff:
     ) -> None:
         path = write_tiff(cyx_data, TiffOptions(name="image.data"))
 
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(path)
 
         assert metadata.series[0].levels[0].shape == cyx_data.shape
 
@@ -229,7 +225,7 @@ class TestInspectTiff:
             writer.write(first, photometric="minisblack", metadata={"axes": "YX"})
             writer.write(second, photometric="minisblack", metadata={"axes": "YX"})
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
 
         assert tuple(series.levels[0].shape for series in metadata.series) == (
             first.shape,
@@ -252,9 +248,7 @@ class TestInspectTiff:
                 reduced, tile=(16, 16), subfiletype=1, photometric="minisblack", extratags=[(274, "H", 1, 3, False)]
             )
 
-        metadata = inspect_tiff(
-            ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True, include_base_planes=True
-        )
+        metadata = inspect_tiff(ArtifactFile(path), include_pages=True, include_base_planes=True)
         base_level, low_level = metadata.series[0].levels
         assert [p.orientation for p in base_level.planes] == [None]
         assert not low_level.planes
@@ -270,7 +264,7 @@ class TestInspectTiff:
     def test_rejects_ome_spatial_grid_contradicting_storage(self, tmp_path: Path, axis: str, size: int) -> None:
         path = tmp_path / "grid.ome.tif"
         tifffile.imwrite(path, np.zeros((1, 5, 3), dtype=np.uint8), photometric="rgb", metadata={"axes": "YXS"})
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True)
+        metadata = inspect_tiff(ArtifactFile(path), include_pages=True)
         assert metadata.series[0].levels[0].axes == ("Y", "X", "S")
         assert metadata.series[0].levels[0].shape == (1, 5, 3)
         assert metadata.pages is not None
@@ -281,12 +275,12 @@ class TestInspectTiff:
         actual = {"X": 5, "Y": 1}[axis]
         tifffile.tiffcomment(path, description.replace(f'Size{axis}="{actual}"', f'Size{axis}="{size}"'))
         with pytest.raises(ReaderFormatError, match=rf"OME {axis} dimension {size}.*base raster"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     def test_discovers_linked_ome_paths(self, linked_ome_tiff: tuple[Path, NDArray[np.uint16]]) -> None:
         path, data = linked_ome_tiff
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_base_planes=True)
+        metadata = inspect_tiff(ArtifactFile(path), include_base_planes=True)
         assert [p.path for p in metadata.series[0].levels[0].planes] == [path, path.with_name("second.ome.tif")]
 
         assert metadata.ome is not None
@@ -300,10 +294,8 @@ class TestInspectTiff:
         assert isinstance(description, str)
         tifffile.imwrite(member, data[1, :, :-1], description=description, metadata=None)
 
-        with pytest.raises(RasterFormatError, match=r"second\.ome\.tif.*IFD 0.*4, 4") as caught:
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
-
-        assert str(path) in caught.value.__notes__[0]
+        with pytest.raises(RasterFormatError, match=r"second\.ome\.tif.*IFD 0.*4, 4"):
+            inspect_tiff(ArtifactFile(path))
 
     @pytest.mark.parametrize("change", ["dtype", "tiles", "strips", "uuid"])
     def test_rejects_incompatible_linked_member(
@@ -330,7 +322,7 @@ class TestInspectTiff:
                 rowsperstrip=4 if position else 16,
             )
         with pytest.raises(RasterFormatError, match=r"second.ome.tif.*(?:UUID|series 0 level 0 IFD 0)"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     def test_rejects_missing_linked_ome_source(
         self,
@@ -340,7 +332,7 @@ class TestInspectTiff:
         path.with_name("second.ome.tif").unlink()
 
         with pytest.raises(RasterFormatError, match="non-file TIFF source"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     def test_rejects_symlinked_source_without_linked_files_beside_its_target(
         self,
@@ -354,7 +346,7 @@ class TestInspectTiff:
         path.symlink_to(target)
 
         with pytest.raises(RasterFormatError, match="non-file TIFF source"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     def test_resolves_renamed_single_file_ome_by_its_own_uuid(self, tmp_path: Path) -> None:
         # Public releases rename exported files; FileName keeps the export name.
@@ -371,11 +363,11 @@ class TestInspectTiff:
         path = tmp_path / "release-name.ome.tif"
         tifffile.imwrite(path, data, description=xml, metadata=None)
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
 
         assert metadata.series[0].levels[0].shape == (4, 5)
         np.testing.assert_array_equal(
-            read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data.compute(),
+            read_tiff(select_level(metadata, 0, 0), identity=_RASTER_CONTEXT).data.compute(),
             data,
         )
 
@@ -404,7 +396,7 @@ class TestInspectTiff:
         missing_name_xml = ome_xml.replace('Name="None"', " " * len('Name="None"'))
         tifffile.tiffcomment(path, missing_name_xml.encode())
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
 
         assert metadata.ome is not None
         pixels = metadata.ome.images[0].pixels
@@ -437,7 +429,7 @@ class TestInspectTiff:
             },
         )
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
 
         assert metadata.ome is not None
         pixels = metadata.ome.images[0].pixels
@@ -474,7 +466,7 @@ class TestInspectTiff:
         path.with_name("second.ome.tif").write_bytes(b"not a TIFF")
 
         with pytest.raises(RasterFormatError, match="signature"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     def test_rejects_linked_ome_path_outside_source_directory(
         self,
@@ -492,7 +484,7 @@ class TestInspectTiff:
         )
 
         with pytest.raises(RasterFormatError, match="escapes the TIFF source directory"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     @pytest.mark.parametrize(
         ("first_mapping", "depth", "second_ifd", "overlaps"),
@@ -522,11 +514,11 @@ class TestInspectTiff:
                 )
         if overlaps:
             with pytest.raises(RasterFormatError, match="reuses TIFF IFD"):
-                inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+                inspect_tiff(ArtifactFile(path))
         else:
-            metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            metadata = inspect_tiff(ArtifactFile(path))
             assert len(metadata.series) == 2
-            raster = read_tiff(select_level(metadata, 1, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+            raster = read_tiff(select_level(metadata, 1, 0), identity=_RASTER_CONTEXT)
             np.testing.assert_array_equal(raster.data.compute(), np.full((3, 4), second_ifd))
 
     def test_omitted_count_stops_at_remaining_logical_rgb_planes(self, tmp_path: Path) -> None:
@@ -550,10 +542,10 @@ class TestInspectTiff:
                     description=xml if plane == 0 else None,
                     metadata=None,
                 )
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
-        first = read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
+        first = read_tiff(select_level(metadata, 0, 0), identity=_RASTER_CONTEXT)
         np.testing.assert_array_equal(first.data[:, 0, 0, 0].compute(), [3, 0])
-        second = read_tiff(select_level(metadata, 1, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        second = read_tiff(select_level(metadata, 1, 0), identity=_RASTER_CONTEXT)
         np.testing.assert_array_equal(second.data.compute(), np.ones((3, 4, 3), dtype=np.uint8))
 
     def test_conflicting_declared_range_cannot_be_overwritten(self, tmp_path: Path) -> None:
@@ -578,7 +570,7 @@ class TestInspectTiff:
                     np.full((3, 4), plane, dtype=np.uint8), description=xml if plane == 0 else None, metadata=None
                 )
         with pytest.raises(RasterFormatError, match="reuses TIFF IFD"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     @pytest.mark.parametrize(
         ("blocks", "error"),
@@ -605,11 +597,11 @@ class TestInspectTiff:
                 )
         if error is not None:
             with pytest.raises(RasterFormatError, match=error):
-                inspect_tiff(path, context=_RASTER_CONTEXT)
+                inspect_tiff(path)
         else:
             raster = read_tiff(
-                select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-                context=_RASTER_CONTEXT,
+                select_level(inspect_tiff(path), 0, 0),
+                identity=_RASTER_CONTEXT,
             )
             np.testing.assert_array_equal(raster.data[:, 0, 0].compute(), [0, 1])
 
@@ -649,11 +641,11 @@ class TestInspectTiff:
                     writer.write(np.full((3, 4), value, dtype=np.uint8), metadata=None)
         if error is not None:
             with pytest.raises(RasterFormatError, match=error):
-                inspect_tiff(root, context=_RASTER_CONTEXT)
+                inspect_tiff(root)
         else:
-            metadata = inspect_tiff(root, context=_RASTER_CONTEXT)
+            metadata = inspect_tiff(root)
             for series, value in enumerate((11, 12)):
-                raster = read_tiff(select_level(metadata, series, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+                raster = read_tiff(select_level(metadata, series, 0), identity=_RASTER_CONTEXT)
                 np.testing.assert_array_equal(raster.data.compute(), np.full((3, 4), value))
 
     def test_explicit_zero_plane_count_cannot_decode_an_entire_file(self, tmp_path: Path) -> None:
@@ -666,7 +658,7 @@ class TestInspectTiff:
         )
         tifffile.imwrite(path, np.ones((3, 4), dtype=np.uint8), description=xml, metadata=None)
         with pytest.raises(RasterFormatError, match="PlaneCount"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     def test_equal_ifd_numbers_in_distinct_files(self, tmp_path: Path) -> None:
         first, second = tmp_path / "first.tif", tmp_path / "second.tif"
@@ -682,9 +674,9 @@ class TestInspectTiff:
         tifffile.imwrite(first, np.zeros((3, 4), dtype=np.uint8), description=xml, metadata=None)
         tifffile.imwrite(second, np.ones((3, 4), dtype=np.uint8), metadata=None)
 
-        metadata = inspect_tiff(ArtifactFile(first), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(first))
         for index in range(2):
-            raster = read_tiff(select_level(metadata, index, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+            raster = read_tiff(select_level(metadata, index, 0), identity=_RASTER_CONTEXT)
             np.testing.assert_array_equal(raster.data.compute(), np.full((3, 4), index))
 
     def test_rejects_inconsistent_ome_image_mapping(self, tmp_path: Path) -> None:
@@ -703,7 +695,7 @@ class TestInspectTiff:
         tifffile.imwrite(path, np.zeros((3, 4), dtype=np.uint8), description=xml, metadata=None)
 
         with pytest.raises(RasterFormatError, match="reuses TIFF IFD"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
     def test_closes_tiff_after_malformed_ome_metadata(
         self,
@@ -720,7 +712,7 @@ class TestInspectTiff:
         close_spy = mocker.spy(tifffile.FileHandle, "close")
 
         with pytest.raises(RasterFormatError, match="Cannot parse OME metadata"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
         assert close_spy.call_count >= 1
 
     def test_reads_real_frames_own_tags(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -735,8 +727,8 @@ class TestInspectTiff:
         with tifffile.TiffFile(path, mode="r+") as file:
             file.pages[1].aspage().tags[274].overwrite(2)
         mocker.patch.object(tifffile.TiffPage, "asarray", side_effect=AssertionError)
-        assert not inspect_tiff(path, context=_RASTER_CONTEXT).series[0].levels[0].planes
-        info = inspect_tiff(path, context=_RASTER_CONTEXT, include_base_planes=True)
+        assert not inspect_tiff(path).series[0].levels[0].planes
+        info = inspect_tiff(path, include_base_planes=True)
         assert [(p.index, p.orientation, p.compression) for p in info.series[0].levels[0].planes] == [
             (0, 1, 1),
             (1, 2, 1),
@@ -746,5 +738,5 @@ class TestInspectTiff:
             "spatialdata_io.readers._utils.image.tiff.metadata.integer_tag", side_effect=RasterFormatError("bad tag")
         )
         with pytest.raises(RasterFormatError, match="bad tag"):
-            inspect_tiff(path, context=_RASTER_CONTEXT, include_base_planes=True)
+            inspect_tiff(path, include_base_planes=True)
         assert close.call_args.args[0].filehandle.closed

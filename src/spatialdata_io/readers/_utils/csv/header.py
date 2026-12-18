@@ -3,27 +3,25 @@
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from typing import TYPE_CHECKING, overload
 
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv import streams
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     import io
-    from pathlib import Path
     from typing import IO
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 
 _HEADER_READ_BYTES = 64 * 1024
 _MAX_ARROW_BLOCK_BYTES = 2**31 - 1  # ReadOptions.block_size is a signed 32-bit integer.
 
 
-def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: ReaderErrorContext, limit: int) -> bytes:
+def _header_line(source: IO[bytes] | io.BufferedIOBase, limit: int) -> bytes:
     """Read one LF or CRLF header, leaving the stream at the first data record.
 
     A bare CR is invalid. Check each piece as it arrives so a CR-delimited
@@ -42,11 +40,11 @@ def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: Rea
             expected = f"a header of at most {limit} bytes including the line ending"
             if limit == _MAX_ARROW_BLOCK_BYTES:
                 expected = "a header fitting an Arrow parser block"
-            raise context.error(path, found=f"a CSV header exceeding {limit} bytes", expected=expected)
+            message = f"Expected {expected}. Found a CSV header exceeding {limit} bytes."
+            raise ReaderFormatError(message)
         if b"\r" in part.removesuffix(b"\r\n"):
-            raise context.error(
-                path, found="a bare carriage return in the CSV header", expected="LF or CRLF line endings"
-            )
+            message = "Expected LF or CRLF line endings. Found a bare carriage return in the CSV header."
+            raise ReaderFormatError(message)
 
         pieces.append(part)
         if part.endswith(b"\n"):
@@ -57,34 +55,20 @@ def _header_line(source: IO[bytes] | io.BufferedIOBase, path: Path, context: Rea
 
 @overload
 def csv_header(
-    path: Path,
-    /,
-    *,
-    context: ReaderErrorContext,
-    compressed: bool = False,
-    delimiter: str = ",",
-    max_bytes: int | None = None,
+    source: Path, /, *, compressed: bool = False, delimiter: str = ",", max_bytes: int | None = None
 ) -> tuple[str, ...]: ...
 
 
 @overload
 def csv_header(
-    path: Path,
-    /,
-    *,
-    context: ReaderErrorContext,
-    source: IO[bytes] | io.BufferedIOBase,
-    delimiter: str = ",",
-    max_bytes: int | None = None,
+    source: IO[bytes] | io.BufferedIOBase, /, *, delimiter: str = ",", max_bytes: int | None = None
 ) -> tuple[str, ...]: ...
 
 
-def csv_header(  # noqa: PLR0913 - Each overload accepts either a borrowed stream or a compression flag.
-    path: Path,
+def csv_header(
+    source: Path | IO[bytes] | io.BufferedIOBase,
     /,
     *,
-    context: ReaderErrorContext,
-    source: IO[bytes] | io.BufferedIOBase | None = None,
     compressed: bool = False,
     delimiter: str = ",",
     max_bytes: int | None = None,
@@ -93,14 +77,9 @@ def csv_header(  # noqa: PLR0913 - Each overload accepts either a borrowed strea
 
     Parameters
     ----------
-    path
-        The CSV artifact. It is opened and closed when ``source`` is ``None``.
-    context
-        Reader and artifact identity for failures.
     source
-        Open binary stream of ``path``'s content positioned at the header, such
-        as a gzip stream or an archive member. Exactly one physical line is
-        read from it, so the caller can continue with the records.
+        A path to open and close, or a borrowed decompressed binary stream.
+        Consume one physical line and leave a borrowed stream open for the records.
     compressed
         Open the path as gzip when selected by the reader. A caller providing
         a stream owns its decompression.
@@ -124,7 +103,7 @@ def csv_header(  # noqa: PLR0913 - Each overload accepts either a borrowed strea
         name spanning lines, or the last line of a file without a final
         newline), exceeds the limit, or a name occurs more than once.
     OSError
-        If ``path`` cannot be read. The error gains a note naming ``context``.
+        If the source cannot be read.
 
     Notes
     -----
@@ -136,17 +115,13 @@ def csv_header(  # noqa: PLR0913 - Each overload accepts either a borrowed strea
     if limit <= 0:
         message = "max_bytes must be positive"
         raise ValueError(message)
-    if source is None:
-        with streams.open_binary_stream(path, context=context, compressed=compressed) as stream:
-            line = _header_line(stream, path, context, limit)
+    if isinstance(source, Path):
+        with streams.open_binary_stream(source, compressed=compressed) as stream:
+            line = _header_line(stream, limit)
     else:
-        try:
-            line = _header_line(source, path, context, limit)
-        except OSError as error:
-            add_reader_context(error, context=context, path=path)
-            raise
+        line = _header_line(source, limit)
 
-    with streams.csv_errors(context=context, path=path):
+    with streams.csv_errors():
         names = pacsv.read_csv(
             pa.py_buffer(line),
             read_options=pacsv.ReadOptions(block_size=max(1, len(line)), use_threads=False),
@@ -155,5 +130,6 @@ def csv_header(  # noqa: PLR0913 - Each overload accepts either a borrowed strea
 
     repeated = sorted(name for name, count in Counter(names).items() if count > 1)
     if repeated:
-        raise context.error(path, found=f"repeated column names {repeated!r}", expected="unique column names")
+        message = f"Expected unique column names. Found repeated column names {repeated!r}."
+        raise ReaderFormatError(message)
     return tuple(names)

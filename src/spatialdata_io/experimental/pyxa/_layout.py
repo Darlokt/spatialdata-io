@@ -12,6 +12,7 @@ https://huggingface.co/datasets/Stellaromics/demo
 
 from __future__ import annotations
 
+import errno
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -20,13 +21,13 @@ from spatialdata_io.experimental.pyxa._schemas import (
     CALIBRATION_TYPES,
     ID_TYPES,
     METADATA_TYPES,
+    STUDIO_TYPES,
+    TRANSCRIPT_TYPES,
     BoundarySource,
     bind_counts,
-    bind_metadata,
-    bind_studio,
-    bind_transcripts,
+    bind_projected,
 )
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
@@ -39,8 +40,8 @@ if TYPE_CHECKING:
 
 Element = Literal["cells", "transcripts", "cell_boundaries", "cell_footprints", "mosaic_image", "cell_labels"]
 SEGMENTATION = frozenset({"cell_boundaries", "cell_footprints", "cell_labels"})
-_LAYOUT = ReaderErrorContext("pyxa", "region layout")
-_MOSAIC = ReaderErrorContext("pyxa", "mosaic")
+_LAYOUT = SourceIdentity("pyxa", "region layout")
+_MOSAIC = SourceIdentity("pyxa", "mosaic")
 _MOSAIC_NAME = "mosaic_3d.ome.zarr"
 _VERSIONED_NAME = re.compile(r"([a-z_]+)_(v[0-9]+)(\.csv|\.parquet)")
 
@@ -105,11 +106,13 @@ def _matches(entries: tuple[Path, ...], roles: dict[str, str]) -> dict[str, str]
         if roles.get(role) != suffix:
             continue
         if role in versions:
-            raise ReaderErrorContext("pyxa", role).error(
-                entry.parent,
-                expected="one versioned artifact for the selected role",
-                found=f"competing artifacts {role}_{versions[role]}{suffix} and {entry.name}",
+            message = (
+                f"Expected one versioned artifact for the selected role. "
+                f"Found competing artifacts {role}_{versions[role]}{suffix} and {entry.name}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, SourceIdentity("pyxa", role), entry.parent)
+            raise failure
         versions[role] = version
     return versions
 
@@ -136,13 +139,13 @@ def _rna_files(
     tables = root.path
     instrument = root.path / "ag_output"
     if instrument in entries:
-        nested = _matches(list_directory(root.directory(instrument, context=_LAYOUT), context=_LAYOUT), roles)
+        with reading(_LAYOUT):
+            nested = _matches(list_directory(root.directory(instrument)), roles)
         if nested and versions:
-            raise _LAYOUT.error(
-                root.path,
-                expected="one flat or instrument export",
-                found="selected flat tables alongside ag_output tables",
-            )
+            message = "Expected one flat or instrument export. Found selected flat tables alongside ag_output tables."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, root.path)
+            raise failure
         if nested:
             versions = nested
             tables = instrument
@@ -158,18 +161,19 @@ def _rna_files(
         roles = {name: roles[name] for name in roles if name in required}
 
     if not versions:
-        raise _LAYOUT.missing(tables, found="no selected RNA artifacts", expected="cell_metadata_v<digits>.csv")
+        message = "Expected cell_metadata_v<digits>.csv. Found no selected RNA artifacts."
+        failure = FileNotFoundError(errno.ENOENT, message, str(tables))
+        add_source_note(failure, _LAYOUT, tables)
+        raise failure
     if len(set(versions.values())) != 1:
         names = [f"{role}_{revision}{roles[role]}" for role, revision in versions.items()]
-        raise _LAYOUT.error(
-            tables, expected="the same export profile for all selected artifacts", found=f"mixed versions in {names}"
-        )
+        message = f"Expected the same export profile for all selected artifacts. Found mixed versions in {names}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT, tables)
+        raise failure
 
     version = next(iter(versions.values()))
-    files = {
-        role: root.file(tables / f"{role}_{version}{suffix}", context=ReaderErrorContext("pyxa", role, version))
-        for role, suffix in roles.items()
-    }
+    files = {role: root.file(tables / f"{role}_{version}{suffix}") for role, suffix in roles.items()}
     return _RnaFiles(version, files, "instrument" if tables == instrument else "flat")
 
 
@@ -187,35 +191,35 @@ def _mosaic_store(
     becomes the root for subsequent metadata and chunk access under the
     original path policy. A ZIP remains a single file for later range reads.
     """
-    if override is not None:
-        try:
-            return root.caller_root(override, context=_MOSAIC)
-        except NotADirectoryError:
-            return root.caller_file(override, context=_MOSAIC)
+    with reading(_MOSAIC, root.path):
+        if override is not None:
+            try:
+                return root.caller_root(override)
+            except NotADirectoryError:
+                return root.caller_file(override)
 
-    candidates = [] if location == "instrument" else list(entries)
-    nested = root.path / "Region" / "mosaic"
-    mosaic_directory = None
-    if location == "instrument" and not optional:
-        mosaic_directory = root.directory(nested, context=_MOSAIC)
-    elif location != "flat" and nested.parent in entries:
-        mosaic_directory = root.optional_directory(nested, context=_MOSAIC)
-    if mosaic_directory is not None:
-        candidates.extend(list_directory(mosaic_directory, context=_MOSAIC))
+        candidates = [] if location == "instrument" else list(entries)
+        nested = root.path / "Region" / "mosaic"
+        mosaic_directory = None
+        if location == "instrument" and not optional:
+            mosaic_directory = root.directory(nested)
+        elif location != "flat" and nested.parent in entries:
+            mosaic_directory = root.optional_directory(nested)
+        if mosaic_directory is not None:
+            candidates.extend(list_directory(mosaic_directory))
 
-    matches = [entry for entry in candidates if entry.name in {_MOSAIC_NAME, _MOSAIC_NAME + ".zip"}]
-    if len(matches) > 1:
-        raise _MOSAIC.error(
-            root.path, found=f"competing mosaics {matches}", expected="one mosaic or an explicit mosaic_source"
-        )
+        matches = [entry for entry in candidates if entry.name in {_MOSAIC_NAME, _MOSAIC_NAME + ".zip"}]
+        if len(matches) > 1:
+            message = f"Expected one mosaic or an explicit mosaic_source. Found competing mosaics {matches}."
+            raise ReaderFormatError(message)
 
-    if optional and not matches:
-        return None
-    default_root = nested if location == "instrument" else root.path
-    path = matches[0] if matches else default_root / _MOSAIC_NAME
-    if path.name.endswith(".zip"):
-        return root.file(path, context=_MOSAIC)
-    return root.subroot(path, context=_MOSAIC)
+        if optional and not matches:
+            return None
+        default_root = nested if location == "instrument" else root.path
+        path = matches[0] if matches else default_root / _MOSAIC_NAME
+        if path.name.endswith(".zip"):
+            return root.file(path)
+        return root.subroot(path)
 
 
 def _roles(elements: frozenset[Element], *, analysis: bool) -> dict[str, str]:
@@ -249,9 +253,11 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
     table root. Metadata supplies IDs for transcripts, paired coordinates
     for segmentation calibration and the complete annotation set for cells.
     """
-    root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
+    with reading(_LAYOUT):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     image_only = elements == {"mosaic_image"}
-    entries = () if image_only and mosaic_source is not None else list_directory(root.path, context=_LAYOUT)
+    with reading(_LAYOUT):
+        entries = () if image_only and mosaic_source is not None else list_directory(root.path)
     roles = _roles(elements, analysis=analysis)
     rna = None if image_only else _rna_files(root, entries, roles, discover_all=discover_all)
 
@@ -266,7 +272,10 @@ def discover_layout(  # noqa: PLR0913 - explicit validated selections determine 
 
     if rna is None:
         if mosaic is None:
-            raise _LAYOUT.error(root.path, found="no available elements", expected="RNA products or a mosaic")
+            message = "Expected RNA products or a mosaic. Found no available elements."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, root.path)
+            raise failure
         return ImageOnly(mosaic)
 
     cells = "cell_by_gene" in rna.files if discover_all else "cells" in elements
@@ -280,26 +289,30 @@ def _bind_region(rna: _RnaFiles, mosaic: MosaicSource | None, *, cells: bool, an
     geometry = None
     if "segmentation_geometries" in files:
         geometry = BoundarySource(
-            files["segmentation_geometries"], ReaderErrorContext("pyxa", "segmentation geometries", version)
+            files["segmentation_geometries"], SourceIdentity("pyxa", "segmentation geometries", version)
         )
 
     # Segmentation needs coordinates for calibration. Transcript assignments
     # only need IDs. A cell table always takes the full annotation set.
     required = CALIBRATION_TYPES if geometry is not None else ID_TYPES
     projection = METADATA_TYPES if cells else required
-    metadata = bind_metadata(files["cell_metadata"], version=version, schema=projection)
+    with reading(SourceIdentity("pyxa", "cell metadata", version), files["cell_metadata"]):
+        metadata = bind_projected(files["cell_metadata"], projection)
 
     expression = None
-    if cells:
-        expression = FullCounts(
-            bind_counts(files["cell_by_gene"], version=version),
-            bind_studio(files["pyxa_studio"], version=version) if analysis else None,
-            bind_transcripts(files["cell_assigned_gene"], version=version) if "cell_assigned_gene" in files else None,
-        )
-    elif "cell_assigned_gene" in files:
-        expression = AxesOnly(
-            bind_counts(files["cell_by_gene"], version=version),
-            bind_transcripts(files["cell_assigned_gene"], version=version),
-        )
+    if cells or "cell_assigned_gene" in files:
+        with reading(SourceIdentity("pyxa", "count matrix", version), files["cell_by_gene"]):
+            counts = bind_counts(files["cell_by_gene"])
+        studio = transcripts = None
+        if cells and analysis:
+            with reading(SourceIdentity("pyxa", "Studio annotations", version), files["pyxa_studio"]):
+                studio = bind_projected(files["pyxa_studio"], STUDIO_TYPES)
+        if "cell_assigned_gene" in files:
+            with reading(SourceIdentity("pyxa", "transcripts", version), files["cell_assigned_gene"]):
+                transcripts = bind_projected(files["cell_assigned_gene"], TRANSCRIPT_TYPES)
+        if cells:
+            expression = FullCounts(counts, studio, transcripts)
+        elif transcripts is not None:
+            expression = AxesOnly(counts, transcripts)
 
     return RnaRegion(version, metadata, expression, geometry, mosaic)

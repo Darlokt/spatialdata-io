@@ -6,11 +6,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 def scale_regionprops_centroids(
@@ -18,8 +17,6 @@ def scale_regionprops_centroids(
     spacing_xy_um: tuple[float, float],
     *,
     frame: str,
-    path: ArtifactFile,
-    context: ReaderErrorContext,
 ) -> None:
     """Shift pixel indices to pixel centres and scale each axis in float64.
 
@@ -31,12 +28,11 @@ def scale_regionprops_centroids(
         nonzero = physical != 0
         physical *= spacing_xy_um
     if not np.isfinite(physical).all():
-        raise context.error(
-            path, found=f"nonfinite physical positions in {frame!r}", expected="finite float64 physical XY"
-        )
+        message = f"Expected finite float64 physical XY. Found nonfinite physical positions in {frame!r}."
+        raise ReaderFormatError(message)
     if np.any((physical == 0) & nonzero):
-        raise context.error(
-            path,
-            found="nonzero shifted pixel coordinates becoming zero physical positions",
-            expected="nonzero float64 physical XY for nonzero shifted pixel coordinates",
+        message = (
+            "Expected nonzero float64 physical XY for nonzero shifted pixel coordinates. "
+            "Found nonzero shifted pixel coordinates becoming zero physical positions."
         )
+        raise ReaderFormatError(message)

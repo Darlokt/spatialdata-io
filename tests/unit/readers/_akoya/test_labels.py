@@ -11,7 +11,7 @@ from spatialdata.transformations import Affine, Scale, get_transformation
 
 from spatialdata_io.readers._akoya._labels import MaskSource, read_mask
 from spatialdata_io.readers._akoya._transforms import Placement
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import require_file
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
 
 pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
-_CONTEXT = ReaderErrorContext("phenocycler", "segmentation mask")
+_CONTEXT = SourceIdentity("phenocycler", "segmentation mask")
 _XY = ("x", "y")
 
 
@@ -45,7 +45,7 @@ class TestReadMask:
         )
         with pytest.raises(ReaderFormatError, match=message):
             read_mask(
-                MaskSource.from_affine(require_file(path, context=_CONTEXT), None),
+                MaskSource.from_affine(require_file(path), None),
                 image,
                 options=make_raster_options(),
                 context=_CONTEXT,
@@ -61,16 +61,16 @@ class TestReadMask:
         )
         mapping = Affine(np.array([[2, 0, 1], [0, 2, 4], [0, 0, 1]]), _XY, _XY)
         mask = read_mask(
-            MaskSource.from_affine(require_file(path, context=_CONTEXT), mapping),
+            MaskSource.from_affine(require_file(path), mapping),
             image,
             options=make_raster_options(),
             context=_CONTEXT,
         )
         transform = cast("BaseTransformation", get_transformation(mask, to_coordinate_system="global"))
         np.testing.assert_allclose(transform.to_affine_matrix(_XY, _XY), [[1, 0, 0.5], [0, 0.5, 1], [0, 0, 1]])
-        with pytest.raises(ReaderFormatError, match="mask OME physical sizes"):
+        with pytest.raises(ReaderFormatError, match="pixel size"):
             read_mask(
-                MaskSource.from_affine(require_file(path, context=_CONTEXT), Affine(np.eye(3), _XY, _XY)),
+                MaskSource.from_affine(require_file(path), Affine(np.eye(3), _XY, _XY)),
                 image,
                 options=make_raster_options(),
                 context=_CONTEXT,

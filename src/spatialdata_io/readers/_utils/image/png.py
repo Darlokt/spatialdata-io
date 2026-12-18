@@ -31,14 +31,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, add_source_note
 from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import BinaryIO
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.raster import LazyRaster, SampleColor
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -62,11 +62,11 @@ _VALID_DEPTHS = {
 _BASE_CHANNELS = {_GRAYSCALE: 1, _RGB: 3, _INDEXED: 3, _GRAYSCALE_ALPHA: 2, _RGBA: 4}
 
 
-def _read_exact(stream: BinaryIO, size: int, *, context: str) -> bytes:
+def _read_exact(stream: BinaryIO, size: int, *, field: str) -> bytes:
     """Read exactly ``size`` bytes, raising ``RasterFormatError`` on truncation."""
     data = stream.read(size)
     if len(data) != size:
-        message = f"Truncated PNG while reading {context}."
+        message = f"Truncated PNG while reading {field}."
         raise RasterFormatError(message)
     return data
 
@@ -193,11 +193,11 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
     handling are left to the whole-frame decoder.
     """
     with path.open("rb") as stream:
-        if _read_exact(stream, len(_PNG_SIGNATURE), context="signature") != _PNG_SIGNATURE:
+        if _read_exact(stream, len(_PNG_SIGNATURE), field="signature") != _PNG_SIGNATURE:
             message = f"File does not contain a PNG signature: {path}"
             raise RasterFormatError(message)
 
-        header = _read_exact(stream, 8, context="IHDR chunk header")
+        header = _read_exact(stream, 8, field="IHDR chunk header")
         length, chunk_type = struct.unpack(">I4s", header)
         if chunk_type != b"IHDR":
             message = f"PNG {path} does not start with an IHDR chunk."
@@ -206,14 +206,14 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
             message = f"PNG {path} has an invalid IHDR chunk length {length}."
             raise RasterFormatError(message)
 
-        payload = _read_exact(stream, _IHDR_SIZE, context="IHDR payload")
-        _read_exact(stream, 4, context="chunk CRC")
+        payload = _read_exact(stream, _IHDR_SIZE, field="IHDR payload")
+        _read_exact(stream, 4, field="chunk CRC")
         ihdr = _parse_ihdr(path, payload)
 
         palette_entries = 0
         has_transparency = False
         while True:
-            header = _read_exact(stream, 8, context="chunk header")
+            header = _read_exact(stream, 8, field="chunk header")
             length, chunk_type = struct.unpack(">I4s", header)
             if chunk_type == b"IDAT":
                 break
@@ -229,7 +229,7 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
                 (palette_entries, has_transparency),
             )
             stream.seek(length, 1)
-            _read_exact(stream, 4, context="chunk CRC")
+            _read_exact(stream, 4, field="chunk CRC")
 
     return _png_output_metadata(
         path,
@@ -239,7 +239,7 @@ def inspect_png_header(path: Path) -> _EncodedHeader:
     )
 
 
-def read_png(path: ArtifactFile, /, *, context: ReaderErrorContext) -> LazyRaster:
+def read_png(path: ArtifactFile, /, *, identity: SourceIdentity) -> LazyRaster:
     """Read PNG pixels as one delayed whole-frame task.
 
     Metadata inspection is eager and skips ancillary payloads; pixel decoding is lazy. Computing
@@ -251,7 +251,7 @@ def read_png(path: ArtifactFile, /, *, context: ReaderErrorContext) -> LazyRaste
     path
         Validated regular PNG file. Its byte signature and header are
         validated here; file names and extensions remain reader concerns.
-    context
+    identity
         Reader and artifact identity added to inspection and delayed decoding failures.
 
     Returns
@@ -269,12 +269,12 @@ def read_png(path: ArtifactFile, /, *, context: ReaderErrorContext) -> LazyRaste
 
     Notes
     -----
-    Inspection and decoding failures keep their type and gain a note naming ``context``
+    Inspection and decoding failures keep their type and gain a note naming ``identity``
     and ``path``.
     """
     try:
         header = inspect_png_header(path)
     except (OSError, ValueError) as error:
-        add_reader_context(error, context=context, path=path)
+        add_source_note(error, identity, path)
         raise
-    return encoded_result(path, "png", header, context=context)
+    return encoded_result(path, "png", header, identity=identity)

@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pandas as pd
 import pyarrow as pa
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._schemas import (
     GEOMETRY_REPRESENTATION_DTYPE,
     STRING_DTYPE,
@@ -30,9 +27,6 @@ from spatialdata_io.readers.merscope._schemas import (
     validate_transcript_columns,
 )
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 
 class TestGeometryRepresentation:
     """Keep literal-component and union semantics explicit in categorical output."""
@@ -46,17 +40,17 @@ class TestCountColumns:
     """Treat the first source field as identity and preserve ordered features."""
 
     @pytest.mark.parametrize("first", ["cell", ""])
-    def test_order(self, tmp_path: Path, first: str) -> None:
-        assert count_columns([first, "B", "Blank-1", "A"], ArtifactFile(tmp_path / "count.csv")) == (
+    def test_order(self, first: str) -> None:
+        assert count_columns([first, "B", "Blank-1", "A"]) == (
             "B",
             "Blank-1",
             "A",
         )
 
     @pytest.mark.parametrize("columns", [[], ["cell"], ["cell", ""], ["cell", "A\x00"]])
-    def test_bad_headers(self, tmp_path: Path, columns: list[str]) -> None:
+    def test_bad_headers(self, columns: list[str]) -> None:
         with pytest.raises(ReaderFormatError):
-            count_columns(columns, ArtifactFile(tmp_path / "count.csv"))
+            count_columns(columns)
 
 
 class TestBlankColumns:
@@ -77,30 +71,27 @@ class TestBlankColumns:
 class TestValidateCellIds:
     """Retain opaque text identities; only assignments may be unassigned."""
 
-    def test_valid(self, tmp_path: Path) -> None:
-        path = ArtifactFile(tmp_path / "cells.csv")
-        validate_cell_ids(pd.Series(["001", "cell-a", str(2**63 + 1)], dtype=STRING_DTYPE), path, "cell metadata")
-        validate_cell_ids(pd.Series(["-1"], dtype=STRING_DTYPE), path, "transcripts", allow_unassigned=True)
+    def test_valid(self) -> None:
+
+        validate_cell_ids(pd.Series(["001", "cell-a", str(2**63 + 1)], dtype=STRING_DTYPE))
+        validate_cell_ids(pd.Series(["-1"], dtype=STRING_DTYPE), allow_unassigned=True)
 
     @pytest.mark.parametrize("value", [None, "", "a\x00", "-1"])
-    def test_invalid(self, tmp_path: Path, value: str | None) -> None:
+    def test_invalid(self, value: str | None) -> None:
         with pytest.raises(ReaderFormatError):
-            validate_cell_ids(
-                pd.Series([value], dtype=STRING_DTYPE), ArtifactFile(tmp_path / "cells.csv"), "cell metadata"
-            )
+            validate_cell_ids(pd.Series([value], dtype=STRING_DTYPE))
 
 
 class TestCountTypes:
-    def test_unsigned_and_exact_identity(self, tmp_path: Path) -> None:
-        types = count_types(["", "B", "A"], ArtifactFile(tmp_path / "counts.csv"))
+    def test_unsigned_and_exact_identity(self) -> None:
+        types = count_types(["", "B", "A"])
         assert types == pa.schema([("", pa.string()), ("B", pa.uint64()), ("A", pa.uint64())])
 
 
 class TestMetadataTypes:
-    def test_roles(self, tmp_path: Path) -> None:
+    def test_roles(self) -> None:
         assert metadata_types(
             ["EntityID", "center_x", "center_y", "fov", "transcript_count", "extra"],
-            ArtifactFile(tmp_path / "metadata.csv"),
         ) == {
             "EntityID": pa.string(),
             "center_x": pa.float64(),
@@ -112,10 +103,9 @@ class TestMetadataTypes:
 
 
 class TestTranscriptTypes:
-    def test_roles(self, tmp_path: Path) -> None:
+    def test_roles(self) -> None:
         assert transcript_types(
             ["gene", "global_x", "global_y", "global_z", "fov", "barcode_id", "cell_id", "transcript_id"],
-            ArtifactFile(tmp_path / "events.csv"),
         ) == {
             "gene": pa.string(),
             "global_x": pa.float64(),
@@ -130,12 +120,10 @@ class TestTranscriptTypes:
 
 class TestRequireFinite:
     @pytest.mark.parametrize("value", [None, float("inf"), float("nan")])
-    def test_invalid(self, tmp_path: Path, value: float | None) -> None:
+    def test_invalid(self, value: float | None) -> None:
         with pytest.raises(ReaderFormatError, match="missing or nonfinite"):
             require_finite(
                 pd.Series([value], dtype=pd.ArrowDtype(pa.float64())),
-                ArtifactFile(tmp_path / "metadata.csv"),
-                "cell metadata",
                 "center_x",
             )
 
@@ -143,20 +131,23 @@ class TestRequireFinite:
 class TestMetadataColumns:
     """Accept additional named annotations independently of source column order."""
 
-    def test_extra_fields(self, tmp_path: Path) -> None:
-        assert metadata_columns(
-            ["annotation", "center_y", "EntityID", "center_x"], ArtifactFile(tmp_path / "metadata.csv")
-        ) == ("annotation", "center_y", "EntityID", "center_x")
+    def test_extra_fields(self) -> None:
+        assert metadata_columns(["annotation", "center_y", "EntityID", "center_x"]) == (
+            "annotation",
+            "center_y",
+            "EntityID",
+            "center_x",
+        )
 
-    def test_missing(self, tmp_path: Path) -> None:
+    def test_missing(self) -> None:
         with pytest.raises(ReaderFormatError, match="metadata"):
-            metadata_columns(["EntityID"], ArtifactFile(tmp_path / "metadata.csv"))
+            metadata_columns(["EntityID"])
 
 
 class TestNormalizeMetadata:
     """Interpret known physical fields and preserve extra annotation spellings."""
 
-    def test_typed_fields_and_nullable_integers(self, tmp_path: Path) -> None:
+    def test_typed_fields_and_nullable_integers(self) -> None:
         frame = pd.DataFrame(
             {
                 "EntityID": ["a", "b"],
@@ -171,12 +162,10 @@ class TestNormalizeMetadata:
         )
         frame = (
             pa.Table.from_pandas(frame)
-            .cast(
-                pa.schema(list(metadata_types(frame.columns.tolist(), ArtifactFile(tmp_path / "metadata.csv")).items()))
-            )
+            .cast(pa.schema(list(metadata_types(frame.columns.tolist()).items())))
             .to_pandas(types_mapper=pd.ArrowDtype)
         )
-        result = normalize_metadata(frame, ArtifactFile(tmp_path / "metadata.csv"))
+        result = normalize_metadata(frame)
         assert result.index.tolist() == ["a", "b"]
         assert result.index.name is None
         assert result["center_x"].dtype == pd.ArrowDtype(pa.float64())
@@ -198,20 +187,20 @@ class TestNormalizeMetadata:
             ("transcript_count", ["nan", "2"]),
         ],
     )
-    def test_invalid(self, tmp_path: Path, column: str, values: list[str | None]) -> None:
+    def test_invalid(self, column: str, values: list[str | None]) -> None:
         frame = pd.DataFrame(
             {"EntityID": ["a", "b"], "center_x": ["1", "2"], "center_y": ["3", "4"], column: values}, dtype=STRING_DTYPE
         )
-        types = metadata_types(frame.columns.tolist(), ArtifactFile(tmp_path / "metadata.csv"))
+        types = metadata_types(frame.columns.tolist())
         frame = pa.Table.from_pandas(frame).cast(pa.schema(list(types.items()))).to_pandas(types_mapper=pd.ArrowDtype)
         with pytest.raises(ReaderFormatError):
-            normalize_metadata(frame, ArtifactFile(tmp_path / "metadata.csv"))
+            normalize_metadata(frame)
 
 
 class TestBoundaryColumns:
     """Validate the Parquet schema, ignoring the payload types of unused fields."""
 
-    def test_projection(self, tmp_path: Path) -> None:
+    def test_projection(self) -> None:
         schema = pa.schema(
             [
                 ("extra", pa.struct([("data", pa.float64())])),
@@ -222,9 +211,9 @@ class TestBoundaryColumns:
                 ("ZLevel", pa.float64()),
             ]
         )
-        path = ArtifactFile(tmp_path / "cells.parquet")
-        assert boundary_columns(schema, path, include_z_level=False) == ("EntityID", "ZIndex", "Geometry", "Type")
-        assert boundary_columns(schema.remove(2), path, include_z_level=True) == (
+
+        assert boundary_columns(schema, include_z_level=False) == ("EntityID", "ZIndex", "Geometry", "Type")
+        assert boundary_columns(schema.remove(2), include_z_level=True) == (
             "EntityID",
             "ZIndex",
             "Geometry",
@@ -232,33 +221,32 @@ class TestBoundaryColumns:
         )
 
     @pytest.mark.parametrize("z_type", [pa.int64(), pa.float64(), pa.null(), pa.dictionary(pa.int8(), pa.uint64())])
-    def test_accepts_nullable_integer_planes(self, tmp_path: Path, z_type: pa.DataType) -> None:
+    def test_accepts_nullable_integer_planes(self, z_type: pa.DataType) -> None:
         schema = pa.schema([("Geometry", pa.large_binary()), ("EntityID", pa.large_string()), ("ZIndex", z_type)])
-        assert boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet"), include_z_level=True) == (
+        assert boundary_columns(schema, include_z_level=True) == (
             "EntityID",
             "ZIndex",
             "Geometry",
         )
 
     @pytest.mark.parametrize("z_type", [pa.bool_(), pa.string(), pa.dictionary(pa.int8(), pa.string())])
-    def test_rejects_unsupported_plane_types(self, tmp_path: Path, z_type: pa.DataType) -> None:
+    def test_rejects_unsupported_plane_types(self, z_type: pa.DataType) -> None:
         schema = pa.schema([("Geometry", pa.binary()), ("EntityID", pa.uint64()), ("ZIndex", z_type)])
         with pytest.raises(ReaderFormatError, match="ZIndex dtype"):
-            boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet"), include_z_level=False)
+            boundary_columns(schema, include_z_level=False)
 
-    def test_rejects_text_heights_for_plane_shapes(self, tmp_path: Path) -> None:
+    def test_rejects_text_heights_for_plane_shapes(self) -> None:
         schema = pa.schema(
             [("EntityID", pa.uint64()), ("Geometry", pa.binary()), ("ZIndex", pa.uint8()), ("ZLevel", pa.string())]
         )
         with pytest.raises(ReaderFormatError, match="ZLevel dtype"):
-            boundary_columns(schema, ArtifactFile(tmp_path / "cells.parquet"), include_z_level=True)
+            boundary_columns(schema, include_z_level=True)
 
     @pytest.mark.parametrize("names", [["EntityID"], ["EntityID", "ZIndex", "Geometry", "ZIndex"]])
-    def test_missing_or_repeated(self, tmp_path: Path, names: list[str]) -> None:
+    def test_missing_or_repeated(self, names: list[str]) -> None:
         with pytest.raises(ReaderFormatError):
             boundary_columns(
                 pa.schema([(name, pa.string()) for name in names]),
-                ArtifactFile(tmp_path / "cells.parquet"),
                 include_z_level=False,
             )
 
@@ -268,10 +256,10 @@ class TestValidateOutputAnnotations:
 
     @pytest.mark.parametrize("column", ["region", "slide", "dataset_id", "cells_region"])
     @pytest.mark.parametrize("value", ["conflict", None])
-    def test_conflicts(self, tmp_path: Path, column: str, value: str | None) -> None:
+    def test_conflicts(self, column: str, value: str | None) -> None:
         frame = pd.DataFrame({column: [value]}, dtype=STRING_DTYPE)
         with pytest.raises(ReaderFormatError, match="conflicting source"):
-            validate_output_annotations(frame, {column: "expected"}, path=ArtifactFile(tmp_path / "metadata.csv"))
+            validate_output_annotations(frame, {column: "expected"})
 
 
 class TestNormalizeBoundaryPlanes:
@@ -287,38 +275,36 @@ class TestNormalizeBoundaryPlanes:
             (pa.array([2**64 - 1], type=pa.uint64()), [2**64 - 1]),
         ],
     )
-    def test_nullable_plane_annotations(self, tmp_path: Path, planes: pa.Array, expected: list[int | None]) -> None:
-        result = normalize_boundary_planes(planes, ArtifactFile(tmp_path / "cells.parquet"))
+    def test_nullable_plane_annotations(self, planes: pa.Array, expected: list[int | None]) -> None:
+        result = normalize_boundary_planes(planes)
         assert result.type == pa.uint64()
         assert result.to_pylist() == expected
 
     @pytest.mark.parametrize("plane", [-1, 0.5, float(2**64)])
-    def test_rejects_unrepresentable_indices(self, tmp_path: Path, plane: float) -> None:
+    def test_rejects_unrepresentable_indices(self, plane: float) -> None:
         with pytest.raises(ReaderFormatError, match="invalid ZIndex"):
-            normalize_boundary_planes(pa.array([plane]), ArtifactFile(tmp_path / "cells.parquet"))
+            normalize_boundary_planes(pa.array([plane]))
 
 
 class TestNormalizeBoundaryLevels:
-    def test_keeps_signed_and_nullable_heights(self, tmp_path: Path) -> None:
-        result = normalize_boundary_levels(pa.array([-2.5, None, 4.5]), ArtifactFile(tmp_path / "cells.parquet"))
+    def test_keeps_signed_and_nullable_heights(self) -> None:
+        result = normalize_boundary_levels(pa.array([-2.5, None, 4.5]))
         assert result.type == pa.float64()
         assert result.to_pylist() == [-2.5, None, 4.5]
 
     @pytest.mark.parametrize("level", [float("inf"), float("nan"), 2**63 - 1])
-    def test_rejects_nonfinite_or_unrepresentable_heights(self, tmp_path: Path, level: float) -> None:
+    def test_rejects_nonfinite_or_unrepresentable_heights(self, level: float) -> None:
         with pytest.raises(ReaderFormatError, match="ZLevel"):
-            normalize_boundary_levels(pa.array([level]), ArtifactFile(tmp_path / "cells.parquet"))
+            normalize_boundary_levels(pa.array([level]))
 
 
 class TestNormalizeBoundaryIds:
     """Validate exact cell identities and their optional entity types."""
 
     @pytest.mark.parametrize("batch", [False, True])
-    def test_repeated_large_ids(self, tmp_path: Path, *, batch: bool) -> None:
+    def test_repeated_large_ids(self, *, batch: bool) -> None:
         table = pa.table({"EntityID": [2**63 - 1, 2**63 - 1], "Type": ["cell", "Cell"]})
-        result = normalize_boundary_ids(
-            table.to_batches()[0] if batch else table, ArtifactFile(tmp_path / "cells.parquet")
-        )
+        result = normalize_boundary_ids(table.to_batches()[0] if batch else table)
         assert result.tolist() == [str(2**63 - 1)] * 2
         assert result.name == "EntityID"
 
@@ -330,15 +316,15 @@ class TestNormalizeBoundaryIds:
             pa.table({"EntityID": pa.array([], type=pa.string())}),
         ],
     )
-    def test_invalid(self, tmp_path: Path, table: pa.Table) -> None:
+    def test_invalid(self, table: pa.Table) -> None:
         with pytest.raises(ReaderFormatError):
-            normalize_boundary_ids(table, ArtifactFile(tmp_path / "cells.parquet"))
+            normalize_boundary_ids(table)
 
 
 class TestValidateTranscriptColumns:
     """Project global coordinates and source annotations without local XY collisions."""
 
-    def test_optional_projection(self, tmp_path: Path) -> None:
+    def test_optional_projection(self) -> None:
         columns = [
             "",
             "x",
@@ -352,7 +338,7 @@ class TestValidateTranscriptColumns:
             "transcript_id",
             "cell_id",
         ]
-        assert validate_transcript_columns(columns, ArtifactFile(tmp_path / "tx.csv")) == (
+        assert validate_transcript_columns(columns) == (
             "gene",
             "global_x",
             "global_y",
@@ -363,6 +349,6 @@ class TestValidateTranscriptColumns:
             "transcript_id",
         )
 
-    def test_missing(self, tmp_path: Path) -> None:
+    def test_missing(self) -> None:
         with pytest.raises(ReaderFormatError):
-            validate_transcript_columns(["gene", "x", "y"], ArtifactFile(tmp_path / "tx.csv"))
+            validate_transcript_columns(["gene", "x", "y"])

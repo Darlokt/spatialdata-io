@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from dask.callbacks import Callback
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _explorer_transcripts as explorer
 from tests.integration.readers.xenium import _fixtures as fx
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.metadata.json import JsonValue
 
-CONTEXT = ReaderErrorContext("xenium", "Explorer transcripts", "6.0")
+CONTEXT = SourceIdentity("xenium", "Explorer transcripts", "6.0")
 
 
 def _read(path: Path) -> tuple[dd.DataFrame, dict[str, JsonValue]]:
@@ -148,7 +148,7 @@ def test_reserved_categories_without_matrix(tmp_path: Path) -> None:
         pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as error,
     ):
         explorer.read_explorer_transcripts(ArtifactFile(path), features=None, context=CONTEXT)
-    assert error.value.path == path
+    assert any(str(path) in note for note in error.value.__notes__)
     assert not tasks
 
 

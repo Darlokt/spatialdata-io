@@ -6,10 +6,11 @@ from typing import TYPE_CHECKING
 
 import dask.array as da
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.raster import LazyRaster
     from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
 
@@ -155,7 +156,7 @@ def normalize_raster_axes(
     return result.transpose(tuple(remaining.index(axis) for axis in target_axes))
 
 
-def normalize_yx_plane(raster: LazyRaster | TiffRaster, /, *, context: ReaderErrorContext) -> da.Array:
+def normalize_yx_plane(raster: LazyRaster | TiffRaster, /) -> da.Array:
     """Return one lazy YX plane, dropping only named singleton nonspatial axes.
 
     Report incompatible file axes against the source artifact. The reader
@@ -164,6 +165,5 @@ def normalize_yx_plane(raster: LazyRaster | TiffRaster, /, *, context: ReaderErr
     try:
         return normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     except ValueError as error:
-        raise context.error(
-            raster.path, found=str(error), expected="one YX plane with only singleton nonspatial axes"
-        ) from error
+        message = f"Expected one YX plane with only singleton nonspatial axes. Found {error!s}."
+        raise ReaderFormatError(message) from error

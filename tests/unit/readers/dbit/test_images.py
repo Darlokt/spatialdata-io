@@ -10,7 +10,7 @@ import pytest
 import tifffile
 from xarray import DataArray, DataTree
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -24,9 +24,6 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 DEFAULT_OPTIONS = make_raster_options()
-
-
-_RASTER_CONTEXT = ReaderErrorContext("test", "raster")
 
 
 def _image(path: Path) -> ImageSource:
@@ -155,8 +152,7 @@ class TestReadImage:
 
         with pytest.raises(ReaderFormatError, match="Axis 'q'") as caught:
             read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
-        assert caught.value.context == ReaderErrorContext("dbit", "tissue image")
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert type(caught.value.__cause__) is ValueError
 
         image, _ = read_image(
@@ -174,8 +170,8 @@ class TestReadImage:
             read_image(_image(path), "sample", data_axes="YX", tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
 
         assert type(caught.value) is ValueError
-        context = ReaderErrorContext("dbit", "tissue image")
-        assert caught.value.__notes__ == [f"While handling {context.describe(path=path)}."]
+
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_axis_reinterpreted_as_channels_gets_positions(self, tmp_path: Path) -> None:
         path = tmp_path / "image.ome.tif"
@@ -231,7 +227,7 @@ class TestReadImage:
             metadata={"axes": "CYX", "Channel": {"Name": ["a", "b"]}},
         )
 
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
         assert metadata.ome is not None
         metadata.ome.images[0].pixels.channels.pop()
         mocker.patch("spatialdata_io.readers.dbit._images.inspect_tiff", return_value=metadata)
@@ -249,8 +245,7 @@ class TestReadImage:
                 _image(path), "sample", data_axes=None, tiff_series=series, tiff_level=level, raster=DEFAULT_OPTIONS
             )
 
-        context = ReaderErrorContext("dbit", "tissue image")
-        assert caught.value.__notes__ == [f"While handling {context.describe(path=path)}."]
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_several_series_require_a_selection(self, tmp_path: Path) -> None:
         path = tmp_path / "image.tif"
@@ -258,10 +253,9 @@ class TestReadImage:
             writer.write(np.zeros((5, 6), dtype=np.uint8), metadata={"axes": "YX"})
             writer.write(np.full((3, 4), 9, dtype=np.uint16), metadata={"axes": "YX"})
 
-        with pytest.raises(ReaderFormatError, match="found 2 TIFF series") as caught:
+        with pytest.raises(ReaderFormatError, match="2 TIFF series") as caught:
             read_image(_image(path), "sample", data_axes=None, tiff_series=None, tiff_level=0, raster=DEFAULT_OPTIONS)
-        assert caught.value.expected == "one TIFF series or an explicit tiff_series selection"
-        assert caught.value.context == ReaderErrorContext("dbit", "tissue image")
+        assert "one TIFF series or an explicit tiff_series selection" in str(caught.value)
 
         for series, expected in ((0, np.zeros((1, 5, 6), dtype=np.uint8)), (1, np.full((1, 3, 4), 9, np.uint16))):
             image, _ = read_image(

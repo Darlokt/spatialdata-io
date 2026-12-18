@@ -1,4 +1,4 @@
-"""Read owned H5AD files and preserve categorical palettes during name repair.
+"""Preserve categorical palettes during name repair.
 
 Readers select retained columns and reserved names, then add any derived
 annotations. Expression normalization follows these mutations.
@@ -9,31 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-import anndata as ad
 import pandas as pd
 
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-
-
-def read_owned_h5ad(path: ArtifactFile, /, *, context: ReaderErrorContext) -> ad.AnnData:
-    """Read an eager H5AD and annotate AnnData decoding failures with the source.
-
-    The reader owns the result and normalizes expression after its final
-    mutations. Preserve the original exception type and traceback, including
-    registry errors from unknown encodings.
-    """
-    try:
-        return ad.read_h5ad(path)
-    except Exception as error:
-        add_reader_context(error, context=context, path=path)
-        raise
+    import anndata as ad
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,15 +43,15 @@ class CategoricalPalettes:
                         owners[axis, column, colors[name]] = f"{axis}[{name!r}] and {name}_colors"
         return cls(owners)
 
-    def validate(self, table: ad.AnnData, /, *, context: ReaderErrorContext, path: Path) -> None:
+    def validate(self, table: ad.AnnData, /) -> None:
         """Reject detached, redirected or newly claimed palettes on the finished annotations."""
         before = self.owners
         after = self.capture(table).owners
         if before.keys() != after.keys():
             lost = [before[key] for key in sorted(before.keys() - after.keys())]
             gained = [after[key] for key in sorted(after.keys() - before.keys())]
-            raise context.error(
-                path,
-                found=f"changed palette ownership, lost {lost!r}, gained {gained!r}",
-                expected="stable categorical palettes, rename source columns and palettes together",
+            message = (
+                f"Expected stable categorical palettes, rename source columns and palettes together. "
+                f"Found changed palette ownership, lost {lost!r}, gained {gained!r}."
             )
+            raise ReaderFormatError(message)

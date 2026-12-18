@@ -20,7 +20,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.curio import _tables
 from spatialdata_io.readers.curio._geometry import make_circles
-from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, METRICS, discover_layout
+from spatialdata_io.readers.curio._layout import discover_layout
 from spatialdata_io.readers.curio._tables import (
     _add_moran,
     _cluster_labels,
@@ -56,8 +56,7 @@ class TestReports:
         path.write_bytes(b"Metric,Value,Category,Other\nReads,007,QC," + field + b"\n")
         with pytest.raises(ReaderFormatError) as error:
             _read_metrics(path)
-        assert error.value.path == path
-        assert error.value.context == METRICS
+        assert any(str(path) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("records", ["", ",1,QC\n", "Reads,2,\n", "Reads,1,QC\nReads,2,QC\n"])
     def test_metric_keys(self, tmp_path: Path, records: str) -> None:
@@ -73,8 +72,7 @@ class TestReports:
         opened = mocker.spy(Path, "open")
         with pytest.raises(ReaderFormatError) as error:
             _read_cluster_features(path)
-        assert error.value.context == CLUSTER_FEATURES
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
         assert opened.spy_return_list
         assert all(stream.closed for stream in opened.spy_return_list)
 
@@ -124,7 +122,7 @@ class TestAssignments:
         path.write_text(rows, encoding="utf-8")
         with pytest.raises(ReaderFormatError, match="cluster assignments") as error:
             _cluster_labels(pd.Index(["a", "b"]), path)
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
 
 class TestMoran:
@@ -216,7 +214,9 @@ class TestBuildBeads:
             curio(tmp_path, analysis=True)
 
     @pytest.mark.parametrize("error", [KeyError, IORegistryError])
-    def test_hdf5_failure_names_input(self, tmp_path: Path, error: type[Exception]) -> None:
+    def test_hdf5_failure_names_input_and_closes(
+        self, tmp_path: Path, error: type[Exception], mocker: MockerFixture
+    ) -> None:
         write_curio(tmp_path)
         path = tmp_path / "sample_anndata.h5ad"
         with h5py.File(path, "a") as source:
@@ -224,8 +224,10 @@ class TestBuildBeads:
                 del source["obs/bead_id"]
             else:
                 source["X"].attrs["encoding-type"] = "unknown"
+        opened = mocker.spy(h5py, "File")
         with pytest.raises(error) as caught:
             curio(tmp_path)
+        assert not opened.spy_return.id.valid
         assert any("curio" in note and str(path) in note for note in caught.value.__notes__)
 
     def test_materialized_target_must_match(self, tmp_path: Path, mocker: MockerFixture) -> None:

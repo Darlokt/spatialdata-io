@@ -26,7 +26,6 @@ TIFF and its temporary stores before returning either selection.
 
 from __future__ import annotations
 
-import struct
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from operator import index
@@ -37,7 +36,7 @@ import numpy as np
 import tifffile
 import zarr
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff._ome import (
     has_tiff_signature,
     parse_ome_xml,
@@ -59,7 +58,6 @@ if TYPE_CHECKING:
     from ome_types import OME
     from tifffile.zarr import ZarrTiffStore
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.raster import SampleColor
     from spatialdata_io.readers._utils.image.tiff._rows import TiffImage
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -366,7 +364,6 @@ def inspect_tiff(
     path: ArtifactFile,
     /,
     *,
-    context: ReaderErrorContext,
     include_pages: bool = False,
     include_base_planes: bool = False,
     include_imagej_labels: bool = False,
@@ -379,8 +376,6 @@ def inspect_tiff(
         Validated regular file holding a classic TIFF, OME-TIFF, BigTIFF, or
         BTF source. Format bytes, rather than the file-name suffix, determine
         whether the source is a TIFF.
-    context
-        Reader and artifact identity added to inspection failures.
     include_pages
         Inspect physical top-level IFDs and their selected standard tags in
         file order. Use their indices with :func:`select_page`.
@@ -422,11 +417,9 @@ def inspect_tiff(
     use different codecs or byte orders when this contract holds.
     A selected SubIFD level retains its own shape and does not inherit that
     grid directly.
-    Failures keep their type and gain a note naming ``context`` and ``path``.
     """
     metadata = inspect_tiff_if_recognized(
         path,
-        context=context,
         include_pages=include_pages,
         include_base_planes=include_base_planes,
         include_imagej_labels=include_imagej_labels,
@@ -434,7 +427,6 @@ def inspect_tiff(
     if metadata is None:
         message = f"File does not contain a classic TIFF or BigTIFF signature: {path}"
         error = RasterFormatError(message)
-        add_reader_context(error, context=context, path=path)
         raise error
     return metadata
 
@@ -443,31 +435,24 @@ def inspect_tiff_if_recognized(
     path: ArtifactFile,
     /,
     *,
-    context: ReaderErrorContext,
     include_pages: bool = False,
     include_base_planes: bool = False,
     include_imagej_labels: bool = False,
 ) -> TiffMetadata | None:
     """Inspect a TIFF by content. Return None for other signatures and propagate failures of recognized TIFFs."""
-    try:
-        if not has_tiff_signature(path):
-            return None
-        return _inspect(
-            path,
-            context=context,
-            include_pages=include_pages,
-            include_base_planes=include_base_planes,
-            include_imagej_labels=include_imagej_labels,
-        )
-    except (OSError, ValueError, struct.error) as error:
-        add_reader_context(error, context=context, path=path)
-        raise
+    if not has_tiff_signature(path):
+        return None
+    return _inspect(
+        path,
+        include_pages=include_pages,
+        include_base_planes=include_base_planes,
+        include_imagej_labels=include_imagej_labels,
+    )
 
 
 def _inspect(
     path: ArtifactFile,
     *,
-    context: ReaderErrorContext,
     include_pages: bool,
     include_base_planes: bool,
     include_imagej_labels: bool,
@@ -508,18 +493,16 @@ def _inspect(
                 validate_ome_grid(
                     ome.images[series_index].pixels,
                     dict(zip(base.axes, base.shape, strict=True)),
-                    context=context,
-                    path=path,
                 )
 
                 # tifffile falls back to generic series when it rejects the OME
                 # mapping. Equal series counts alone do not prove association.
                 if series.kind != "ome":
-                    raise context.error(
-                        path,
-                        found=f"OME image {series_index} backed by a {series.kind!r} fallback series",
-                        expected="an OME image mapped to its declared TIFF planes",
+                    message = (
+                        f"Expected an OME image mapped to its declared TIFF planes. "
+                        f"Found OME image {series_index} backed by a {series.kind!r} fallback series."
                     )
+                    raise ReaderFormatError(message)
 
             series_metadata.append(TiffSeriesMetadata(levels=levels))
 

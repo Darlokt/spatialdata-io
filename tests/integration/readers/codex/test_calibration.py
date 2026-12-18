@@ -46,8 +46,7 @@ class TestCodexCalibration:
             tifffile.tiffcomment(path, description.replace('SizeX="4"', f'SizeX="{size_x}"'))
             with pytest.raises(ReaderFormatError, match=r"OME X dimension 5.*base raster") as caught:
                 codex(tmp_path, elements=("fullres_image",), scale_factors=())
-            assert caught.value.context.reader == "codex"
-            assert caught.value.path == path
+            assert any(str(path) in note for note in caught.value.__notes__)
             return
 
         executed: list[object] = []

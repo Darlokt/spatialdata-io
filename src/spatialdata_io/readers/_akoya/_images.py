@@ -50,6 +50,7 @@ from spatialdata_io.readers._akoya._metadata import (
     text,
 )
 from spatialdata_io.readers._akoya._transforms import Placement, scan_grid
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import raster_channel_names
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
@@ -64,7 +65,7 @@ if TYPE_CHECKING:
     import numpy as np
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata, TiffPageMetadata
     from spatialdata_io.readers._utils.metadata.json import JsonValue
@@ -160,9 +161,7 @@ def _spatial_shape(page: TiffPageMetadata) -> tuple[int, int]:
     return page.shape[axes.index("Y")], page.shape[axes.index("X")]
 
 
-def _validate_pages(
-    pages: Sequence[TiffPageMetadata], *, context: ReaderErrorContext, path: ArtifactFile
-) -> tuple[int, int]:
+def _validate_pages(pages: Sequence[TiffPageMetadata]) -> tuple[int, int]:
     """Return the shared YX shape of the full-resolution measurement pages.
 
     Permit RGB samples on a single page or one BlackIsZero plane per channel.
@@ -179,19 +178,19 @@ def _validate_pages(
         )
         mono_page = page.samples_per_pixel == 1 and axes == _TIFF_MONO_AXES and page.photometric == _BLACK_IS_ZERO
         if not (color_page or mono_page) or page.orientation not in {None, 1} or page.dtype.kind not in "iuf":
-            raise context.error(
-                path,
-                found=f"IFD {page.index} with axes {page.axes}, {page.samples_per_pixel} samples, "
-                f"dtype {page.dtype}, photometric {page.photometric}, and TIFF orientation {page.orientation}",
-                expected="one top-left RGB page or BlackIsZero top-left YX pages with real numeric pixels",
+            message = (
+                f"Expected one top-left RGB page or BlackIsZero top-left YX pages with real numeric pixels. "
+                f"Found IFD {page.index} with axes {page.axes}, {page.samples_per_pixel} samples, dtype "
+                f"{page.dtype}, photometric {page.photometric}, and TIFF orientation {page.orientation}."
             )
+            raise ReaderFormatError(message)
 
         if page.dtype != first.dtype or _spatial_shape(page) != _spatial_shape(first):
-            raise context.error(
-                path,
-                found=f"mismatched shape or dtype in full-resolution IFD {page.index}",
-                expected="matching spatial shapes and dtypes for all full-resolution channels",
+            message = (
+                f"Expected matching spatial shapes and dtypes for all full-resolution channels. "
+                f"Found mismatched shape or dtype in full-resolution IFD {page.index}."
             )
+            raise ReaderFormatError(message)
 
     return _spatial_shape(first)
 
@@ -232,8 +231,6 @@ def _channels(
     descriptions: Sequence[ET.Element],
     *,
     cim: bool,
-    context: ReaderErrorContext,
-    path: ArtifactFile,
 ) -> tuple[QpiChannel, ...]:
     """Match acquisition records to measured channels in physical page order.
 
@@ -249,26 +246,25 @@ def _channels(
 
     markers = [text(root, "Biomarker") for root in descriptions]
     if any(value is not None and portable_text(value) is None for value in markers):
-        raise context.error(path, found="unsafe Biomarker", expected="portable target identifiers")
+        message = "Expected portable target identifiers. Found unsafe Biomarker."
+        raise ReaderFormatError(message)
     bands = [portable_text(text(root, "Name")) for root in descriptions]
     names = [marker or band for marker, band in zip(markers, bands, strict=True)]
     ids = _channel_ids(colors or [name or f"channel_{i}" for i, name in enumerate(names)])
 
-    cycles = [declared_index(root, "ImagingCycle", context=context, path=path) for root in descriptions]
-    records = match_profile(
-        names, profile_channels(descriptions[0], context=context, path=path), cim_cycles=cycles if cim else None
-    )
+    cycles = [declared_index(root, "ImagingCycle") for root in descriptions]
+    records = match_profile(names, profile_channels(descriptions[0]), cim_cycles=cycles if cim else None)
 
     channels = []
     for i, (page, root, profile) in enumerate(zip(pages, descriptions, records, strict=True)):
         cycle = cycles[i]
         if cim and profile is not None and profile.cycle is not None:
             if cycle is not None and cycle != profile.cycle - 1:
-                raise context.error(
-                    path,
-                    found=f"IFD {page.index} page cycle {cycle}, CIM profile cycle {profile.cycle}",
-                    expected="zero-based ImagingCycle equal to one-based CIM profile cycle minus one",
+                message = (
+                    f"Expected zero-based ImagingCycle equal to one-based CIM profile cycle minus one. "
+                    f"Found IFD {page.index} page cycle {cycle}, CIM profile cycle {profile.cycle}."
                 )
+                raise ReaderFormatError(message)
             cycle = profile.cycle - 1
 
         quantities = page_quantities(root)
@@ -294,7 +290,7 @@ def _channels(
 
 
 def _full_resolution(
-    metadata: TiffMetadata, *, context: ReaderErrorContext
+    metadata: TiffMetadata, *, context: SourceIdentity
 ) -> tuple[tuple[TiffPageMetadata, ...], tuple[ET.Element, ...], tuple[str | None, ...]]:
     """Return aligned measurement pages, XML descriptions and optional versions.
 
@@ -304,41 +300,45 @@ def _full_resolution(
     """
     pages = metadata.pages or ()
     if not pages or not pages[0].software.startswith("PerkinElmer-QPI"):
-        raise context.error(
-            metadata.path,
-            found="a TIFF without the QPI Software signature",
-            expected="a TIFF whose first Software tag begins with PerkinElmer-QPI",
+        message = (
+            "Expected a TIFF whose first Software tag begins with PerkinElmer-QPI. "
+            "Found a TIFF without the QPI Software signature."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, metadata.path)
+        raise failure
 
     full_pages: list[TiffPageMetadata] = []
     full_descriptions: list[ET.Element] = []
     versions: list[str | None] = []
     for page in pages:
-        root, image_type = parse_description(
-            page.description, page_index=page.index, context=context, path=metadata.path
-        )
+        with reading(context, metadata.path):
+            root, image_type = parse_description(
+                page.description,
+                page_index=page.index,
+            )
         if image_type != "FullResolution":
             continue
 
-        number = declared_index(root, "DescriptionVersion", context=context, path=metadata.path)
+        with reading(context, metadata.path):
+            number = declared_index(root, "DescriptionVersion")
         version = str(number) if number is not None else None
         if not full_pages:
-            context = replace(context, detected_version=version)
+            context = replace(context, version=version)
 
         versions.append(version)
         full_pages.append(page)
         full_descriptions.append(root)
 
     if not full_pages:
-        raise context.error(
-            metadata.path,
-            found="no FullResolution pages",
-            expected="at least one IFD declaring ImageType FullResolution",
-        )
+        message = "Expected at least one IFD declaring ImageType FullResolution. Found no FullResolution pages."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, metadata.path)
+        raise failure
     return tuple(full_pages), tuple(full_descriptions), tuple(versions)
 
 
-def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext, path: ArtifactFile) -> str | None:
+def _slide_id(descriptions: Sequence[ET.Element]) -> str | None:
     """Return the consistent known slide identifier shared by the full-resolution pages."""
     # Unknown values cannot establish that separately saved scans share a slide.
     slides = {
@@ -347,15 +347,15 @@ def _slide_id(descriptions: Sequence[ET.Element], *, context: ReaderErrorContext
         if (slide := text(root, "SlideID")) is not None and slide.casefold() not in {"unknown", "none", "n/a"}
     }
     if len(slides) > 1 or any(portable_text(slide) is None for slide in slides):
-        raise context.error(
-            path,
-            found="conflicting SlideID fields or unsafe identifiers in the full-resolution pages",
-            expected="one slide per full-resolution scan",
+        message = (
+            "Expected one slide per full-resolution scan. "
+            "Found conflicting SlideID fields or unsafe identifiers in the full-resolution pages."
         )
+        raise ReaderFormatError(message)
     return next(iter(slides), None)
 
 
-def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext, grid_only: bool = False) -> QpiScan:
+def inspect_scan(path: ArtifactFile, *, context: SourceIdentity, grid_only: bool = False) -> QpiScan:
     """Inspect a scan's acquisition metadata and grid without decoding pixels.
 
     A scan-wide version requires agreement on every measured page. A single
@@ -363,48 +363,51 @@ def inspect_scan(path: ArtifactFile, *, context: ReaderErrorContext, grid_only: 
     With ``grid_only=True``, skip reagent matching and return no channels.
     Calibration, slide identity and acquisition consistency still apply.
     """
-    metadata = inspect_tiff(path, context=context, include_pages=True)
+    with reading(context, path):
+        metadata = inspect_tiff(path, include_pages=True)
     pages, descriptions, versions = _full_resolution(metadata, context=context)
     version = versions[0] if len(set(versions)) == 1 else None
 
     known_versions = set(versions) - {None}
-    context = replace(context, detected_version=next(iter(known_versions)) if len(known_versions) == 1 else None)
+    context = replace(context, version=next(iter(known_versions)) if len(known_versions) == 1 else None)
 
     generations = {scan_generation(root) for root in descriptions} - {"qpi_other"}
     if len(generations) > 1 or (
         any(g.startswith("fusion") for g in generations)
         and any(root.find("ScanProfile/ExperimentV4") is not None for root in descriptions)
     ):
-        raise context.error(
-            path,
-            found=f"conflicting acquisition generations {sorted(generations)}",
-            expected="a single QPI acquisition family and generation",
+        message = (
+            f"Expected a single QPI acquisition family and generation. "
+            f"Found conflicting acquisition generations {sorted(generations)}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
     generation = next(iter(generations), "qpi_other")
 
     # The first measured page carries the scan-wide profile.
     baseline = descriptions[0]
-    shape = _validate_pages(pages, context=context, path=path)
-    calibrated, stage = scan_grid(pages, context=context, path=path)
+    with reading(context, path):
+        shape = _validate_pages(pages)
+        calibrated, stage = scan_grid(pages)
     nominal = nominal_pixel_size_um(baseline)
 
-    return QpiScan(
-        tiff=metadata,
-        pages=tuple(page.index for page in pages),
-        shape=shape,
-        dtype=pages[0].dtype,
-        generation=generation,
-        page_versions=versions,
-        format_version=version,
-        software=portable_text(text(baseline, "AcquisitionSoftware")),
-        slide_id=_slide_id(descriptions, context=context, path=path),
-        pixel_size_um=calibrated,
-        nominal_pixel_size_um=nominal,
-        stage_position_um=stage,
-        channels=()
-        if grid_only
-        else _channels(pages, descriptions, cim=generation == "cim_qptiff", context=context, path=path),
-    )
+    with reading(context, path):
+        return QpiScan(
+            tiff=metadata,
+            pages=tuple(page.index for page in pages),
+            shape=shape,
+            dtype=pages[0].dtype,
+            generation=generation,
+            page_versions=versions,
+            format_version=version,
+            software=portable_text(text(baseline, "AcquisitionSoftware")),
+            slide_id=_slide_id(descriptions),
+            pixel_size_um=calibrated,
+            nominal_pixel_size_um=nominal,
+            stage_position_um=stage,
+            channels=() if grid_only else _channels(pages, descriptions, cim=generation == "cim_qptiff"),
+        )
 
 
 def display_names(scan: QpiScan, names: tuple[str, ...] | None) -> tuple[str, ...]:
@@ -419,13 +422,14 @@ def display_names(scan: QpiScan, names: tuple[str, ...] | None) -> tuple[str, ..
     return names
 
 
-def _read_pixels(scan: QpiScan, context: ReaderErrorContext) -> da.Array:
+def _read_pixels(scan: QpiScan, context: SourceIdentity) -> da.Array:
     """Build a lazy CYX array from the selected physical pages in channel order."""
     # Read the XML-selected IFDs directly. A series read would rebuild the
     # complete QPI series and pyramid index for every requested source tile.
-    rasters = (read_tiff(select_page(scan.tiff, page, context=context), context=context) for page in scan.pages)
+    rasters = (read_tiff(select_page(scan.tiff, page), identity=context) for page in scan.pages)
     if len(scan.pages) == 1:
-        return normalize_cyx_image(next(rasters), None, context=context)[0]
+        with reading(context):
+            return normalize_cyx_image(next(rasters), None)[0]
     planes = [normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x")) for raster in rasters]
     return da.stack(planes, axis=0)
 
@@ -436,10 +440,10 @@ def read_scan(
     options: RasterOptions,
     channel_names: tuple[str, ...],
     placement: Placement,
-    context: ReaderErrorContext,
+    context: SourceIdentity,
 ) -> DataArray | DataTree:
     """Construct one lazy QPI CYX image and optional generated pyramid."""
-    pixels = _read_pixels(scan, replace(context, detected_version=scan.format_version))
+    pixels = _read_pixels(scan, replace(context, version=scan.format_version))
     scale_factors = options.image_scale_factors(pixels, element=f"QPI scan {scan.tiff.path.name!r}")
     return Image2DModel.parse(
         pixels,

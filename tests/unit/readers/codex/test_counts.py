@@ -175,7 +175,7 @@ class TestReadCellTable:
         path = tmp_path / "cells.csv"
         path.write_bytes(b"cell_id,region,x,y,cyc001_ch001,note\n1,1,0,0,1,\xff\n")
 
-        with pytest.raises(ReaderFormatError, match=r"artifact 'cell table'.*UTF.?8"):
+        with pytest.raises(ReaderFormatError, match=r"UTF.?8"):
             read_cells(_source(path), full=True)
 
     def test_open_failure_has_reader_context(self, tmp_path: Path, mocker: MockerFixture) -> None:

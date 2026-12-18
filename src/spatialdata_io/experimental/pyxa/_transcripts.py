@@ -35,12 +35,14 @@ from spatialdata_io.experimental.pyxa._schemas import (
     validate_transcript_rows,
 )
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 
 if TYPE_CHECKING:
     import dask.dataframe as dd
 
     from spatialdata_io.experimental.pyxa._schemas import TabularSource
+    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _AXES = "xyz"
 _COORDINATE_NAMES = dict(zip(MICRON_COLUMNS, _AXES, strict=True))
@@ -52,22 +54,23 @@ def _normalize_partition(
     *,
     features: pd.Index,
     cell_ids: pd.Index,
-    source: TabularSource,
+    path: ArtifactFile,
+    identity: SourceIdentity,
 ) -> pd.DataFrame:
     """Check each gene and assigned cell ID while preserving all coincident transcript rows."""
-    validate_transcript_rows(frame, source.path, source.context)
-    genes = categorize_features(frame["Gene"], features, context=source.context, path=source.path)
+    with reading(identity, path):
+        validate_transcript_rows(frame)
+        genes = categorize_features(frame["Gene"], features)
 
-    assigned = ~frame[CELL_ID].str.endswith(UNASSIGNED_SUFFIX)
-    # Look up only the distinct assigned identities, reusing the cell index
-    # rather than rebuilding an index of the entire population per block.
-    unique = pd.Index(frame.loc[assigned, CELL_ID].unique())
-    if len(unique) and (cell_ids.get_indexer(unique) < 0).any():
-        raise source.context.error(
-            source.path,
-            found="unknown assigned cell IDs",
-            expected="cell population IDs or an unassigned ID ending in '_-1'",
-        )
+        assigned = ~frame[CELL_ID].str.endswith(UNASSIGNED_SUFFIX)
+        # Look up only the distinct assigned identities, reusing the cell index
+        # rather than rebuilding an index of the entire population per block.
+        unique = pd.Index(frame.loc[assigned, CELL_ID].unique())
+        if len(unique) and (cell_ids.get_indexer(unique) < 0).any():
+            message = (
+                "Expected cell population IDs or an unassigned ID ending in '_-1'. Found unknown assigned cell IDs."
+            )
+            raise ReaderFormatError(message)
 
     # PointsModel requires native numeric coordinate columns. Keep the vendor
     # pixel coordinates and textual annotations Arrow-backed.
@@ -77,9 +80,12 @@ def _normalize_partition(
     return frame
 
 
-def read_transcripts(source: TabularSource, *, counts: TabularSource, cell_ids: pd.Index) -> dd.DataFrame:
+def read_transcripts(
+    source: TabularSource, *, counts: TabularSource, cell_ids: pd.Index, version: str | None
+) -> dd.DataFrame:
     """Return one lazy point per source record, with known feature categories."""
-    frame = read_csv_blocks(source.path, header=source.header, schema=source.schema, context=source.context)
+    identity = SourceIdentity("pyxa", "transcripts", version)
+    frame = read_csv_blocks(source.path, header=source.header, schema=source.schema, identity=identity)
     vocabulary = pd.Index(counts.schema.names[1:])
 
     meta = source.schema.empty_table().to_pandas(types_mapper=pd.ArrowDtype)
@@ -88,14 +94,13 @@ def read_transcripts(source: TabularSource, *, counts: TabularSource, cell_ids: 
     meta["assigned"] = pd.Series(dtype=pd.ArrowDtype(pa.bool_()))
 
     normalized = frame.map_partitions(
-        _normalize_partition, features=vocabulary, cell_ids=cell_ids, source=source, meta=meta
+        _normalize_partition, features=vocabulary, cell_ids=cell_ids, path=source.path, identity=identity, meta=meta
     )
-    return parse_transcript_points(
-        normalized,
-        axes=_AXES,
-        feature_key="Gene",
-        instance_key=CELL_ID,
-        transformations={"global": Identity()},
-        context=counts.context,
-        path=counts.path,
-    )
+    with reading(SourceIdentity("pyxa", "count matrix", version), counts.path):
+        return parse_transcript_points(
+            normalized,
+            axes=_AXES,
+            feature_key="Gene",
+            instance_key=CELL_ID,
+            transformations={"global": Identity()},
+        )

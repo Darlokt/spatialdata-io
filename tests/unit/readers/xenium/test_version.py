@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium._version import detect_version
-
-PATH = Path("bundle/experiment.xenium")
 
 
 class TestDetectVersion:
@@ -29,32 +25,32 @@ class TestDetectVersion:
         ],
     )
     def test_documented_format_versions(self, fields: dict[str, object], family: str, text: str) -> None:
-        version, detected = detect_version(fields, "R&D", path=PATH)
+        version, detected = detect_version(fields, "R&D")
 
         assert detected == family
         assert version == text
 
     @pytest.mark.parametrize("software", ["Xenium-1.0.1", "xenium-1.0.2", "xenium-1.1.0.4", "xenium-1.0.1-3-gabc"])
     def test_unversioned_xoa_1_0_and_1_1(self, software: str) -> None:
-        assert detect_version({}, software, path=PATH) == (None, "integer_ids")
+        assert detect_version({}, software) == (None, "integer_ids")
 
     @pytest.mark.parametrize("software", ["xenium-1.2.0.1", "xenium-2.0.0.10", "R&D", "Development", ""])
     def test_missing_fields_need_xoa_1_0_or_1_1(self, software: str) -> None:
         with pytest.raises(ReaderFormatError, match=r"only XOA 1\.0/1\.1 bundles omit"):
-            detect_version({}, software, path=PATH)
+            detect_version({}, software)
 
     def test_ranger_software_never_selects_the_layout(self) -> None:
         # A Ranger rename keeps the input format; only the version fields decide.
         experiment = {"major_version": 3, "minor_version": 0, "xenium_ranger": {"version": "xenium-3.1.0.5"}}
 
-        assert detect_version(experiment, "xenium-1.9.0.1", path=PATH)[1] == "hex_ids"
+        assert detect_version(experiment, "xenium-1.9.0.1")[1] == "hex_ids"
 
     @pytest.mark.parametrize("major", [0, 7, 12])
     def test_unsupported_major_versions(self, major: int) -> None:
         with pytest.raises(ReaderFormatError, match=f"unsupported format major version {major}") as caught:
-            detect_version({"major_version": major, "minor_version": 0}, "xenium-9.0.0.1", path=PATH)
+            detect_version({"major_version": major, "minor_version": 0}, "xenium-9.0.0.1")
 
-        assert caught.value.context.detected_version == f"{major}.0"
+        assert f"{major}.0" in str(caught.value)
 
     @pytest.mark.parametrize(
         "fields",
@@ -63,14 +59,14 @@ class TestDetectVersion:
     )
     def test_partial_versions(self, fields: dict[str, object]) -> None:
         with pytest.raises(ReaderFormatError, match="partial format version"):
-            detect_version(fields, "xenium-2.0.0.10", path=PATH)
+            detect_version(fields, "xenium-2.0.0.10")
 
     @pytest.mark.parametrize("value", [True, -1, 4.0, "4", None])
     def test_malformed_fields(self, value: object) -> None:
         experiment = {"major_version": value, "minor_version": 0}
         if value is None:
             with pytest.raises(ReaderFormatError, match="partial format version"):
-                detect_version(experiment, "xenium-2.0.0.10", path=PATH)
+                detect_version(experiment, "xenium-2.0.0.10")
         else:
             with pytest.raises(ReaderFormatError, match="non-negative integer format version field"):
-                detect_version(experiment, "xenium-2.0.0.10", path=PATH)
+                detect_version(experiment, "xenium-2.0.0.10")

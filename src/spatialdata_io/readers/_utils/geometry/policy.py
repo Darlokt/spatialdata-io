@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING, Literal, Protocol
 import numpy as np
 import shapely
 
-if TYPE_CHECKING:
-    from pathlib import Path
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
+if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 type InvalidGeometryPolicy = Literal["keep", "drop", "raise"]
 
@@ -89,15 +88,8 @@ class _PositionalIdentifiers(Protocol):
         ...
 
 
-def raise_invalid_geometries(
-    mask: NDArray[np.bool_],
-    identifiers: _PositionalIdentifiers,
-    /,
-    *,
-    context: ReaderErrorContext,
-    path: Path | None = None,
-) -> None:
-    """Raise a contextual error when any geometry is invalid.
+def raise_invalid_geometries(mask: NDArray[np.bool_], identifiers: _PositionalIdentifiers, /) -> None:
+    """Raise a format error when any geometry is invalid.
 
     Parameters
     ----------
@@ -106,10 +98,6 @@ def raise_invalid_geometries(
     identifiers
         Reader-owned identifiers aligned with ``mask``; at most ten invalid ones
         are reported.
-    context
-        Reader and artifact identity.
-    path
-        Optional source artifact.
 
     Raises
     ------
@@ -132,8 +120,8 @@ def raise_invalid_geometries(
         identifier = identifiers[index]
         examples.append(identifier.item() if isinstance(identifier, np.generic) else identifier)
         start = index + 1
-    raise context.error(
-        path,
-        found=f"{invalid_count} invalid geometries (not shapely.is_valid), e.g. {examples!r}",
-        expected="valid geometries; invalid_geometries='keep' preserves them and 'drop' removes them",
+    message = (
+        f"Expected valid geometries; invalid_geometries='keep' preserves them and 'drop' removes them. "
+        f"Found {invalid_count} invalid geometries (not shapely.is_valid), e.g. {examples!r}."
     )
+    raise ReaderFormatError(message)

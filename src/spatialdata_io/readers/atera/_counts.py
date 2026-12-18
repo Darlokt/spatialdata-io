@@ -37,9 +37,9 @@ import pandas as pd
 import zarr
 from scipy.sparse import csc_array, csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
-from spatialdata_io.readers.atera._archive import array, array_values, checked_array, group_at, matrix_error, open_group
+from spatialdata_io.readers.atera._archive import array, array_values, checked_array, group_at, open_group
 from spatialdata_io.readers.atera._schemas import (
     ANNDATA_ENCODING,
     ARRAY_ENCODING,
@@ -108,11 +108,8 @@ def read_matrix_source(
     """
     properties = root.attrs.get("matrix_properties")
     if not _matches_matrix_properties(properties, axis, shape):
-        raise matrix_error(
-            artifact,
-            found="matrix_properties inconsistent with matrix axes",
-            expected=f"major axis {axis!r}, shape {shape}",
-        )
+        message = f"Expected major axis {axis!r}, shape {shape}. Found matrix_properties inconsistent with matrix axes."
+        raise ReaderFormatError(message)
 
     group = group_at(root, "X")
     encoding = CSR_ENCODING if axis == "cell" else CSC_ENCODING
@@ -124,41 +121,39 @@ def read_matrix_source(
         or any(type(value) is not int for value in array_shape)
         or array_shape != list(shape)
     ):
-        raise matrix_error(
-            artifact,
-            found=f"X encoding {stored_encoding!r} and shape {array_shape!r}",
-            expected=f"{encoding!r} with shape {shape}",
+        message = (
+            f"Expected {encoding!r} with shape {shape}. Found X encoding {stored_encoding!r} and shape {array_shape!r}."
         )
+        raise ReaderFormatError(message)
 
     data, indices, indptr = (array(group, name) for name in ("data", "indices", "indptr"))
     for node in (data, indices, indptr):
         stored_encoding = anndata_encoding(node)
         if stored_encoding != ARRAY_ENCODING or node.ndim != 1 or node.dtype.kind not in "iu":
-            raise matrix_error(
-                artifact,
-                found=f"{node.path} with shape {node.shape}, dtype {node.dtype} and encoding {stored_encoding!r}",
-                expected="a one-dimensional integer AnnData array (0.2.0)",
+            message = (
+                f"Expected a one-dimensional integer AnnData array (0.2.0). "
+                f"Found {node.path} with shape {node.shape}, dtype {node.dtype} and encoding {stored_encoding!r}."
             )
+            raise ReaderFormatError(message)
 
     major_size, minor_size = shape if axis == "cell" else shape[::-1]
     if data.shape != indices.shape or indptr.shape != (major_size + 1,):
-        raise matrix_error(
-            artifact,
-            found=f"X/data {data.shape}, X/indices {indices.shape}, and X/indptr {indptr.shape}",
-            expected=f"equal data and index lengths and {major_size + 1} indptr entries",
+        message = (
+            f"Expected equal data and index lengths and {major_size + 1} indptr entries. "
+            f"Found X/data {data.shape}, X/indices {indices.shape}, and X/indptr {indptr.shape}."
         )
+        raise ReaderFormatError(message)
 
     pointers = np.asarray(indptr[:])
     if pointers[0] != 0 or pointers[-1] != data.shape[0] or np.any(pointers[1:] < pointers[:-1]):
-        raise matrix_error(
-            artifact, found="invalid X/indptr", expected=f"nondecreasing pointers from 0 to {data.shape[0]}"
-        )
+        message = f"Expected nondecreasing pointers from 0 to {data.shape[0]}. Found invalid X/indptr."
+        raise ReaderFormatError(message)
     if np.any(np.diff(pointers) > minor_size):
-        raise matrix_error(
-            artifact,
-            found="X/indptr span would contain duplicate coordinates",
-            expected=f"at most {minor_size} distinct entries per compressed slice",
+        message = (
+            f"Expected at most {minor_size} distinct entries per compressed slice. "
+            f"Found X/indptr span would contain duplicate coordinates."
         )
+        raise ReaderFormatError(message)
     return MatrixSource(artifact, shape, data, indices, pointers.astype(np.int64, copy=False), axis)
 
 
@@ -174,9 +169,8 @@ def _indices(source: MatrixSource, entries: slice | NDArray[np.int64]) -> NDArra
     """Read a compressed span and check its minor-axis indices before any narrowing cast."""
     values = np.asarray(source.indices.oindex[entries])
     if values.size and (values.min() < 0 or values.max() >= source.minor_size):
-        raise matrix_error(
-            source.artifact, found="out-of-range X/indices", expected=f"indices in [0, {source.minor_size})"
-        )
+        message = f"Expected indices in [0, {source.minor_size}). Found out-of-range X/indices."
+        raise ReaderFormatError(message)
     return values
 
 
@@ -184,7 +178,8 @@ def _counts(source: MatrixSource, entries: slice | NDArray[np.int64]) -> NDArray
     """Read a count span at its native integer width and reject negative entries."""
     values = np.asarray(source.data.oindex[entries])
     if values.min(initial=0) < 0:
-        raise matrix_error(source.artifact, found="negative X/data", expected="nonnegative integer counts")
+        message = "Expected nonnegative integer counts. Found negative X/data."
+        raise ReaderFormatError(message)
     return values
 
 
@@ -193,11 +188,12 @@ def _index_dtype(shape: tuple[int, int], nnz: int) -> np.dtype[_Index]:
     return np.dtype(np.int32 if max(*shape, nnz) <= np.iinfo(np.int32).max else np.int64)
 
 
-def _check_unique(matrix: csr_array | csc_array, source: MatrixSource) -> None:
+def _check_unique(matrix: csr_array | csc_array) -> None:
     """Sort compressed slices in place and reject duplicate cell-feature coordinates."""
     matrix.sort_indices()
     if not matrix.has_canonical_format:
-        raise matrix_error(source.artifact, found="duplicate X coordinates", expected="one entry per cell-feature pair")
+        message = "Expected one entry per cell-feature pair. Found duplicate X coordinates."
+        raise ReaderFormatError(message)
 
 
 def _row_batches(pointers: NDArray[np.int64]) -> Iterator[tuple[int, int]]:
@@ -210,7 +206,7 @@ def _row_batches(pointers: NDArray[np.int64]) -> Iterator[tuple[int, int]]:
         start = stop
 
 
-def _check_batch_indices(indices: NDArray[np.integer], pointers: NDArray[np.int64], source: MatrixSource) -> None:
+def _check_batch_indices(indices: NDArray[np.integer], pointers: NDArray[np.int64]) -> None:
     """Check all source coordinates before projection can hide duplicates."""
     compare = indices[1:] <= indices[:-1]
     interior = pointers[1:-1] - 1
@@ -222,9 +218,8 @@ def _check_batch_indices(indices: NDArray[np.integer], pointers: NDArray[np.int6
         for row in rows:
             start, stop = pointers[row], pointers[row + 1]
             if np.unique(indices[start:stop]).size != stop - start:
-                raise matrix_error(
-                    source.artifact, found="duplicate X coordinates", expected="one entry per cell-feature pair"
-                )
+                message = "Expected one entry per cell-feature pair. Found duplicate X coordinates."
+                raise ReaderFormatError(message)
 
 
 def _read_csr(source: MatrixSource) -> csr_array:
@@ -239,7 +234,7 @@ def _read_csr(source: MatrixSource) -> csr_array:
         values[start:stop] = _counts(source, slice(start, stop))
 
     result = csr_array((values, indices, source.pointers.astype(dtype, copy=False)), shape=source.shape, copy=False)
-    _check_unique(result, source)
+    _check_unique(result)
     return result
 
 
@@ -286,7 +281,7 @@ def _project_csr(source: MatrixSource, selected: NDArray[np.intp] | None, rows: 
         entries = _row_entries(source.pointers, rows, start, stop)
         indices = _indices(source, entries)
         local_pointers = pointers[start : stop + 1] - pointers[start]
-        _check_batch_indices(indices, local_pointers, source)
+        _check_batch_indices(indices, local_pointers)
         if column_map is None:
             output_pointers[start + 1 : stop + 1] = output_pointers[start] + local_pointers[1:]
             continue
@@ -346,7 +341,7 @@ def _project_csc(source: MatrixSource, selected: NDArray[np.intp] | None) -> csr
             values[destination] = _counts(source, slice(start, stop))
 
     result = csc_array((values, indices, pointers.astype(dtype, copy=False)), shape=shape, copy=False)
-    _check_unique(result, source)
+    _check_unique(result)
     return result.tocsr()
 
 
@@ -364,15 +359,16 @@ def read_expression(
 
 
 @contextmanager
-def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, ReaderErrorContext]]:
+def _open_matrix(artifact: ArtifactFile) -> Generator[tuple[zarr.Group, SourceIdentity]]:
     """Own the matrix ZIP while checking AnnData encoding and adding artifact context."""
     with open_group(artifact, version=matrix_version) as (root, version):
-        context = ReaderErrorContext("atera", artifact.name, version)
+        context = SourceIdentity("atera", artifact.name, version)
         encoding = anndata_encoding(root)
         if encoding != ANNDATA_ENCODING:
-            raise context.error(
-                artifact, found=f"matrix encoding {encoding!r}", expected=f"AnnData encoding {ANNDATA_ENCODING!r}"
-            )
+            message = f"Expected AnnData encoding {ANNDATA_ENCODING!r}. Found matrix encoding {encoding!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, artifact)
+            raise failure
         yield root, context
 
 
@@ -387,22 +383,22 @@ def read_column(
     """
     node = source.group.get(name)
     if isinstance(node, zarr.Group) and anndata_encoding(node) == CATEGORICAL_ENCODING:
-        codes, categories, ordered = category_arrays(node, source.artifact)
+        codes, categories, ordered = category_arrays(node)
         if size is not None and codes.shape != (size,):
-            raise matrix_error(source.artifact, found=f"unequal lengths at {codes.path}", expected=f"{size} codes")
+            message = f"Expected {size} codes. Found unequal lengths at {codes.path}."
+            raise ReaderFormatError(message)
 
         # The schema checks the integer family before passing codes to pandas.
         raw = cast(
             "NDArray[np.integer]",
-            array_values(codes, source.artifact) if selected is None else np.asarray(codes.oindex[selected]),
+            array_values(codes) if selected is None else np.asarray(codes.oindex[selected]),
         )
-        values = array_values(categories, source.artifact)
+        values = array_values(categories)
         try:
             return pd.Categorical.from_codes(raw, categories=pd.Index(values), ordered=ordered)
         except ValueError as error:
-            raise matrix_error(
-                source.artifact, found=f"{node.path}: {error}", expected="valid categorical codes and unique categories"
-            ) from error
+            message = f"Expected valid categorical codes and unique categories. Found {node.path}: {error}."
+            raise ReaderFormatError(message) from error
 
     if (
         isinstance(node, zarr.Array)
@@ -411,18 +407,19 @@ def read_column(
     ):
         node = checked_array(node)
         if size is not None and node.shape != (size,):
-            raise matrix_error(source.artifact, found=f"unequal lengths at {node.path}", expected=f"{size} values")
+            message = f"Expected {size} values. Found unequal lengths at {node.path}."
+            raise ReaderFormatError(message)
 
         if selected is not None and node.dtype.kind in "biuf":
             return np.asarray(node.oindex[selected])
-        values = array_values(node, source.artifact)
+        values = array_values(node)
         return values if selected is None else values[selected]
 
-    raise matrix_error(
-        source.artifact,
-        found=f"missing or unsupported annotation {source.group.path}/{name}",
-        expected="a native one-dimensional AnnData annotation array or categorical",
+    message = (
+        f"Expected a native one-dimensional AnnData annotation array or categorical. "
+        f"Found missing or unsupported annotation {source.group.path}/{name}."
     )
+    raise ReaderFormatError(message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,7 +434,7 @@ def _axis(root: zarr.Group, artifact: ArtifactFile, name: str, required: tuple[s
     """Read the identity and required columns once, keeping the remaining slots on disk."""
     source = frame_source(root, artifact, name, required)
     index = pd.Index(read_column(source, source.identifier))
-    validate_strings(index, artifact, source.identifier)
+    validate_strings(index, source.identifier)
     values = {column: read_column(source, column, size=len(index)) for column in required[1:]}
     return Axis(source, pd.DataFrame({source.identifier: index.array, **values}, index=index))
 
@@ -447,7 +444,7 @@ class Counts:
     """Primary axes and sparse buffers valid only inside the matrix ZIP scope."""
 
     root: zarr.Group
-    context: ReaderErrorContext
+    context: SourceIdentity
     obs: Axis
     var: Axis
     cells: pd.Index
@@ -489,9 +486,9 @@ def open_counts(source: CountSource) -> Generator[Counts]:
     with _open_matrix(source.csr) as (root, context):
         obs = _axis(root, source.csr, "obs", TABLE_OBS_REQUIRED)
         var = _axis(root, source.csr, "var", TABLE_VAR_REQUIRED)
-        cells = cell_index(obs.required["cell_id"], source.csr)
+        cells = cell_index(obs.required["cell_id"])
         for name in ("feature_name", "feature_type"):
-            validate_strings(pd.Index(var.required[name]), source.csr, name, unique=False)
+            validate_strings(pd.Index(var.required[name]), name, unique=False)
         columns = _select_features(var.required, feature_types=query.feature_types, feature_ids=query.feature_ids)
         csr = read_matrix_source(root, source.csr, (len(cells), len(var.required)), axis="cell")
         yield Counts(root, context, obs, var, cells, columns, csr, source.csc, query)
@@ -508,20 +505,21 @@ def project_counts(counts: Counts, rows: NDArray[np.intp] | None) -> csr_array:
         var = _axis(root, artifact, "var", ("feature_id",))
         for name, actual, expected in (
             ("barcode", obs.required.index, counts.obs.required.index),
-            ("cell_id", cell_index(obs.required["cell_id"], artifact), counts.cells),
+            ("cell_id", cell_index(obs.required["cell_id"]), counts.cells),
             ("feature_id", var.required.index, counts.var.required.index),
         ):
             if not actual.equals(expected):
-                raise context.error(
-                    artifact,
-                    found=f"CSC {name} axis differs from CSR",
-                    expected=f"identical IDs and order to {counts.csr.artifact}",
+                message = (
+                    f"Expected identical IDs and order to {counts.csr.artifact}. "
+                    f"Found CSC {name} axis differs from CSR."
                 )
+                failure = ReaderFormatError(message)
+                add_source_note(failure, context, artifact)
+                raise failure
 
         source = read_matrix_source(root, artifact, counts.csr.shape, axis="feature")
         if source.dtype != counts.csr.dtype:
-            raise matrix_error(
-                artifact, found=f"CSC count dtype {source.dtype}", expected=f"the CSR count dtype {counts.csr.dtype}"
-            )
+            message = f"Expected the CSR count dtype {counts.csr.dtype}. Found CSC count dtype {source.dtype}."
+            raise ReaderFormatError(message)
         result = read_expression(source, counts.columns)
         return result if rows is None else result[rows, :]

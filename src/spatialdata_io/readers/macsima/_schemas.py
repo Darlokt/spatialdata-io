@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 
 import pyarrow as pa
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -83,32 +83,39 @@ MAX_ID = 2**64 - 1
 _MAX_DECIMAL_DIGITS = 4300
 
 
-def identifier(text: str, field: str, *, context: ReaderErrorContext, path: Path) -> int:
+def identifier(text: str, field: str) -> int:
     """Accept zero-padded ASCII decimal IDs within the uint64 range."""
     token = text.strip()
     if len(token) <= _MAX_DECIMAL_DIGITS and token.isascii() and token.isdecimal():
         digits = token.lstrip("0") or "0"
         if len(digits) <= len(str(MAX_ID)) and (value := int(digits)) <= MAX_ID:
             return value
-    raise context.error(path, found=f"{field} {text!r}", expected=f"a decimal {field} in uint64 range")
+    message = f"Expected a decimal {field} in uint64 range. Found {field} {text!r}."
+    raise ReaderFormatError(message)
 
 
-def exposure_ms(text: str | None, unit: str | None, *, context: ReaderErrorContext, path: Path) -> float | None:
+def exposure_ms(text: str | None, unit: str | None) -> float | None:
     """Read optional decimal milliseconds, rounded once to binary64."""
     if text is None:
         return None
     if unit not in (None, EXPOSURE_UNIT):
-        raise context.error(path, found=f"exposure unit {unit!r}", expected="ms")
+        message = f"Expected ms. Found exposure unit {unit!r}."
+        raise ReaderFormatError(message)
     if re.fullmatch(r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", text.strip()):
         value = float(text)
         if math.isfinite(value) and value >= 0:
             return value
-    raise context.error(path, found=f"exposure {text!r}", expected="finite nonnegative decimal milliseconds")
+    message = f"Expected finite nonnegative decimal milliseconds. Found exposure {text!r}."
+    raise ReaderFormatError(message)
 
 
-def normalize_image_type(value: str, *, context: ReaderErrorContext, path: Path) -> ImageType | None:
+def normalize_image_type(value: str, *, context: SourceIdentity, path: Path) -> ImageType | None:
     """Keep unknown codes separate from roles even when the literal code is 'stain'."""
     role = _IMAGE_TYPES.get(value)
     if role is None:
-        warn_user(f"{context.describe(path=path)} has unknown image type {value!r}. Keeping the original label.")
+        release = f" ({context.version})" if context.version else ""
+        warn_user(
+            f"{context.reader} {context.artifact}{release} {path} has unknown image type {value!r}. Keeping the "
+            f"original label."
+        )
     return role

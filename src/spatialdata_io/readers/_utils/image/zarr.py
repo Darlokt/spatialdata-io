@@ -34,7 +34,7 @@ from zarr.core.metadata.v2 import ArrayV2Metadata
 from zarr.errors import ChunkNotFoundError
 from zarr.storage import LocalStore, ZipStore
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError, add_source_note
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from zarr.abc.store import ByteRequest
     from zarr.core.buffer import Buffer, BufferPrototype
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
 
 
@@ -93,11 +93,10 @@ class _ContainedLocalStore(LocalStore):
     Lazy reads repeat these checks because files can change after discovery.
     """
 
-    def __init__(self, path: Path, *, path_policy: PathPolicy, context: ReaderErrorContext) -> None:
+    def __init__(self, path: Path, *, path_policy: PathPolicy) -> None:
         """Open a read-only local store with the reader's key containment policy."""
         super().__init__(path, read_only=True)
         self._path_policy = path_policy
-        self._context = context
 
     def _resolve_member(self, path: Path) -> Path:
         """Resolve the existing prefix, distinguishing fill from a malformed entry."""
@@ -119,10 +118,12 @@ class _ContainedLocalStore(LocalStore):
             if stat.S_ISLNK(mode):
                 mode = target.stat().st_mode
         except FileNotFoundError as error:
-            raise self._context.error(entry, found="a dangling Zarr member", expected="an existing target") from error
+            message = f"Expected an existing target. Found a dangling Zarr member {entry}."
+            raise ReaderFormatError(message) from error
 
         if entry == path and not stat.S_ISREG(mode):
-            raise self._context.error(path, found="a non-file Zarr member", expected="a regular file")
+            message = f"Expected a regular file. Found a non-file Zarr member {path}."
+            raise ReaderFormatError(message)
         if entry != path:
             target /= path.relative_to(entry)
         return target
@@ -131,17 +132,18 @@ class _ContainedLocalStore(LocalStore):
         """Reject unsafe key syntax and enforce target containment in strict mode."""
         relative = Path(key)
         if relative.anchor or ".." in relative.parts or "\\" in key:
-            raise self._context.error(self.root, found=repr(key), expected="a relative Zarr storage key")
+            message = f"Expected a relative Zarr storage key. Found {key!r}."
+            raise ReaderFormatError(message)
         path = self.root / relative
         target = self._resolve_member(path)
         if self._path_policy == "relaxed":
             return key
         if not target.is_relative_to(self.root):
-            raise self._context.error(
-                path,
-                found=f"a Zarr member resolving outside the store to {str(target)!r}",
-                expected=f"a path contained by Zarr store {str(self.root)!r}",
+            message = (
+                f"Expected a path contained by Zarr store {str(self.root)!r}. "
+                f"Found a Zarr member {path} resolving outside the store to {str(target)!r}."
             )
+            raise ReaderFormatError(message)
         return target.relative_to(self.root).as_posix()
 
     @override
@@ -176,7 +178,7 @@ class _ContainedLocalStore(LocalStore):
 
 
 def _read_selection(
-    source: ZarrArraySource, selection: tuple[slice, ...], *, context: ReaderErrorContext
+    source: ZarrArraySource, selection: tuple[slice, ...], *, identity: SourceIdentity
 ) -> NDArray[np.generic]:
     """Open the selected directory or ZIP store for one chunk and close it on every exit.
 
@@ -192,7 +194,7 @@ def _read_selection(
     path = location.path if isinstance(location, DatasetRoot) else location
     try:
         store = (
-            _ContainedLocalStore(path, path_policy=location.path_policy, context=context)
+            _ContainedLocalStore(path, path_policy=location.path_policy)
             if isinstance(location, DatasetRoot)
             else ZipStore(path, mode="r")
         )
@@ -202,32 +204,35 @@ def _read_selection(
                 array = array.with_config({"read_missing_chunks": False})
             result = np.asarray(array[selection])
     except ChunkNotFoundError as error:
-        raise context.error(
-            path, expected=f"stored chunks for {source.key!r} at {selection}", found=str(error)
-        ) from error
+        message = f"Expected stored chunks for {source.key!r} at {selection}. Found {error!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, identity, path)
+        raise failure from error
     except Exception as error:
         error.add_note(f"Zarr array {source.key!r}, selection {selection}.")
-        add_reader_context(error, context=context, path=path)
+        add_source_note(error, identity, path)
         raise
 
     if result.shape != expected_shape or result.dtype != source.dtype:
         message = (
-            f"{context.describe(path=path)}. Zarr array {source.key!r}, selection {selection}. "
+            f"Zarr array {source.key!r}, selection {selection}. "
             f"Expected chunk shape {expected_shape} and dtype {source.dtype}, "
             f"found shape {result.shape} and dtype {result.dtype}."
         )
-        raise RasterFormatError(message)
+        failure = RasterFormatError(message)
+        add_source_note(failure, identity, path)
+        raise failure
     return result
 
 
-def read_zarr(source: ZarrArraySource, *, context: ReaderErrorContext) -> da.Array:
+def read_zarr(source: ZarrArraySource, *, identity: SourceIdentity) -> da.Array:
     """Construct a lazy, storage-order Dask array from inspected Zarr metadata.
 
     Parameters
     ----------
     source
         Selected array metadata from the reader's already validated local store.
-    context
+    identity
         Reader and artifact identity used in delayed read errors.
 
     Returns
@@ -245,7 +250,7 @@ def read_zarr(source: ZarrArraySource, *, context: ReaderErrorContext) -> da.Arr
     return da.from_array(
         source,
         chunks=source.chunks,
-        name=f"zarr-raster-{tokenize(source, context)}",
-        getitem=partial(_read_selection, context=context),
+        name=f"zarr-raster-{tokenize(source, identity)}",
+        getitem=partial(_read_selection, identity=identity),
         meta=np.empty((0,) * source.ndim, dtype=source.dtype),
     )

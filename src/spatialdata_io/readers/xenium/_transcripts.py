@@ -42,6 +42,7 @@ from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.xenium._schemas import (
     CELL_ID,
@@ -66,7 +67,7 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers.xenium._layout import TabularSource
 
 # Measured on 5 M rows (569 MB): streaming partitions is about 20 % faster than with
@@ -88,7 +89,7 @@ class _Partitioning:
     source: TabularSource
     features: pd.Index
     cells: pd.Index
-    context: ReaderErrorContext
+    context: SourceIdentity
 
 
 def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
@@ -99,47 +100,47 @@ def _normalize(table: pa.Table, spec: _Partitioning) -> pd.DataFrame:
     for PointsModel, retaining Arrow-backed annotations and all rows.
     """
     path, context = spec.source.file, spec.context
-    require_no_nulls(table, path=path, context=context)
+    with reading(context, path):
+        require_no_nulls(table)
 
-    columns: dict[str, pd.Series | pd.Categorical | np.ndarray] = {}
-    for field in spec.source.types:
-        name, kind = field.name, field.type
-        column = table[name]
-        if name == CELL_ID:
-            if spec.source.kind != "parquet" and pa.types.is_integer(kind):
-                assignments = decimal_ids(column, kind, path=path, context=context)
+        columns: dict[str, pd.Series | pd.Categorical | np.ndarray] = {}
+        for field in spec.source.types:
+            name, kind = field.name, field.type
+            column = table[name]
+            if name == CELL_ID:
+                if spec.source.kind != "parquet" and pa.types.is_integer(kind):
+                    assignments = decimal_ids(column, kind)
+                else:
+                    assignments = normalize_ids(column, kind)
+                ids = arrow_series(assignments)
+                # Unassigned molecules have no corresponding cell row.
+                unassigned = -1 if pa.types.is_integer(kind) else "UNASSIGNED"
+                distinct = pd.Index(ids.unique())
+                validate_membership(distinct[distinct != unassigned], spec.cells, name)
+                columns[name] = ids
+            elif pa.types.is_string(kind):
+                text = arrow_series(normalize_text(column, name))
+                text.name = name
+                columns[name] = categorize_features(text, spec.features) if name == _FEATURE else text
             else:
-                assignments = normalize_ids(column, kind, path=path, context=context)
-            ids = arrow_series(assignments)
-            # Unassigned molecules have no corresponding cell row.
-            unassigned = -1 if pa.types.is_integer(kind) else "UNASSIGNED"
-            distinct = pd.Index(ids.unique())
-            validate_membership(distinct[distinct != unassigned], spec.cells, name, path=path, context=context)
-            columns[name] = ids
-        elif pa.types.is_string(kind):
-            text = arrow_series(normalize_text(column, name, path=path, context=context))
-            text.name = name
-            columns[name] = (
-                categorize_features(text, spec.features, context=context, path=path) if name == _FEATURE else text
-            )
-        else:
-            values = cast_column(column, kind, name, path=path, context=context)
-            if name == "overlaps_nucleus" and (values.to_numpy() > 1).any():
-                raise context.error(path, found="nonbinary overlaps_nucleus", expected="0 or 1")
-            if pa.types.is_floating(kind):
-                numbers = values.to_numpy()
-                require_finite(numbers, name, path=path, context=context)
-                if name in _COORDINATES:
-                    columns[_COORDINATES[name]] = numbers
-                    continue
-            columns[name] = arrow_series(values)
+                values = cast_column(column, kind, name)
+                if name == "overlaps_nucleus" and (values.to_numpy() > 1).any():
+                    message = "Expected 0 or 1. Found nonbinary overlaps_nucleus."
+                    raise ReaderFormatError(message)
+                if pa.types.is_floating(kind):
+                    numbers = values.to_numpy()
+                    require_finite(numbers, name)
+                    if name in _COORDINATES:
+                        columns[_COORDINATES[name]] = numbers
+                        continue
+                columns[name] = arrow_series(values)
 
     return pd.DataFrame(columns)
 
 
 def _read_row_group(spec: _Partitioning, row_group: int, offset: int) -> pd.DataFrame:
     """Read one projected Parquet row group and restore its absolute source row positions."""
-    with open_parquet(spec.source.file, context=spec.context) as parquet:
+    with reading(spec.context, spec.source.file), open_parquet(spec.source.file) as parquet:
         table = parquet.read_row_group(row_group, columns=spec.source.types.names)
 
     return _normalize(table, spec).set_axis(pd.RangeIndex(offset, offset + table.num_rows))
@@ -157,21 +158,23 @@ def _normalize_block(block: pd.DataFrame, spec: _Partitioning) -> pd.DataFrame:
 def _gzip_partition(spec: _Partitioning, names: tuple[str, ...], schema: pa.Schema) -> pd.DataFrame:
     """Decode a legacy stream once per execution, including concatenated gzip members."""
     path = spec.source.file
-    with open_csv_stream(path, context=spec.context, compressed=True) as stream:
-        header = csv_header(path, context=spec.context, source=stream, max_bytes=_GZIP_HEADER_BYTES)
-        if header != names:
-            raise spec.context.error(path, found="changed transcript header", expected="the original CSV header")
-        remaining = _GZIP_BYTES - stream.tell()
-        block = bytearray()
-        while chunk := stream.read(min(1024 * 1024, remaining - len(block) + 1)):
-            if len(block) + len(chunk) > remaining:
-                raise spec.context.error(
-                    path,
-                    found="more than 128 MiB of decoded transcripts",
-                    expected="Parquet or a decompressed CSV (stage with python -m gzip -d transcripts.csv.gz)",
-                )
-            block.extend(chunk)
-    frame = parse_csv_records(block, header=names, schema=schema, context=spec.context, path=path)
+    with reading(spec.context, path):
+        with open_csv_stream(path, compressed=True) as stream:
+            header = csv_header(stream, max_bytes=_GZIP_HEADER_BYTES)
+            if header != names:
+                message = "Expected the original CSV header. Found changed transcript header."
+                raise ReaderFormatError(message)
+            remaining = _GZIP_BYTES - stream.tell()
+            block = bytearray()
+            while chunk := stream.read(min(1024 * 1024, remaining - len(block) + 1)):
+                if len(block) + len(chunk) > remaining:
+                    message = (
+                        "Expected Parquet or a decompressed CSV (stage with python -m gzip -d transcripts.csv.gz). "
+                        "Found more than 128 MiB of decoded transcripts."
+                    )
+                    raise ReaderFormatError(message)
+                block.extend(chunk)
+        frame = parse_csv_records(block, header=names, schema=schema)
     return _normalize_block(frame, spec)
 
 
@@ -181,7 +184,7 @@ def read_transcripts(
     features: pd.Index,
     feature_path: Path,
     cells: pd.Index,
-    context: ReaderErrorContext,
+    context: SourceIdentity,
 ) -> dd.DataFrame:
     """Return micrometre transcript points; construction reads only a header or footer.
 
@@ -200,38 +203,34 @@ def read_transcripts(
         Reader and artifact identity for header and partition failures.
     """
     frame = _partitions(source, features=features, cells=cells, context=context)
-    return parse_transcript_points(
-        frame,
-        axes="xyz",
-        feature_key=_FEATURE,
-        instance_key=CELL_ID,
-        transformations={"global": Identity()},
-        sort=frame.known_divisions,
-        context=replace(context, artifact="cell-feature matrix"),
-        path=feature_path,
-    )
+    with reading(replace(context, artifact="cell-feature matrix"), feature_path):
+        return parse_transcript_points(
+            frame,
+            axes="xyz",
+            feature_key=_FEATURE,
+            instance_key=CELL_ID,
+            transformations={"global": Identity()},
+            sort=frame.known_divisions,
+        )
 
 
-def _partitions(
-    source: TabularSource, *, features: pd.Index, cells: pd.Index, context: ReaderErrorContext
-) -> dd.DataFrame:
+def _partitions(source: TabularSource, *, features: pd.Index, cells: pd.Index, context: SourceIdentity) -> dd.DataFrame:
     """Build lazy event partitions from the selected encoding."""
     path = source.file
     row_counts: list[int] = []
     required = tuple(TRANSCRIPT_REQUIRED)
-    if source.kind == "parquet":
-        with open_parquet(path, context=context) as parquet:
-            footer = parquet.schema_arrow
-            names = tuple(footer.names)
-            validate_header(names, required, path=path, context=context)
-            validate_parquet_types(footer, source.types, path=path, context=context)
-            row_counts = [parquet.metadata.row_group(index).num_rows for index in range(parquet.num_row_groups)]
-    else:
-        compressed = source.kind == "csv_gz"
-        names = csv_header(
-            path, context=context, compressed=compressed, max_bytes=_GZIP_HEADER_BYTES if compressed else None
-        )
-        validate_header(names, required, path=path, context=context)
+    with reading(context, path):
+        if source.kind == "parquet":
+            with open_parquet(path) as parquet:
+                footer = parquet.schema_arrow
+                names = tuple(footer.names)
+                validate_header(names, required)
+                validate_parquet_types(footer, source.types)
+                row_counts = [parquet.metadata.row_group(index).num_rows for index in range(parquet.num_row_groups)]
+        else:
+            compressed = source.kind == "csv_gz"
+            names = csv_header(path, compressed=compressed, max_bytes=_GZIP_HEADER_BYTES if compressed else None)
+            validate_header(names, required)
 
     types = header_types(names, source.types, keep_extra=False)
     projected = replace(source, types=pa.schema(types))
@@ -257,5 +256,5 @@ def _partitions(
     if source.kind == "csv_gz":
         partition = dask.delayed(_gzip_partition)(shared, names, schema)
         return dd.from_delayed([partition], meta=meta)
-    blocks = read_csv_blocks(path, header=names, schema=schema, context=context, block_bytes=_BLOCK_BYTES)
+    blocks = read_csv_blocks(path, header=names, schema=schema, identity=context, block_bytes=_BLOCK_BYTES)
     return blocks.map_partitions(_normalize_block, shared, meta=meta)

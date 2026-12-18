@@ -54,4 +54,4 @@ class TestReadCounts:
         mocker.patch.object(matrices, "read_10x_h5", return_value=components)
         with pytest.raises(ReaderFormatError, match=reason) as error:
             matrices.read_counts(path, version="4.1.0")
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)

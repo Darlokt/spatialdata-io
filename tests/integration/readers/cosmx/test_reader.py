@@ -25,7 +25,7 @@ from xarray import DataArray
 
 from spatialdata_io import __version__
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.cosmx import _transcripts, cosmx
 from tests._assertions import numeric_array
 from tests.integration._elements import check_all_products
@@ -150,8 +150,8 @@ class TestCosmx:
         (tmp_path / "Run_tx_file.csv").write_text("fov,cell_ID,x_local_px,y_local_px,x_global_px,y_global_px,target\n")
         with pytest.raises(ReaderFormatError, match="outside cell-derived") as exc:
             cosmx(tmp_path)
-        assert "Run_fov_positions_file.csv" in str(exc.value)
-        assert "Run_metadata_file.csv" in str(exc.value)
+        assert any("Run_fov_positions_file.csv" in note for note in exc.value.__notes__)
+        assert any("Run_metadata_file.csv" in note for note in exc.value.__notes__)
 
     @pytest.mark.parametrize(
         ("profile", "storage"), [("flat_2021", "plain"), ("flat_2021", "single_gzip"), ("atomx", "member_gzip")]
@@ -325,8 +325,7 @@ class TestCosmx:
             pytest.raises(ReaderFormatError, match=r"no labels for FOVs \[10\]") as caught,
         ):
             cosmx(fixture.root)
-        assert caught.value.path == fixture.root / "CellLabels"
-        assert caught.value.context == ReaderErrorContext("cosmx", "cell labels")
+        assert any(str(fixture.root / "CellLabels") in note for note in caught.value.__notes__)
         assert not tasks
 
     def test_wholly_cell_empty_export_cannot_establish_dataset_signs(self, tmp_path: Path) -> None:
@@ -585,7 +584,7 @@ class TestCosmx:
         with pytest.raises(ReaderFormatError, match=r"missing .*10, 2.*unexpected .*10, 404") as error:
             cosmx(tmp_path, elements=("transcripts",))
         assert "exprMat_file" in str(error.value)
-        assert "metadata_file" in str(error.value)
+        assert any("metadata_file" in note for note in error.value.__notes__)
 
     def test_nondefault_chunks_without_default_rasters(self, tmp_path: Path) -> None:
         write_cosmx_dataset(tmp_path, rasters=False)
@@ -622,7 +621,7 @@ class TestCosmx:
             pytest.raises(ReaderFormatError, match="known categorical") as exc,
         ):
             cosmx(tmp_path)
-        assert exc.value.path == path
+        assert any(str(path) in note for note in exc.value.__notes__)
         assert not tasks
 
     @pytest.mark.parametrize("rows", [0, 1])

@@ -37,7 +37,7 @@ from shapely.geometry import MultiPolygon
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.merscope._schemas import (
     BOUNDARIES,
@@ -47,7 +47,6 @@ from spatialdata_io.readers.merscope._schemas import (
     normalize_boundary_ids,
     normalize_boundary_levels,
     normalize_boundary_planes,
-    schema_error,
 )
 
 if TYPE_CHECKING:
@@ -60,7 +59,7 @@ if TYPE_CHECKING:
 
 _SPATIAL_DIMENSIONS = 2
 _BOUNDARY_BATCH_ROWS = 4096
-_CONTEXT = ReaderErrorContext("merscope", BOUNDARIES)
+_CONTEXT = SourceIdentity("merscope", BOUNDARIES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,14 +82,13 @@ class BoundaryProducts:
     planes: dict[int, gpd.GeoDataFrame]
 
 
-def _decode_slices(wkb: pa.Array, path: ArtifactFile) -> NDArray[np.object_]:
+def _decode_slices(wkb: pa.Array) -> NDArray[np.object_]:
     """Decode finite planar polygons without changing their source topology."""
     try:
         slices = shapely.from_wkb(wkb.to_numpy(zero_copy_only=False))
     except (TypeError, shapely.errors.GEOSException) as error:
-        raise _CONTEXT.error(
-            path, found="malformed WKB geometry", expected="finite planar polygonal WKB slices"
-        ) from error
+        message = "Expected finite planar polygonal WKB slices. Found malformed WKB geometry."
+        raise ReaderFormatError(message) from error
     types = shapely.get_type_id(slices)
     if not (
         (~shapely.is_missing(slices)).all()
@@ -98,18 +96,17 @@ def _decode_slices(wkb: pa.Array, path: ArtifactFile) -> NDArray[np.object_]:
         and ((types == shapely.GeometryType.POLYGON) | (types == shapely.GeometryType.MULTIPOLYGON)).all()
         and np.isfinite(shapely.get_coordinates(slices)).all()
     ):
-        raise _CONTEXT.error(
-            path,
-            found="missing, nonfinite, nonpolygonal or nonplanar geometry",
-            expected="finite 2D Polygon or MultiPolygon slices",
+        message = (
+            "Expected finite 2D Polygon or MultiPolygon slices. "
+            "Found missing, nonfinite, nonpolygonal or nonplanar geometry."
         )
+        raise ReaderFormatError(message)
     return slices
 
 
 def _selected_batches(
     source: pq.ParquetFile,
     columns: tuple[str, ...],
-    path: ArtifactFile,
     *,
     include_footprints: bool,
     boundary_z_layers: tuple[int, ...] | None,
@@ -125,7 +122,7 @@ def _selected_batches(
     available: set[int] = set()
     selector = pc.SetLookupOptions(pa.array(boundary_z_layers or (), type=pa.uint64()))
     for batch in source.iter_batches(batch_size=_BOUNDARY_BATCH_ROWS, columns=list(columns)):
-        planes = normalize_boundary_planes(batch.column("ZIndex"), path)
+        planes = normalize_boundary_planes(batch.column("ZIndex"))
         if boundary_z_layers:
             available.update(planes.unique().drop_null().to_pylist())
         if include_footprints and "ZLevel" not in columns:
@@ -146,12 +143,8 @@ def _selected_batches(
 
     missing = [plane for plane in boundary_z_layers or () if plane not in available]
     if missing:
-        raise schema_error(
-            path,
-            BOUNDARIES,
-            found=f"available polygon z layers {sorted(available)}",
-            expected=f"polygon z layers {missing}",
-        )
+        message = f"Expected polygon z layers {missing}. Found available polygon z layers {sorted(available)}."
+        raise ReaderFormatError(message)
 
 
 def _read_slices(
@@ -168,37 +161,30 @@ def _read_slices(
     level_batches: list[pa.Array] = []
     geometry_batches: list[NDArray[np.object_]] = []
 
-    try:
-        with pq.ParquetFile(path) as source:
-            columns = boundary_columns(source.schema_arrow, path, include_z_level=boundary_z_layers != ())
-            if not source.metadata.num_rows:
-                raise schema_error(
-                    path, BOUNDARIES, found="no cell boundaries", expected="a nonempty cell footprint population"
-                )
-            # Only the footprint read needs space for every row in the source.
-            geometry = np.empty(source.metadata.num_rows, dtype=object) if include_footprints else None
-            start = 0
-            for batch, planes in _selected_batches(
-                source, columns, path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers
-            ):
-                if boundary_z_layers != ():
-                    plane_batches.append(planes)
-                if "ZLevel" in columns:
-                    level_batches.append(normalize_boundary_levels(batch.column("ZLevel"), path))
+    with pq.ParquetFile(path) as source:
+        columns = boundary_columns(source.schema_arrow, include_z_level=boundary_z_layers != ())
+        if not source.metadata.num_rows:
+            message = "Expected a nonempty cell footprint population. Found no cell boundaries."
+            raise ReaderFormatError(message)
+        # Only the footprint read needs space for every row in the source.
+        geometry = np.empty(source.metadata.num_rows, dtype=object) if include_footprints else None
+        start = 0
+        for batch, planes in _selected_batches(
+            source, columns, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers
+        ):
+            if boundary_z_layers != ():
+                plane_batches.append(planes)
+            if "ZLevel" in columns:
+                level_batches.append(normalize_boundary_levels(batch.column("ZLevel")))
 
-                identifiers.append(normalize_boundary_ids(batch, path))
-                slices = _decode_slices(batch.column("Geometry"), path)
-                if geometry is None:
-                    geometry_batches.append(slices)
-                else:
-                    stop = start + batch.num_rows
-                    geometry[start:stop] = slices
-                    start = stop
-    except (OSError, pa.ArrowException) as error:
-        # Parquet access and decoding failures; ReaderFormatError already names the source.
-        add_reader_context(error, context=_CONTEXT, path=path)
-        raise
-
+            identifiers.append(normalize_boundary_ids(batch))
+            slices = _decode_slices(batch.column("Geometry"))
+            if geometry is None:
+                geometry_batches.append(slices)
+            else:
+                stop = start + batch.num_rows
+                geometry[start:stop] = slices
+                start = stop
     frame = gpd.GeoDataFrame(
         {"EntityID": pd.Series(identifiers[0].append(identifiers[1:]), dtype=STRING_DTYPE)},
         geometry=np.concatenate(geometry_batches) if geometry is None else geometry,
@@ -210,24 +196,22 @@ def _read_slices(
     return frame
 
 
-def _union_footprints(frame: gpd.GeoDataFrame, path: ArtifactFile) -> gpd.GeoDataFrame:
+def _union_footprints(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """Union the slices of each cell in first-appearance order; the union must be valid."""
     try:
         footprints = frame.dissolve(by="EntityID", sort=False)
     except shapely.errors.GEOSException as error:
-        raise _CONTEXT.error(
-            path, found="footprint union failed", expected="a valid nonempty 2D footprint per source cell"
-        ) from error
+        message = "Expected a valid nonempty 2D footprint per source cell. Found footprint union failed."
+        raise ReaderFormatError(message) from error
     if (
         footprints.geometry.is_empty.any()
         or not footprints.geometry.is_valid.all()
         or not footprints.geom_type.isin(("Polygon", "MultiPolygon")).all()
     ):
-        raise _CONTEXT.error(
-            path,
-            found="empty or invalid projected footprints",
-            expected="a valid nonempty polygonal union per source cell",
+        message = (
+            "Expected a valid nonempty polygonal union per source cell. Found empty or invalid projected footprints."
         )
+        raise ReaderFormatError(message)
     footprints["geometry_representation"] = pd.Series(
         "union_footprint", index=footprints.index, dtype=GEOMETRY_REPRESENTATION_DTYPE
     )
@@ -251,7 +235,6 @@ def _source_components(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 def _footprints(
     slices: gpd.GeoDataFrame,
     invalid: NDArray[np.bool_],
-    path: ArtifactFile,
     *,
     source_ids: pd.Index,
     policy: InvalidGeometryPolicy,
@@ -267,23 +250,22 @@ def _footprints(
     invalid_ids = identifiers[invalid].unique()
     invalid_cells = source_ids.isin(invalid_ids)
     if policy == "raise":
-        raise_invalid_geometries(invalid_cells, source_ids, context=_CONTEXT, path=path)
+        raise_invalid_geometries(invalid_cells, source_ids)
 
     retained_ids = source_ids[~invalid_cells] if policy == "drop" else source_ids
     if retained_ids.empty:
-        raise _CONTEXT.error(
-            path,
-            found="all cell boundaries dropped, leaving an empty element",
-            expected="at least one retained cell boundary",
+        message = (
+            "Expected at least one retained cell boundary. Found all cell boundaries dropped, leaving an empty element."
         )
+        raise ReaderFormatError(message)
 
     if invalid_ids.empty:
-        footprints = _union_footprints(slices, path)
+        footprints = _union_footprints(slices)
     else:
         invalid_rows = identifiers.isin(invalid_ids)
         parts: list[gpd.GeoDataFrame] = []
         if len(invalid_ids) < len(source_ids):
-            parts.append(_union_footprints(slices.loc[~invalid_rows], path))
+            parts.append(_union_footprints(slices.loc[~invalid_rows]))
         if policy == "keep":
             parts.append(_source_components(slices.loc[invalid_rows]))
         footprints = parts[0] if len(parts) == 1 else gpd.GeoDataFrame(pd.concat(parts), geometry="geometry")
@@ -296,7 +278,6 @@ def _footprints(
 def _plane_shapes(
     slices: gpd.GeoDataFrame,
     invalid: NDArray[np.bool_],
-    path: ArtifactFile,
     *,
     boundary_z_layers: tuple[int, ...],
     policy: InvalidGeometryPolicy,
@@ -308,23 +289,21 @@ def _plane_shapes(
         plane_rows = rows_by_plane.get(plane)
         if plane_rows is None:
             # Requested planes existed before empty slices were omitted.
-            raise schema_error(
-                path,
-                BOUNDARIES,
-                found=f"no occupied outlines at polygon z layer {plane}",
-                expected="at least one occupied slice on each requested plane",
+            message = (
+                f"Expected at least one occupied slice on each requested plane. "
+                f"Found no occupied outlines at polygon z layer {plane}."
             )
+            raise ReaderFormatError(message)
 
         rows = np.asarray(plane_rows)
         if policy == "drop":
             rows = rows[~invalid[rows]]
             if not len(rows):
-                raise schema_error(
-                    path,
-                    BOUNDARIES,
-                    found=f"all slices dropped at polygon z layer {plane}",
-                    expected="at least one retained slice on each requested plane",
+                message = (
+                    f"Expected at least one retained slice on each requested plane. "
+                    f"Found all slices dropped at polygon z layer {plane}."
                 )
+                raise ReaderFormatError(message)
 
         frame = slices.iloc[rows].reset_index(drop=True)
         planes[plane] = ShapesModel.parse(frame, transformations={"global": Identity()})
@@ -332,7 +311,7 @@ def _plane_shapes(
 
 
 def _footprint_owners(
-    slices: gpd.GeoDataFrame, path: ArtifactFile, *, include_footprints: bool, table_ids: pd.Index | None
+    slices: gpd.GeoDataFrame, *, include_footprints: bool, table_ids: pd.Index | None
 ) -> pd.Index | None:
     """Check all slice owners and return the original footprint IDs in first-appearance order.
 
@@ -348,15 +327,16 @@ def _footprint_owners(
         foreign = owners[~owners.isin(table_ids)]
         missing = table_ids[~table_ids.isin(owners)] if include_footprints else table_ids[:0]
         if len(foreign) or len(missing):
-            raise schema_error(
-                path,
-                BOUNDARIES,
-                found=f"different original count and boundary populations, "
-                f"foreign owners {foreign[:10].tolist()!r}, missing owners {missing[:10].tolist()!r}",
-                expected="identical count and original boundary IDs"
+            expected = (
+                "identical count and original boundary IDs"
                 if include_footprints
-                else "selected slice owners belonging to the table",
+                else "selected slice owners belonging to the table"
             )
+            message = (
+                f"Expected {expected}. Found different original count and boundary populations, "
+                f"foreign owners {foreign[:10].tolist()!r}, missing owners {missing[:10].tolist()!r}."
+            )
+            raise ReaderFormatError(message)
 
     return owners if include_footprints else None
 
@@ -374,36 +354,37 @@ def read_boundaries(
     With a table, footprints must cover its complete population. Selected
     planes may contain a subset. Plane filtering never removes a table row.
     """
-    slices = _read_slices(path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers)
-    source_ids = _footprint_owners(slices, path, include_footprints=include_footprints, table_ids=table_ids)
+    with reading(_CONTEXT, path):
+        slices = _read_slices(path, include_footprints=include_footprints, boundary_z_layers=boundary_z_layers)
+        source_ids = _footprint_owners(slices, include_footprints=include_footprints, table_ids=table_ids)
 
-    empty = shapely.is_empty(slices.geometry.to_numpy())
-    if empty.any():
-        slices = slices.loc[~empty]
+        empty = shapely.is_empty(slices.geometry.to_numpy())
+        if empty.any():
+            slices = slices.loc[~empty]
+            if source_ids is not None:
+                unoccupied = source_ids[~source_ids.isin(slices["EntityID"])]
+                if len(unoccupied):
+                    message = (
+                        f"Expected at least one occupied slice for every footprint cell. "
+                        f"Found {len(unoccupied)} cell IDs without occupied slices, e.g. "
+                        f"{unoccupied[:10].tolist()!r}."
+                    )
+                    raise ReaderFormatError(message)
+
+        if boundary_z_layers is None:
+            # Enumerate occupied source planes before any geometry drops.
+            boundary_z_layers = tuple(sorted(int(z) for z in slices["ZIndex"].dropna().unique()))
+        invalid = invalid_geometry_mask(slices.geometry.to_numpy())
+        footprints = None
         if source_ids is not None:
-            unoccupied = source_ids[~source_ids.isin(slices["EntityID"])]
-            if len(unoccupied):
-                raise schema_error(
-                    path,
-                    BOUNDARIES,
-                    found=f"{len(unoccupied)} cell IDs without occupied slices, e.g. {unoccupied[:10].tolist()!r}",
-                    expected="at least one occupied slice for every footprint cell",
-                )
+            footprint_slices = slices[["EntityID", "geometry"]] if boundary_z_layers else slices
+            footprints = _footprints(footprint_slices, invalid, source_ids=source_ids, policy=policy)
+        elif policy == "raise":
+            raise_invalid_geometries(invalid, pd.Index(slices["EntityID"]))
 
-    if boundary_z_layers is None:
-        # Enumerate occupied source planes before any geometry drops.
-        boundary_z_layers = tuple(sorted(int(z) for z in slices["ZIndex"].dropna().unique()))
-    invalid = invalid_geometry_mask(slices.geometry.to_numpy())
-    footprints = None
-    if source_ids is not None:
-        footprint_slices = slices[["EntityID", "geometry"]] if boundary_z_layers else slices
-        footprints = _footprints(footprint_slices, invalid, path, source_ids=source_ids, policy=policy)
-    elif policy == "raise":
-        raise_invalid_geometries(invalid, pd.Index(slices["EntityID"]), context=_CONTEXT, path=path)
-
-    planes = (
-        _plane_shapes(slices, invalid, path, boundary_z_layers=boundary_z_layers, policy=policy)
-        if boundary_z_layers
-        else {}
-    )
-    return BoundaryProducts(footprints, planes)
+        planes = (
+            _plane_shapes(slices, invalid, boundary_z_layers=boundary_z_layers, policy=policy)
+            if boundary_z_layers
+            else {}
+        )
+        return BoundaryProducts(footprints, planes)

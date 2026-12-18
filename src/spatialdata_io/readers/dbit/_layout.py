@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
@@ -25,10 +25,10 @@ if TYPE_CHECKING:
 
 Element = Literal["spots", "tissue_image"]
 _DEFAULT_IMAGE = "tissue_lowres_image.png"
-_LAYOUT_CONTEXT = ReaderErrorContext("dbit", "dataset layout")
-TABLE_CONTEXT = ReaderErrorContext("dbit", "expression table")
-BARCODE_CONTEXT = ReaderErrorContext("dbit", "barcode positions")
-IMAGE_CONTEXT = ReaderErrorContext("dbit", "tissue image")
+_LAYOUT_CONTEXT = SourceIdentity("dbit", "dataset layout")
+TABLE_CONTEXT = SourceIdentity("dbit", "expression table")
+BARCODE_CONTEXT = SourceIdentity("dbit", "barcode positions")
+IMAGE_CONTEXT = SourceIdentity("dbit", "tissue image")
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,14 +80,19 @@ def validate_overrides(
 def _table(root: DatasetRoot, table_file: str | Path | None, *, optional: bool) -> ArtifactFile | None:
     """Choose one H5AD independently of barcode and image files."""
     if table_file is None:
-        candidates = [p for p in list_directory(root.path, context=_LAYOUT_CONTEXT) if p.suffix.lower() == ".h5ad"]
+        candidates = [p for p in list_directory(root.path) if p.suffix.lower() == ".h5ad"]
         if optional and not candidates:
             return None
-        return root.unique_file(candidates, context=TABLE_CONTEXT)
+        with reading(TABLE_CONTEXT):
+            return root.unique_file(candidates)
 
-    table = root.caller_file(table_file, context=TABLE_CONTEXT)
+    with reading(TABLE_CONTEXT):
+        table = root.caller_file(table_file)
     if table.suffix.lower() != ".h5ad":
-        raise TABLE_CONTEXT.error(table, found=str(table_file), expected="an .h5ad expression table")
+        message = f"Expected an .h5ad expression table. Found {table_file!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, TABLE_CONTEXT, table)
+        raise failure
     return table
 
 
@@ -107,18 +112,22 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
     request bypasses table discovery, including the requirement for a
     unique top-level H5AD when no table override is supplied.
     """
-    root = DatasetRoot.open(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
+    with reading(_LAYOUT_CONTEXT):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     if dataset_id is None:
         dataset_id = sanitize_element_name(root.path.name, source="dbit: dataset directory", parameter="dataset_id")
 
     image = None
     if image_override is not None:
         filename, kind = image_override
-        image = ImageSource(root.caller_file(filename, context=IMAGE_CONTEXT), kind)
+        with reading(IMAGE_CONTEXT):
+            image = ImageSource(root.caller_file(filename), kind)
     elif elements is not None and "tissue_image" in elements:
-        image = ImageSource(root.file(_DEFAULT_IMAGE, context=IMAGE_CONTEXT), "png")
+        with reading(IMAGE_CONTEXT):
+            image = ImageSource(root.file(_DEFAULT_IMAGE), "png")
     elif elements is None or elements == "all":
-        optional = root.optional_file(_DEFAULT_IMAGE, context=IMAGE_CONTEXT)
+        with reading(IMAGE_CONTEXT):
+            optional = root.optional_file(_DEFAULT_IMAGE)
         if optional is not None:
             image = ImageSource(optional, "png")
 
@@ -128,11 +137,15 @@ def discover_layout(  # noqa: PLR0913 - Explicit selected sources and discovery 
     table = _table(root, table_file, optional=elements == "all" and barcode_positions_file is None)
     if table is None:
         if image is None:
-            raise _LAYOUT_CONTEXT.error(root.path, found="no available elements", expected="an H5AD or tissue image")
+            message = "Expected an H5AD or tissue image. Found no available elements."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT_CONTEXT, root.path)
+            raise failure
         return ImageOnlyLayout(root, dataset_id, image)
-    positions = (
-        root.file("barcode_list.txt", context=BARCODE_CONTEXT)
-        if barcode_positions_file is None
-        else root.caller_file(barcode_positions_file, context=BARCODE_CONTEXT)
-    )
+    with reading(BARCODE_CONTEXT):
+        positions = (
+            root.file("barcode_list.txt")
+            if barcode_positions_file is None
+            else root.caller_file(barcode_positions_file)
+        )
     return SpotsLayout(root, dataset_id, table, positions, image)

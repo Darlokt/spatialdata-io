@@ -9,16 +9,12 @@ from typing import TYPE_CHECKING, TypeGuard, cast
 import numpy as np
 from scipy import sparse
 
-from spatialdata_io.readers._utils.errors import add_reader_context
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from anndata import AnnData
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 type _ExpressionData = np.ndarray[tuple[int, ...], np.dtype[np.generic]] | sparse.sparray | sparse.spmatrix
 
@@ -116,8 +112,6 @@ def normalize_owned_anndata(
     adata: AnnData,
     /,
     *,
-    context: ReaderErrorContext | None = None,
-    path: Path | None = None,
     expression_layers: tuple[str, ...] = (),
     duplicate_sums: list[SparseDuplicateSummary] | None = None,
 ) -> AnnData:
@@ -139,8 +133,6 @@ def normalize_owned_anndata(
     ----------
     adata
         A reader-created or freshly read, exclusively owned in-memory table.
-    context, path
-        Optional reader and source identity for normalization failures.
     expression_layers
         Names of layers whose documented meaning is expression or counts.
         Unnamed layers and ``raw.X`` are deliberately not normalized.
@@ -177,21 +169,15 @@ def normalize_owned_anndata(
     This is an eager representation boundary. It never computes or loads lazy
     or backed storage and never copies the complete :class:`~anndata.AnnData`.
     """
-    try:
-        require_owned_in_memory_anndata(adata)
-        _validate_expression_layers(adata, expression_layers)
-
-        expression = adata.X
-        if expression is not None:
-            adata.X = _normalized_expression(expression, location="adata.X", duplicate_sums=duplicate_sums)
-        for name in expression_layers:
-            adata.layers[name] = _normalized_expression(
-                adata.layers[name],
-                location=f"adata.layers[{name!r}]",
-                duplicate_sums=duplicate_sums,
-            )
-    except (KeyError, TypeError, ValueError) as error:
-        if context is not None:
-            add_reader_context(error, context=context, path=path)
-        raise
+    require_owned_in_memory_anndata(adata)
+    _validate_expression_layers(adata, expression_layers)
+    expression = adata.X
+    if expression is not None:
+        adata.X = _normalized_expression(expression, location="adata.X", duplicate_sums=duplicate_sums)
+    for name in expression_layers:
+        adata.layers[name] = _normalized_expression(
+            adata.layers[name],
+            location=f"adata.layers[{name!r}]",
+            duplicate_sums=duplicate_sums,
+        )
     return adata

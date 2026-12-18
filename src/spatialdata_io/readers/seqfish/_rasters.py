@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.models import Image2DModel, Labels2DModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -52,19 +52,20 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_DAPI_CONTEXT = ReaderErrorContext("seqfish", "DAPI")
-_SEGMENTATION_CONTEXT = ReaderErrorContext("seqfish", "Segmentation")
+_DAPI_CONTEXT = SourceIdentity("seqfish", "DAPI")
+_SEGMENTATION_CONTEXT = SourceIdentity("seqfish", "Segmentation")
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
 
 
-def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> tuple[TiffLevelSelection, tuple[int, int]]:
+def _inspect(path: ArtifactFile) -> tuple[TiffLevelSelection, tuple[int, int]]:
     """Inspect a TIFF once and require exactly one series, read at full resolution."""
-    metadata = inspect_tiff(path, context=context, include_pages=True)
-    level = select_level(metadata, None, 0, context=context)
+    metadata = inspect_tiff(path, include_pages=True)
+    level = select_level(metadata, None, 0)
     axes = level.storage.axes
     if axes.count("Y") != 1 or axes.count("X") != 1:
-        raise context.error(path, found=f"axes {axes}", expected="one Y and one X axis")
+        message = f"Expected one Y and one X axis. Found axes {axes}."
+        raise ReaderFormatError(message)
     sizes = dict(zip(axes, level.storage.shape, strict=True))
     # IFD numbers are independent of OME series. Check every possible base plane.
     orientations = []
@@ -73,17 +74,17 @@ def _inspect(path: ArtifactFile, context: ReaderErrorContext) -> tuple[TiffLevel
         if page.dtype == level.storage.dtype and all(dims.get(a) == sizes[a] for a in ("Y", "X")):
             orientations.append(page.orientation)
     if not orientations or any(value not in (1, None) for value in orientations):
-        raise context.error(
-            path,
-            found=f"TIFF orientation tag 274 values {orientations!r}",
-            expected="identifiable top-left base planes (absent tag or 1)",
+        message = (
+            f"Expected identifiable top-left base planes (absent tag or 1). "
+            f"Found TIFF orientation tag 274 values {orientations!r}."
         )
+        raise ReaderFormatError(message)
     return level, (sizes["Y"], sizes["X"])
 
 
-def _array(selection: TiffLevelSelection, target_axes: tuple[str, ...], context: ReaderErrorContext) -> Array:
+def _array(selection: TiffLevelSelection, target_axes: tuple[str, ...], context: SourceIdentity) -> Array:
     """Normalize full-resolution named axes without reading pixels."""
-    raster = read_tiff(selection, context=context)
+    raster = read_tiff(selection, identity=context)
     try:
         return normalize_raster_axes(
             raster.data,
@@ -92,11 +93,10 @@ def _array(selection: TiffLevelSelection, target_axes: tuple[str, ...], context:
             add_missing=("c",) if target_axes == _IMAGE_AXES else (),
         )
     except ValueError as error:
-        raise context.error(
-            selection.path,
-            found=str(error),
-            expected=f"2D spatial axes {target_axes} with only singleton additional axes",
-        ) from error
+        message = f"Expected 2D spatial axes {target_axes} with only singleton additional axes. Found {error!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, selection.path)
+        raise failure from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,17 +110,22 @@ class DapiGrid:
 
 def inspect_dapi(path: ArtifactFile) -> DapiGrid:
     """Resolve the grid without applying image-only channel requirements."""
-    level, shape = _inspect(path, _DAPI_CONTEXT)
-    scale = pixel_scale(level.metadata, context=_DAPI_CONTEXT)
+    with reading(_DAPI_CONTEXT, path):
+        level, shape = _inspect(path)
+        scale = pixel_scale(level.metadata)
     return DapiGrid(level, shape, scale)
 
 
 def read_image(dapi: DapiGrid, *, frame: str, options: RasterOptions) -> DataArray | DataTree:
     """Build the CYX graph only when emitting the image."""
     image = _array(dapi.level, _IMAGE_AXES, _DAPI_CONTEXT)
-    names = ome_channel_names(
-        dapi.level.metadata, series=0, count=int(image.shape[0]), samples=False, context=_DAPI_CONTEXT
-    )
+    with reading(_DAPI_CONTEXT, dapi.level.metadata.path):
+        names = ome_channel_names(
+            dapi.level.metadata,
+            series=0,
+            count=int(image.shape[0]),
+            samples=False,
+        )
     scale_factors = options.image_scale_factors(image, element="the seqFISH DAPI image")
     return Image2DModel.parse(
         image,
@@ -140,27 +145,29 @@ def inspect_labels(path: ArtifactFile, reference: DapiGrid) -> TiffLevelSelectio
     may omit either physical pixel size, but any value it declares must
     agree with DAPI. Read only TIFF metadata at this stage.
     """
-    selection, shape = _inspect(path, _SEGMENTATION_CONTEXT)
+    with reading(_SEGMENTATION_CONTEXT, path):
+        selection, shape = _inspect(path)
     metadata = selection.metadata
     if shape != reference.shape:
-        raise _SEGMENTATION_CONTEXT.error(
-            path,
-            found=f"segmentation YX shape {shape} and DAPI shape {reference.shape}",
-            expected="the same full-resolution pixel extent for segmentation and DAPI",
+        message = (
+            f"Expected the same full-resolution pixel extent for segmentation and DAPI. "
+            f"Found segmentation YX shape {shape} and DAPI shape {reference.shape}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _SEGMENTATION_CONTEXT, path)
+        raise failure
     if selection.storage.dtype.kind not in {"i", "u"}:
-        raise _SEGMENTATION_CONTEXT.error(
-            path, found=str(selection.storage.dtype), expected="integer label pixels with zero reserved for background"
-        )
+        message = f"Expected integer label pixels with zero reserved for background. Found {selection.storage.dtype!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _SEGMENTATION_CONTEXT, path)
+        raise failure
 
-    require_matching_pixel_sizes(
-        ome_pixel_sizes_um(metadata, series=0, axes=("y", "x"), context=_SEGMENTATION_CONTEXT),
-        [float(size) for size in reference.scale.to_scale_vector(("y", "x"))],
-        axes="yx",
-        context=_SEGMENTATION_CONTEXT,
-        path=metadata.path,
-        expected="the same calibrated pixel grid for segmentation and DAPI",
-    )
+    with reading(_SEGMENTATION_CONTEXT, metadata.path):
+        require_matching_pixel_sizes(
+            ome_pixel_sizes_um(metadata, series=0, axes=("y", "x")),
+            [float(size) for size in reference.scale.to_scale_vector(("y", "x"))],
+            axes="yx",
+        )
     return selection
 
 
@@ -169,11 +176,10 @@ def read_labels(
 ) -> DataArray | DataTree:
     """Check original IDs against the mask dtype before building the calibrated YX graph."""
     if max_instance_id > np.iinfo(selection.storage.dtype.name).max:
-        raise _SEGMENTATION_CONTEXT.error(
-            selection.path,
-            found="cell IDs exceeding the label dtype",
-            expected=f"IDs representable by {selection.storage.dtype}",
-        )
+        message = f"Expected IDs representable by {selection.storage.dtype}. Found cell IDs exceeding the label dtype."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _SEGMENTATION_CONTEXT, selection.path)
+        raise failure
 
     labels = _array(selection, _LABEL_AXES, _SEGMENTATION_CONTEXT)
     scale_factors = options.label_scale_factors(labels, element="the seqFISH segmentation")

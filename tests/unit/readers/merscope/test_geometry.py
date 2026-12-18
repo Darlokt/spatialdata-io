@@ -97,8 +97,7 @@ class TestReadBoundaries:
             _read_footprints(path, policy="keep")
 
         read.assert_not_called()
-        assert caught.value.path == path
-        assert caught.value.context.artifact == "cell boundaries"
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_keep_preserves_literal_components_vertices_holes_repeats_and_order(self, tmp_path: Path) -> None:
         outer = Polygon([(0, 0), (4, 0), (4, 4), (0, 4)], holes=[[(1, 1), (1, 2), (2, 2), (2, 1)]])
@@ -192,7 +191,7 @@ class TestReadBoundaries:
         with pytest.raises(ReaderFormatError, match=r"cell IDs without occupied slices.*007") as caught:
             _read_footprints(path, policy=policy)
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("include_footprints", [False, True])
     def test_requested_plane_with_only_empty_rows_raises(self, tmp_path: Path, *, include_footprints: bool) -> None:
@@ -203,7 +202,7 @@ class TestReadBoundaries:
         with pytest.raises(ReaderFormatError, match="no occupied outlines at polygon z layer 0") as caught:
             read_boundaries(path, include_footprints=include_footprints, boundary_z_layers=(0,), policy="keep")
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_invalid_union_from_valid_slices_fails_without_representation_fallback(
         self, tmp_path: Path, mocker: MockerFixture
@@ -287,9 +286,7 @@ class TestReadBoundaries:
         assert frame["EntityID"].tolist() == ["b"]
         assert "ZLevel" not in frame
         assert shapely.equals_exact(frame.geometry.iloc[0], shape, 0)
-        with pytest.raises(
-            ReaderFormatError, match=r"expected polygon z layers \[0\].*available polygon z layers \[1\]"
-        ):
+        with pytest.raises(ReaderFormatError, match=r"polygon z layers \[0\].*available polygon z layers \[1\]"):
             read_boundaries(path, include_footprints=False, boundary_z_layers=(0,), policy="keep")
 
     def test_plane_policy_and_whole_cell_policy_apply_to_their_own_products(self, tmp_path: Path) -> None:
@@ -407,12 +404,6 @@ class TestReadBoundaries:
             _read(path)
         assert any("merscope" in note and str(path) in note for note in caught.value.__notes__)
 
-    def test_format_errors_are_not_annotated_twice(self, tmp_path: Path) -> None:
-        path = _write_boundaries(tmp_path / "boundaries.parquet", [LineString([(0, 0), (1, 1)])], ["cell-1"])
-        with pytest.raises(ReaderFormatError, match="nonplanar geometry") as caught:
-            _read(path)
-        assert not getattr(caught.value, "__notes__", [])
-
     def test_union_numerical_failure_keeps_source_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = _write_boundaries(
             tmp_path / "boundaries.parquet", [Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])], ["cell-1"]
@@ -422,7 +413,7 @@ class TestReadBoundaries:
         with pytest.raises(ReaderFormatError, match="footprint union failed") as caught:
             _read(path)
         assert caught.value.__cause__ is error
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("fail", [False, True])
     def test_parquet_owner_closes_before_return_or_read_failure(

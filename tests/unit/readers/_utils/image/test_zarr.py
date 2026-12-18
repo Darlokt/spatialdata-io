@@ -13,7 +13,7 @@ from zarr.abc.store import RangeByteRequest
 from zarr.core.buffer import default_buffer_prototype
 from zarr.storage import LocalStore, ZipStore
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, _ContainedLocalStore, read_zarr
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 
@@ -22,14 +22,14 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-CONTEXT = ReaderErrorContext("test reader", "volume", detected_version="v1")
+CONTEXT = SourceIdentity("test reader", "volume", version="v1")
 
 
 class TestContainedLocalStore:
     @pytest.mark.parametrize("key", ["../sibling", "/absolute", "level\\other"])
     def test_relaxed_still_requires_relative_keys(self, tmp_path: Path, key: str) -> None:
         with (
-            _ContainedLocalStore(tmp_path, path_policy="relaxed", context=CONTEXT) as store,
+            _ContainedLocalStore(tmp_path, path_policy="relaxed") as store,
             pytest.raises(ReaderFormatError, match="a relative Zarr storage key"),
         ):
             store.get_sync(key)
@@ -37,7 +37,7 @@ class TestContainedLocalStore:
     def test_disappearing_store_is_not_an_absent_chunk(self, tmp_path: Path) -> None:
         root = tmp_path / "store"
         root.mkdir()
-        with _ContainedLocalStore(root, path_policy="strict", context=CONTEXT) as store:
+        with _ContainedLocalStore(root, path_policy="strict") as store:
             root.rmdir()
             with pytest.raises(FileNotFoundError):
                 store.get_sync("c/0/0")
@@ -45,7 +45,7 @@ class TestContainedLocalStore:
     def test_partial_values_accept_internal_symlink(self, tmp_path: Path) -> None:
         (tmp_path / "target").write_bytes(b"012345")
         (tmp_path / "chunk").symlink_to(tmp_path / "target")
-        with _ContainedLocalStore(tmp_path, path_policy="strict", context=CONTEXT) as store:
+        with _ContainedLocalStore(tmp_path, path_policy="strict") as store:
             (buffer,) = asyncio.run(
                 store.get_partial_values(default_buffer_prototype(), [("chunk", RangeByteRequest(1, 4))])
             )
@@ -63,10 +63,10 @@ class TestReadZarr:
         header = path / ".zarray"
         header.write_text(json.dumps({**json.loads(header.read_text()), "fill_value": fill}))
         source = ZarrArraySource(DatasetRoot(path, "strict"), "", 2, (3, 5), (2, 4), np.dtype(np.uint32))
-        pixels = read_zarr(source, context=CONTEXT)
+        pixels = read_zarr(source, identity=CONTEXT)
         assert pixels[0, 0].compute() == 1
         if fill is None:
-            with pytest.raises(ReaderFormatError, match=r"(?s)v1.*chunk '1.1'"):
+            with pytest.raises(ReaderFormatError, match=r"(?s)chunk '1.1'.*v1"):
                 pixels[2, 4].compute()
         else:
             assert pixels[2, 4].compute() == 0
@@ -81,7 +81,7 @@ class TestReadZarr:
         mocker.patch.object(zarr.Array, "__getitem__", side_effect=injected_error)
 
         with pytest.raises(ValueError, match="invalid coded chunk") as error:
-            read_zarr(source, context=CONTEXT)[2:3, 4:5].compute(scheduler="synchronous")
+            read_zarr(source, identity=CONTEXT)[2:3, 4:5].compute(scheduler="synchronous")
 
         assert error.value is injected_error
         assert any("Zarr array 'level'" in note for note in error.value.__notes__)
@@ -98,13 +98,13 @@ class TestReadZarr:
             zarr.create_array(store=output, shape=shape, chunks=(2, 4), dtype=dtype, zarr_format=3)
 
         with pytest.raises(RasterFormatError, match=r"Expected chunk shape \(2, 4\) and dtype uint32"):
-            read_zarr(source, context=CONTEXT)[:2, :4].compute(scheduler="synchronous")
+            read_zarr(source, identity=CONTEXT)[:2, :4].compute(scheduler="synchronous")
 
     def test_empty_array_does_not_open_store(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactDirectory(tmp_path / "empty.zarr")
         source = ZarrArraySource(DatasetRoot(path, "strict"), "level", 3, (0, 9), (2, 4), np.dtype(np.uint8))
         open_array = mocker.spy(zarr, "open_array")
-        data = read_zarr(source, context=CONTEXT)
+        data = read_zarr(source, identity=CONTEXT)
 
         computed = data.compute(scheduler="synchronous")
 

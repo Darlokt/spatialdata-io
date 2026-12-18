@@ -14,12 +14,10 @@ from shapely.geometry import Point
 from spatialdata import SpatialData
 from spatialdata.models import ShapesModel, TableModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
-
-_CONTEXT = ReaderErrorContext(reader="integration", artifact="linked table")
 
 
 def _adata(
@@ -54,13 +52,12 @@ class TestParseLinkedTable:
         expression.has_canonical_format = True
         expression.indices[0] = 2
 
-        with pytest.raises(ValueError, match="indices must be <") as error:
+        with pytest.raises(ValueError, match="indices must be <"):
             normalize_owned_anndata(adata)
 
         assert adata.X is expression
         assert expression.indices[0] == 2
         assert TableModel.ATTRS_KEY not in adata.uns
-        assert "while normalizing adata.X" in error.value.__notes__
 
     def test_single_region_normalizes_expression_and_layer(self) -> None:
         adata = _adata(
@@ -75,7 +72,6 @@ class TestParseLinkedTable:
             result = parse_linked_table(
                 adata,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
                 expected_instance_ids={"cells": pd.Index([2, 1])},
             )
 
@@ -103,7 +99,6 @@ class TestParseLinkedTable:
             result = parse_linked_table(
                 adata,
                 TableLinkage(("a", "b"), "region", "instance"),
-                context=_CONTEXT,
                 expected_instance_ids={
                     "b": pd.Index(np.asarray([7], dtype=np.uint64)),
                     "a": pd.CategoricalIndex(np.asarray([7], dtype=np.int16)),
@@ -121,7 +116,6 @@ class TestParseLinkedTable:
         result = parse_linked_table(
             adata,
             TableLinkage(("cells",), "region", "instance"),
-            context=_CONTEXT,
         )
 
         assert result is adata
@@ -138,7 +132,6 @@ class TestParseLinkedTable:
             result = parse_linked_table(
                 adata,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
             )
 
         assert result.X is None
@@ -165,7 +158,6 @@ class TestParseLinkedTable:
             parse_linked_table(
                 adata,
                 TableLinkage(declared, "region", "instance"),
-                context=_CONTEXT,
             )
 
     def test_composes_with_shapes_and_spatialdata(self) -> None:
@@ -192,7 +184,6 @@ class TestParseLinkedTable:
             table = parse_linked_table(
                 adata,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
                 expected_instance_ids={"cells": target_index},
             )
         sdata = SpatialData(shapes={"cells": shapes}, tables={"table": table})

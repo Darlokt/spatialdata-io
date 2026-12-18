@@ -42,7 +42,7 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
@@ -50,7 +50,7 @@ from spatialdata_io.readers._explorer._schemas import is_keypoint_header
 from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.xenium._metadata import read_experiment
@@ -199,7 +199,7 @@ class XeniumLayout:
     discover_all: bool
 
 
-def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErrorContext) -> TabularSource:
+def _tabular(root: DatasetRoot, stem: str, types: pa.Schema) -> TabularSource:
     """Prefer Parquet, then CSV, allowing bounded gzip for legacy transcripts.
 
     Cell and boundary CSVs may be plain or gzip, and two spellings are
@@ -207,51 +207,51 @@ def _tabular(root: DatasetRoot, stem: str, types: pa.Schema, context: ReaderErro
     gzip original because partitions need independent range reads.
     """
     parquet_name = f"{stem}.parquet"
-    parquet = root.optional_file(parquet_name, context=context)
+    parquet = root.optional_file(parquet_name)
     if parquet is not None:
         return TabularSource(parquet, "parquet", types)
 
-    plain = root.optional_file(f"{stem}.csv", context=context)
+    plain = root.optional_file(f"{stem}.csv")
     # Only transcripts allow a decompressed copy beside the gzip original.
     compressed_name = f"{stem}.csv.gz"
     if plain is not None:
-        if stem != "transcripts" and root.optional_file(compressed_name, context=context) is not None:
-            raise context.error(
-                root.path,
-                found=f"both {stem}.csv and {stem}.csv.gz without {stem}.parquet",
-                expected=f"{stem}.parquet or exactly one CSV twin",
+        if stem != "transcripts" and root.optional_file(compressed_name) is not None:
+            message = (
+                f"Expected {stem}.parquet or exactly one CSV twin. "
+                f"Found both {stem}.csv and {stem}.csv.gz without {stem}.parquet."
             )
+            raise ReaderFormatError(message)
         return TabularSource(plain, "csv", types)
-    if (compressed := root.optional_file(compressed_name, context=context)) is not None:
+    if (compressed := root.optional_file(compressed_name)) is not None:
         return TabularSource(compressed, "csv_gz", types)
-    if stem == "transcripts" and (archive := root.optional_file("transcripts.zarr.zip", context=context)) is not None:
-        raise context.error(
-            archive,
-            found="only Explorer transcript events",
-            expected='Parquet, plain CSV or bounded gzip CSV for assignments, or transcripts_source="explorer" '
-            "(--transcripts-source explorer) for events without assignments",
+    if stem == "transcripts" and root.optional_file("transcripts.zarr.zip") is not None:
+        message = (
+            "Expected Parquet, plain CSV or bounded gzip CSV for assignments, or "
+            'transcripts_source="explorer" (--transcripts-source explorer) for events without assignments. '
+            "Found only Explorer transcript events."
         )
-    return TabularSource(root.file(parquet_name, context=context), "parquet", types)
+        raise ReaderFormatError(message)
+    return TabularSource(root.file(parquet_name), "parquet", types)
 
 
-def _counts(root: DatasetRoot, context: ReaderErrorContext) -> CountSource:
+def _counts(root: DatasetRoot) -> CountSource:
     """Resolve counts in HDF5, extracted MEX directory or MEX archive preference order."""
-    h5 = root.optional_file("cell_feature_matrix.h5", context=context)
+    h5 = root.optional_file("cell_feature_matrix.h5")
     if h5 is not None:
         return H5Counts(h5)
 
-    directory = root.optional_directory("cell_feature_matrix", context=context)
+    directory = root.optional_directory("cell_feature_matrix")
     if directory is not None:
         return MtxFiles(
-            matrix=MtxMember(root.file(directory / "matrix.mtx.gz", context=context), compressed=True),
-            barcodes=MtxMember(root.file(directory / "barcodes.tsv.gz", context=context), compressed=True),
-            features=MtxMember(root.file(directory / "features.tsv.gz", context=context), compressed=True),
+            matrix=MtxMember(root.file(directory / "matrix.mtx.gz"), compressed=True),
+            barcodes=MtxMember(root.file(directory / "barcodes.tsv.gz"), compressed=True),
+            features=MtxMember(root.file(directory / "features.tsv.gz"), compressed=True),
         )
 
-    archive = root.optional_file("cell_feature_matrix.tar.gz", context=context)
+    archive = root.optional_file("cell_feature_matrix.tar.gz")
     if archive is not None:
         return MtxArchive(archive)
-    return H5Counts(root.file("cell_feature_matrix.h5", context=context))
+    return H5Counts(root.file("cell_feature_matrix.h5"))
 
 
 def _morphology(
@@ -268,35 +268,34 @@ def _morphology(
     context = experiment.context(purpose)
     declared = experiment.images.get(key)
     if declared is None:
-        raise context.error(
-            root.path / "experiment.xenium",
-            found=f"no images.{key} entry",
-            expected=f"images.{key}; XOA 2.0+ bundles have no maximum-intensity projection"
-            if key == "morphology_mip_filepath"
-            else f"images.{key} naming the {purpose}",
-        )
-    entry = root.file(declared, context=context)
+        message = f"Expected images.{key} naming the {purpose}. Found no images.{key} entry."
+        if name == "morphology_mip":
+            message += " XOA 2.0+ bundles have no maximum-intensity projection."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, root.path / "experiment.xenium")
+        raise failure
+    with reading(context):
+        entry = root.file(declared)
     relative = PurePosixPath(declared)
     if relative.parent == PurePosixPath():
         return MorphologyImage(entry, relative.name, frozenset({relative.name}))
 
-    paths = [path for path in list_directory(entry.parent, context=context) if path.name.endswith(".ome.tif")]
+    paths = [path for path in list_directory(entry.parent) if path.name.endswith(".ome.tif")]
     for path in paths:
         if path != entry:
-            root.file(path, context=context)
+            with reading(context):
+                root.file(path)
     return MorphologyImage(entry, relative.name, frozenset(path.name for path in paths))
 
 
-def _is_he_keypoints(path: ArtifactFile, *, context: ReaderErrorContext) -> bool:
+def _is_he_keypoints(path: ArtifactFile) -> bool:
     """Detect the named landmark header in an Explorer sidecar ordinarily used for a matrix."""
-    with open_csv_stream(path, context=context) as source:
+    with open_csv_stream(path) as source:
         first_record = source.readline(_HE_HEADER_PROBE_BYTES)
-    return is_keypoint_header(first_record, path=path, context=context)
+    return is_keypoint_header(first_record)
 
 
-def _he_registration(
-    root: DatasetRoot, image_name: str, mode: HeAlignment, *, context: ReaderErrorContext
-) -> ImageAlignment | None:
+def _he_registration(root: DatasetRoot, image_name: str, mode: HeAlignment) -> ImageAlignment | None:
     """Find one matrix and one landmark file at most for the matched H&E image.
 
     The imagealignment sidecar can contain either a matrix or named
@@ -304,32 +303,31 @@ def _he_registration(
     landmarks for residual checks. Explicit fits use only landmarks.
     """
     sample = image_name.removesuffix(_HE_SUFFIX)
-    keypoint_context = replace(context, artifact="image alignment keypoints")
     keypoints_name = f"{sample}keypoints.csv"
-    points = root.optional_file(keypoints_name, context=keypoint_context)
+    points = root.optional_file(keypoints_name)
     if mode != "auto" and points is not None:
         return AlignmentKeypoints(points, model=mode)
 
     sidecar_name = f"{sample}he_imagealignment.csv"
-    sidecar = root.optional_file(sidecar_name, context=context)
-    if sidecar is not None and _is_he_keypoints(sidecar, context=keypoint_context):
+    sidecar = root.optional_file(sidecar_name)
+    if sidecar is not None and _is_he_keypoints(sidecar):
         if points is not None:
-            raise keypoint_context.error(
-                root.path / image_name,
-                found=f"two H&E keypoint files, {keypoints_name!r} and {sidecar_name!r}",
-                expected="one H&E keypoint file",
+            message = (
+                f"Expected one H&E keypoint file. "
+                f"Found two H&E keypoint files, {keypoints_name!r} and {sidecar_name!r}."
             )
+            raise ReaderFormatError(message)
         points, sidecar = sidecar, None
 
     if mode == "auto":
         preview_name = f"{sample}he_alignment.csv"
-        preview = root.optional_file(preview_name, context=context)
+        preview = root.optional_file(preview_name)
         if sidecar is not None and preview is not None:
-            raise context.error(
-                root.path / image_name,
-                found=f"two H&E alignment matrices, {sidecar_name!r} and {preview_name!r}",
-                expected="one H&E alignment matrix",
+            message = (
+                f"Expected one H&E alignment matrix. "
+                f"Found two H&E alignment matrices, {sidecar_name!r} and {preview_name!r}."
             )
+            raise ReaderFormatError(message)
         matrix = sidecar if sidecar is not None else preview
         if matrix is not None:
             return AlignmentPair(matrix, points) if points is not None else matrix
@@ -338,16 +336,15 @@ def _he_registration(
         return AlignmentKeypoints(points, automatic=True) if mode == "auto" else AlignmentKeypoints(points, model=mode)
     if mode == "auto":
         return None
-    raise keypoint_context.error(
-        root.path / image_name,
-        found="no matching H&E keypoints",
-        expected=f"landmark columns in {keypoints_name!r} or {sidecar_name!r} for he_alignment={mode!r}",
+    message = (
+        f"Expected landmark columns in {keypoints_name!r} or {sidecar_name!r} for he_alignment={mode!r}. "
+        f"Found no matching H&E keypoints."
     )
+    raise ReaderFormatError(message)
 
 
 def _aligned(
     root: DatasetRoot,
-    experiment: Experiment,
     he_alignment: HeAlignment,
     elements: frozenset[Element] | None,
     entries: tuple[Path, ...] | None,
@@ -357,50 +354,48 @@ def _aligned(
     Images are optional by default. Require a match for each explicitly
     requested image. Choosing an H&E alignment method also requires an H&E image.
     """
-    context = experiment.context("post-Xenium images")
     images: list[AlignedImage] = []
     for suffix, kind in _ALIGNED_SUFFIXES:
         if elements is not None and f"{kind}_image" not in elements:
             continue
 
         if entries is None:
-            entries = list_directory(root.path, context=context)
+            entries = list_directory(root.path)
         matches = [path for path in entries if path.name.endswith(suffix)]
         if len(matches) > 1:
-            raise context.error(
-                root.path,
-                found=f"{len(matches)} {kind.upper()} images {[path.name for path in matches]}",
-                expected=f"at most one *{suffix}; read others with xenium_aligned_image",
+            message = (
+                f"Expected at most one *{suffix}; read others with xenium_aligned_image. "
+                f"Found {len(matches)} {kind.upper()} images {[path.name for path in matches]}."
             )
+            raise ReaderFormatError(message)
         if not matches:
             if elements is None and (kind == "if" or he_alignment == "auto"):
                 continue
-            raise context.error(
-                root.path,
-                found="no H&E image" if kind == "he" else "no IF image",
-                expected=f"one *{suffix} for {kind}_image",
+            message = (
+                f"Expected one *{suffix} for {kind}_image. Found {('no H&E image' if kind == 'he' else 'no IF image')}."
             )
+            raise ReaderFormatError(message)
 
         match = matches[0]
-        image = root.file(match, context=context)
+        image = root.file(match)
         if kind == "he":
-            alignment = _he_registration(root, match.name, he_alignment, context=context)
+            alignment = _he_registration(root, match.name, he_alignment)
         else:
             name = match.name.removesuffix(".ome.tif") + "alignment.csv"
-            alignment = root.optional_file(name, context=context)
+            alignment = root.optional_file(name)
         images.append(AlignedImage(image, kind, alignment))
     return tuple(images)
 
 
-def _analysis(root: DatasetRoot, context: ReaderErrorContext) -> AnalysisSource:
+def _analysis(root: DatasetRoot) -> AnalysisSource:
     """Resolve the expanded analysis directory or fall back to its gzip archive."""
-    directory = root.optional_directory("analysis", context=context)
+    directory = root.optional_directory("analysis")
     if directory is None:
-        return AnalysisArchive(root.file("analysis.tar.gz", context=context))
-    files = list_directory(directory, context=context, recursive=True)
+        return AnalysisArchive(root.file("analysis.tar.gz"))
+    files = list_directory(directory, recursive=True)
     return AnalysisDirectory(
         tuple(
-            (file.relative_to(directory).as_posix(), root.file(file, context=context))
+            (file.relative_to(directory).as_posix(), root.file(file))
             for file in sorted(files)
             if file.name.endswith(".csv")
         )
@@ -457,51 +452,66 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         ambiguous, a requested image entry is absent, or post-Xenium images
         are ambiguous.
     """
-    root = DatasetRoot.open(path, context=ReaderErrorContext("xenium", "dataset root"), path_policy=path_policy)
-    experiment = read_experiment(
-        root.file("experiment.xenium", context=ReaderErrorContext("xenium", "experiment.xenium"))
-    )
+    with reading(SourceIdentity("xenium", "dataset root")):
+        root = DatasetRoot.open(path, path_policy=path_policy)
+    with reading(SourceIdentity("xenium", "experiment.xenium")):
+        experiment = read_experiment(root.file("experiment.xenium"))
 
     context, family = experiment.context, experiment.family
     entries = None
     if elements == "all":
-        entries = list_directory(root.path, context=context("dataset layout"))
+        with reading(context("dataset layout")):
+            entries = list_directory(root.path)
         requested = _available(experiment, {entry.name for entry in entries}, transcripts_source)
     else:
         requested = DEFAULT_ELEMENTS if elements is None else elements
 
     cells_store = None
     if "cell_labels" in requested or "nucleus_labels" in requested:
-        cells_store = root.file("cells.zarr.zip", context=context("cells.zarr.zip (labels and their table link)"))
+        with reading(context("cells.zarr.zip (labels and their table link)")):
+            cells_store = root.file("cells.zarr.zip")
     elif not requested.isdisjoint(("table", "cell_boundaries", "nucleus_boundaries")):
-        cells_store = root.optional_file("cells.zarr.zip", context=context("cells.zarr.zip"))
+        with reading(context("cells.zarr.zip")):
+            cells_store = root.optional_file("cells.zarr.zip")
 
     transcripts = explorer_transcripts = None
     if "transcripts" in requested:
         if transcripts_source == "explorer":
-            explorer_transcripts = root.file("transcripts.zarr.zip", context=context("Explorer transcripts"))
+            with reading(context("Explorer transcripts")):
+                explorer_transcripts = root.file("transcripts.zarr.zip")
         else:
-            transcripts = _tabular(root, "transcripts", transcript_types(family), context("transcripts"))
+            with reading(context("transcripts")):
+                transcripts = _tabular(root, "transcripts", transcript_types(family))
 
     matrix_context = context("cell-feature matrix")
     expression: TableSource | PointsSource | None = None
     circle_cells = None
     if "table" in requested:
         expression = TableSource(
-            _tabular(root, "cells", cell_types(family), context("cells table")),
-            _counts(root, matrix_context),
-            _analysis(root, context("analysis")) if analysis else None,
+            _tabular(root, "cells", cell_types(family)),
+            _counts(root),
+            _analysis(root) if analysis else None,
             transcripts,
         )
     else:
         if transcripts is not None:
-            expression = PointsSource(_counts(root, matrix_context), transcripts)
+            with reading(matrix_context):
+                expression = PointsSource(_counts(root), transcripts)
         if "cell_circles" in requested:
-            circle_cells = _tabular(root, "cells", cell_types(family), context("cells table"))
+            with reading(context("cells table")):
+                circle_cells = _tabular(root, "cells", cell_types(family))
 
     def boundaries(name: Literal["cell_boundaries", "nucleus_boundaries"]) -> TabularSource | None:
         artifact = context(name.replace("_", " "))
-        return _tabular(root, name, boundary_types(family), artifact) if name in requested else None
+        with reading(artifact):
+            return _tabular(root, name, boundary_types(family)) if name in requested else None
+
+    cell_boundaries = boundaries("cell_boundaries")
+    nucleus_boundaries = boundaries("nucleus_boundaries")
+    focus = _morphology(root, experiment, "morphology_focus", requested)
+    mip = _morphology(root, experiment, "morphology_mip", requested)
+    with reading(context("post-Xenium images"), root.path):
+        aligned = _aligned(root, he_alignment, None if elements == "all" else elements, entries)
 
     return XeniumLayout(
         root=root,
@@ -510,14 +520,14 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
         circle_cells=circle_cells,
         explorer_transcripts=explorer_transcripts,
         expression=expression,
-        cell_boundaries=boundaries("cell_boundaries"),
-        nucleus_boundaries=boundaries("nucleus_boundaries"),
-        focus=_morphology(root, experiment, "morphology_focus", requested),
-        mip=_morphology(root, experiment, "morphology_mip", requested),
-        aligned=_aligned(root, experiment, he_alignment, None if elements == "all" else elements, entries),
+        cell_boundaries=cell_boundaries,
+        nucleus_boundaries=nucleus_boundaries,
+        focus=focus,
+        mip=mip,
+        aligned=aligned,
         requested=requested,
         discover_all=elements == "all",
-        metrics=root.optional_file("metrics_summary.csv", context=context("metrics_summary.csv")),
-        gene_panel=root.optional_file("gene_panel.json", context=context("gene_panel.json")),
-        protein_panel=root.optional_file("protein_panel.json", context=context("protein_panel.json")),
+        metrics=root.optional_file("metrics_summary.csv"),
+        gene_panel=root.optional_file("gene_panel.json"),
+        protein_panel=root.optional_file("protein_panel.json"),
     )

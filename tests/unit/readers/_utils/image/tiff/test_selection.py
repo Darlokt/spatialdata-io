@@ -7,12 +7,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.tiff.metadata import TiffLevelMetadata, TiffMetadata, TiffSeriesMetadata
 from spatialdata_io.readers._utils.image.tiff.selection import select_level, validate_tiff_index
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_CONTEXT = ReaderErrorContext("test", "image", "1.0")
 _PATH = Path("image.tif")
 
 
@@ -59,7 +58,7 @@ class TestSelectLevel:
     @pytest.mark.parametrize("option", [None, "tiff_series"])
     def test_only_series(self, option: str | None) -> None:
         metadata = _metadata(1)
-        selection = select_level(metadata, None, 0, context=_CONTEXT, option=option)
+        selection = select_level(metadata, None, 0, option=option)
         assert selection.index == (0, 0)
         assert selection.path == _PATH
         assert selection.storage is metadata.series[0].levels[0]
@@ -71,7 +70,7 @@ class TestSelectLevel:
         series = TiffSeriesMetadata((base, reduced))
         metadata = TiffMetadata(metadata.path, (metadata.series[0], series, metadata.series[2]), None)
 
-        selection = select_level(metadata, 1, 1, context=_CONTEXT, option="tiff_series")
+        selection = select_level(metadata, 1, 1, option="tiff_series")
 
         assert selection.index == (1, 1)
         assert selection.storage is reduced
@@ -83,9 +82,7 @@ class TestSelectLevel:
     @pytest.mark.parametrize("count", [0, 2])
     def test_rejects_ambiguous_files_without_a_selection(self, option: str | None, expected: str, count: int) -> None:
         with pytest.raises(ReaderFormatError) as caught:
-            select_level(_metadata(count), None, 0, context=_CONTEXT, option=option)
+            select_level(_metadata(count), None, 0, option=option)
 
-        assert caught.value.context == _CONTEXT
-        assert caught.value.path == _PATH
-        assert caught.value.found == f"{count} TIFF series"
-        assert caught.value.expected == expected
+        assert f"{count} TIFF series" in str(caught.value)
+        assert expected in str(caught.value)

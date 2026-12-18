@@ -14,7 +14,7 @@ from scipy import sparse
 
 from spatialdata_io.readers._utils.counts.h5 import read_10x_h5
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._counts import read_counts, read_feature_index
 from spatialdata_io.readers.xenium._layout import H5Counts, MtxArchive
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers.xenium._counts import FeatureSelection
 
-COUNTS = ReaderErrorContext("xenium", "cell-feature matrix", "6.0.0")
+COUNTS = SourceIdentity("xenium", "cell-feature matrix", "6.0.0")
 PANEL = ProteinPanel(
     {"name": "panel"},
     {"TXP000019": ProteinTarget("PD-1 protein", "n/a", 16), "TXP000023": ProteinTarget("VISTA protein", "c2", 17)},
@@ -60,8 +60,7 @@ class TestReadCounts:
         path.write_bytes(b"not a gzip archive")
         with pytest.raises(ReaderFormatError, match="readable gzip MEX") as error:
             read_counts(MtxArchive(path), None, None, context=COUNTS)
-        assert error.value.path == path
-        assert error.value.context == COUNTS
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_count_precision_error_identifies_source(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
@@ -73,7 +72,7 @@ class TestReadCounts:
             handle["matrix/data"] = values
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53") as caught:
             read_counts(source, "all", None, context=COUNTS)
-        assert caught.value.path == source.file
+        assert any(str(source.file) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("feature_types", "panel"),
@@ -84,7 +83,7 @@ class TestReadCounts:
         self, tmp_path: Path, feature_types: FeatureSelection, panel: ProteinPanel | None
     ) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
-        source = read_10x_h5(_h5(bundle).file, context=ReaderErrorContext("xenium", "counts"))
+        source = read_10x_h5(_h5(bundle).file)
         _, _, source_var = source
         selected = (
             np.ones(len(bundle.features), dtype=bool)
@@ -106,7 +105,7 @@ class TestReadCounts:
 
     def test_preserves_missing_annotations_from_the_count_boundary(self, tmp_path: Path, mocker: MockerFixture) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
-        source = read_10x_h5(_h5(bundle).file, context=ReaderErrorContext("xenium", "counts"))
+        source = read_10x_h5(_h5(bundle).file)
         # The reader preserves the owned decoder result, including missing values;
         # Additional nonboolean HDF5 feature tags have textual annotation storage.
         source[2]["score"] = np.asarray([0.5, np.nan, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
@@ -119,7 +118,7 @@ class TestReadCounts:
 
     def test_unusable_feature_annotation_names_are_renamed(self, tmp_path: Path, mocker: MockerFixture) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_4_0)
-        source = read_10x_h5(_h5(bundle).file, context=ReaderErrorContext("xenium", "counts"))
+        source = read_10x_h5(_h5(bundle).file)
         source[2]["probe set"] = "v1"
         source[2]["Long_Name"] = "x"
         mocker.patch("spatialdata_io.readers.xenium._counts.read_10x_h5", return_value=source)
@@ -340,8 +339,8 @@ class TestReadFeatureIndex:
             expected = tmp_path / "cell_feature_matrix.tar.gz"
             source = MtxArchive(ArtifactFile(expected))
         with pytest.raises(ReaderFormatError, match="repeated barcodes") as error:
-            read_feature_index(source, context=COUNTS)
-        assert error.value.path == expected
+            read_feature_index(source)
+        assert any(str(expected) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("member", ["features.tsv.gz", "barcodes.tsv.gz", "matrix.mtx.gz"])
     def test_repeated_required_archive_members_raise(self, tmp_path: Path, member: str) -> None:
@@ -362,7 +361,7 @@ class TestReadFeatureIndex:
                     archive.addfile(info, io.BytesIO(payload))
         source = MtxArchive(ArtifactFile(path))
         with pytest.raises(ReaderFormatError, match="exactly one"):
-            read_feature_index(source, context=COUNTS)
+            read_feature_index(source)
         with pytest.raises(ReaderFormatError, match="exactly one"):
             read_counts(source, None, None, context=COUNTS)
 
@@ -384,19 +383,19 @@ class TestReadFeatureIndex:
                 archive.addfile(extra)
         source = MtxArchive(ArtifactFile(path))
         if parent in ("", "deposit/"):
-            index = read_feature_index(source, context=COUNTS)
+            index = read_feature_index(source)
             assert index.features.tolist() == list(bundle.features)
             assert index.barcodes.tolist() == list(bundle.barcodes)
             result = read_counts(source, "all", None, context=COUNTS)
             np.testing.assert_array_equal(result.matrix.toarray(), bundle.counts)
         else:
             with pytest.raises(ReaderFormatError, match="exactly one"):
-                read_feature_index(source, context=COUNTS)
+                read_feature_index(source)
 
     def test_metadata_only_archive_reads_never_extract_matrix(self, tmp_path: Path, mocker: MockerFixture) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(counts=("mtx_archive",)))
         extract = mocker.spy(tarfile.TarFile, "extractall")
-        index = read_feature_index(MtxArchive(ArtifactFile(tmp_path / "cell_feature_matrix.tar.gz")), context=COUNTS)
+        index = read_feature_index(MtxArchive(ArtifactFile(tmp_path / "cell_feature_matrix.tar.gz")))
         assert index.features.tolist() == list(bundle.features)
         assert index.barcodes.tolist() == list(bundle.barcodes)
         members = extract.call_args.kwargs["members"]
@@ -413,7 +412,7 @@ class TestReadFeatureIndex:
             _mtx(tmp_path / "cell_feature_matrix"),
             MtxArchive(ArtifactFile(tmp_path / "cell_feature_matrix.tar.gz")),
         ):
-            index = read_feature_index(source, context=COUNTS)
+            index = read_feature_index(source)
             assert index.features.tolist() == list(bundle.features)
             assert index.barcodes.tolist() == list(bundle.barcodes)
 

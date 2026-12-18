@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 import numpy as np
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.errors import warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
 
 
 _XY_DIMENSIONS = 2
@@ -54,7 +54,9 @@ _OME_RTOL = 1e-9
 
 
 def mask_spacing(
-    matrix: NDArray[np.float64], *, pixel_size: float | None, context: ReaderErrorContext, path: Path
+    matrix: NDArray[np.float64],
+    *,
+    pixel_size: float | None,
 ) -> tuple[float, float]:
     """Validate an Explorer 4x4 physical-to-mask map and keep its exact inverse XY gains."""
     gain = float(matrix[0, 0]) if pixel_size is None else 1 / pixel_size
@@ -65,28 +67,29 @@ def mask_spacing(
         or not np.isfinite(matrix).all()
         or not np.allclose(matrix, expected, rtol=_GAIN_RTOL, atol=0)
     ):
-        raise context.error(
-            path,
-            found=f"masks/homogeneous_transform {matrix.tolist()}",
-            expected="a positive physical-to-mask diagonal diag(1/pixel_size, 1/pixel_size, 1, 1)"
-            + (f" matching pixel_size={pixel_size}" if pixel_size is not None else ""),
+        calibration = f" matching pixel_size={pixel_size}" if pixel_size is not None else ""
+        message = (
+            f"Expected a positive physical-to-mask diagonal diag(1/pixel_size, 1/pixel_size, 1, 1){calibration}. "
+            f"Found masks/homogeneous_transform {matrix.tolist()}."
         )
+        raise ReaderFormatError(message)
 
     # A rounded manifest reciprocal can move an event across a label edge.
     spacing = (1 / float(matrix[0, 0]), 1 / float(matrix[1, 1]))
     if not np.isfinite(spacing).all():
-        raise context.error(path, found=f"mask spacing {spacing}", expected="finite inverse mask scales in micrometres")
+        message = f"Expected finite inverse mask scales in micrometres. Found mask spacing {spacing}."
+        raise ReaderFormatError(message)
     return spacing
 
 
-def ome_pitch(x: float | None, y: float | None, *, context: ReaderErrorContext, path: Path) -> float:
+def ome_pitch(x: float | None, y: float | None) -> float:
     """Require one complete native XY pitch for morphology when the manifest omits it."""
     if x is None or y is None or not math.isfinite(x) or x <= 0 or not math.isclose(x, y, rel_tol=_OME_RTOL):
-        raise context.error(
-            path,
-            found=f"OME XY spacing {(x, y)}",
-            expected="complete isotropic OME morphology spacing in the absence of manifest pixel_size",
+        message = (
+            f"Expected complete isotropic OME morphology spacing in the absence of manifest pixel_size. "
+            f"Found OME XY spacing {(x, y)}."
         )
+        raise ReaderFormatError(message)
     return x
 
 
@@ -98,7 +101,7 @@ class RecoveredPitch(TypedDict):
 
 
 def recover_pitch(
-    ome: Sequence[float], mask: tuple[float, float] | None, *, context: ReaderErrorContext, path: Path
+    ome: Sequence[float], mask: tuple[float, float] | None, *, context: SourceIdentity, path: Path
 ) -> RecoveredPitch | None:
     """Reconcile selected native declarations only when the manifest pitch is absent."""
     if ome:
@@ -106,11 +109,12 @@ def recover_pitch(
         if any(not math.isclose(p, value, rel_tol=_OME_RTOL) for p in ome[1:]) or (
             mask is not None and any(not math.isclose(p, value, rel_tol=_GAIN_RTOL) for p in mask)
         ):
-            raise context.error(
-                path,
-                found=f"OME pitches {list(ome)} and mask spacing {mask}",
-                expected="one common native XY pixel size",
+            message = (
+                f"Expected one common native XY pixel size. Found OME pitches {list(ome)} and mask spacing {mask}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, path)
+            raise failure
 
         result = RecoveredPitch(pixel_size_um=value, source="morphology_ome")
         origin = "the native morphology OME spacing"

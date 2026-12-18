@@ -17,7 +17,7 @@ from spatialdata.transformations import Identity, get_transformation
 import spatialdata_io.readers.merscope._transcripts as transcript_module
 from spatialdata_io.readers._utils.csv import blocks as csv_blocks
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._layout import TranscriptSource
 from spatialdata_io.readers.merscope._schemas import STRING_DTYPE, transcript_types
@@ -165,8 +165,7 @@ class TestReadTranscripts:
         assert set(first["gene"]) == {"GeneB"}
         with pytest.raises(ReaderFormatError, match=message) as caught:
             points.partitions[-1].compute()
-        assert caught.value.path == source.path
-        assert caught.value.context == ReaderErrorContext("merscope", "transcripts")
+        assert any(str(source.path) in note for note in caught.value.__notes__)
 
     def test_malformed_header_fails_before_block_discovery(self, tmp_path: Path, mocker: MockerFixture) -> None:
         source = _write_source(tmp_path / "transcripts.csv")
@@ -227,7 +226,7 @@ class TestNormalizeTranscriptPartition:
             },
             dtype=STRING_DTYPE,
         )
-        types = transcript_types(frame.columns.tolist(), ArtifactFile(tmp_path / "tx.csv"))
+        types = transcript_types(frame.columns.tolist())
         frame = pa.Table.from_pandas(frame).cast(pa.schema(list(types.items()))).to_pandas(types_mapper=pd.ArrowDtype)
         result = normalize_transcript_partition(
             frame,
@@ -251,7 +250,7 @@ class TestNormalizeTranscriptPartition:
     )
     def test_invalid(self, tmp_path: Path, column: str, value: str) -> None:
         frame = pd.DataFrame({"gene": ["A"], "global_x": ["1"], "global_y": ["2"], column: [value]}, dtype=STRING_DTYPE)
-        types = transcript_types(frame.columns.tolist(), ArtifactFile(tmp_path / "tx.csv"))
+        types = transcript_types(frame.columns.tolist())
         frame = pa.Table.from_pandas(frame).cast(pa.schema(list(types.items()))).to_pandas(types_mapper=pd.ArrowDtype)
         with pytest.raises(ReaderFormatError):
             normalize_transcript_partition(

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._metadata import (
     GeneCoverage,
@@ -38,10 +38,6 @@ EXPERIMENT = {
         "original_analysis_uuid": "fd0b49ea",
     },
 }
-
-
-PANEL = ReaderErrorContext("xenium", "panel", "6.0.0")
-METRICS = ReaderErrorContext("xenium", "metrics_summary.csv", "6.0.0")
 
 
 def _json(path: Path, payload: object) -> ArtifactFile:
@@ -103,8 +99,7 @@ class TestReadExperiment:
             read_experiment(_json(tmp_path / "experiment.xenium", EXPERIMENT | {key: value}))
 
         # The software version is checked before the format version is known.
-        version = None if key == "analysis_sw_version" else "5.2.0"
-        assert caught.value.context == ReaderErrorContext("xenium", "experiment.xenium", version)
+        assert any("5.2.0" in note for note in caught.value.__notes__) == (key != "analysis_sw_version")
 
     def test_missing_pixel_size(self, tmp_path: Path) -> None:
         experiment = {key: value for key, value in EXPERIMENT.items() if key != "pixel_size"}
@@ -130,7 +125,7 @@ class TestReadMetrics:
         path.write_text(
             "num_cells_detected,region_area,id,count,location\n18446744073709551615,0.125,007,1e400,/private\n"
         )
-        metrics = read_metrics(path, context=METRICS)
+        metrics = read_metrics(path)
         assert metrics == {"num_cells_detected": 2**64 - 1, "region_area": 0.125, "id": "007", "count": "1e400"}
         json.dumps(metrics, allow_nan=False)
 
@@ -138,13 +133,13 @@ class TestReadMetrics:
         path = ArtifactFile(tmp_path / "metrics_summary.csv")
         path.write_bytes(b"a\n" + b"x" * 2**20)
         with pytest.raises(ReaderFormatError, match="at most 1 MiB"):
-            read_metrics(path, context=METRICS)
+            read_metrics(path)
 
     def test_typed_values_and_missing_fields(self, tmp_path: Path) -> None:
         path = tmp_path / "metrics_summary.csv"
         path.write_text('run_name,num_cells_detected,fraction,empty,label,flag\n"run, 1",7275,0.875,,1e-3x,true\n')
 
-        metrics = read_metrics(ArtifactFile(path), context=METRICS)
+        metrics = read_metrics(ArtifactFile(path))
 
         assert metrics == {
             "run_name": "run, 1",
@@ -160,7 +155,7 @@ class TestReadMetrics:
         path = tmp_path / "metrics_summary.csv"
         path.write_text('run_name,date,time,count\n"run\n1",2024-01-01,12:00:00,3\n')
 
-        metrics = read_metrics(ArtifactFile(path), context=METRICS)
+        metrics = read_metrics(ArtifactFile(path))
 
         assert metrics == {"run_name": "run\n1", "date": "2024-01-01", "time": "12:00:00", "count": "3"}
 
@@ -181,10 +176,8 @@ class TestReadMetrics:
         path = tmp_path / "metrics_summary.csv"
         path.write_bytes(payload)
 
-        with pytest.raises(ReaderFormatError, match=match) as caught:
-            read_metrics(ArtifactFile(path), context=METRICS)
-
-        assert caught.value.context == METRICS
+        with pytest.raises(ReaderFormatError, match=match):
+            read_metrics(ArtifactFile(path))
 
 
 class TestReadGenePanel:
@@ -217,7 +210,7 @@ class TestReadGenePanel:
             },
         }
 
-        result = read_gene_panel(_json(tmp_path / "gene_panel.json", panel), include_coverage=False, context=PANEL)
+        result = read_gene_panel(_json(tmp_path / "gene_panel.json", panel), include_coverage=False)
 
         assert result.identity == {
             "design_id": "hBreast_v1",
@@ -238,7 +231,8 @@ class TestReadGenePanel:
             self._target("base", 4),
         ]
         result = read_gene_panel(
-            self._panel(tmp_path / "gene_panel.json", targets), include_coverage=True, context=PANEL
+            self._panel(tmp_path / "gene_panel.json", targets),
+            include_coverage=True,
         )
 
         assert result.coverage == {
@@ -248,14 +242,15 @@ class TestReadGenePanel:
 
     def test_unknown_spec_keeps_identity(self, tmp_path: Path) -> None:
         result = read_gene_panel(
-            self._panel(tmp_path / "gene_panel.json", None, spec="future"), include_coverage=True, context=PANEL
+            self._panel(tmp_path / "gene_panel.json", None, spec="future"),
+            include_coverage=True,
         )
         assert result.identity == {"spec_version": "future"}
         assert not result.coverage
 
     def test_missing_targets_keeps_identity(self, tmp_path: Path) -> None:
         path = _json(tmp_path / "gene_panel.json", {"payload": {"panel": {}, "spec_version": "0.1.0"}})
-        result = read_gene_panel(path, include_coverage=True, context=PANEL)
+        result = read_gene_panel(path, include_coverage=True)
         assert result.identity == {"spec_version": "0.1.0"}
         assert not result.coverage
 
@@ -269,7 +264,7 @@ class TestReadGenePanel:
     )
     def test_invalid_target_structure(self, tmp_path: Path, targets: object, message: str) -> None:
         with pytest.raises(ReaderFormatError, match=message):
-            read_gene_panel(self._panel(tmp_path / "gene_panel.json", targets), include_coverage=True, context=PANEL)
+            read_gene_panel(self._panel(tmp_path / "gene_panel.json", targets), include_coverage=True)
 
     @pytest.mark.parametrize(("category", "coverage"), [("other", 1), ("base", -1), ("current", True), ("", 2**64)])
     def test_invalid_coverage_record(self, tmp_path: Path, category: str, coverage: object) -> None:
@@ -277,7 +272,6 @@ class TestReadGenePanel:
             read_gene_panel(
                 self._panel(tmp_path / "gene_panel.json", [self._target(category, coverage)]),
                 include_coverage=True,
-                context=PANEL,
             )
 
     @pytest.mark.parametrize("category", ["base", "current"])
@@ -286,13 +280,13 @@ class TestReadGenePanel:
             read_gene_panel(
                 self._panel(tmp_path / "gene_panel.json", [self._target(category, 4), self._target(category, 8)]),
                 include_coverage=True,
-                context=PANEL,
             )
 
     def test_requires_payload_panel(self, tmp_path: Path) -> None:
         with pytest.raises(ReaderFormatError, match=r"payload\.panel as a JSON object"):
             read_gene_panel(
-                _json(tmp_path / "gene_panel.json", {"payload": {"panel": []}}), include_coverage=True, context=PANEL
+                _json(tmp_path / "gene_panel.json", {"payload": {"panel": []}}),
+                include_coverage=True,
             )
 
 
@@ -322,7 +316,7 @@ class TestReadProteinPanel:
             "codeword_index": 16,
         }
 
-        panel = read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel([target])), context=PANEL)
+        panel = read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel([target])))
 
         assert panel.targets["TXP000019"].long_name == "PD 1"
         assert panel.targets["TXP000019"].codeword_index == 16
@@ -337,14 +331,14 @@ class TestReadProteinPanel:
     @pytest.mark.parametrize("value", [0, 2**63 + 1, 2**64 - 1])
     def test_codeword_index_unsigned_range(self, tmp_path: Path, value: int) -> None:
         target = {"public_id": "TXP1", "long_name": "a", "clone": "c", "codeword_index": value}
-        panel = read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel([target])), context=PANEL)
+        panel = read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel([target])))
         assert panel.targets["TXP1"].codeword_index == value
 
     @pytest.mark.parametrize("value", [-1, 2**64, True])
     def test_codeword_index_rejects_invalid_domain(self, tmp_path: Path, value: int) -> None:
         target = {"public_id": "TXP1", "long_name": "a", "clone": "c", "codeword_index": value}
         with pytest.raises(ReaderFormatError, match="uint64 codeword_index"):
-            read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel([target])), context=PANEL)
+            read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel([target])))
 
     @pytest.mark.parametrize(
         ("targets", "match"),
@@ -363,4 +357,4 @@ class TestReadProteinPanel:
     )
     def test_rejects_malformed_targets(self, tmp_path: Path, targets: list[object] | str, match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
-            read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel(targets)), context=PANEL)
+            read_protein_panel(_json(tmp_path / "protein_panel.json", self._panel(targets)))

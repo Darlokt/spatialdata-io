@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -46,31 +46,39 @@ def read_transform(path: ArtifactFile) -> Affine:
     the opposite direction. Reject singular matrices and nonfinite values
     in either direction before attaching the affine to any image.
     """
-    context = ReaderErrorContext("merscope", "micron-to-mosaic transform")
+    context = SourceIdentity("merscope", "micron-to-mosaic transform")
     try:
         with path.open(encoding="utf-8") as source:
             matrix = _parse_matrix(source)
     except OSError as error:
-        add_reader_context(error, context=context, path=path)
+        add_source_note(error, context, path)
         raise
     except (UnicodeError, ValueError) as error:
-        raise context.error(
-            path, found="malformed transform values", expected="a 3x3 space-delimited numeric matrix"
-        ) from error
+        message = "Expected a 3x3 space-delimited numeric matrix. Found malformed transform values."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure from error
 
     # A nonfinite coefficient can still give a finite inverse, e.g. diag(inf, 1, 1).
     if not np.isfinite(matrix).all() or not np.array_equal(matrix[-1], [0, 0, 1]):
-        raise context.error(
-            path, found=f"matrix shape/values {matrix!r}", expected="a finite 3x3 matrix with homogeneous row [0, 0, 1]"
-        )
+        message = f"Expected a finite 3x3 matrix with homogeneous row [0, 0, 1]. Found matrix shape/values {matrix!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
 
     try:
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             inverse = np.linalg.inv(matrix)
     except np.linalg.LinAlgError as error:
-        raise context.error(path, found="singular XY calibration", expected="an invertible affine transform") from error
+        message = "Expected an invertible affine transform. Found singular XY calibration."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure from error
     if not np.isfinite(inverse).all():
-        raise context.error(path, found="nonfinite inverse calibration", expected="a finite float64 inverse affine")
+        message = "Expected a finite float64 inverse affine. Found nonfinite inverse calibration."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
     return Affine(inverse, input_axes=("x", "y"), output_axes=("x", "y"))
 
 

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import BaseTransformation, Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.ome import PIXEL_SIZE_RTOL, ome_pixel_sizes_um
@@ -75,7 +75,6 @@ def _ome_spacing(
     data_axes: str | None,
     *,
     frame: str,
-    context: ReaderErrorContext,
 ) -> float | None:
     """Return isotropic µm per pixel from the selected series, if available.
 
@@ -91,7 +90,7 @@ def _ome_spacing(
     if data_axes is None or all(
         axis in declared and data_axes.index(axis) == declared.index(axis) for axis in ("x", "y")
     ):
-        x, y = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=context)
+        x, y = ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"))
         if x is not None and y is not None and isclose(x, y, rel_tol=PIXEL_SIZE_RTOL):
             return x
 
@@ -116,32 +115,37 @@ def read_fullres(
     pixel frame for the spots and previews. Capture width and height in
     pixels before the model can generate coarser pyramid levels.
     """
-    context = ReaderErrorContext("visium", "full-resolution image", version)
+    context = SourceIdentity("visium", "full-resolution image", version)
     path, kind = original.path, original.kind
     selection = None
     if kind == "tiff":
-        metadata = inspect_tiff(path, context=context)
-        selection = select_level(metadata, options.tiff_series, 0, context=context, option="tiff_series")
-        raster = read_tiff(selection, context=context)
+        with reading(context, path):
+            metadata = inspect_tiff(path)
+            selection = select_level(metadata, options.tiff_series, 0, option="tiff_series")
+        raster = read_tiff(selection, identity=context)
     elif kind == "png":
-        raster = read_png(path, context=context)
+        raster = read_png(path, identity=context)
     else:
-        raster = read_jpeg(path, context=context)
+        raster = read_jpeg(path, identity=context)
 
-    image, channels = normalize_cyx_image(raster, options.data_axes, context=context)
+    with reading(context, raster.path):
+        image, channels = normalize_cyx_image(raster, options.data_axes)
     scale_factors = options.raster.image_scale_factors(image, element="the full-resolution image")
     height, width = (int(size) for size in image.shape[1:])
 
     reference = PreviewReference((width, height), context.artifact)
-    spacing = _ome_spacing(selection, options.data_axes, frame=frame, context=context)
+    with reading(context, path):
+        spacing = _ome_spacing(selection, options.data_axes, frame=frame)
     transformations: dict[str, BaseTransformation] = {frame: Identity()}
     if spacing is not None:
         if not isfinite(spacing * max(width, height)):
-            raise context.error(
-                path,
-                found=f"{spacing} µm/pixel for a {width} by {height} pixel grid",
-                expected="a finite full-resolution extent in micrometres",
+            message = (
+                f"Expected a finite full-resolution extent in micrometres. "
+                f"Found {spacing} µm/pixel for a {width} by {height} pixel grid."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, path)
+            raise failure
         transformations["global"] = isotropic_scale(spacing)
 
     parsed = _parse(
@@ -176,12 +180,14 @@ def read_previews(
         if path is None:
             continue
 
-        context = ReaderErrorContext("visium", f"{name} image", version)
-        image, channels = normalize_cyx_image(read_png(path, context=context), None, context=context)
+        context = SourceIdentity("visium", f"{name} image", version)
+        with reading(context):
+            image, channels = normalize_cyx_image(read_png(path, identity=context), None)
         height, width = (int(size) for size in image.shape[1:])
         shape = (width, height)
 
-        validate_preview_grid(shape, scale, reference=reference, context=context, path=path)
+        with reading(context, path):
+            validate_preview_grid(shape, scale, reference=reference)
         if reference is None:
             reference = PreviewReference(shape, context.artifact, scale)
 
@@ -192,11 +198,13 @@ def read_previews(
         if grid.microns_per_pixel is not None:
             spacing = grid.microns_per_pixel / scale
             if not isfinite(spacing * max(height, width)) or spacing <= 0:
-                raise context.error(
-                    path,
-                    found=f"{spacing} µm/pixel for a {width} by {height} pixel grid",
-                    expected="a positive finite scale and finite extent derived from the full-resolution image",
+                message = (
+                    f"Expected a positive finite scale and finite extent derived from the full-resolution image. "
+                    f"Found {spacing} µm/pixel for a {width} by {height} pixel grid."
                 )
+                failure = ReaderFormatError(message)
+                add_source_note(failure, context, path)
+                raise failure
             transformations["global"] = isotropic_scale(spacing)
 
         images[f"{name}_image"] = _parse(image, channels=channels, transformations=transformations, raster=raster)

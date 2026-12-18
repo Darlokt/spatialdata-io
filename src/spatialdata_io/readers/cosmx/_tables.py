@@ -27,7 +27,7 @@ import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import PositionDescriptions, set_position_metadata
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -41,7 +41,6 @@ from spatialdata_io.readers.cosmx._schemas import (
     REGION_KEY,
     normalize_cell_metadata,
     placement_values,
-    schema_error,
 )
 from spatialdata_io.readers.cosmx._transforms import (
     GLOBAL,
@@ -59,7 +58,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.cosmx._counts import Counts
     from spatialdata_io.readers.cosmx._layout import ProjectedCsv
 
-_TABLE_CONTEXT = ReaderErrorContext("cosmx", "cell table")
+_TABLE_CONTEXT = SourceIdentity("cosmx", "cell table")
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,9 +84,9 @@ class CellMetadata:
 def read_metadata(source: ProjectedCsv) -> CellMetadata:
     """Read typed annotations and exact keys, retaining printed coordinate uncertainty."""
     path = source.path
-    context = ReaderErrorContext("cosmx", METADATA)
+    context = SourceIdentity("cosmx", METADATA)
     types = source.types
-    with open_csv_stream(path, context=context, compressed=source.compressed) as stream:
+    with reading(context, path), open_csv_stream(path, compressed=source.compressed) as stream:
         records = pacsv.read_csv(
             stream,
             parse_options=pacsv.ParseOptions(newlines_in_values=True),
@@ -96,23 +95,25 @@ def read_metadata(source: ProjectedCsv) -> CellMetadata:
             ),
         )
 
-    obs, keys = normalize_cell_metadata(records, path)
+    with reading(context, path):
+        obs, keys = normalize_cell_metadata(records)
 
-    if not len(keys):
-        raise schema_error(path, METADATA, found="empty metadata", expected="at least one positive cell")
+        if not len(keys):
+            message = "Expected at least one positive cell. Found empty metadata."
+            raise ReaderFormatError(message)
 
-    local = np.empty((records.num_rows, 2), dtype=np.float64)
-    global_ = np.empty_like(local)
+        local = np.empty((records.num_rows, 2), dtype=np.float64)
+        global_ = np.empty_like(local)
 
-    def axis_samples(axis: int, local_name: str, global_name: str) -> AxisSamples:
-        """Pair local and global centres with the error bounds from their printed precision."""
-        local[:, axis], local_half = placement_values(records[local_name], path, METADATA, local_name)
-        global_[:, axis], global_half = placement_values(records[global_name], path, METADATA, global_name)
-        return AxisSamples(local[:, axis], global_[:, axis], local_half, global_half)
+        def axis_samples(axis: int, local_name: str, global_name: str) -> AxisSamples:
+            """Pair local and global centres with the error bounds from their printed precision."""
+            local[:, axis], local_half = placement_values(records[local_name], local_name)
+            global_[:, axis], global_half = placement_values(records[global_name], global_name)
+            return AxisSamples(local[:, axis], global_[:, axis], local_half, global_half)
 
-    samples = (axis_samples(0, CENTERS[0], CENTERS[2]), axis_samples(1, CENTERS[1], CENTERS[3]))
-    codes, groups = group_fov_rows(pd.Index(obs[FOV].array))
-    return CellMetadata(path, obs, codes, keys, groups, local, global_, samples)
+        samples = (axis_samples(0, CENTERS[0], CENTERS[2]), axis_samples(1, CENTERS[1], CENTERS[3]))
+        codes, groups = group_fov_rows(pd.Index(obs[FOV].array))
+        return CellMetadata(path, obs, codes, keys, groups, local, global_, samples)
 
 
 def _positions(
@@ -163,12 +164,12 @@ def align_counts(counts: Counts, metadata: CellMetadata) -> sparse.csr_array | N
         seen = np.zeros(len(counts.keys), dtype=bool)
         seen[order[order >= 0]] = True
         extra = counts.keys[np.logical_not(seen)][:3].tolist()
-        raise schema_error(
-            metadata.path,
-            METADATA,
-            found=f"count matrix {counts.path} missing {missing}, unexpected {extra}",
-            expected="identical positive count and metadata populations",
-        )
+        with reading(SourceIdentity("cosmx", METADATA), metadata.path):
+            message = (
+                f"Expected identical positive count and metadata populations. "
+                f"Found count matrix {counts.path} missing {missing}, unexpected {extra}."
+            )
+            raise ReaderFormatError(message)
 
     if counts.expression is None or np.array_equal(order, np.arange(len(order))):
         return counts.expression
@@ -195,15 +196,16 @@ def build_table(
     obs[FRAME_KEY] = pd.Categorical.from_codes(metadata.codes, pd.Index([fov_frame(fov) for fov in metadata.fov_rows]))
 
     var = pd.DataFrame(index=pd.Index(features))
-    table = ad.AnnData(
-        X=expression,
-        obs=prepare_anndata_dataframe(obs, context=_TABLE_CONTEXT, allow_float_nulls=True),
-        var=prepare_anndata_dataframe(var, context=_TABLE_CONTEXT),
-    )
+    with reading(_TABLE_CONTEXT):
+        table = ad.AnnData(
+            X=expression,
+            obs=prepare_anndata_dataframe(obs, allow_float_nulls=True),
+            var=prepare_anndata_dataframe(var),
+        )
 
-    for key, array in arrays.items():
-        table.obsm[key] = array
-    set_position_metadata(table, descriptions)
-    if regions:
-        return parse_linked_table(table, TableLinkage(regions, REGION_KEY, CELL_ID), context=_TABLE_CONTEXT)
+        for key, array in arrays.items():
+            table.obsm[key] = array
+        set_position_metadata(table, descriptions)
+        if regions:
+            return parse_linked_table(table, TableLinkage(regions, REGION_KEY, CELL_ID))
     return table

@@ -3,16 +3,17 @@
 Readers filter the names by format. Selection consumes each iterable once
 and returns the original path without checking its kind or resolving links.
 Multiple matches raise ``ReaderFormatError`` listing conflicts in lexical order.
-Listing errors propagate with the reader and search path attached.
+Directory listing preserves native filesystem failures.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -24,19 +25,17 @@ _APPLE_DOUBLE_PREFIX = "._"
 def _unique_candidate(
     paths: Iterable[Path],
     *,
-    context: ReaderErrorContext,
     search_path: Path,
     expected: str,
 ) -> Path | None:
     """Return the only candidate, ``None`` when there is none, and reject several."""
-    try:
-        candidates = tuple(paths)
-    except OSError as error:
-        add_reader_context(error, context=context, path=search_path)
-        raise
+    candidates = tuple(paths)
     if len(candidates) > 1:
         rendered = ", ".join(repr(str(path)) for path in sorted(candidates, key=Path.as_posix))
-        raise context.error(search_path, found=f"{len(candidates)} candidates ({rendered})", expected=expected)
+        message = f"Expected {expected}. Found {len(candidates)} candidates ({rendered})."
+        failure = ReaderFormatError(message)
+        failure.add_note(f"Checking {search_path}")
+        raise failure
     return candidates[0] if candidates else None
 
 
@@ -62,7 +61,6 @@ def list_directory(
     directory: Path,
     /,
     *,
-    context: ReaderErrorContext,
     recursive: bool = False,
     enter_hidden_directories: bool = True,
 ) -> tuple[Path, ...]:
@@ -76,31 +74,27 @@ def list_directory(
     if not (recursive or enter_hidden_directories):
         message = "enter_hidden_directories=False requires recursive=True."
         raise ValueError(message)
-    try:
-        if recursive:
-            entries = _walk(directory, enter_hidden_directories=enter_hidden_directories)
-        else:
-            entries = (path for path in directory.iterdir() if not path.name.startswith(_APPLE_DOUBLE_PREFIX))
-        return tuple(sorted(entries, key=Path.as_posix))
-    except OSError as error:
-        add_reader_context(error, context=context, path=directory)
-        raise
+    if recursive:
+        entries = _walk(directory, enter_hidden_directories=enter_hidden_directories)
+    else:
+        entries = (path for path in directory.iterdir() if not path.name.startswith(_APPLE_DOUBLE_PREFIX))
+    return tuple(sorted(entries, key=Path.as_posix))
 
 
 def require_unique_path(
     paths: Iterable[Path],
     /,
     *,
-    context: ReaderErrorContext,
     search_path: Path,
 ) -> Path:
     """Return the only candidate or raise ``FileNotFoundError`` if none match.
 
     Use ``search_path`` as the reported location for missing or ambiguous inputs.
     """
-    candidate = _unique_candidate(paths, context=context, search_path=search_path, expected="exactly one candidate")
+    candidate = _unique_candidate(paths, search_path=search_path, expected="exactly one candidate")
     if candidate is None:
-        raise context.missing(search_path, found="no candidates", expected="exactly one candidate")
+        message = "Expected exactly one candidate. Found no candidates."
+        raise FileNotFoundError(errno.ENOENT, message, str(search_path))
     return candidate
 
 
@@ -108,8 +102,7 @@ def optional_unique_path(
     paths: Iterable[Path],
     /,
     *,
-    context: ReaderErrorContext,
     search_path: Path,
 ) -> Path | None:
     """Return the only candidate or ``None`` if none match. Ambiguity is an error."""
-    return _unique_candidate(paths, context=context, search_path=search_path, expected="zero or one candidate")
+    return _unique_candidate(paths, search_path=search_path, expected="zero or one candidate")

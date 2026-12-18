@@ -19,12 +19,13 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note
 from spatialdata_io.readers._utils.image.zarr import read_zarr
 
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
     from spatialdata_io.readers.xenium._cells import MaskGrid
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
 
 
 def read_labels(
-    source: ZarrArraySource, *, spacing_xy: tuple[float, float], raster: RasterOptions, context: ReaderErrorContext
+    source: ZarrArraySource, *, spacing_xy: tuple[float, float], raster: RasterOptions, context: SourceIdentity
 ) -> DataArray | DataTree:
     """Return one mask as a lazy ``(y, x)`` labels element in the micrometre frame.
 
@@ -44,7 +45,7 @@ def read_labels(
     ValueError
         If ``raster`` requests more downsampling than the mask extent allows.
     """
-    data = read_zarr(source, context=context)
+    data = read_zarr(source, identity=context)
     scale_factors = raster.label_scale_factors(data, element=context.artifact)
     return Labels2DModel.parse(
         data,
@@ -66,11 +67,13 @@ def build_labels(
 
         context = layout.experiment.context(f"{role} labels")
         if masks is None or role not in masks.sources:
-            raise context.error(
-                layout.cells_store,
-                found=f"no usable {role} mask (absent, or a single-polygon-set Xenium Ranger import)",
-                expected=f"a {role} mask in cells.zarr.zip; omit {role}_labels from elements",
+            message = (
+                f"Expected a {role} mask in cells.zarr.zip; omit {role}_labels from elements. "
+                f"Found no usable {role} mask (absent, or a single-polygon-set Xenium Ranger import)."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, layout.cells_store)
+            raise failure
 
         labels[f"{role}_labels"] = read_labels(
             masks.sources[role], spacing_xy=masks.spacing_xy, raster=raster, context=context

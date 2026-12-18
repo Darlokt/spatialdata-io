@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
@@ -37,8 +37,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_IMAGE = ReaderErrorContext("iss", "fullres_image")
-_LABELS = ReaderErrorContext("iss", "cell_labels")
+_IMAGE = SourceIdentity("iss", "fullres_image")
+_LABELS = SourceIdentity("iss", "cell_labels")
 # None, LZW, Adobe Deflate, Deflate, PackBits, LZMA and Zstandard.
 _MASK_CODECS = (1, 5, 8, 32946, 32773, 34925, 50000)
 
@@ -51,17 +51,17 @@ class Segmentation:
     dtype: np.dtype[np.integer]
 
 
-def _base(path: ArtifactFile, *, context: ReaderErrorContext) -> TiffLevelSelection:
+def _base(path: ArtifactFile) -> TiffLevelSelection:
     """Check the orientation of every contributing plane at level zero of the only TIFF series."""
-    metadata = inspect_tiff(path, context=context, include_base_planes=True)
-    selection = select_level(metadata, None, 0, context=context)
+    metadata = inspect_tiff(path, include_base_planes=True)
+    selection = select_level(metadata, None, 0)
     for plane in selection.storage.planes:
         if plane.orientation not in (None, 1):
-            raise context.error(
-                path,
-                found=f"{plane.path} IFD {plane.index} Orientation={plane.orientation}",
-                expected="top-left (1) or absent Orientation",
+            message = (
+                f"Expected top-left (1) or absent Orientation. "
+                f"Found {plane.path} IFD {plane.index} Orientation={plane.orientation}."
             )
+            raise ReaderFormatError(message)
     return selection
 
 
@@ -69,20 +69,22 @@ def _mask(selection: TiffLevelSelection, raster: RasterOptions) -> da.Array:
     """Require one integer YX plane while retaining singleton spatial axes."""
     for plane in selection.storage.planes:
         if plane.compression not in _MASK_CODECS:
-            raise _LABELS.error(
-                selection.path,
-                found=f"{plane.path} IFD {plane.index} Compression={plane.compression}",
-                expected=f"a lossless mask compression in {_MASK_CODECS}",
+            message = (
+                f"Expected a lossless mask compression in {_MASK_CODECS}. "
+                f"Found {plane.path} IFD {plane.index} Compression={plane.compression}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LABELS, selection.path)
+            raise failure
 
-    source = read_tiff(selection, context=_LABELS, row_target=selection.storage.row_target(raster.label_chunks()))
-    labels = normalize_yx_plane(source, context=_LABELS)
+    source = read_tiff(selection, identity=_LABELS, row_target=selection.storage.row_target(raster.label_chunks()))
+    with reading(_LABELS, source.path):
+        labels = normalize_yx_plane(source)
     if labels.dtype.kind not in {"i", "u"}:
-        raise _LABELS.error(
-            selection.path,
-            found=f"dtype {labels.dtype}",
-            expected="integer label pixels with zero reserved for background",
-        )
+        message = f"Expected integer label pixels with zero reserved for background. Found dtype {labels.dtype}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LABELS, selection.path)
+        raise failure
     return labels
 
 
@@ -97,7 +99,8 @@ def _grid(
     """
     sizes: tuple[float | None, ...] = (None, None)
     if image is not None:
-        sizes = ome_pixel_sizes_um(image.metadata, series=0, axes=("x", "y"), context=_IMAGE)
+        with reading(_IMAGE, image.metadata.path):
+            sizes = ome_pixel_sizes_um(image.metadata, series=0, axes=("x", "y"))
         if data_axes is not None and any(
             (declared.lower() in "xy" or given in "xy") and declared.lower() != given
             for declared, given in zip(image.storage.axes, data_axes, strict=True)
@@ -108,15 +111,14 @@ def _grid(
             return "image_pixels", Identity()
 
     if mask is not None:
-        spacing = ome_pixel_sizes_um(mask.metadata, series=0, axes=("x", "y"), context=_LABELS)
-        require_matching_pixel_sizes(
-            spacing,
-            sizes,
-            axes="xy",
-            context=_LABELS,
-            path=mask.path,
-            expected="label calibration agreeing with the registered image",
-        )
+        with reading(_LABELS, mask.metadata.path):
+            spacing = ome_pixel_sizes_um(mask.metadata, series=0, axes=("x", "y"))
+        with reading(_LABELS, mask.path):
+            require_matching_pixel_sizes(
+                spacing,
+                sizes,
+                axes="xy",
+            )
         if None in sizes:
             sizes = spacing
 
@@ -135,20 +137,27 @@ def read_rasters(
     which pyramid levels are safe for both models and bounds the IDs that
     a linked table can represent.
     """
-    mask = _base(labels_file, context=_LABELS) if labels_file is not None else None
+    with reading(_LABELS):
+        mask = _base(labels_file) if labels_file is not None else None
     labels = _mask(mask, raster) if mask is not None else None
 
-    image = _base(image_file, context=_IMAGE) if image_file is not None else None
+    with reading(_IMAGE):
+        image = _base(image_file) if image_file is not None else None
     pixels = channels = None
     if image is not None:
-        source = read_tiff(image, context=_IMAGE, row_target=image.storage.row_target(raster.image_chunks(), data_axes))
-        pixels, channels = normalize_cyx_image(source, data_axes, context=_IMAGE)
+        source = read_tiff(
+            image, identity=_IMAGE, row_target=image.storage.row_target(raster.image_chunks(), data_axes)
+        )
+        with reading(_IMAGE, source.path):
+            pixels, channels = normalize_cyx_image(source, data_axes)
         if labels is not None and pixels.shape[-2:] != labels.shape:
-            raise _IMAGE.error(
-                image.path,
-                found=f"image YX shape {pixels.shape[-2:]} and labels {labels_file} shape {labels.shape}",
-                expected="the same full-resolution pixel extent",
+            message = (
+                f"Expected the same full-resolution pixel extent. "
+                f"Found image YX shape {pixels.shape[-2:]} and labels {labels_file} shape {labels.shape}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _IMAGE, image.path)
+            raise failure
 
     frame, transform = _grid(image, mask, data_axes)
     if frame == "image_pixels" and (image is not None or mask is not None):

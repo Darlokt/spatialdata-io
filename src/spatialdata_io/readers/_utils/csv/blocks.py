@@ -23,7 +23,7 @@ import pandas as pd
 from dask import delayed
 
 from spatialdata_io.readers._utils.csv.records import _empty_frame, parse_csv_records
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import add_source_note, reading
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     import pyarrow as pa
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
@@ -48,7 +48,7 @@ class _BlockSpec:
     path: ArtifactFile
     names: tuple[str, ...]
     schema: pa.Schema
-    context: ReaderErrorContext
+    identity: SourceIdentity
 
 
 def _skip_line(source: BinaryIO, remaining: int) -> None:
@@ -62,33 +62,30 @@ def _skip_line(source: BinaryIO, remaining: int) -> None:
 
 def _read_range(spec: _BlockSpec, start: int, stop: int, size: int) -> bytes:
     """Open a literal local range and align both boundaries forward to LF or EOF."""
-    try:
-        with spec.path.open("rb") as source:
-            if start:
-                source.seek(start)
-                _skip_line(source, min(stop + 1, size) - start)
-                start = source.tell()
-                # With no LF before or at the ending boundary, both boundaries
-                # align to the same point. Avoid rescanning the long record.
-                if start > stop or start == size:
-                    return b""
-            source.seek(stop)
-            _skip_line(source, size - stop)
-            stop = source.tell()
+    with spec.path.open("rb") as source:
+        if start:
             source.seek(start)
-            return source.read(stop - start)
-    except OSError as error:
-        add_reader_context(error, context=spec.context, path=spec.path)
-        raise
+            _skip_line(source, min(stop + 1, size) - start)
+            start = source.tell()
+            # With no LF before or at the ending boundary, both boundaries
+            # align to the same point. Avoid rescanning the long record.
+            if start > stop or start == size:
+                return b""
+        source.seek(stop)
+        _skip_line(source, size - stop)
+        stop = source.tell()
+        source.seek(start)
+        return source.read(stop - start)
 
 
 def _read_block(spec: _BlockSpec, ordinal: int, block_count: int, size: int) -> pd.DataFrame:
     """Read one partition, drop the file header from the first, and decode the projected records."""
-    block = _read_range(spec, size * ordinal // block_count, size * (ordinal + 1) // block_count, size)
-    if ordinal == 0:
-        newline = block.find(b"\n")
-        block = block[newline + 1 :] if newline >= 0 else b""
-    frame = parse_csv_records(block, header=spec.names, schema=spec.schema, context=spec.context, path=spec.path)
+    with reading(spec.identity, spec.path):
+        block = _read_range(spec, size * ordinal // block_count, size * (ordinal + 1) // block_count, size)
+        if ordinal == 0:
+            newline = block.find(b"\n")
+            block = block[newline + 1 :] if newline >= 0 else b""
+        frame = parse_csv_records(block, header=spec.names, schema=spec.schema)
     # Distinct residues give independent blocks unique labels without counting preceding rows.
     frame.index = pd.RangeIndex(ordinal, ordinal + len(frame) * block_count, block_count)
     return frame
@@ -100,7 +97,7 @@ def read_csv_blocks(  # noqa: PLR0913, RUF100 - Explicit file, schema, error ori
     *,
     header: Sequence[str],
     schema: pa.Schema,
-    context: ReaderErrorContext,
+    identity: SourceIdentity,
     block_bytes: int = CSV_BLOCK_BYTES,
 ) -> dd.DataFrame:
     """Return projected CSV columns as lazy partitions of newline-aligned blocks.
@@ -113,7 +110,7 @@ def read_csv_blocks(  # noqa: PLR0913, RUF100 - Explicit file, schema, error ori
         All header names in source order, as validated by the reader.
     schema
         Projected header names and their Arrow types in output order.
-    context
+    identity
         Reader and artifact identity for malformed records, raised when a
         partition is computed.
     block_bytes
@@ -138,11 +135,11 @@ def read_csv_blocks(  # noqa: PLR0913, RUF100 - Explicit file, schema, error ori
     malformed records. LF and CRLF delimit physical lines. Only a BOM in the
     file header is an encoding marker.
     """
-    spec = _BlockSpec(path, tuple(header), schema, context)
+    spec = _BlockSpec(path, tuple(header), schema, identity)
     try:
         size = path.stat().st_size
     except OSError as error:
-        add_reader_context(error, context=context, path=path)
+        add_source_note(error, identity, path)
         raise
     block_count = max(1, size // block_bytes)
     parts = [delayed(_read_block)(spec, ordinal, block_count, size) for ordinal in range(block_count)]

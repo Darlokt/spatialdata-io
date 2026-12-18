@@ -65,3 +65,15 @@ def test_existing_store_survives_failed_conversion(tmp_path: Path) -> None:
     assert not restored.images
     assert restored.shapes["spot_circles"].equals(circles)
     assert_equal(restored.tables["table"], expected, exact=True)
+
+
+def test_translated_parser_detail_is_printed_once(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    positions = write_spots(source, version="v1")
+    positions.write_text("valid,1,2,3,4,5\ninvalid-barcode,1,2,3,4\n")
+    result = _run(tmp_path, "visium", "--elements", "spots")
+    assert result.returncode == 1
+    assert result.stderr.count("invalid-barcode") == 1
+    assert positions.name in result.stderr
+    assert "Traceback" not in result.stderr

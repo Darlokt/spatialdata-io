@@ -171,7 +171,7 @@ def test_invalid_calibration(tmp_path: Path, size: str, unit: str, reason: str) 
 @pytest.mark.parametrize(
     ("old", "new", "field"),
     [
-        ('PhysicalSizeY="0.17"', 'PhysicalSizeY="0.2"', "square"),
+        ('PhysicalSizeY="0.17"', 'PhysicalSizeY="0.2"', "pixel size"),
         ('TheC="0"', 'TheC="0" PositionX="0" PositionXUnit="pixel"', "PositionX"),
         ('TheC="0"', 'TheC="0" PositionX="0" PositionY="0"', "pixel units"),
         ('TheC="0"', 'TheC="0" PositionX="1.5" PositionY="0" PositionXUnit="pixel" PositionYUnit="pixel"', "integral"),

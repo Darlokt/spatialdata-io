@@ -8,19 +8,16 @@ from typing import TYPE_CHECKING, Literal
 
 import pandas as pd
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
 
     from dask.dataframe import DataFrame
     from spatialdata.transformations import BaseTransformation
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
-
-def categorize_features(
-    values: pd.Series, vocabulary: pd.Index, /, *, context: ReaderErrorContext, path: Path
-) -> pd.Categorical:
+def categorize_features(values: pd.Series, vocabulary: pd.Index, /) -> pd.Categorical:
     """Encode a partition in vocabulary order, rejecting unknown or missing features.
 
     ``vocabulary`` contains unique source feature names. Point partitions can
@@ -33,11 +30,11 @@ def categorize_features(
     if unknown.any():
         field = values.name or "feature"
         examples = distinct.take(unknown.nonzero()[0][:5]).tolist()
-        raise context.error(
-            path,
-            found=f"unknown {field} values {reprlib.Repr(maxstring=80).repr(examples)}",
-            expected=f"{field} values from the count matrix",
+        message = (
+            f"Expected {field} values from the count matrix. "
+            f"Found unknown {field} values {reprlib.Repr(maxstring=80).repr(examples)}."
         )
+        raise ReaderFormatError(message)
     return pd.Categorical.from_codes(codes[inverse], categories=vocabulary)
 
 
@@ -48,8 +45,6 @@ def parse_transcript_points(  # noqa: PLR0913 - Keep model choices and vocabular
     axes: Literal["xy", "xyz"],
     feature_key: str,
     transformations: Mapping[str, BaseTransformation],
-    context: ReaderErrorContext,
-    path: Path,
     instance_key: str | None = None,
     sort: bool = False,
 ) -> DataFrame:
@@ -63,11 +58,11 @@ def parse_transcript_points(  # noqa: PLR0913 - Keep model choices and vocabular
     from spatialdata.models import PointsModel  # noqa: PLC0415 - Partition encoding needs only pandas.
 
     if not frame[feature_key].cat.known:
-        raise context.error(
-            path,
-            found="a feature name reserved by Dask for unknown categories (__UNKNOWN_CATEGORIES__)",
-            expected="a known categorical vocabulary for lazy transcripts",
+        message = (
+            "Expected a known categorical vocabulary for lazy transcripts. "
+            "Found a feature name reserved by Dask for unknown categories (__UNKNOWN_CATEGORIES__)."
         )
+        raise ReaderFormatError(message)
 
     with warnings.catch_warnings():
         if not sort:

@@ -23,7 +23,7 @@ from zarr.storage import LocalStore
 
 import spatialdata_io.readers._utils.image.tiff.read as tiff_read
 from spatialdata_io.converters.generic_to_zarr import generic_to_zarr
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers.generic import generic, geojson, image
@@ -63,8 +63,7 @@ class TestImage:
 
         with pytest.raises(ReaderFormatError, match=r"OME X dimension 5.*base raster") as caught:
             image(path, data_axes="xy", coordinate_system="sample")
-        assert caught.value.context.reader == "generic"
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("physical_z", [None, 3.0])
     def test_volume_requires_calibration_of_every_retained_spatial_axis(
@@ -456,7 +455,6 @@ class TestPolygons:
         stored.tables["table"] = parse_linked_table(
             table,
             TableLinkage(("shapes",), "region", "feature_id"),
-            context=ReaderErrorContext("generic", "linkage test"),
             expected_instance_ids={"shapes": frame.index},
         )
         stored.write_element("table")

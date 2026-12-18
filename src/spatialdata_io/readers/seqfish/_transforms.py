@@ -22,41 +22,40 @@ from typing import TYPE_CHECKING
 
 from spatialdata.transformations import Scale, Sequence, Translation
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um
 
 if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
 
 
-def pixel_scale(metadata: TiffMetadata, *, context: ReaderErrorContext) -> Scale:
+def pixel_scale(metadata: TiffMetadata) -> Scale:
     """Return explicit Y/X pixel sizes converted to micrometres.
 
     Both axes must declare finite positive lengths. Their OME units may differ.
     """
     ome = metadata.ome
     if ome is None or len(ome.images) != 1:
-        raise context.error(
-            metadata.path,
-            found="missing OME metadata or an ambiguous OME image collection",
-            expected="one OME image with physical X/Y pixel sizes",
+        message = (
+            "Expected one OME image with physical X/Y pixel sizes. "
+            "Found missing OME metadata or an ambiguous OME image collection."
         )
+        raise ReaderFormatError(message)
 
-    y, x = ome_pixel_sizes_um(metadata, series=0, axes=("y", "x"), context=context)
+    y, x = ome_pixel_sizes_um(metadata, series=0, axes=("y", "x"))
     if y is None or x is None:
-        raise context.error(
-            metadata.path,
-            found=f"physical Y/X sizes {(y, x)!r}",
-            expected="finite positive physical X/Y sizes in OME length units",
+        message = (
+            f"Expected finite positive physical X/Y sizes in OME length units. Found physical Y/X sizes {(y, x)!r}."
         )
+        raise ReaderFormatError(message)
     pixels = ome.images[0].pixels
     for axis, size, spacing in (("x", pixels.size_x, x), ("y", pixels.size_y, y)):
         if not isfinite((size - 0.5) * spacing) or not isfinite((size - 1) * spacing):
-            raise context.error(
-                metadata.path,
-                found=f"nonfinite transformed {axis} extent ({size} pixels at {spacing} µm)",
-                expected="finite pixel centres and edges",
+            message = (
+                f"Expected finite pixel centres and edges. "
+                f"Found nonfinite transformed {axis} extent ({size} pixels at {spacing} µm)."
             )
+            raise ReaderFormatError(message)
     return Scale([y, x], axes=("y", "x"))
 
 

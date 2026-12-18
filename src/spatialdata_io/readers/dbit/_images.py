@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Identity
 
+from spatialdata_io.readers._utils.errors import reading
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
@@ -73,17 +74,20 @@ def read_image(  # noqa: PLR0913 - Independent native grid and representation pa
     tiff = None
     frame = f"dbit_{dataset_id}_image_pixels"
     if source.kind == "tiff":
-        metadata = inspect_tiff(path, context=IMAGE_CONTEXT)
-        selection = select_level(metadata, tiff_series, tiff_level, context=IMAGE_CONTEXT, option="tiff_series")
+        with reading(IMAGE_CONTEXT, path):
+            metadata = inspect_tiff(path)
+        with reading(IMAGE_CONTEXT, metadata.path):
+            selection = select_level(metadata, tiff_series, tiff_level, option="tiff_series")
         tiff = selection.index
         frame = f"dbit_{dataset_id}_tiff_s{tiff[0]}_l{tiff[1]}_pixels"
-        lazy = read_tiff(selection, context=IMAGE_CONTEXT)
+        lazy = read_tiff(selection, identity=IMAGE_CONTEXT)
     elif source.kind == "png":
-        lazy = read_png(path, context=IMAGE_CONTEXT)
+        lazy = read_png(path, identity=IMAGE_CONTEXT)
     else:
-        lazy = read_jpeg(path, context=IMAGE_CONTEXT)
+        lazy = read_jpeg(path, identity=IMAGE_CONTEXT)
 
-    image, channels = normalize_cyx_image(lazy, data_axes, context=IMAGE_CONTEXT)
+    with reading(IMAGE_CONTEXT, lazy.path):
+        image, channels = normalize_cyx_image(lazy, data_axes)
     scale_factors = raster.image_scale_factors(image, element="the tissue image")
     parsed = Image2DModel.parse(
         image,

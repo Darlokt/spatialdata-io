@@ -166,7 +166,7 @@ def test_independent_ome_mask_uses_final_grid(tmp_path: Path) -> None:
         assert not isinstance(transform, dict)
         np.testing.assert_allclose(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.75, 1]))
     tifffile.imwrite(mask, pixels, metadata=sizes | {"PhysicalSizeY": 0.5})
-    with pytest.raises(ReaderFormatError, match="mask OME physical sizes"):
+    with pytest.raises(ReaderFormatError, match="pixel size"):
         codex(image, elements=("fullres_image", "cell_labels"), label_files={"flat": mask})
 
 

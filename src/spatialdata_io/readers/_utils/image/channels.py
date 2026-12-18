@@ -41,7 +41,6 @@ from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelectio
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.raster import LazyRaster, SampleColor
 
 
@@ -148,7 +147,11 @@ def raster_channel_names(
 
 
 def channel_names(
-    raster: LazyRaster | TiffRaster, source: Sequence[str], /, *, count: int, context: ReaderErrorContext
+    raster: LazyRaster | TiffRaster,
+    source: Sequence[str],
+    /,
+    *,
+    count: int,
 ) -> list[str] | None:
     """Return OME or declared RGB(A) channel names for a normalized view.
 
@@ -165,6 +168,9 @@ def channel_names(
         and case in {"ome_channels", "ome_samples"}
     ):
         ome = ome_channel_names(
-            selection.metadata, series=selection.series, count=count, samples=case == "ome_samples", context=context
+            selection.metadata,
+            series=selection.series,
+            count=count,
+            samples=case == "ome_samples",
         )
     return raster_channel_names(raster.color, samples=case in {"ome_samples", "samples_beside_channels"}, ome=ome)

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.atera._counts import open_counts
 from spatialdata_io.readers.atera._layout import CountSource, TableQuery
@@ -36,14 +36,12 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_CONTEXT = ReaderErrorContext("atera", "matrix fixture", "1.2")
-
 
 @pytest.fixture
 def archives(tmp_path: Path) -> tuple[ArtifactFile, ArtifactFile]:
     csr, csc = write_matrices(tmp_path, statistic_name="de_azimuth_type A_logfc")
     assert csc is not None
-    return require_file(csr, context=_CONTEXT), require_file(csc, context=_CONTEXT)
+    return require_file(csr), require_file(csc)
 
 
 def _read(
@@ -114,10 +112,10 @@ class TestReadTable:
             tmp_path, csc_row_order=rows, csc_feature_order=features, include_optional_annotations=False
         )
         assert csc is not None
-        with pytest.raises(ReaderFormatError, match=r"csc_cell_feature_matrix.*(?:barcode|feature_id)"):
+        with pytest.raises(ReaderFormatError, match=r"(?s)(?:barcode|feature_id).*csc_cell_feature_matrix"):
             _read(
-                require_file(csr, context=_CONTEXT),
-                require_file(csc, context=_CONTEXT),
+                require_file(csr),
+                require_file(csc),
                 feature_types=None,
                 feature_ids=("ENSG_B",),
             )
@@ -127,8 +125,8 @@ class TestReadTable:
         assert csc is not None
         with pytest.raises(ReaderFormatError, match="cell_id"):
             _read(
-                require_file(csr, context=_CONTEXT),
-                require_file(csc, context=_CONTEXT),
+                require_file(csr),
+                require_file(csc),
                 feature_types=None,
                 feature_ids=("ENSG_B",),
             )
@@ -147,14 +145,14 @@ class TestReadTable:
             }
         ]
         rewrite_member(csr, ".zattrs", json.dumps(attrs))
-        table = _read(require_file(csr, context=_CONTEXT), None, feature_types=None, feature_ids=None)
+        table = _read(require_file(csr), None, feature_types=None, feature_ids=None)
         assert json.loads(table.uns["atera"]["clusterings"]) == [
             {"name": "clusters", "hyperparameters": json.dumps({"resolution": 0.5}), "diffexp": {"method": "Wilcoxon"}}
         ]
         attrs["clusterings"][0]["hyperparameters"] = '{"resolution":true}'
         rewrite_member(csr, ".zattrs", json.dumps(attrs))
         with pytest.raises(ReaderFormatError, match="numeric clustering resolution"):
-            _read(require_file(csr, context=_CONTEXT), None, feature_types=None, feature_ids=None)
+            _read(require_file(csr), None, feature_types=None, feature_ids=None)
 
     def test_rejects_display_name_as_feature_id(self, archives: tuple[ArtifactFile, ArtifactFile]) -> None:
         csr, csc = archives
@@ -169,8 +167,8 @@ class TestReadTable:
         for path in (csr, csc):
             rewrite_barcode_chunk(path, short_chunk=edge, values=BARCODES[edge * chunk_size :], chunk_size=chunk_size)
         table = _read(
-            require_file(csr, context=_CONTEXT),
-            require_file(csc, context=_CONTEXT),
+            require_file(csr),
+            require_file(csc),
             feature_types=None,
             feature_ids=("ENSG_A",),
         )
@@ -183,7 +181,7 @@ class TestReadTable:
         csr, _ = write_matrices(tmp_path, include_csc=False, include_optional_annotations=False)
         rewrite_barcode_chunk(csr, short_chunk=chunk, values=entries)
         with pytest.raises(ReaderFormatError, match="obs/barcode"):
-            _read(require_file(csr, context=_CONTEXT), None, feature_types="all", feature_ids=None)
+            _read(require_file(csr), None, feature_types="all", feature_ids=None)
 
     @pytest.mark.parametrize("version", [False, {"major": False, "minor": True}, {"major": -3, "minor": 4}])
     def test_rejects_malformed_matrix_version(self, tmp_path: Path, version: object) -> None:
@@ -192,11 +190,11 @@ class TestReadTable:
             original = json.loads(archive.read(".zattrs"))
         rewrite_member(csr, ".zattrs", json.dumps(original | {"version": version}))
         with pytest.raises(ReaderFormatError, match=r"(?:matrix version mapping|nonnegative integer major and minor)"):
-            _read(require_file(csr, context=_CONTEXT), None, feature_types="all", feature_ids=None)
+            _read(require_file(csr), None, feature_types="all", feature_ids=None)
 
     def test_reads_structurally_compatible_matrix(self, tmp_path: Path) -> None:
         csr, _ = write_matrices(tmp_path, include_csc=False, major_minor=(114, 0), include_optional_annotations=False)
-        table = _read(require_file(csr, context=_CONTEXT), None, feature_types="all", feature_ids=None)
+        table = _read(require_file(csr), None, feature_types="all", feature_ids=None)
         assert isinstance(table.X, csr_array)
         np.testing.assert_array_equal(table.X.toarray(), COUNTS)
 
@@ -210,9 +208,9 @@ class TestReadTable:
             original = json.loads(archive.read(member))
         rewrite_member(csr, member, json.dumps(original | {"encoding-version": "7.0.0"}))
         with pytest.raises(ReaderFormatError, match=match) as exc:
-            _read(require_file(csr, context=_CONTEXT), None, feature_types="all", feature_ids=None)
+            _read(require_file(csr), None, feature_types="all", feature_ids=None)
         context = [str(exc.value), *exc.value.__notes__]
-        assert any(f"detected version '{version[0]}.{version[1]}'" in note for note in context)
+        assert any(f"{version[0]}.{version[1]}" in note for note in context)
 
     @pytest.mark.parametrize(
         ("member", "attrs", "message"),
@@ -237,7 +235,7 @@ class TestReadTable:
             original = json.loads(archive.read(member))
         rewrite_member(csr, member, json.dumps(original | attrs))
         with pytest.raises(ReaderFormatError, match=message):
-            _read(require_file(csr, context=_CONTEXT), None, feature_types="all", feature_ids=None)
+            _read(require_file(csr), None, feature_types="all", feature_ids=None)
 
     def test_reads_without_optional_centroid_annotations(self, tmp_path: Path) -> None:
         csr, _ = write_matrices(tmp_path, include_csc=False, include_optional_annotations=False)
@@ -245,7 +243,7 @@ class TestReadTable:
         with ZipFile(csr) as archive:
             data = json.loads(archive.read(path))
         rewrite_member(csr, path, json.dumps(data | {"column-order": ["barcode", "cell_id"]}))
-        table = _read(require_file(csr, context=_CONTEXT), None, feature_types="all", feature_ids=None)
+        table = _read(require_file(csr), None, feature_types="all", feature_ids=None)
         assert "spatial" not in table.obsm
         assert "spatialdata_io_positions" not in table.uns
 
@@ -256,4 +254,4 @@ class TestReadTable:
             data = json.loads(archive.read(path))
         rewrite_member(csr, path, json.dumps(data | {"column-order": ["barcode", "cell_id", "centroid_column"]}))
         with pytest.raises(ReaderFormatError, match="invalid obs centroids"):
-            _read(require_file(csr, context=_CONTEXT), None, feature_types="all", feature_ids=None)
+            _read(require_file(csr), None, feature_types="all", feature_ids=None)

@@ -51,7 +51,7 @@ class TestExpression:
             handle["matrix/barcodes"][0] = b"x"
         with pytest.raises(ReaderFormatError, match="non-integer cell IDs") as error:
             xenium(tmp_path, elements=("transcripts",))
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize(
         ("source_dtype", "first", "second", "output_dtype"),
@@ -97,8 +97,7 @@ class TestExpression:
         with pytest.raises(ReaderFormatError, match=r"repeated \(barcode, feature\)") as caught:
             xenium(bundle.root)
 
-        assert caught.value.path == path
-        assert caught.value.context.reader == "xenium"
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("profile", [fx.XOA_1_2, fx.XOA_4_0], ids=["integer", "protein"])
     def test_source_feature_annotations(self, tmp_path: Path, profile: fx.Profile) -> None:
@@ -143,8 +142,7 @@ class TestExpression:
 
         with pytest.raises(ReaderFormatError, match=rf"/matrix/features/{field}.*embedded NUL") as error:
             xenium(tmp_path, elements=("table",), table_target=None)
-        assert error.value.path == path
-        assert error.value.context.reader == "xenium"
+        assert any(str(path) in note for note in error.value.__notes__)
 
         points = xenium(tmp_path, elements=("transcripts",)).points["transcripts"]
         assert points["feature_name"].cat.categories.tolist() == list(bundle.features)

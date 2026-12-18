@@ -9,7 +9,7 @@ import pytest
 
 from spatialdata_io.readers._explorer.alignment import AlignmentPair
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium._layout import (
     AnalysisArchive,
@@ -213,10 +213,8 @@ class TestDiscoverLayout:
     def test_errors_name_the_detected_format_version(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0)
 
-        with pytest.raises(ReaderFormatError, match=r"detected version '4\.0\.0'") as caught:
+        with pytest.raises(ReaderFormatError, match=r"4\.0\.0"):
             discover_layout(tmp_path, frozenset({"morphology_mip"}))
-
-        assert caught.value.context == ReaderErrorContext("xenium", "maximum-intensity projection", "4.0.0")
 
     def test_aligned_images(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_2_0, fx.Options(aligned=("he", "if")))

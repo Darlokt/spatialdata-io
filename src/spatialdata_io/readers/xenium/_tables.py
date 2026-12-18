@@ -26,11 +26,11 @@ import pandas as pd
 import pyarrow as pa
 
 from spatialdata_io._positions import FixedFrame, set_position_metadata
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
-from spatialdata_io.readers.xenium._analysis import read_analysis
 from spatialdata_io.readers.xenium._schemas import (
     CELL_COLUMNS,
     CELL_ID,
@@ -50,12 +50,11 @@ if TYPE_CHECKING:
     from geopandas import GeoDataFrame
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers.xenium._analysis import Analysis
     from spatialdata_io.readers.xenium._cells import CellStore
     from spatialdata_io.readers.xenium._counts import Counts, FeatureIndex
     from spatialdata_io.readers.xenium._layout import AnalysisSource, TableTarget, TabularSource
-    from spatialdata_io.readers.xenium._metadata import Experiment
+    from spatialdata_io.readers.xenium._version import Family
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +66,7 @@ class Cells:
     path: Path
 
 
-def read_cells(source: TabularSource, *, context: ReaderErrorContext, circles_only: bool = False) -> Cells:
+def read_cells(source: TabularSource, *, circles_only: bool = False) -> Cells:
     """Read ``cells.parquet`` or its CSV twin as validated, Arrow-backed annotations.
 
     CSV fields use the declared types, with extra columns kept as text.
@@ -85,8 +84,8 @@ def read_cells(source: TabularSource, *, context: ReaderErrorContext, circles_on
     required = CIRCLE_COLUMNS if circles_only else CELL_REQUIRED
     if circles_only:
         source = replace(source, types=pa.schema([source.types.field(name) for name in required]))
-    table = read_records(source, required, context=context, null_values=[""], keep_extra=not circles_only)
-    table, ids = normalize_cell_table(table, source.types, required=required, path=source.file, context=context)
+    table = read_records(source, required, null_values=[""], keep_extra=not circles_only)
+    table, ids = normalize_cell_table(table, source.types, required=required)
     return Cells(table.to_pandas(types_mapper=pd.ArrowDtype), ids, source.file)
 
 
@@ -95,7 +94,7 @@ def reconcile_cells(
     axes: FeatureIndex | None,
     store: CellStore | None,
     *,
-    experiment: Experiment,
+    family: Family,
 ) -> pd.Index | None:
     """Require identical cell IDs in order across available sources and compare shared nucleus counts.
 
@@ -104,19 +103,18 @@ def reconcile_cells(
     before geometry filtering, or ``None`` without a population source.
     """
     if axes is not None:
-        context = experiment.context("cell-feature matrix")
         path = axes.barcode_path
-        population = (
-            integer_ids(axes.barcodes, path=path, context=context)
-            if experiment.family == "integer_ids"
-            else axes.barcodes
-        )
+        try:
+            population = integer_ids(axes.barcodes) if family == "integer_ids" else axes.barcodes
+        except ReaderFormatError as error:
+            error.add_note(f"Checking count barcodes from {path}")
+            raise
         if cells is not None and (len(cells.ids) != len(population) or not (cells.ids == population).all()):
-            raise experiment.context("cells table").error(
-                cells.path, found="cell IDs differing from the count barcodes", expected="identical IDs in order"
-            )
+            message = "Expected identical IDs in order. Found cell IDs differing from the count barcodes."
+            failure = ReaderFormatError(message)
+            failure.add_note(f"Comparing cells table {cells.path} with barcodes from {path}")
+            raise failure
     elif cells is not None:
-        context = experiment.context("cells table")
         path = cells.path
         population = cells.ids
     else:
@@ -125,16 +123,20 @@ def reconcile_cells(
     if store is None:
         return population
     if len(store.cell_ids) != len(population) or not (store.cell_ids == population).all():
-        raise context.error(path, found="cell IDs differing from cells.zarr.zip", expected="identical IDs in order")
+        message = "Expected identical IDs in order. Found cell IDs differing from cells.zarr.zip."
+        failure = ReaderFormatError(message)
+        failure.add_note(f"Comparing {path} with the cell store")
+        raise failure
     if (
         cells is not None
         and store.nucleus_counts is not None
         and "nucleus_count" in cells.frame
         and (cells.frame["nucleus_count"] != store.nucleus_counts).any()
     ):
-        raise experiment.context("cells table").error(
-            cells.path, found="nucleus_count differing from cells.zarr.zip", expected="equal nonmissing nucleus counts"
-        )
+        message = "Expected equal nonmissing nucleus counts. Found nucleus_count differing from cells.zarr.zip."
+        failure = ReaderFormatError(message)
+        failure.add_note(f"Checking cells table {cells.path}")
+        raise failure
     return population
 
 
@@ -148,7 +150,7 @@ class TableData:
 
     def assemble(
         self,
-        experiment: Experiment,
+        analysis: Analysis | None,
         store: CellStore | None,
         keep: NDArray[np.bool_] | None,
         *,
@@ -156,14 +158,7 @@ class TableData:
         shapes: Mapping[str, GeoDataFrame],
     ) -> ad.AnnData:
         """Align analysis to all barcodes before filtering rows and checking any requested target."""
-        context = experiment.context
-        analysis = self.analysis
-        extra = (
-            read_analysis(analysis, self.counts.axes.barcodes, self.counts.feature_ids, context=context("analysis"))
-            if analysis is not None
-            else None
-        )
-        table = build_table(self.cells, self.counts, store, extra, context=context("cells table"), keep=keep)
+        table = build_table(self.cells, self.counts, store, analysis, keep=keep)
 
         expected = None
         if target == "cell_labels" and store is not None:
@@ -171,32 +166,27 @@ class TableData:
             expected = pd.Index(labels if keep is None else labels[keep])
         elif target is not None:
             expected = shapes[target].index
-        return link_table(table, target, expected, context=context("table"))
+        return link_table(table, target, expected)
 
 
-def _merge_z_level(
-    obs: pd.DataFrame, levels: NDArray[np.float64] | None, *, path: Path, context: ReaderErrorContext
-) -> None:
+def _merge_z_level(obs: pd.DataFrame, levels: NDArray[np.float64] | None) -> None:
     """Compare every supplied value and fill missing entries before geometry filtering."""
     if levels is not None:
         if "z_level" in obs and (obs["z_level"] != levels).any():
-            raise context.error(
-                path, found="z_level differing from cells.zarr.zip", expected="equal nonmissing cell Z levels"
-            )
+            message = "Expected equal nonmissing cell Z levels. Found z_level differing from cells.zarr.zip."
+            raise ReaderFormatError(message)
         obs["z_level"] = pd.arrays.ArrowExtensionArray(pa.array(levels))
     elif "z_level" in obs and obs["z_level"].isna().any():
-        raise context.error(
-            path, found="missing z_level", expected="complete cell Z levels or a native summary supplying them"
-        )
+        message = "Expected complete cell Z levels or a native summary supplying them. Found missing z_level."
+        raise ReaderFormatError(message)
 
 
-def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
+def build_table(
     cells: Cells,
     counts: Counts,
     store: CellStore | None,
     analysis: Analysis | None,
     *,
-    context: ReaderErrorContext,
     keep: NDArray[np.bool_] | None = None,
 ) -> ad.AnnData:
     """Construct AnnData once from aligned data, filtering all rows together.
@@ -205,12 +195,11 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
     table. Apply the geometry filter to expression, observations and
     analysis with the same row order. Store XY centroids in micrometres.
     """
-    path = cells.path
-
     barcodes = counts.axes.barcodes
     conflicts = [name for name in READER_OBS if name in cells.frame]
     if conflicts:
-        raise context.error(path, found=f"reserved columns {conflicts!r}", expected="no reader-owned names")
+        message = f"Expected no reader-owned names. Found reserved columns {conflicts!r}."
+        raise ReaderFormatError(message)
 
     obs = cells.frame.set_axis(barcodes)
     obs.columns = sanitize_column_names(
@@ -228,12 +217,11 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
             if "segmentation_method" in obs and not np.array_equal(
                 obs["segmentation_method"].to_numpy(dtype=np.str_), store.cell_methods
             ):
-                raise context.error(
-                    path, found="segmentation_method differing from cells.zarr.zip", expected="equal methods"
-                )
+                message = "Expected equal methods. Found segmentation_method differing from cells.zarr.zip."
+                raise ReaderFormatError(message)
             obs["segmentation_method"] = pd.Series(store.cell_methods, index=obs.index, dtype=STRING_DTYPE)
 
-    _merge_z_level(obs, store.z_level if store is not None else None, path=path, context=context)
+    _merge_z_level(obs, store.z_level if store is not None else None)
 
     matrix = counts.matrix
     if keep is not None:
@@ -252,22 +240,20 @@ def build_table(  # noqa: PLR0913 - Ordered sources and the common row filter.
     set_position_metadata(table, {"spatial": description})
 
     if analysis is not None:
-        _add_analysis(table, analysis, path, context, keep)
+        _add_analysis(table, analysis, keep)
     return table
 
 
-def _add_analysis(
-    table: ad.AnnData, analysis: Analysis, path: Path, context: ReaderErrorContext, keep: NDArray[np.bool_] | None
-) -> None:
+def _add_analysis(table: ad.AnnData, analysis: Analysis, keep: NDArray[np.bool_] | None) -> None:
     """Add clusterings as ``obs`` columns and projections as ``obsm`` arrays."""
     obs = cast("pd.DataFrame", table.obs)
     shadowed = [method for method in analysis.clusters if method in obs]
     if shadowed:
-        raise replace(context, artifact="analysis").error(
-            path,
-            found=f"clusterings {shadowed!r} named like cell annotations",
-            expected="distinct analysis and annotation names",
+        message = (
+            f"Expected distinct analysis and annotation names. "
+            f"Found clusterings {shadowed!r} named like cell annotations."
         )
+        raise ReaderFormatError(message)
     methods = sanitize_column_names(
         list(analysis.clusters), source="xenium: the analysis clustering methods", reserved=(*obs.columns, "region")
     )
@@ -279,21 +265,18 @@ def _add_analysis(
         table.obsm[name] = values if keep is None else values[keep]
 
 
-def link_table(
-    table: ad.AnnData, target: TableTarget | None, expected: pd.Index | None, *, context: ReaderErrorContext
-) -> ad.AnnData:
+def link_table(table: ad.AnnData, target: TableTarget | None, expected: pd.Index | None) -> ad.AnnData:
     """Prepare annotations in place and link by mask label or shape cell ID when requested."""
     obs = cast("pd.DataFrame", table.obs)
     if target is not None:
         obs["region"] = constant_categorical(target, len(obs))
 
-    prepare_anndata_dataframe(obs, context=context)
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=context)
+    prepare_anndata_dataframe(obs)
+    prepare_anndata_dataframe(cast("pd.DataFrame", table.var))
     if target is None:
         return table
     return parse_linked_table(
         table,
         TableLinkage((target,), "region", "label_id" if target == "cell_labels" else CELL_ID),
-        context=context,
         expected_instance_ids=None if expected is None else {target: expected},
     )

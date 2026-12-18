@@ -33,7 +33,7 @@ import pandas as pd
 from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers.visium_hd._counts import read_counts, validate_population
 from spatialdata_io.readers.visium_hd._geometry import bin_squares
 from spatialdata_io.readers.visium_hd._labels import make_bin_labels
@@ -123,18 +123,21 @@ def deposited_bins(layout: DepositedBins, first: AlignedBin, frame: SlideFrame |
     upper = [n * factor for n in first.shape]
 
     for source in layout.bins[1:]:
-        grid = read_grid_shape(source.positions, version=version)
+        with reading(SourceIdentity("visium_hd", "tissue positions", version), source.positions):
+            grid = read_grid_shape(source.positions)
         if frame is not None:
             factor = source.size_um // SPOT_PITCH_UM
             for axis, n in enumerate(grid):
                 lower[axis] = max(lower[axis], (n - 1) * factor + 1)
                 upper[axis] = min(upper[axis], n * factor)
                 if lower[axis] > upper[axis]:
-                    raise ReaderErrorContext("visium_hd", "bin extent", version).error(
-                        source.positions,
-                        found=f"{source.size_um} µm grid {grid}",
-                        expected="one common native extent across selected grids",
+                    message = (
+                        f"Expected one common native extent across selected grids. "
+                        f"Found {source.size_um} µm grid {grid}."
                     )
+                    failure = ReaderFormatError(message)
+                    add_source_note(failure, SourceIdentity("visium_hd", "bin extent", version), source.positions)
+                    raise failure
         yield read_bin(source, grid, frame, version=version)
 
 
@@ -185,17 +188,16 @@ def bin_products(  # noqa: PLR0913 - Calibration, output and table options.
                 )
             centres = bin_centers(frame, rows, cols, float(size))
 
-        products.tables[name + "_table"] = link_table(
-            counts.X,
-            positions,
-            counts.var,
-            name,
-            identifiers,
-            centres=centres,
-            position="stored bin position" if frame is None else "nominal bin centre",
-            pixel_frame=frame is None,
-            counts_path=counts.path,
-            version=version,
-            make_var_names_unique=make_var_names_unique,
-        )
+        with reading(SourceIdentity("visium_hd", "count matrix", version), counts.path):
+            products.tables[name + "_table"] = link_table(
+                counts.X,
+                positions,
+                counts.var,
+                name,
+                identifiers,
+                centres=centres,
+                position="stored bin position" if frame is None else "nominal bin centre",
+                pixel_frame=frame is None,
+                make_var_names_unique=make_var_names_unique,
+            )
     return products

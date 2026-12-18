@@ -14,7 +14,7 @@ from scipy import sparse
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
-from spatialdata_io.readers.dbit._layout import TABLE_CONTEXT, SpotsLayout
+from spatialdata_io.readers.dbit._layout import SpotsLayout
 from spatialdata_io.readers.dbit._tables import read_barcodes, read_spots
 
 if TYPE_CHECKING:
@@ -65,9 +65,7 @@ def _layout(root: Path, table: ad.AnnData) -> SpotsLayout:
     positions.write_text("A1\tAAAAAAAA\nB1\tAAAAAAAA\n", encoding="utf-8")
     table.obs.index = pd.Index(["A" * 16], name=table.obs.index.name)
     table.write_h5ad(path)
-    return SpotsLayout(
-        DatasetRoot.open(root, context=TABLE_CONTEXT, path_policy="strict"), "sample", path, positions, None
-    )
+    return SpotsLayout(DatasetRoot.open(root, path_policy="strict"), "sample", path, positions, None)
 
 
 def test_decoded_integer_feature_index(tmp_path: Path) -> None:
@@ -88,7 +86,7 @@ def test_palette_redirection(tmp_path: Path) -> None:
     layout = _layout(tmp_path, table)
     with (
         pytest.warns(UserWarning, match=r"cell type"),
-        pytest.raises(ReaderFormatError, match=r"sample.h5ad.*palette.*cell_type_colors"),
+        pytest.raises(ReaderFormatError, match=r"(?s)palette.*cell_type_colors.*sample.h5ad"),
     ):
         read_spots(layout, spot_inset=0, aligned_image=None)
 

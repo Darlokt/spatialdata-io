@@ -10,7 +10,6 @@ import pandas as pd
 import pytest
 from scipy import sparse
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -25,7 +24,6 @@ class TestCountPersistence:
     def test_finalized_count_family_round_trip(self, tmp_path: Path, storage: str) -> None:
         x, blank = finalize_count_arrays(
             (sparse.csr_array([[2**24 + 1]], dtype=np.int64), sparse.csr_array([[3]], dtype=np.uint8)),
-            context=ReaderErrorContext("test", "count family"),
         )
         table = ad.AnnData(x)
         table.obsm["blank"] = blank
@@ -58,7 +56,6 @@ class TestCountPersistence:
         parse_linked_table(
             table,
             TableLinkage(("cells",), "region", "id"),
-            context=ReaderErrorContext("test", "imported table"),
             expected_instance_ids={"cells": pd.Index([1])},
         )
         assert len(reports) == 1

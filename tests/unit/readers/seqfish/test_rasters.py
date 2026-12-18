@@ -15,7 +15,7 @@ from xarray import DataArray, DataTree
 
 import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 import spatialdata_io.readers.seqfish._rasters as raster_module
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -27,9 +27,6 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from pytest_mock import MockerFixture
     from spatialdata.transformations import BaseTransformation
-
-
-_RASTER_CONTEXT = ReaderErrorContext("test", "raster")
 
 
 def _write_dapi(path: Path, *, names: list[str] | None = None, compression: str | None = None) -> NDArray[np.uint16]:
@@ -89,7 +86,7 @@ class TestReadCalibration:
             )
         else:
             _write_dapi(path)
-            metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True)
+            metadata = inspect_tiff(ArtifactFile(path), include_pages=True)
             ome = metadata.ome
             assert ome is not None
             ome.images[0].pixels.channels = []
@@ -111,7 +108,7 @@ class TestReadCalibration:
             output.write(np.zeros((16, 16), dtype=np.uint16))
             output.write(np.zeros((8, 8), dtype=np.uint16))
         graph = mocker.spy(raster_module, "read_tiff")
-        with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series"):
+        with pytest.raises(ReaderFormatError, match="2 TIFF series"):
             read_image(inspect_dapi(ArtifactFile(path)), frame="global", options=DEFAULT_OPTIONS)
         graph.assert_not_called()
 
@@ -157,7 +154,7 @@ class TestReadDapi:
     def test_invalid_external_channel_metadata(self, tmp_path: Path, mocker: MockerFixture, invalid: str) -> None:
         path = tmp_path / "DAPI.tiff"
         _write_dapi(path)
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT, include_pages=True)
+        metadata = inspect_tiff(ArtifactFile(path), include_pages=True)
         ome = metadata.ome
         assert ome is not None
         ome.images[0].pixels.channels = (
@@ -351,9 +348,8 @@ class TestReadLabels:
         reference = inspect_dapi(ArtifactFile(dapi))
         with pytest.raises(ReaderFormatError) as caught:
             inspect_labels(ArtifactFile(path), reference)
-        assert caught.value.context == ReaderErrorContext("seqfish", "Segmentation")
-        assert caught.value.found == found
-        assert caught.value.path == path.resolve()
+        assert found in str(caught.value)
+        assert any(str(path.resolve()) in note for note in caught.value.__notes__)
 
     def test_label_pyramid_preserves_large_uint32_ids(self, tmp_path: Path) -> None:
         dapi, path = tmp_path / "DAPI.tiff", tmp_path / "Segmentation.tiff"
@@ -391,13 +387,13 @@ def test_orientation_of_each_grid(tmp_path: Path, dapi_tag: int, mask_tag: int) 
     if dapi_tag != 1:
         with pytest.raises(ReaderFormatError, match="orientation tag 274") as error:
             inspect_dapi(reference)
-        assert error.value.path == reference
+        assert any(str(reference) in note for note in error.value.__notes__)
         return
     grid = inspect_dapi(reference)
     if mask_tag != 1:
         with pytest.raises(ReaderFormatError, match="orientation tag 274") as error:
             inspect_labels(mask, grid)
-        assert error.value.path == mask
+        assert any(str(mask) in note for note in error.value.__notes__)
         return
     labels = read_labels(
         inspect_labels(mask, grid), scale=grid.scale, frame="global", options=DEFAULT_OPTIONS, max_instance_id=0

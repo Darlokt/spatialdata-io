@@ -124,7 +124,7 @@ order. Never densify sparse inputs.
 | 10x HDF5 or Matrix Market | `counts.h5.read_10x_h5()` and `counts.mtx.read_10x_mtx()` return CSR, observation frame and feature frame. HDF5 rejects duplicate coordinates. Matrix Market sums them exactly. Keep feature names, library metadata and scaling in the reader. |
 | Other expression encodings | Use `table.sparse.as_csr_array()` for canonical storage. Where duplicates are allowed, sum deterministically and test overflow. |
 | Nonnegative integer aggregation | Pass a proven upper bound on partial sums to `table.counts.count_accumulation_dtype()`. It returns float32 through 2²⁴, float64 through 2⁵³ and `None` above. Choose an exact fallback or fail. Call `finalize_count_arrays()` on related arrays together after aggregation and filtering. |
-| Imported H5AD | Read an owned, in-memory table with `table.h5ad.read_owned_h5ad()`. After the final mutations, use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
+| Imported H5AD | Read an owned, in-memory table with `anndata.read_h5ad()`. After the final mutations, use `table.owned.normalize_owned_anndata()` for `X` and explicitly named expression layers. Preserve other layers and `raw`. Report collected duplicate summaries after successful assembly. |
 
 For 10x HDF5, the full and axes-only decoders remove trailing fixed-width
 padding and reject embedded NULs in the strings they read. Readers still

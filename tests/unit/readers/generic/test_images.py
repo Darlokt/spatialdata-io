@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 import tifffile
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers.generic import image
 
 if TYPE_CHECKING:
@@ -23,9 +22,9 @@ class TestImage:
         directory = tmp_path / "image.png"
         directory.mkdir()
 
-        with pytest.raises(FileNotFoundError, match=r"reader 'generic', artifact 'image'") as missing:
+        with pytest.raises(FileNotFoundError, match=r"generic image") as missing:
             image(tmp_path / "missing.tif", data_axes="yx", coordinate_system="global")
-        with pytest.raises(IsADirectoryError, match="expected an existing regular file; found a directory"):
+        with pytest.raises(IsADirectoryError, match="existing regular file"):
             image(directory, data_axes="yx", coordinate_system="global")
 
         assert missing.value.filename == str(tmp_path / "missing.tif")
@@ -69,9 +68,7 @@ class TestImage:
             image(path, data_axes="yx", coordinate_system="global")
 
         assert type(caught.value) is ValueError
-        assert caught.value.__notes__ == [
-            f"While handling {ReaderErrorContext('generic', 'image').describe(path=path)}."
-        ]
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("tiff_series", "tiff_level", "error", "match"),

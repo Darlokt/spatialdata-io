@@ -13,7 +13,7 @@ from dask.callbacks import Callback
 from spatialdata.transformations import BaseTransformation, get_transformation
 from xarray import DataArray, DataTree
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx._layout import FovFile
@@ -197,13 +197,12 @@ class TestReadImage:
         with tifffile.TiffWriter(tmp_path / "C_F001.tif") as writer:
             writer.write(np.ones((4, 5), np.uint8), metadata={"axes": "YX"})
             writer.write(np.ones((3, 3), np.uint8), metadata={"axes": "YX"})
-        with pytest.raises(ReaderFormatError, match="2 TIFF series") as caught:
+        with pytest.raises(ReaderFormatError, match="2 TIFF series"):
             read_image(
                 FovFile(1, ArtifactFile(tmp_path / "C_F001.tif"), "tiff", "fov_1_composite_image"),
                 placement=_PLACEMENT,
                 options=_DEFAULT,
             )
-        assert caught.value.context == ReaderErrorContext("cosmx", "composite images")
         (tmp_path / "C_F002.jpg").write_bytes(b"not a jpeg")
         with pytest.raises(ValueError, match=r"JPEG|SOI") as error:
             read_image(
@@ -211,7 +210,7 @@ class TestReadImage:
                 placement=_PLACEMENT,
                 options=_DEFAULT,
             )
-        assert any("artifact 'composite images'" in note for note in getattr(error.value, "__notes__", []))
+        assert any("composite images" in note for note in getattr(error.value, "__notes__", []))
 
     def test_unnamed_extra_axis_fails(self, tmp_path: Path) -> None:
         tifffile.imwrite(tmp_path / "C_F001.tif", np.ones((2, 2, 4, 5), np.uint8), metadata={"axes": "ZCYX"})
@@ -268,15 +267,13 @@ class TestReadLabels:
         self, tmp_path: Path, dtype: type[np.number], grid: tuple[int, int] | None, options: RasterOptions, match: str
     ) -> None:
         tifffile.imwrite(tmp_path / "L_F001.tif", np.ones((4, 5), dtype))
-        with pytest.raises(ValueError, match=match) as caught:
+        with pytest.raises(ValueError, match=match):
             read_labels(
                 FovFile(1, ArtifactFile(tmp_path / "L_F001.tif"), "tiff", "fov_1_cell_labels"),
                 grid=grid,
                 placement=_PLACEMENT,
                 options=options,
             )
-        if isinstance(caught.value, ReaderFormatError):
-            assert caught.value.context == ReaderErrorContext("cosmx", "cell labels")
 
     def test_multiplane_labels_are_ambiguous(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "stack.tif")

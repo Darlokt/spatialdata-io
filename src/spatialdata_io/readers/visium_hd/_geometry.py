@@ -51,7 +51,7 @@ from shapely.errors import GEOSException
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers.visium_hd._schemas import boundary_cell_ids, boundary_centroids
 from spatialdata_io.readers.visium_hd._transforms import grid_to_global, image_to_global
@@ -71,7 +71,7 @@ class BoundaryData:
     shapes: gpd.GeoDataFrame
     centroids: NDArray[np.float64] | None
     path: ArtifactFile
-    context: ReaderErrorContext
+    context: SourceIdentity
 
     def rows_for(self, ids: pd.Index, *, nucleus_path: ArtifactFile | None = None) -> NDArray[np.intp]:
         """Resolve matrix IDs or nucleus owners against the complete polygon index before any drops."""
@@ -79,11 +79,15 @@ class BoundaryData:
         missing = rows < 0
         if missing.any():
             kind = "matrix" if nucleus_path is None else "nucleus owner"
-            raise ReaderErrorContext("visium_hd", "segmentation", self.context.detected_version).error(
-                nucleus_path or self.path,
-                found=f"{kind} IDs absent from polygons: {ids[missing][:5].tolist()}",
-                expected="every selected ID in the source geometry",
+            message = (
+                f"Expected every selected ID in the source geometry. "
+                f"Found {kind} IDs absent from polygons: {ids[missing][:5].tolist()}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(
+                failure, SourceIdentity("visium_hd", "segmentation", self.context.version), nucleus_path or self.path
+            )
+            raise failure
         return rows
 
     def retained(self, policy: InvalidGeometryPolicy) -> NDArray[np.bool_]:
@@ -91,12 +95,12 @@ class BoundaryData:
         if policy == "keep":
             return np.ones(len(self.shapes), dtype=np.bool_)
         invalid = invalid_geometry_mask(self.shapes.geometry.to_numpy())
-        if policy == "raise":
-            raise_invalid_geometries(invalid, self.shapes.index, context=self.context, path=self.path)
-        elif invalid.all():
-            raise self.context.error(
-                self.path, found="empty boundary selection", expected="at least one retained polygon"
-            )
+        with reading(self.context, self.path):
+            if policy == "raise":
+                raise_invalid_geometries(invalid, self.shapes.index)
+            elif invalid.all():
+                message = "Expected at least one retained polygon. Found empty boundary selection."
+                raise ReaderFormatError(message)
         return ~invalid
 
     def linked(self, rows: NDArray[np.intp]) -> BoundaryData:
@@ -107,22 +111,22 @@ class BoundaryData:
         return BoundaryData(shapes, centres, self.path, self.context)
 
 
-def _polygon_vertices(
-    geometry: NDArray[np.object_], path: ArtifactFile, *, context: ReaderErrorContext
-) -> NDArray[np.float64]:
+def _polygon_vertices(geometry: NDArray[np.object_]) -> NDArray[np.float64]:
     """Read planar exterior-ring coordinates independently of topology policy."""
     if (shapely.get_type_id(geometry) != shapely.GeometryType.POLYGON).any() or shapely.is_empty(geometry).any():
-        raise context.error(
-            path, found="missing, empty or non-Polygon geometry", expected="one nonempty Polygon per feature"
-        )
+        message = "Expected one nonempty Polygon per feature. Found missing, empty or non-Polygon geometry."
+        raise ReaderFormatError(message)
     if (shapely.get_num_interior_rings(geometry) != 0).any():
-        raise context.error(path, found="Polygon interior rings", expected="one exterior ring without holes")
+        message = "Expected one exterior ring without holes. Found Polygon interior rings."
+        raise ReaderFormatError(message)
     if shapely.has_z(geometry).any() or shapely.has_m(geometry).any():
-        raise context.error(path, found="non-planar polygon coordinates", expected="two-dimensional polygon vertices")
+        message = "Expected two-dimensional polygon vertices. Found non-planar polygon coordinates."
+        raise ReaderFormatError(message)
 
     coordinates = shapely.get_coordinates(geometry)
     if not np.isfinite(coordinates).all():
-        raise context.error(path, found="nonfinite polygon coordinates", expected="finite polygon coordinates")
+        message = "Expected finite polygon coordinates. Found nonfinite polygon coordinates."
+        raise ReaderFormatError(message)
     return coordinates
 
 
@@ -134,31 +138,37 @@ def read_boundaries(
     GDAL retains source order and ring vertices. Only Polygon exteriors are
     supported; malformed geometry is rejected independently of validity policy.
     """
-    context = ReaderErrorContext("visium_hd", f"{kind} boundaries", version)
+    context = SourceIdentity("visium_hd", f"{kind} boundaries", version)
 
     try:
         # Preserve standard I/O errors before GDAL wraps failures as driver errors.
         path.stat()
         source = gpd.read_file(path, engine="pyogrio", columns=["cell_id", f"{kind}_centroid"], on_invalid="raise")
     except (DataSourceError, GeometryError, GEOSException) as error:
-        raise context.error(
-            path, found="malformed GeoJSON or polygon ring", expected="a FeatureCollection of closed Polygon rings"
-        ) from error
+        message = "Expected a FeatureCollection of closed Polygon rings. Found malformed GeoJSON or polygon ring."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure from error
     except OSError as error:
-        add_reader_context(error, context=context, path=path)
+        add_source_note(error, context, path)
         raise
 
-    ids = boundary_cell_ids(source, path, context=context)
+    with reading(context, path):
+        ids = boundary_cell_ids(source)
     polygons = source.geometry.to_numpy()
-    coordinates = _polygon_vertices(polygons, path, context=context)
-    transformed = image_to_global(frame, coordinates, context=context)
+    with reading(context, path):
+        coordinates = _polygon_vertices(polygons)
+    with reading(context):
+        transformed = image_to_global(frame, coordinates)
     geometry = shapely.set_coordinates(polygons, transformed)
     index = pd.Index(ids, name="cell_id")
     shapes = gpd.GeoDataFrame({"geometry": geometry}, index=index)
 
-    centroids = boundary_centroids(source, f"{kind}_centroid", path, context=context)
+    with reading(context, path):
+        centroids = boundary_centroids(source, f"{kind}_centroid")
     if centroids is not None:
-        centroids = image_to_global(frame, centroids, context=context)
+        with reading(context):
+            centroids = image_to_global(frame, centroids)
 
     return BoundaryData(ShapesModel.parse(shapes, transformations={"global": Identity()}), centroids, path, context)
 

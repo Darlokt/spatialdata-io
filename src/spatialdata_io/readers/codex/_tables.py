@@ -21,7 +21,7 @@ from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io._positions import FixedFrame, set_position_metadata
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -92,11 +92,13 @@ def read_population(
     source = entry.cell_table
     cells = read_cells(source, full=entry.target is not None, expected_region=entry.expected_region)
     if mask_dtype is not None and (cells.cell_ids.min() == 0 or int(cells.cell_ids.max()) > np.iinfo(mask_dtype).max):
-        raise ReaderErrorContext("codex", "linked cell table").error(
-            source.path,
-            found=f"cell IDs outside the positive range of {mask_dtype}",
-            expected="nonzero cell IDs representable by the supplied label mask",
+        message = (
+            f"Expected nonzero cell IDs representable by the supplied label mask. "
+            f"Found cell IDs outside the positive range of {mask_dtype}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, SourceIdentity("codex", "linked cell table"), source.path)
+        raise failure
 
     circles = None
     if entry.circles:
@@ -119,8 +121,10 @@ def read_population(
 
     obs = cells.obs
     obs["region"] = constant_categorical(link, len(obs))
-    prepare_anndata_dataframe(obs, context=ReaderErrorContext("codex", "cell observations"), allow_float_nulls=True)
-    prepare_anndata_dataframe(expression.var, context=ReaderErrorContext("codex", "cycle features"))
+    with reading(SourceIdentity("codex", "cell observations")):
+        prepare_anndata_dataframe(obs, allow_float_nulls=True)
+    with reading(SourceIdentity("codex", "cycle features")):
+        prepare_anndata_dataframe(expression.var)
     table = ad.AnnData(X=expression.X, obs=obs, var=expression.var)
     table.uns["spatialdata_io_source_region"] = cells.region
     if source.compensation:
@@ -136,12 +140,11 @@ def read_population(
             frame=frame,
         )
 
-    linked = parse_linked_table(
-        table,
-        TableLinkage((link,), "region", "cell_id"),
-        context=ReaderErrorContext("codex", "linked cell table"),
-        path=source.path,
-        expected_instance_ids=target_ids,
-    )
+    with reading(SourceIdentity("codex", "linked cell table"), source.path):
+        linked = parse_linked_table(
+            table,
+            TableLinkage((link,), "region", "cell_id"),
+            expected_instance_ids=target_ids,
+        )
 
     return cells.region, circles, linked

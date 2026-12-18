@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from spatialdata.models import Image2DModel
 
+from spatialdata_io.readers._utils.errors import reading
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -39,7 +40,7 @@ def read_post_run_image(
     transformations: dict[str, BaseTransformation],
     data_axes: str | None,
     raster: RasterOptions,
-    context: ReaderErrorContext,
+    context: SourceIdentity,
 ) -> DataArray | DataTree:
     """Return a lazy CYX image or pyramid in the supplied destination frames.
 
@@ -47,9 +48,12 @@ def read_post_run_image(
     An incompatible override or pyramid request raises ``ValueError``. Invalid
     source metadata raises ``ReaderFormatError``.
     """
-    metadata = inspect_tiff(image, context=context)
-    lazy = read_tiff(select_level(metadata, 0, 0, context=context), context=context)
-    data, channels = normalize_cyx_image(lazy, data_axes, context=context)
+    with reading(context, image):
+        metadata = inspect_tiff(image)
+    with reading(context, metadata.path):
+        lazy = read_tiff(select_level(metadata, 0, 0), identity=context)
+    with reading(context, lazy.path):
+        data, channels = normalize_cyx_image(lazy, data_axes)
     scale_factors = raster.image_scale_factors(data, element=f"the post-{context.reader.capitalize()} image")
 
     return Image2DModel.parse(

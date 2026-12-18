@@ -66,7 +66,7 @@ class TestReadMorphology:
         source = Morphology(ArtifactFile(tmp_path / IMAGE_ENTRY), 0, 0.25)
         with pytest.raises(ValueError, match="requested level"):
             _read(replace(source, level=10), version="1.2")
-        with pytest.raises(ReaderFormatError, match=r"experiment\.spatial"):
+        with pytest.raises(ReaderFormatError, match="pixel size"):
             _read(replace(source, pixel_size=0.20), version="1.2")
         plain = ArtifactFile(tmp_path / "plain.tif")
         tifffile.imwrite(plain, np.zeros((8, 8), np.uint16))

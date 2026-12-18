@@ -94,7 +94,7 @@ class TestReadTranscripts:
         ):
             _ = read_transcripts(ArtifactFile(path), features=("G2",))
         assert not tasks
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_subset_preserves_ordinals_and_known_categories(self, tmp_path: Path) -> None:
         archive = write_transcripts(tmp_path / "transcripts.zarr.zip")
@@ -301,12 +301,12 @@ class TestReadTranscripts:
         rewrite_member(path, header, json.dumps({**meta, "fill_value": None}))
         if member == "gene_offset":
             assert len(read_transcripts(artifact, features=None).compute()) == 7
-            with pytest.raises(ReaderFormatError, match=r"(?s)6.0.*gene_offset.*0.0"):
+            with pytest.raises(ReaderFormatError, match=r"(?s)gene_offset.*0.0.*6.0"):
                 _ = read_transcripts(artifact, features=("G1",))
         else:
             assert len(read_transcripts(artifact, features=("G1",)).compute()) == 2
             points = read_transcripts(artifact, features=("G2",))
-            with pytest.raises(ReaderFormatError, match=rf"(?s)6.0.*{member}.*1.0"):
+            with pytest.raises(ReaderFormatError, match=rf"(?s){member}.*1.0.*6.0"):
                 points.compute(scheduler="synchronous")
 
     def test_codeword_counts_alone_validate_offsets(self, tmp_path: Path) -> None:
@@ -368,7 +368,7 @@ class TestReadTranscripts:
         close = mocker.spy(ZipStore, "close")
         with pytest.raises(ReaderFormatError, match="grid/0,0/location") as error:
             points.get_partition(0).compute(scheduler="synchronous")
-        assert error.value.context.detected_version == "42.7"
+        assert any("42.7" in note for note in error.value.__notes__)
         close.assert_called_once()
 
     @pytest.mark.parametrize(

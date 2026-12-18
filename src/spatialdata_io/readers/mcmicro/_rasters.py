@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -46,9 +46,9 @@ if TYPE_CHECKING:
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
 _PIXEL_FRAME_SUFFIX = "_pixels"
-_IMAGE_CONTEXT = ReaderErrorContext("mcmicro", "image")
-_LABELS_CONTEXT = ReaderErrorContext("mcmicro", "labels")
-_CALIBRATION_CONTEXT = ReaderErrorContext("mcmicro", "OME calibration")
+_IMAGE_CONTEXT = SourceIdentity("mcmicro", "image")
+_LABELS_CONTEXT = SourceIdentity("mcmicro", "labels")
+_CALIBRATION_CONTEXT = SourceIdentity("mcmicro", "OME calibration")
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,8 +107,10 @@ class Raster:
 def _inspect(path: ArtifactFile, name: str, frame: str, *, labels: bool) -> Raster:
     """Read the native YX grid and OME spacing, permitting only singleton extra axes."""
     context = _LABELS_CONTEXT if labels else _IMAGE_CONTEXT
-    metadata = inspect_tiff(path, context=context)
-    level = select_level(metadata, None, 0, context=context)
+    with reading(context, path):
+        metadata = inspect_tiff(path)
+    with reading(context, metadata.path):
+        level = select_level(metadata, None, 0)
     storage = level.storage
     sizes = dict(zip(storage.axes, storage.shape, strict=True))
     allowed = "YX" if labels else "CYX"
@@ -117,31 +119,34 @@ def _inspect(path: ArtifactFile, name: str, frame: str, *, labels: bool) -> Rast
         or not {"Y", "X"} <= sizes.keys()
         or any(size != 1 and axis not in allowed for axis, size in sizes.items())
     ):
-        raise context.error(
-            path,
-            found=f"axes {storage.axes} shape {storage.shape}",
-            expected=f"{allowed} with only singleton additional axes",
+        message = (
+            f"Expected {allowed} with only singleton additional axes. Found axes {storage.axes} shape {storage.shape}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
     if labels and storage.dtype.kind not in {"u", "i"}:
-        raise context.error(path, found=str(storage.dtype), expected="integer labels with background zero")
+        message = f"Expected integer labels with background zero. Found {storage.dtype!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
 
-    x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CALIBRATION_CONTEXT)
+    with reading(_CALIBRATION_CONTEXT, metadata.path):
+        x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"))
     return Raster(level, ImageGrid(name, (sizes["Y"], sizes["X"]), (x, y), frame))
 
 
-def _agree(source: Raster, grid: ImageGrid, owner: str) -> None:
+def _agree(source: Raster, grid: ImageGrid) -> None:
     """Compare overlapping XY declarations, allowing an inherited Backsub rewrite."""
     sizes = source.grid.declared_sizes_um
     if grid.rewritten is not None and sizes == grid.rewritten:
         return
-    require_matching_pixel_sizes(
-        sizes,
-        grid.declared_sizes_um,
-        axes="xy",
-        context=_CALIBRATION_CONTEXT,
-        path=source.level.path,
-        expected=f"calibration agreeing with {owner}, XY {grid.declared_sizes_um} µm",
-    )
+    with reading(_CALIBRATION_CONTEXT, source.level.path):
+        require_matching_pixel_sizes(
+            sizes,
+            grid.declared_sizes_um,
+            axes="xy",
+        )
 
 
 def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", "nf_core"] | None) -> ImageGrid:
@@ -154,9 +159,10 @@ def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", 
     grid = source.grid
     reference = parent.grid
     if backsub and grid.shape != reference.shape:
-        raise _IMAGE_CONTEXT.error(
-            source.level.path, found=f"corrected YX {grid.shape}", expected=f"original grid {reference.shape}"
-        )
+        message = f"Expected original grid {reference.shape}. Found corrected YX {grid.shape}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, source.level.path)
+        raise failure
 
     rewritten = reference.rewritten
     if backsub and grid.declared_sizes_um != reference.declared_sizes_um:
@@ -174,7 +180,7 @@ def _derived(source: Raster, parent: Raster, *, backsub: Literal["labsyspharm", 
             )
 
     if grid.declared_sizes_um != rewritten:
-        _agree(source, reference, str(parent.level.path))
+        _agree(source, reference)
     return ImageGrid(grid.name, grid.shape, reference.declared_sizes_um, grid.calibrated_frame, rewritten)
 
 
@@ -189,27 +195,26 @@ def inspect_image(  # noqa: PLR0913, RUF100 - Parent calibration and panel ident
 ) -> Raster:
     """Check native extent and spacing, plus channel identity when a panel is available."""
     source = _inspect(path, name, frame, labels=False)
-    if parent:
-        source = Raster(source.level, _derived(source, parent, backsub=backsub))
-        if not backsub and source.channels != parent.channels:
-            raise _IMAGE_CONTEXT.error(
-                path, found=f"{source.channels} core channels", expected=f"all {parent.channels} parent channels"
-            )
+    with reading(_IMAGE_CONTEXT, path):
+        if parent:
+            source = Raster(source.level, _derived(source, parent, backsub=backsub))
+            if not backsub and source.channels != parent.channels:
+                message = f"Expected all {parent.channels} parent channels. Found {source.channels} core channels."
+                raise ReaderFormatError(message)
 
-    if panel:
-        if source.channels != len(panel.features):
-            raise _IMAGE_CONTEXT.error(
-                path,
-                found=f"{source.channels} channels for {len(panel.features)} markers",
-                expected="one registered channel per markers.csv row",
-            )
-        ome = source.level.metadata.ome
-        if backsub and ome:
-            names = [channel.name for channel in ome.images[0].pixels.channels]
-            if any(names) and names != panel.var["marker_name"].tolist():
-                raise _IMAGE_CONTEXT.error(
-                    path, found=f"OME channel names {names}", expected="raw reduced markers in plane order"
+        if panel:
+            if source.channels != len(panel.features):
+                message = (
+                    f"Expected one registered channel per markers.csv row. "
+                    f"Found {source.channels} channels for {len(panel.features)} markers."
                 )
+                raise ReaderFormatError(message)
+            ome = source.level.metadata.ome
+            if backsub and ome:
+                names = [channel.name for channel in ome.images[0].pixels.channels]
+                if any(names) and names != panel.var["marker_name"].tolist():
+                    message = f"Expected raw reduced markers in plane order. Found OME channel names {names}."
+                    raise ReaderFormatError(message)
     return source
 
 
@@ -217,14 +222,17 @@ def inspect_labels(path: ArtifactFile, grid: ImageGrid) -> Raster:
     """Check a mask against its measured source without scheduling pixel reads."""
     source = _inspect(path, grid.name, grid.frame, labels=True)
     if source.grid.shape != grid.shape:
-        raise _LABELS_CONTEXT.error(path, found=f"YX shape {source.grid.shape}", expected=f"image grid {grid.shape}")
-    _agree(source, grid, grid.name)
+        message = f"Expected image grid {grid.shape}. Found YX shape {source.grid.shape}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LABELS_CONTEXT, path)
+        raise failure
+    _agree(source, grid)
     return Raster(source.level, grid)
 
 
 def read_image(source: Raster, channels: tuple[str, ...], options: RasterOptions) -> DataArray | DataTree:
     """Build the selected CYX image with panel-defined channels."""
-    raster = read_tiff(source.level, context=_IMAGE_CONTEXT)
+    raster = read_tiff(source.level, identity=_IMAGE_CONTEXT)
     image = normalize_raster_axes(raster.data, raster.axes, target_axes=_IMAGE_AXES, add_missing=("c",))
     return Image2DModel.parse(
         image,
@@ -239,7 +247,7 @@ def read_image(source: Raster, channels: tuple[str, ...], options: RasterOptions
 
 def read_labels(source: Raster, options: RasterOptions) -> DataArray | DataTree:
     """Build lazy YX labels in the original integer dtype."""
-    raster = read_tiff(source.level, context=_LABELS_CONTEXT)
+    raster = read_tiff(source.level, identity=_LABELS_CONTEXT)
     labels = normalize_raster_axes(raster.data, raster.axes, target_axes=_LABEL_AXES)
     return Labels2DModel.parse(
         labels,

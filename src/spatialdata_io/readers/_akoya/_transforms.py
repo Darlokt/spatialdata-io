@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 from spatialdata.transformations import Affine, Identity, Scale, Sequence, Translation
 
-from spatialdata_io.readers._utils.errors import warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -41,9 +41,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
 
     from spatialdata_io.readers._akoya._images import QpiScan
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffPageMetadata
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _XY = ("x", "y")
 
@@ -148,80 +146,68 @@ def matching_stage_positions(first: tuple[float, float], second: tuple[float, fl
     )
 
 
-def _tiff_pixel_size(
-    page: TiffPageMetadata, *, context: ReaderErrorContext, path: ArtifactFile
-) -> tuple[float, float] | None:
+def _tiff_pixel_size(page: TiffPageMetadata) -> tuple[float, float] | None:
     """Convert calibrated TIFF resolutions to square-pixel XY spacing in micrometres."""
     # In QPI, the inch unit (typically 96 px/in) is an uncalibrated display default.
     if page.resolution_unit != _CENTIMETRE:
         return None
     x, y = page.x_resolution, page.y_resolution
     if x is None or y is None or min(*x, *y) <= 0:
-        raise context.error(
-            path,
-            found=f"invalid XResolution/YResolution in IFD {page.index}",
-            expected="two positive pixels-per-centimetre TIFF rationals",
+        message = (
+            f"Expected two positive pixels-per-centimetre TIFF rationals. "
+            f"Found invalid XResolution/YResolution in IFD {page.index}."
         )
+        raise ReaderFormatError(message)
     scales = (_UM_PER_CM * x[1] / x[0], _UM_PER_CM * y[1] / y[0])
     if not math.isclose(*scales, rel_tol=_TIFF_RESOLUTION_RTOL):
-        raise context.error(
-            path,
-            found=f"different XResolution and YResolution in IFD {page.index}",
-            expected="matching X and Y pixel sizes for a square-pixel QPI raster",
+        message = (
+            f"Expected matching X and Y pixel sizes for a square-pixel QPI raster. "
+            f"Found different XResolution and YResolution in IFD {page.index}."
         )
+        raise ReaderFormatError(message)
     return scales
 
 
-def _tiff_stage_position(
-    page: TiffPageMetadata, *, context: ReaderErrorContext, path: ArtifactFile
-) -> tuple[float, float] | None:
+def _tiff_stage_position(page: TiffPageMetadata) -> tuple[float, float] | None:
     """Read paired stage coordinates in micrometres when the TIFF declares centimetres."""
     if page.resolution_unit != _CENTIMETRE or (page.x_position is None and page.y_position is None):
         return None
     x, y = page.x_position, page.y_position
     if x is None or y is None or x[1] <= 0 or y[1] <= 0:
-        raise context.error(
-            path,
-            found=f"invalid stage position in IFD {page.index}",
-            expected="XPosition and YPosition TIFF rationals with positive denominators",
+        message = (
+            f"Expected XPosition and YPosition TIFF rationals with positive denominators. "
+            f"Found invalid stage position in IFD {page.index}."
         )
+        raise ReaderFormatError(message)
     return _UM_PER_CM * x[0] / x[1], _UM_PER_CM * y[0] / y[1]
 
 
-def scan_grid(
-    pages: PageSequence[TiffPageMetadata], *, context: ReaderErrorContext, path: ArtifactFile
-) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
+def scan_grid(pages: PageSequence[TiffPageMetadata]) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
     """Return XY pixel sizes and stage positions in micrometres when known.
 
     A measured stack must use one resolution convention throughout.
     Stage positions may be absent on individual pages, but all declared
     positions must agree within the TIFF rounding tolerance.
     """
-    sizes = [
-        (page.index, size) for page in pages if (size := _tiff_pixel_size(page, context=context, path=path)) is not None
-    ]
+    sizes = [(page.index, size) for page in pages if (size := _tiff_pixel_size(page)) is not None]
     if sizes and len(sizes) != len(pages):
-        raise context.error(
-            path,
-            found="mixed calibrated and display-only full-resolution IFDs",
-            expected="one calibration convention for all measured planes",
+        message = (
+            "Expected one calibration convention for all measured planes. "
+            "Found mixed calibrated and display-only full-resolution IFDs."
         )
+        raise ReaderFormatError(message)
 
-    positions = [
-        (page.index, position)
-        for page in pages
-        if (position := _tiff_stage_position(page, context=context, path=path)) is not None
-    ]
+    positions = [(page.index, position) for page in pages if (position := _tiff_stage_position(page)) is not None]
 
     for tag, measures, agree in (
         ("pixel sizes", sizes, matching_pixel_sizes),
         ("stage positions", positions, matching_stage_positions),
     ):
         if measures and any(not agree(value, measures[0][1]) for _, value in measures[1:]):
-            raise context.error(
-                path,
-                found=f"conflicting {tag} in full-resolution IFDs {measures}",
-                expected="a single registered grid for the full-resolution channels",
+            message = (
+                f"Expected a single registered grid for the full-resolution channels. "
+                f"Found conflicting {tag} in full-resolution IFDs {measures}."
             )
+            raise ReaderFormatError(message)
 
     return sizes[0][1] if sizes else None, positions[0][1] if positions else None

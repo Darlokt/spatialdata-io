@@ -38,7 +38,7 @@ from spatialdata_io.converters.legacy_anndata._schemas import (
     table_linkage,
     validate_in_memory,
 )
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.table.annotations import constant_categorical
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -155,21 +155,22 @@ def from_legacy_anndata(
     store_positions(table, descriptions)
     images = read_images(table, library, frame=frame, rgb=rgb)
 
-    context = ReaderErrorContext("from_legacy_anndata", "table")
-    if ids is None:
-        normalize_owned_anndata(table, context=context)
-        return SpatialData(tables={"table": table}, images=images)
+    context = SourceIdentity("from_legacy_anndata", "table")
+    with reading(context):
+        if ids is None:
+            normalize_owned_anndata(table)
+            return SpatialData(tables={"table": table}, images=images)
 
-    key = "spatial" if "spatial" in table.obsm else "spatial_pixels"
-    # The import schema verified the active array before making the owned copy.
-    coordinates = point_coordinates(cast("np.ndarray", table.obsm[key]))
-    points = pd.DataFrame({"x": coordinates[:, 0], "y": coordinates[:, 1]}, index=ids)
-    locations = PointsModel.parse(points, transformations={frame: Identity()})
+        key = "spatial" if "spatial" in table.obsm else "spatial_pixels"
+        # The import schema verified the active array before making the owned copy.
+        coordinates = point_coordinates(cast("np.ndarray", table.obsm[key]))
+        points = pd.DataFrame({"x": coordinates[:, 0], "y": coordinates[:, 1]}, index=ids)
+        locations = PointsModel.parse(points, transformations={frame: Identity()})
 
-    table.obs[LOCATIONS.region_key] = constant_categorical("locations", table.n_obs)
-    table.obs[LOCATIONS.instance_key] = ids
-    normalize_owned_anndata(table, context=context)
-    table = parse_linked_table(table, LOCATIONS, context=context, expected_instance_ids={"locations": points.index})
+        table.obs[LOCATIONS.region_key] = constant_categorical("locations", table.n_obs)
+        table.obs[LOCATIONS.instance_key] = ids
+        normalize_owned_anndata(table)
+        table = parse_linked_table(table, LOCATIONS, expected_instance_ids={"locations": points.index})
     return SpatialData(tables={"table": table}, images=images, points={"locations": locations})
 
 

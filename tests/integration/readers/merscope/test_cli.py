@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from traceback import format_exception_only
 from typing import TYPE_CHECKING
 
 import pytest
@@ -169,4 +170,4 @@ def test_command_propagates_failures(
     )
     assert result.exit_code != 0
     assert isinstance(result.exception, failure)
-    assert message in str(result.exception)
+    assert message in "".join(format_exception_only(result.exception))

@@ -64,7 +64,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
@@ -92,7 +92,7 @@ type Family = Literal["compact_numbered", "numbered", "outs", "flat"]
 type CountRole = Literal["bins", "cells", "adjusted_cells"]
 type Population = int | Literal["cells", "adjusted_cells"]
 
-_LAYOUT = ReaderErrorContext("stereoseq", "dataset layout")
+_LAYOUT = SourceIdentity("stereoseq", "dataset layout")
 _COUNT_ROLES: tuple[CountRole, ...] = ("bins", "cells", "adjusted_cells")
 _UNNAMED = {"expression_image", "expression_tissue_mask"}
 _SQUARE_DIRS: dict[Family, tuple[str, ...]] = {
@@ -195,8 +195,12 @@ def _analysis_source(root: DatasetRoot, logical: Path) -> AnalysisSource:
     """Parse exact documented filename forms, retaining unknown historical facts."""
     name = logical.name
     if re.search(r"\.protein\.(?:bin\d+_|cellbin_|(?:adjusted\.)?(?:cell|spatial)\.cluster\.)", name):
-        raise _LAYOUT.error(logical, found="protein analysis", expected="a transcriptomic H5AD")
-    file = root.caller_file(logical, context=ReaderErrorContext("stereoseq", "analysis"))
+        message = "Expected a transcriptomic H5AD. Found protein analysis."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT, logical)
+        raise failure
+    with reading(SourceIdentity("stereoseq", "analysis")):
+        file = root.caller_file(logical)
 
     match = _BIN_ANALYSIS.fullmatch(name)
     if match:
@@ -216,9 +220,10 @@ def _analysis_source(root: DatasetRoot, logical: Path) -> AnalysisSource:
         if name.endswith(suffix) and name != suffix:
             return AnalysisSource(file, historical_population, None, name.removesuffix(suffix))
 
-    raise _LAYOUT.error(
-        file, found=f"analysis filename {name!r}", expected="a documented square/cell clustering H5AD filename"
-    )
+    message = f"Expected a documented square/cell clustering H5AD filename. Found analysis filename {name!r}."
+    failure = ReaderFormatError(message)
+    add_source_note(failure, _LAYOUT, file)
+    raise failure
 
 
 def _resolution_name(value: str) -> str:
@@ -237,7 +242,10 @@ def _count_name(path: Path, *, dataset_id: str | None = None, explicit: bool = F
         if explicit and suffix == ".gef" and dataset_id and serial.startswith(dataset_id + "."):
             qualifier = serial[len(dataset_id) + 1 :]
             if not re.fullmatch(r"[^.]+(?:\.raw)?\.label|[^.]+", qualifier):
-                raise _LAYOUT.error(path, found=qualifier, expected="a stain or region[.raw].label qualifier")
+                message = f"Expected a stain or region[.raw].label qualifier. Found {qualifier}."
+                failure = ReaderFormatError(message)
+                add_source_note(failure, _LAYOUT, path)
+                raise failure
             return CountName(path, dataset_id, role, qualified=True)
         return CountName(path, serial, role)
     return None
@@ -290,26 +298,28 @@ def _inventory(
     if not counts and not images:
         return [], []
 
-    entries = {p.name: p for p in list_directory(root.path, context=_LAYOUT)}
+    entries = {p.name: p for p in list_directory(root.path)}
 
     families: tuple[Family, ...] = ("compact_numbered", "numbered", "outs")
     relevant = [f for f in families if entries.keys() & _directories(f, counts, images)]
     if "outs" in entries:
         relevant.append("outs")
-    if len(relevant) > 1:
-        raise _LAYOUT.error(root.path, found=f"conflicting families {relevant}", expected="one SAW layout family")
-    family: Family = relevant[0] if relevant else "flat"
-    if "outs" in entries:
-        base = root.directory("outs", context=_LAYOUT)
-        entries = {p.name: p for p in list_directory(base, context=_LAYOUT)}
+    with reading(_LAYOUT, root.path):
+        if len(relevant) > 1:
+            message = f"Expected one SAW layout family. Found conflicting families {relevant}."
+            raise ReaderFormatError(message)
+        family: Family = relevant[0] if relevant else "flat"
+        if "outs" in entries:
+            base = root.directory("outs")
+            entries = {p.name: p for p in list_directory(base)}
 
-    files: list[Path] = []
-    if family == "flat":
-        files.extend(entries.values())
-    for name in sorted(entries.keys() & _directories(family, counts, images)):
-        directory = root.directory(entries[name], context=_LAYOUT)
-        # The producer directory name identifies the population even through an alias.
-        files.extend(entries[name] / p.name for p in list_directory(directory, context=_LAYOUT))
+        files: list[Path] = []
+        if family == "flat":
+            files.extend(entries.values())
+        for name in sorted(entries.keys() & _directories(family, counts, images)):
+            directory = root.directory(entries[name])
+            # The producer directory name identifies the population even through an alias.
+            files.extend(entries[name] / p.name for p in list_directory(directory))
     return _candidates(files, family)
 
 
@@ -341,23 +351,27 @@ def _images(
         if name.role not in roles or (name.serial is not None and name.serial != serial):
             continue
         if name.role == "distance_masks" and name.key.startswith("distance_mask_"):
-            raise _LAYOUT.error(
-                name.path, found="distance mask without stain", expected="a stain and positive distance"
-            )
+            message = "Expected a stain and positive distance. Found distance mask without stain."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, name.path)
+            raise failure
         key = sanitize_element_name(name.key, source="stereoseq: the image name from its file name", parameter=None)
         if key.lower() in selected:
-            raise _LAYOUT.error(
-                name.path, found=f"duplicate image {key!r}", expected="one image per stain/role/distance"
-            )
-        file = root.file(name.path, context=ReaderErrorContext("stereoseq", name.role))
+            message = f"Expected one image per stain/role/distance. Found duplicate image {key!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, name.path)
+            raise failure
+        with reading(SourceIdentity("stereoseq", name.role)):
+            file = root.file(name.path)
         selected[key.lower()] = ImageSource(
             file, key, "image" if name.role in ("registered_images", "expression_image") else "labels"
         )
         found.add(name.role)
     if missing := roles - found:
-        raise _LAYOUT.error(
-            root.path, found=f"missing image products {sorted(missing)}", expected="every selected raster product"
-        )
+        message = f"Expected every selected raster product. Found missing image products {sorted(missing)}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT, root.path)
+        raise failure
     return tuple(sorted(selected.values(), key=lambda item: item.name))
 
 
@@ -368,7 +382,10 @@ def _distinct(files: tuple[ArtifactFile, ...]) -> None:
         info = path.stat()
         key = (info.st_dev, info.st_ino)
         if key in seen:
-            raise _LAYOUT.error(path, found=f"duplicate source {seen[key]}", expected="distinct physical artifacts")
+            message = f"Expected distinct physical artifacts. Found duplicate source {seen[key]}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, path)
+            raise failure
         seen[key] = path
 
 
@@ -378,9 +395,10 @@ def _overrides(files: dict[CountRole, Path], dataset_id: str | None) -> dict[Cou
     for role, path in files.items():
         name = _count_name(path, dataset_id=dataset_id, explicit=True)
         if name is None or name.role != role:
-            raise _LAYOUT.error(
-                path, found=path.name, expected=f"a transcriptomic {role} GEF with matching population suffix"
-            )
+            message = f"Expected a transcriptomic {role} GEF with matching population suffix. Found {path.name}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, path)
+            raise failure
         result[role] = name
     return result
 
@@ -388,17 +406,21 @@ def _overrides(files: dict[CountRole, Path], dataset_id: str | None) -> dict[Cou
 def _companion_pitch(root: DatasetRoot, names: list[CountName], serial: str) -> int | None:
     """Check the pitch of matching non-raw GEFs in producer directories using metadata alone."""
     pitch = None
-    context = ReaderErrorContext("stereoseq", "image calibration")
+    context = SourceIdentity("stereoseq", "image calibration")
     for role in _COUNT_ROLES:
         paths = [
             n.path for n in names if n.role == role and n.serial == serial and not n.path.name.endswith(".raw.gef")
         ]
         if not paths:
             continue
-        file = root.unique_file(paths, context=context)
+        with reading(context):
+            file = root.unique_file(paths)
         value = image_pitch(file, dataset_id=serial, cell=role != "bins")
         if pitch is not None and value != pitch:
-            raise _LAYOUT.error(file, found=f"conflicting pitch {value} nm", expected=f"common grid pitch {pitch} nm")
+            message = f"Expected common grid pitch {pitch} nm. Found conflicting pitch {value} nm."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, file)
+            raise failure
         pitch = value
     return pitch
 
@@ -422,7 +444,8 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
     An unnamed raster also needs local filenames that independently
     establish ownership before it can share another product's frame.
     """
-    root = DatasetRoot.open(path, context=ReaderErrorContext("stereoseq", "dataset root"), path_policy=path_policy)
+    with reading(SourceIdentity("stereoseq", "dataset root")):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     roles = {r for r in _COUNT_ROLES if r in elements}
     images = set(elements).difference((*_COUNT_ROLES, "analyses"))
     analyses = tuple(_analysis_source(root, p) for p in analysis_files)
@@ -448,9 +471,10 @@ def discover_layout(  # noqa: PLR0913 - Validated product dependencies.
         roles = set(supplied) | {c.role for c in candidates if c.serial == serial}
         images.intersection_update(r.role for r in rasters if r.serial is None or r.serial == serial)
         if not (roles or images or analyses):
-            raise _LAYOUT.error(
-                root.path, found="no available elements", expected="a supported chip product or an explicit source"
-            )
+            message = "Expected a supported chip product or an explicit source. Found no available elements."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, root.path)
+            raise failure
         calibrate = bool(images) and not roles and not analyses
 
     targets = _count_files(root, roles, supplied, counts, serial)
@@ -491,28 +515,27 @@ def _owner(  # noqa: PLR0913 - Explicit and discovered chip evidence.
     resolve a choice between multiple local chips, even with an explicit
     serial. It may remain anonymous in a raster-only export.
     """
-    if len(ids) > 1:
-        raise _LAYOUT.error(
-            root.path, found=f"serial disagreement {sorted(ids)}", expected="one chip for all selected inputs"
-        )
-    if not ids:
-        ids = {c.serial for c in counts if c.role in missing and not c.path.name.endswith(".raw.gef")}
-    if not ids:
-        ids = {r.serial for r in rasters if r.role in images and r.serial is not None}
+    with reading(_LAYOUT, root.path):
+        if len(ids) > 1:
+            message = f"Expected one chip for all selected inputs. Found serial disagreement {sorted(ids)}."
+            raise ReaderFormatError(message)
+        if not ids:
+            ids = {c.serial for c in counts if c.role in missing and not c.path.name.endswith(".raw.gef")}
+        if not ids:
+            ids = {r.serial for r in rasters if r.role in images and r.serial is not None}
 
-    if images & _UNNAMED:
-        local = {c.serial for c in counts} | {r.serial for r in rasters if r.serial is not None}
-        if len(local) > 1 or (ids and local != ids):
-            raise _LAYOUT.error(
-                root.path,
-                found=f"unnamed expression raster with local chips {sorted(local)}",
-                expected="one independently established local chip",
-            )
-        ids = local
-    if len(ids) > 1:
-        raise _LAYOUT.error(
-            root.path, found=f"samples {sorted(ids)}", expected="dataset_id when more than one sample is present"
-        )
+        if images & _UNNAMED:
+            local = {c.serial for c in counts} | {r.serial for r in rasters if r.serial is not None}
+            if len(local) > 1 or (ids and local != ids):
+                message = (
+                    f"Expected one independently established local chip. "
+                    f"Found unnamed expression raster with local chips {sorted(local)}."
+                )
+                raise ReaderFormatError(message)
+            ids = local
+        if len(ids) > 1:
+            message = f"Expected dataset_id when more than one sample is present. Found samples {sorted(ids)}."
+            raise ReaderFormatError(message)
     return next(iter(ids), None)
 
 
@@ -528,9 +551,10 @@ def _count_files(
     for role in _COUNT_ROLES:
         if role not in roles:
             continue
-        context = ReaderErrorContext("stereoseq", role)
+        context = SourceIdentity("stereoseq", role)
         if role in supplied:
-            targets[role] = root.caller_file(supplied[role].path, context=context)
+            with reading(context):
+                targets[role] = root.caller_file(supplied[role].path)
         else:
             paths = [
                 c.path
@@ -540,5 +564,6 @@ def _count_files(
                 and c.path.parent != root.path
                 and not c.path.name.endswith(".raw.gef")
             ]
-            targets[role] = root.unique_file(paths, context=context)
+            with reading(context):
+                targets[role] = root.unique_file(paths)
     return targets

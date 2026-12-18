@@ -51,7 +51,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.names import sanitize_column_names
 
 if TYPE_CHECKING:
@@ -59,7 +59,6 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 COUNTS = "count matrix"
 METADATA = "cell metadata"
@@ -110,49 +109,45 @@ _MIN_HALF_POWER, _MAX_HALF_POWER = -323, 308
 _HALF_UNITS = np.array([float(f"5e{power - 1}") for power in range(_MIN_HALF_POWER, _MAX_HALF_POWER + 1)])
 
 
-def schema_error(path: ArtifactFile, artifact: str, *, found: str, expected: str) -> ReaderFormatError:
-    """Describe a source contract violation with its reader and artifact role."""
-    return ReaderErrorContext("cosmx", artifact).error(path, found=found, expected=expected)
-
-
-def validate_label_ids(cell_ids: pd.Index, dtype: np.dtype[np.generic], path: ArtifactFile) -> None:
+def validate_label_ids(cell_ids: pd.Index, dtype: np.dtype[np.generic]) -> None:
     """Require positive cell IDs to fit their FOV's inspected integer label dtype."""
     maximum = int(cell_ids.max()) if len(cell_ids) else 0
     limit = np.iinfo(dtype.str).max
     if maximum > limit:
-        raise schema_error(
-            path,
-            LABELS,
-            found=f"cell_ID {maximum} outside the {dtype} label range",
-            expected=f"cell_ID values representable by the target labels (at most {limit})",
+        message = (
+            f"Expected cell_ID values representable by the target labels (at most {limit}). "
+            f"Found cell_ID {maximum} outside the {dtype} label range."
         )
+        raise ReaderFormatError(message)
 
 
-def _validate_columns(columns: Sequence[str], path: ArtifactFile, artifact: str) -> None:
+def _validate_columns(columns: Sequence[str]) -> None:
     """Reject empty or NUL-containing names; ``csv_header`` already rejects repeated names."""
     if not columns or any(not name or "\x00" in name for name in columns):
-        raise schema_error(path, artifact, found=f"header {list(columns)!r}", expected="nonempty field names")
+        message = f"Expected nonempty field names. Found header {list(columns)!r}."
+        raise ReaderFormatError(message)
 
 
-def _require(columns: Sequence[str], required: Sequence[str], path: ArtifactFile, artifact: str) -> None:
+def _require(columns: Sequence[str], required: Sequence[str]) -> None:
     """Require named fields, accepting any order and additional fields."""
-    _validate_columns(columns, path, artifact)
+    _validate_columns(columns)
     missing = [name for name in required if name not in columns]
     if missing:
-        raise schema_error(path, artifact, found=f"missing columns {missing!r}", expected=f"columns {list(required)!r}")
+        message = f"Expected columns {list(required)!r}. Found missing columns {missing!r}."
+        raise ReaderFormatError(message)
 
 
-def count_features(columns: Sequence[str], path: ArtifactFile) -> tuple[str, ...]:
+def count_features(columns: Sequence[str]) -> tuple[str, ...]:
     """Reject known annotation fields and preserve all remaining non-ID columns as targets."""
-    _require(columns, (FOV, CELL_ID), path, COUNTS)
+    _require(columns, (FOV, CELL_ID))
     features = tuple(name for name in columns if name not in {FOV, CELL_ID})
     for name in features:
         if name in _ANNOTATIONS or _INTENSITY.fullmatch(name):
-            raise schema_error(
-                path, COUNTS, found=f"annotation {name!r}", expected="only fov, cell_ID and target columns"
-            )
+            message = f"Expected only fov, cell_ID and target columns. Found annotation {name!r}."
+            raise ReaderFormatError(message)
     if not features:
-        raise schema_error(path, COUNTS, found="no count features", expected="at least one target column")
+        message = "Expected at least one target column. Found no count features."
+        raise ReaderFormatError(message)
     return features
 
 
@@ -161,11 +156,9 @@ def count_types(features: Sequence[str]) -> pa.Schema:
     return pa.schema([(FOV, pa.uint64()), (CELL_ID, pa.uint64()), *((name, pa.uint64()) for name in features)])
 
 
-def metadata_types(
-    columns: Sequence[str], path: ArtifactFile, *, table: bool = True, points: bool = False
-) -> pa.Schema:
+def metadata_types(columns: Sequence[str], *, table: bool = True, points: bool = False) -> pa.Schema:
     """Keep printed centres and text annotations literal while typing IDs and measurements."""
-    _require(columns, (FOV, CELL_ID, *CENTERS), path, METADATA)
+    _require(columns, (FOV, CELL_ID, *CENTERS))
     if not table:
         common = {FOV, CELL_ID, *CENTERS, _SLIDE, _SEGMENTATION}
         if points:
@@ -174,9 +167,8 @@ def metadata_types(
 
     for name in (REGION_KEY, FRAME_KEY):
         if name in columns:
-            raise schema_error(
-                path, METADATA, found=f"a source {name!r} column", expected="no column the reader adds to obs"
-            )
+            message = f"Expected no column the reader adds to obs. Found a source {name!r} column."
+            raise ReaderFormatError(message)
 
     fields: list[pa.Field] = []
     for name in columns:
@@ -191,15 +183,16 @@ def metadata_types(
     return pa.schema(fields)
 
 
-def cell_keys(fovs: pd.Index, identifiers: pd.Index, path: ArtifactFile, artifact: str) -> pd.MultiIndex:
+def cell_keys(fovs: pd.Index, identifiers: pd.Index) -> pd.MultiIndex:
     """Validate the exact compound key of one count or metadata population."""
     keys = pd.MultiIndex.from_arrays([fovs, identifiers])
     if keys.has_duplicates:
-        raise schema_error(path, artifact, found="duplicate (fov, cell_ID) keys", expected="one row per cell")
+        message = "Expected one row per cell. Found duplicate (fov, cell_ID) keys."
+        raise ReaderFormatError(message)
     return keys
 
 
-def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.DataFrame, pd.MultiIndex]:
+def normalize_cell_metadata(records: pa.Table) -> tuple[pd.DataFrame, pd.MultiIndex]:
     """Validate cell identities and return typed observation annotations and their exact keys.
 
     Input rows must describe one acquisition and at most one segmentation
@@ -208,36 +201,36 @@ def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.D
     ``cell`` across the complete population.
     """
     for name in (FOV, CELL_ID):
-        require_positive(records[name], path, METADATA, name)
+        require_positive(records[name], name)
 
     numeric = [field.name for field in records.schema if pa.types.is_floating(field.type)]
     text = [field.name for field in records.schema if pa.types.is_string(field.type) and field.name not in CENTERS]
     for name in numeric:
-        require_finite(records[name], path, METADATA, name, nullable=True)
+        require_finite(records[name], name, nullable=True)
         if (
             name in _MORPHOLOGY
             and (minimum := pc.call_function("min", [records[name]]).as_py()) is not None
             and minimum < 0
         ):
-            raise schema_error(path, METADATA, found=f"{name} minimum {minimum}", expected=f"nonnegative {name}")
+            message = f"Expected nonnegative {name}. Found {name} minimum {minimum}."
+            raise ReaderFormatError(message)
     for name in text:
-        require_text(records[name], path, METADATA, name)
+        require_text(records[name], name)
 
     obs = records.select([FOV, CELL_ID, *numeric, *text]).to_pandas(types_mapper=pd.ArrowDtype)
-    keys = cell_keys(pd.Index(obs[FOV].array), pd.Index(obs[CELL_ID].array), path, METADATA)
+    keys = cell_keys(pd.Index(obs[FOV].array), pd.Index(obs[CELL_ID].array))
 
     if _SLIDE in obs and len(obs.loc[obs[_SLIDE].ne(""), _SLIDE].unique()) > 1:
-        raise schema_error(path, METADATA, found="conflicting slide_ID values", expected="one slide per acquisition")
+        message = "Expected one slide per acquisition. Found conflicting slide_ID values."
+        raise ReaderFormatError(message)
     if _SEGMENTATION in obs:
         declared = obs.loc[obs[_SEGMENTATION].ne("")]
         if declared.groupby(FOV, sort=False)[_SEGMENTATION].nunique().gt(1).any():
-            raise schema_error(
-                path, METADATA, found="conflicting cellSegmentationSetId values", expected="one segmentation per FOV"
-            )
+            message = "Expected one segmentation per FOV. Found conflicting cellSegmentationSetId values."
+            raise ReaderFormatError(message)
     if CELL in obs and (obs[CELL].eq("").any() or not obs[CELL].is_unique):
-        raise schema_error(
-            path, METADATA, found="missing or repeated vendor cell IDs", expected="unique nonempty 'cell' values"
-        )
+        message = "Expected unique nonempty 'cell' values. Found missing or repeated vendor cell IDs."
+        raise ReaderFormatError(message)
 
     # AtoMx can repeat the exact vendor ID. Independent spellings remain annotations.
     if "cell_id" in obs and CELL in obs and obs["cell_id"].equals(obs[CELL]):
@@ -249,97 +242,93 @@ def normalize_cell_metadata(records: pa.Table, path: ArtifactFile) -> tuple[pd.D
     return obs, keys
 
 
-def fov_position_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema | None:
+def fov_position_types(columns: Sequence[str]) -> pa.Schema | None:
     """Return the pixel coordinate schema or ``None`` for a stage-only header.
 
     A complete stage pair may accompany pixel coordinates but supplies no
     pixel calibration. Reject incomplete or competing pairs even if another
     pair would suffice for registration.
     """
-    _validate_columns(columns, path, POSITIONS)
+    _validate_columns(columns)
     identifiers = [name for name in (FOV, "FOV") if name in columns]
     if len(identifiers) != 1:
-        raise schema_error(
-            path, POSITIONS, found=f"columns {list(columns)!r}", expected="exactly one 'fov' or 'FOV' field"
-        )
+        message = f"Expected exactly one 'fov' or 'FOV' field. Found columns {list(columns)!r}."
+        raise ReaderFormatError(message)
 
     names = set(columns)
     pixels = [pair for pair in _FOV_POSITION_PIXELS if names.intersection(pair)]
     stage = [pair for pair in _FOV_POSITION_STAGE if names.intersection(pair)]
     for pair in (*pixels, *stage):
         if not names.issuperset(pair):
-            raise schema_error(
-                path, POSITIONS, found=f"incomplete position pair {pair!r}", expected="both x and y fields"
-            )
+            message = f"Expected both x and y fields. Found incomplete position pair {pair!r}."
+            raise ReaderFormatError(message)
 
     if len(pixels) > 1:
-        raise schema_error(path, POSITIONS, found="two pixel-position conventions", expected="one x/y pixel pair")
+        message = "Expected one x/y pixel pair. Found two pixel-position conventions."
+        raise ReaderFormatError(message)
     if len(stage) > 1:
-        raise schema_error(path, POSITIONS, found="two stage-position conventions", expected="one x/y millimetre pair")
+        message = "Expected one x/y millimetre pair. Found two stage-position conventions."
+        raise ReaderFormatError(message)
     if not pixels and not stage:
-        raise schema_error(
-            path,
-            POSITIONS,
-            found=f"columns {list(columns)!r} without recognized coordinates",
-            expected="a complete pixel or millimetre x/y position pair",
+        message = (
+            f"Expected a complete pixel or millimetre x/y position pair. "
+            f"Found columns {list(columns)!r} without recognized coordinates."
         )
+        raise ReaderFormatError(message)
     return pa.schema([(identifiers[0], pa.uint64()), *((name, pa.string()) for name in pixels[0])]) if pixels else None
 
 
-def transcript_types(columns: Sequence[str], path: ArtifactFile) -> pa.Schema:
+def transcript_types(columns: Sequence[str]) -> pa.Schema:
     """Project typed event fields in normalized output order for both encodings."""
-    _require(columns, _TRANSCRIPT_REQUIRED.names, path, TRANSCRIPTS)
+    _require(columns, _TRANSCRIPT_REQUIRED.names)
     return pa.schema([*_TRANSCRIPT_REQUIRED, *(field for field in _TRANSCRIPT_OPTIONAL if field.name in columns)])
 
 
-def require_text(column: pa.Array | pa.ChunkedArray, path: ArtifactFile, artifact: str, name: str) -> None:
+def require_text(column: pa.Array | pa.ChunkedArray, name: str) -> None:
     """Reject NUL before a downstream string store can truncate the value."""
     matches = pc.call_function("match_substring", [column], options=pc.MatchSubstringOptions("\x00"))
     if pc.call_function("any", [matches]).as_py():
-        raise schema_error(path, artifact, found=f"NUL in {name!r}", expected="text without embedded NUL")
+        message = f"Expected text without embedded NUL. Found NUL in {name!r}."
+        raise ReaderFormatError(message)
 
 
-def validate_events(frame: pd.DataFrame, path: ArtifactFile) -> None:
+def validate_events(frame: pd.DataFrame) -> None:
     """Validate identities and finite local and global coordinates in one projected block."""
-    require_positive(pa.array(frame[FOV]), path, TRANSCRIPTS, FOV)
+    require_positive(pa.array(frame[FOV]), FOV)
     for field in _TRANSCRIPT_REQUIRED:
         if pa.types.is_floating(field.type):
-            require_finite(pa.array(frame[field.name]), path, TRANSCRIPTS, field.name)
+            require_finite(pa.array(frame[field.name]), field.name)
     if CELL in frame:
-        require_text(pa.array(frame[CELL]), path, TRANSCRIPTS, CELL)
+        require_text(pa.array(frame[CELL]), CELL)
 
 
-def require_positive(column: pa.Array | pa.ChunkedArray, path: ArtifactFile, artifact: str, name: str) -> None:
+def require_positive(column: pa.Array | pa.ChunkedArray, name: str) -> None:
     """Reject missing or zero IDs after unsigned typed ingestion."""
     if column.null_count or pc.call_function("min", [column]).as_py() == 0:
-        raise schema_error(
-            path, artifact, found=f"missing or zero {name!r}", expected=f"positive uint64 {name!r} values"
-        )
+        message = f"Expected positive uint64 {name!r} values. Found missing or zero {name!r}."
+        raise ReaderFormatError(message)
 
 
-def require_finite(
-    column: pa.Array | pa.ChunkedArray, path: ArtifactFile, artifact: str, name: str, *, nullable: bool = False
-) -> None:
+def require_finite(column: pa.Array | pa.ChunkedArray, name: str, *, nullable: bool = False) -> None:
     """Validate finite physical values, permitting only declared optional nulls."""
     if (column.null_count and not nullable) or pc.call_function(
         "all", [pc.call_function("is_finite", [column])]
     ).as_py() is False:
-        raise schema_error(path, artifact, found=f"missing or nonfinite {name!r}", expected=f"finite {name!r} values")
+        message = f"Expected finite {name!r} values. Found missing or nonfinite {name!r}."
+        raise ReaderFormatError(message)
 
 
 def placement_values(
-    column: pa.Array | pa.ChunkedArray, path: ArtifactFile, artifact: str, name: str
+    column: pa.Array | pa.ChunkedArray, name: str
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """Return correctly rounded placement coordinates and their original printed half-units."""
-    halves = half_units(column, path, artifact, name)
+    halves = half_units(column, name)
     values = pc.cast(column, pa.float64(), safe=True)
-    require_finite(values, path, artifact, name)
+    require_finite(values, name)
     return values.to_numpy(), halves
 
 
-def half_units(
-    column: pa.Array | pa.ChunkedArray, path: ArtifactFile, artifact: str, name: str
-) -> npt.NDArray[np.float64]:
+def half_units(column: pa.Array | pa.ChunkedArray, name: str) -> npt.NDArray[np.float64]:
     """Return half a unit in the last printed decimal place of every source value.
 
     Each bound is rounded once to float64, independently of how many digits a
@@ -347,7 +336,8 @@ def half_units(
     """
     parts = pc.call_function("extract_regex", [column], options=pc.ExtractRegexOptions(f"^{_DECIMAL}$"))
     if parts.null_count:
-        raise schema_error(path, artifact, found=f"non-decimal {name!r} values", expected="plain decimal coordinates")
+        message = f"Expected plain decimal coordinates. Found non-decimal {name!r} values."
+        raise ReaderFormatError(message)
 
     fraction, leading, exponent_text = parts.flatten()
     fraction = (
@@ -370,17 +360,16 @@ def half_units(
     try:
         exponent = pc.cast(exponent_text, pa.int64(), safe=True).to_numpy()
     except pa.ArrowInvalid as error:
-        raise schema_error(
-            path, artifact, found=f"unrepresentable {name!r} rounding exponent", expected=expected
-        ) from error
+        message = f"Expected {expected}. Found unrepresentable {name!r} rounding exponent."
+        raise ReaderFormatError(message) from error
 
     # Compare before subtracting: a very negative exponent must not wrap to a
     # positive power. Powers -323 through 308 have finite positive half-units.
     if (exponent < fraction + _MIN_HALF_POWER).any():
-        raise schema_error(
-            path, artifact, found=f"{name!r} rounding half-widths that underflow to zero", expected=expected
-        )
+        message = f"Expected {expected}. Found {name!r} rounding half-widths that underflow to zero."
+        raise ReaderFormatError(message)
     power = exponent - fraction
     if (power > _MAX_HALF_POWER).any():
-        raise schema_error(path, artifact, found=f"nonfinite {name!r} rounding half-widths", expected=expected)
+        message = f"Expected {expected}. Found nonfinite {name!r} rounding half-widths."
+        raise ReaderFormatError(message)
     return _HALF_UNITS[power - _MIN_HALF_POWER]

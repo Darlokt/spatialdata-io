@@ -46,17 +46,16 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-COUNTS_CONTEXT = ReaderErrorContext("seqfish", "CellxGene")
-CELLS_CONTEXT = ReaderErrorContext("seqfish", "CellCoordinates")
-TRANSCRIPTS_CONTEXT = ReaderErrorContext("seqfish", "TranscriptList")
-BOUNDARIES_CONTEXT = ReaderErrorContext("seqfish", "Boundaries")
+COUNTS_CONTEXT = SourceIdentity("seqfish", "CellxGene")
+CELLS_CONTEXT = SourceIdentity("seqfish", "CellCoordinates")
+TRANSCRIPTS_CONTEXT = SourceIdentity("seqfish", "TranscriptList")
+BOUNDARIES_CONTEXT = SourceIdentity("seqfish", "Boundaries")
 
 CELL_ID = pa.uint64()
 COUNT = pa.uint64()
@@ -65,50 +64,47 @@ TRANSCRIPT_TYPES = {"name": pa.string(), "x": pa.float64(), "y": pa.float64(), "
 _TRANSCRIPT_REQUIRED = ("name", "x", "y")
 
 
-def count_types(header: Sequence[str], path: ArtifactFile) -> pa.Schema:
+def count_types(header: Sequence[str]) -> pa.Schema:
     """Return the Arrow types of a CellxGene header: the positional cell ID, then one count per feature."""
     features = header[1:]
     if not features:
-        raise COUNTS_CONTEXT.error(
-            path, found="no feature columns", expected="a cell-ID field and at least one count feature"
-        )
+        message = "Expected a cell-ID field and at least one count feature. Found no feature columns."
+        raise ReaderFormatError(message)
 
     if header[0] not in ("", "label"):
-        raise COUNTS_CONTEXT.error(
-            path, found=f"first header {header[0]!r}", expected="an empty cell-ID header or label"
-        )
+        message = f"Expected an empty cell-ID header or label. Found first header {header[0]!r}."
+        raise ReaderFormatError(message)
     # Feature names become the table's var names; Arrow keeps empty and NUL names.
     if any(not name or "\x00" in name for name in features):
-        raise COUNTS_CONTEXT.error(
-            path, found="empty or NUL-containing feature names", expected="nonempty feature names without NUL"
-        )
+        message = "Expected nonempty feature names without NUL. Found empty or NUL-containing feature names."
+        raise ReaderFormatError(message)
     return pa.schema([(header[0], CELL_ID), *((name, COUNT) for name in features)])
 
 
-def validate_cell_columns(header: Sequence[str], path: ArtifactFile) -> None:
+def validate_cell_columns(header: Sequence[str]) -> None:
     """Require the projected cell fields; any column order and extra annotations are accepted."""
     if not set(CELL_TYPES).issubset(header):
-        raise CELLS_CONTEXT.error(
-            path, found=f"columns {list(header)!r}", expected=f"cell fields {tuple(CELL_TYPES)!r}"
-        )
+        message = f"Expected cell fields {tuple(CELL_TYPES)!r}. Found columns {list(header)!r}."
+        raise ReaderFormatError(message)
 
 
-def validate_cell_values(source: pa.Table, path: ArtifactFile) -> None:
+def validate_cell_values(source: pa.Table) -> None:
     """Validate physical metadata directly in its typed Arrow columns."""
     for name in ("area", "center_x", "center_y"):
         if pc.call_function("all", [pc.call_function("is_finite", [source[name]])]).as_py() is False:
-            raise CELLS_CONTEXT.error(path, found=f"nonfinite {name!r} values", expected=f"finite {name!r} values")
+            message = f"Expected finite {name!r} values. Found nonfinite {name!r} values."
+            raise ReaderFormatError(message)
     minimum_area = pc.call_function("min", [source["area"]]).as_py()
     if minimum_area is not None and minimum_area < 0:
-        raise CELLS_CONTEXT.error(path, found="negative cell area", expected="nonnegative cell areas")
+        message = "Expected nonnegative cell areas. Found negative cell area."
+        raise ReaderFormatError(message)
 
 
-def transcript_types(header: Sequence[str], path: ArtifactFile) -> dict[str, pa.DataType]:
+def transcript_types(header: Sequence[str]) -> dict[str, pa.DataType]:
     """Return the projected transcript fields and their types; additional vendor annotations are ignored."""
     if not set(_TRANSCRIPT_REQUIRED).issubset(header):
-        raise TRANSCRIPTS_CONTEXT.error(
-            path, found=f"columns {list(header)!r}", expected="transcript fields name, x and y"
-        )
+        message = f"Expected transcript fields name, x and y. Found columns {list(header)!r}."
+        raise ReaderFormatError(message)
     return {name: kind for name, kind in TRANSCRIPT_TYPES.items() if name in header}
 
 
@@ -124,17 +120,19 @@ class BoundaryFeature(TypedDict):
     properties: dict[str, object] | None
 
 
-def validate_cell_ids(ids: pa.Array | pa.ChunkedArray, *, context: ReaderErrorContext, path: ArtifactFile) -> pd.Index:
+def validate_cell_ids(ids: pa.Array | pa.ChunkedArray) -> pd.Index:
     """Return positive unique typed cell IDs as an Arrow-backed index."""
     index = pd.Index(pd.arrays.ArrowExtensionArray(ids))
     if len(index) and index.min() == 0:
-        raise context.error(path, found="nonpositive cell IDs", expected="positive cell IDs")
+        message = "Expected positive cell IDs. Found nonpositive cell IDs."
+        raise ReaderFormatError(message)
     if not index.is_unique:
-        raise context.error(path, found="duplicate cell IDs", expected="unique cell IDs")
+        message = "Expected unique cell IDs. Found duplicate cell IDs."
+        raise ReaderFormatError(message)
     return index
 
 
-def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[list[BoundaryFeature], pd.Index]:
+def boundary_features(document: dict[str, object]) -> tuple[list[BoundaryFeature], pd.Index]:
     """Validate the Feature schema and cast the independent top-level feature IDs to the cell-ID type.
 
     The top-level ``id`` establishes identity, even when ``properties.id``
@@ -144,58 +142,49 @@ def boundary_features(document: dict[str, object], path: ArtifactFile) -> tuple[
     """
     features = document.get("features")
     if document.get("type") != "FeatureCollection" or not isinstance(features, list) or not features:
-        raise BOUNDARIES_CONTEXT.error(
-            path, found="empty or malformed boundary collection", expected="a nonempty FeatureCollection"
-        )
+        message = "Expected a nonempty FeatureCollection. Found empty or malformed boundary collection."
+        raise ReaderFormatError(message)
 
     raw_ids: list[str] = []
     for feature in features:
         if not isinstance(feature, dict) or feature.get("type") != "Feature":
-            raise BOUNDARIES_CONTEXT.error(
-                path, found="malformed boundary feature", expected="GeoJSON Features with explicit id"
-            )
+            message = "Expected GeoJSON Features with explicit id. Found malformed boundary feature."
+            raise ReaderFormatError(message)
 
         identifier = feature.get("id")
         if isinstance(identifier, bool) or not isinstance(identifier, str | int):
-            raise BOUNDARIES_CONTEXT.error(
-                path, found="missing or nonintegral feature id", expected="an explicit positive string or integer id"
-            )
+            message = "Expected an explicit positive string or integer id. Found missing or nonintegral feature id."
+            raise ReaderFormatError(message)
         raw_ids.append(str(identifier))
 
         if "geometry" not in feature:
-            raise BOUNDARIES_CONTEXT.error(
-                path, found="missing Feature.geometry", expected="a geometry field for every boundary feature"
-            )
+            message = "Expected a geometry field for every boundary feature. Found missing Feature.geometry."
+            raise ReaderFormatError(message)
 
         # Treat absent or null properties as a feature without annotations.
         properties = feature.get("properties")
         if properties is not None and not isinstance(properties, dict):
-            raise BOUNDARIES_CONTEXT.error(
-                path, found="malformed feature properties", expected="an object or null properties"
-            )
+            message = "Expected an object or null properties. Found malformed feature properties."
+            raise ReaderFormatError(message)
         if properties is not None and "geometry" in properties:
-            raise BOUNDARIES_CONTEXT.error(
-                path, found="reserved properties.geometry", expected="geometry only in Feature.geometry"
-            )
+            message = "Expected geometry only in Feature.geometry. Found reserved properties.geometry."
+            raise ReaderFormatError(message)
         feature["properties"] = properties
 
     expected = "unique positive uint64 feature ids"
     try:
         identifiers = pc.cast(pa.array(raw_ids, pa.string()), CELL_ID)
     except pa.ArrowInvalid as error:
-        raise BOUNDARIES_CONTEXT.error(
-            path, found=f"feature ids that are not integers ({error})", expected=expected
-        ) from error
+        message = f"Expected {expected}. Found feature ids that are not integers ({error})."
+        raise ReaderFormatError(message) from error
 
-    index = validate_cell_ids(identifiers, context=BOUNDARIES_CONTEXT, path=path)
+    index = validate_cell_ids(identifiers)
     # The schema above validates feature identity and properties. Geometry
     # structure belongs to the shared GeoJSON polygon constructor.
     return cast("list[BoundaryFeature]", features), index
 
 
-def boundary_properties(
-    features: list[BoundaryFeature], path: ArtifactFile
-) -> dict[str, pd.arrays.ArrowExtensionArray]:
+def boundary_properties(features: list[BoundaryFeature]) -> dict[str, pd.arrays.ArrowExtensionArray]:
     """Preserve nullable integer properties without rounding through floating point.
 
     Infer one type per property across the original features. Missing
@@ -211,11 +200,11 @@ def boundary_properties(
             dtype = _property_type(kinds, values)
             columns[name] = pd.arrays.ArrowExtensionArray(pa.array(values, type=dtype))
         except (ValueError, OverflowError, pa.ArrowTypeError) as error:
-            raise BOUNDARIES_CONTEXT.error(
-                path,
-                found=f"property {name!r} ({error})",
-                expected="one nullable scalar type per property (UTF-8, boolean, uint64, int64 or finite float64)",
-            ) from error
+            message = (
+                f"Expected one nullable scalar type per property (UTF-8, boolean, uint64, int64 or finite float64). "
+                f"Found property {name!r} ({error})."
+            )
+            raise ReaderFormatError(message) from error
     return columns
 
 

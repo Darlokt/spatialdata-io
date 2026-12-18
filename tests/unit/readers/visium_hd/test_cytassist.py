@@ -12,7 +12,7 @@ import tifffile
 from dask.callbacks import Callback
 from scipy.ndimage import map_coordinates
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 
-_CONTEXT = ReaderErrorContext("visium_hd", "test image", VERSION)
+_CONTEXT = SourceIdentity("visium_hd", "test image", VERSION)
 
 
 def _identity_frame() -> SlideFrame:
@@ -44,14 +44,14 @@ class TestWarpGrid:
         matrix = np.eye(3)
         matrix[2] = [1, 0, -5]
         with pytest.raises(ReaderFormatError, match="horizon"):
-            _warp_grid((10, 10), matrix, context=_CONTEXT)
+            _warp_grid((10, 10), matrix)
 
     def test_unrepresentable_size(self) -> None:
         with pytest.raises(ReaderFormatError, match="output dimensions"):
-            _warp_grid((100, 100), np.diag([1e20, 1e-20, 1]), context=_CONTEXT)
+            _warp_grid((100, 100), np.diag([1e20, 1e-20, 1]))
 
     def test_rounding_preserves_fractional_extent(self) -> None:
-        shape, _, _ = _warp_grid((16, 16), np.diag([1.00001, 1.0, 1.0]), context=_CONTEXT)
+        shape, _, _ = _warp_grid((16, 16), np.diag([1.00001, 1.0, 1.0]))
         assert shape == (16, 17)
 
 
@@ -75,7 +75,10 @@ class TestWarpCytassist:
         transform = np.array([[pitch, 0, shift], [0, pitch, shift], [0, 0, 1]])
         for size in (8, 48):
             warped, _ = warp_cytassist(
-                image, _identity_frame(), transform, make_raster_options(chunks=(1, size, size)), context=_CONTEXT
+                image,
+                _identity_frame(),
+                transform,
+                make_raster_options(chunks=(1, size, size)),
             )
             assert warped.shape == (1, 48, 48)
             np.testing.assert_array_equal(warped.compute(), np.ones((1, 48, 48), dtype=np.uint8))
@@ -87,7 +90,6 @@ class TestWarpCytassist:
                 _identity_frame(),
                 np.diag([1e-8, 1.0, 1.0]),
                 make_raster_options(chunks=1),
-                context=_CONTEXT,
             )
 
     @pytest.mark.parametrize("chunks", [(1024, 1024), (32, 32), (16, 16), (1, 16), (16, 1)])
@@ -104,7 +106,6 @@ class TestWarpCytassist:
                 _identity_frame(),
                 np.linalg.solve(reference, spot_to_grid),
                 make_raster_options(chunks=(1, *chunks)),
-                context=_CONTEXT,
             )
         assert tasks == []
         assert warped.shape == (1, 57, 90)
@@ -126,7 +127,6 @@ class TestWarpCytassist:
                 _identity_frame(),
                 np.linalg.solve(reference, spot_to_grid),
                 make_raster_options(),
-                context=_CONTEXT,
             )
             np.testing.assert_array_equal(actual, default.compute())
 
@@ -140,7 +140,6 @@ class TestWarpCytassist:
             _identity_frame(),
             np.linalg.solve(reference, spot_to_grid),
             make_raster_options(chunks=(1, 8, 8)),
-            context=_CONTEXT,
         )
 
         tasks: list[object] = []
@@ -157,7 +156,6 @@ class TestWarpCytassist:
             _identity_frame(),
             spot_to_grid,
             make_raster_options(chunks=(1, 1, 1)),
-            context=_CONTEXT,
         )
 
         np.testing.assert_array_equal(warped.compute(), source)
@@ -171,14 +169,10 @@ class TestWarpCytassist:
             _identity_frame(),
             h,
             make_raster_options(chunks=(1, 16, 16)),
-            context=_CONTEXT,
         )
         output_to_source = h @ np.linalg.inv(np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=float)) @ matrix
         yy, xx = np.indices((int(pixels.shape[1]), int(pixels.shape[2])), dtype=float)
-        coordinates = (
-            apply_projective(output_to_source, np.column_stack((xx.ravel() + 0.5, yy.ravel() + 0.5)), context=_CONTEXT)
-            - 0.5
-        )
+        coordinates = apply_projective(output_to_source, np.column_stack((xx.ravel() + 0.5, yy.ravel() + 0.5))) - 0.5
         coordinates = np.stack((coordinates[:, 1], coordinates[:, 0])).reshape(2, *pixels.shape[1:])
         expected = np.stack(
             [
@@ -208,7 +202,6 @@ class TestWarpCytassist:
             _identity_frame(),
             registration,
             make_raster_options(chunks=(1, 16, 16)),
-            context=_CONTEXT,
         )
         out_rows, out_cols = np.indices((int(pixels.shape[1]), int(pixels.shape[2])), dtype=float)
         gx = output_matrix[0, 0] * (out_cols + 0.5) + output_matrix[0, 2]
@@ -225,14 +218,16 @@ class TestWarpCytassist:
         tifffile.imwrite(path, source, tile=(16, 16), compression="deflate")
         spy = mocker.spy(tiff_dask, "_read_tiff_selection")
         raster, _ = normalize_cyx_image(
-            read_tiff(select_level(inspect_tiff(path, context=_CONTEXT), 0, 0, context=_CONTEXT), context=_CONTEXT),
+            read_tiff(select_level(inspect_tiff(path), 0, 0), identity=_CONTEXT),
             None,
-            context=_CONTEXT,
         )
         # This registration makes CytAssist pixels equal global micrometres.
         h = np.array([[2, 0, 1], [0, 2, 1], [0, 0, 1]], dtype=float)
         warped, _ = warp_cytassist(
-            raster, _identity_frame(), h, make_raster_options(chunks=(1, 16, 16)), context=_CONTEXT
+            raster,
+            _identity_frame(),
+            h,
+            make_raster_options(chunks=(1, 16, 16)),
         )
         spy.assert_not_called()
         np.testing.assert_array_equal(

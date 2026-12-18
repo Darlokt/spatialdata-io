@@ -19,14 +19,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, add_source_note
 from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import BinaryIO
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.raster import LazyRaster
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -38,23 +38,23 @@ _SOF_FIXED_BYTES = 6
 _SUPPORTED_PRECISION = 8
 
 
-def _read_exact(stream: BinaryIO, size: int, *, context: str) -> bytes:
+def _read_exact(stream: BinaryIO, size: int, *, field: str) -> bytes:
     """Read exactly ``size`` bytes, raising ``RasterFormatError`` on truncation."""
     data = stream.read(size)
     if len(data) != size:
-        message = f"Truncated JPEG while reading {context}."
+        message = f"Truncated JPEG while reading {field}."
         raise RasterFormatError(message)
     return data
 
 
 def _next_marker(stream: BinaryIO) -> int:
     """Return the next marker code, skipping ``0xFF`` fill bytes before it."""
-    if _read_exact(stream, 1, context="marker prefix") != b"\xff":
+    if _read_exact(stream, 1, field="marker prefix") != b"\xff":
         message = "JPEG contains non-marker data before the first scan."
         raise RasterFormatError(message)
-    marker = _read_exact(stream, 1, context="marker")
+    marker = _read_exact(stream, 1, field="marker")
     while marker == b"\xff":
-        marker = _read_exact(stream, 1, context="marker padding")
+        marker = _read_exact(stream, 1, field="marker padding")
     if marker == b"\x00":
         message = "JPEG contains a stuffed zero byte before the first scan."
         raise RasterFormatError(message)
@@ -102,7 +102,7 @@ def _sof_metadata(path: Path, marker: int, payload: bytes) -> _EncodedHeader:
 def inspect_jpeg_header(path: Path) -> _EncodedHeader:
     """Inspect JPEG frame metadata without decoding pixels or retaining ancillary data."""
     with path.open("rb") as stream:
-        if _read_exact(stream, 2, context="SOI") != b"\xff\xd8":
+        if _read_exact(stream, 2, field="SOI") != b"\xff\xd8":
             message = f"File does not contain a JPEG SOI marker: {path}"
             raise RasterFormatError(message)
         while True:
@@ -113,18 +113,18 @@ def inspect_jpeg_header(path: Path) -> _EncodedHeader:
                 message = f"JPEG {path} reached marker 0xFF{marker:02X} before a supported SOF marker."
                 raise RasterFormatError(message)
 
-            length = int.from_bytes(_read_exact(stream, _SEGMENT_LENGTH_BYTES, context="segment length"), "big")
+            length = int.from_bytes(_read_exact(stream, _SEGMENT_LENGTH_BYTES, field="segment length"), "big")
             if length < _SEGMENT_LENGTH_BYTES:
                 message = f"JPEG {path} has invalid segment length {length} at marker 0xFF{marker:02X}."
                 raise RasterFormatError(message)
             payload_size = length - _SEGMENT_LENGTH_BYTES
             if marker in _ALL_SOF:
-                payload = _read_exact(stream, payload_size, context=f"0xFF{marker:02X} segment")
+                payload = _read_exact(stream, payload_size, field=f"0xFF{marker:02X} segment")
                 return _sof_metadata(path, marker, payload)
             stream.seek(payload_size, 1)
 
 
-def read_jpeg(path: ArtifactFile, /, *, context: ReaderErrorContext) -> LazyRaster:
+def read_jpeg(path: ArtifactFile, /, *, identity: SourceIdentity) -> LazyRaster:
     """Read JPEG pixels as one delayed whole-frame task.
 
     Metadata inspection is eager and skips ancillary payloads; pixel decoding is lazy. Computing
@@ -136,7 +136,7 @@ def read_jpeg(path: ArtifactFile, /, *, context: ReaderErrorContext) -> LazyRast
     path
         Validated regular JPEG file. Its byte signature and header are
         validated here; file names and extensions remain reader concerns.
-    context
+    identity
         Reader and artifact identity added to inspection and delayed decoding failures.
 
     Returns
@@ -154,12 +154,12 @@ def read_jpeg(path: ArtifactFile, /, *, context: ReaderErrorContext) -> LazyRast
 
     Notes
     -----
-    Inspection and decoding failures keep their type and gain a note naming ``context``
+    Inspection and decoding failures keep their type and gain a note naming ``identity``
     and ``path``.
     """
     try:
         header = inspect_jpeg_header(path)
     except (OSError, ValueError) as error:
-        add_reader_context(error, context=context, path=path)
+        add_source_note(error, identity, path)
         raise
-    return encoded_result(path, "jpeg", header, context=context)
+    return encoded_result(path, "jpeg", header, identity=identity)

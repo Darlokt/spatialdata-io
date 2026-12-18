@@ -108,7 +108,7 @@ class TestReadImageMetadata:
         with pytest.raises(ReaderFormatError, match=r"malformed CSV") as caught:
             read_image_metadata(ArtifactFile(path), {"s.tiff"})
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_unselected_image_names_reject_nul(self, tmp_path: Path) -> None:
         path = tmp_path / "images.csv"

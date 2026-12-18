@@ -14,7 +14,7 @@ from scipy import sparse
 from shapely.geometry import Polygon
 from spatialdata.models import get_table_keys
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._geometry import CellFootprints
 from spatialdata_io.readers.merscope._layout import Acquisition, TableFiles
@@ -125,9 +125,8 @@ class TestReadCells:
     )
     def test_inexact_integer_metadata_fails(self, tmp_path: Path, value: str) -> None:
         metadata = f"EntityID,center_x,center_y,fov\na,1,2,{value}\nb,3,4,1\n"
-        with pytest.raises(ReaderFormatError, match="invalid 'fov'") as caught:
+        with pytest.raises(ReaderFormatError, match="invalid 'fov'"):
             _unlinked(_sources(tmp_path, "cell,A\na,1\nb,0\n", metadata))
-        assert caught.value.context == ReaderErrorContext("merscope", "cell metadata")
 
     @pytest.mark.parametrize(("function", "artifact"), [("open_csv", "count matrix"), ("read_csv", "cell metadata")])
     def test_io_failure_preserves_exception_and_context(
@@ -151,11 +150,9 @@ class TestReadCells:
     def test_malformed_records_name_the_artifact(self, tmp_path: Path) -> None:
         with pytest.raises(ReaderFormatError, match=r"malformed CSV \(") as caught:
             _unlinked(_sources(tmp_path, "cell,A\na,1,2\n"))
-        assert caught.value.context == ReaderErrorContext("merscope", "count matrix")
-        assert "header's width" in caught.value.expected
+        assert "header's width" in str(caught.value)
         with pytest.raises(ReaderFormatError, match=r"malformed CSV \(") as caught:
             _unlinked(_sources(tmp_path, metadata="EntityID,center_x,center_y\na,1\n"))
-        assert caught.value.context == ReaderErrorContext("merscope", "cell metadata")
 
     @pytest.mark.parametrize(
         "metadata",
@@ -270,4 +267,4 @@ class TestFinalizeTable:
         files = _sources(tmp_path, metadata="EntityID,center_x,center_y,slide\na,1,2,slide\nb,2,3,slide\n")
         with pytest.raises(ReaderFormatError, match="slide_id") as caught:
             read_cells(files, Acquisition(None, "r"), linked=False)
-        assert caught.value.path == files.metadata
+        assert any(str(files.metadata) in note for note in caught.value.__notes__)

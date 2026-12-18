@@ -115,10 +115,8 @@ class TestCompressedSparseIntegrity:
             handle[f"{slot if slot == 'X' else 'layers/' + slot}/indices"][0] = 2
         table = ad.read_h5ad(path)
 
-        with pytest.raises(ValueError, match="indices must be <") as error:
+        with pytest.raises(ValueError, match="indices must be <"):
             normalize_owned_anndata(table, expression_layers=() if slot == "X" else (slot,))
-
-        assert any(slot in note for note in error.value.__notes__)
 
     def test_stereoseq_rejects_malformed_analysis(self, tmp_path: Path) -> None:
         path = write_analysis(tmp_path / "sample.cellbin_0.5.h5ad")

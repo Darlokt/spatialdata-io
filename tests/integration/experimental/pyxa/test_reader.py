@@ -174,7 +174,7 @@ class TestPyxa:
         ):
             pyxa(root, elements=("transcripts",))
         assert not tasks
-        assert error.value.path == counts
+        assert any(str(counts) in note for note in error.value.__notes__)
 
     def test_malformed_parquet_carries_selected_revision(self, tmp_path: Path) -> None:
         root = write_export(tmp_path)

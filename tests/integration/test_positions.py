@@ -17,7 +17,6 @@ from spatialdata.models import PointsModel, TableModel, get_table_keys
 from spatialdata.transformations import Identity, Translation, get_transformation, set_transformation
 
 from spatialdata_io._positions import POSITIONS_KEY, PositionDescriptions, set_position_metadata
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from tests._assertions import numeric_array
@@ -84,7 +83,6 @@ def _table(*, row_frames: bool) -> ad.AnnData:
     return parse_linked_table(
         table,
         TableLinkage(tuple(expected), "region", "instance"),
-        context=ReaderErrorContext(reader="positions_contract", artifact="positions table"),
         expected_instance_ids=expected,
     )
 

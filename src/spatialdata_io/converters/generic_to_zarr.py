@@ -15,7 +15,7 @@ from spatialdata import SpatialData, read_zarr
 from zarr.storage import LocalStore
 
 from spatialdata_io._raster_defaults import DEFAULT_SCALE_FACTORS
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, validate_element_name
 from spatialdata_io.readers._utils.paths.artifacts import require_directory, require_file
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -29,7 +29,7 @@ __all__ = ["generic_to_zarr"]
 
 _MAX_COMPRESSION_LEVEL = 9
 _KINDS = frozenset({"images", "labels", "points", "shapes", "tables"})
-_CONTEXT = ReaderErrorContext("generic", "append destination")
+_CONTEXT = SourceIdentity("generic", "append destination")
 
 
 def generic_to_zarr(  # noqa: PLR0913
@@ -167,7 +167,8 @@ def generic_to_zarr(  # noqa: PLR0913
     key = default_name if name is None else validate_element_name(name, parameter="name")
     _validate_write_options(raster_compressor, shapes_geometry_encoding, is_image=is_image)
     destination = Path(output).expanduser()
-    file = require_file(path, context=source.context)
+    with reading(source.context):
+        file = require_file(path)
     if append:
         _check_destination(destination, key)
     elif destination.exists() or destination.is_symlink():
@@ -234,13 +235,13 @@ def _live_names(destination: Path) -> list[str]:
 
 def _check_destination(destination: Path, key: str) -> None:
     """Reject invalid or ambiguous stores before reading the input payload."""
-    require_directory(destination, context=_CONTEXT)
-    try:
-        names = _live_names(destination)
-    except (ValueError, TypeError, KeyError, FileNotFoundError) as error:
-        raise _CONTEXT.error(
-            destination, found=str(error), expected="a consistent SpatialData 0.2 store on Zarr 3"
-        ) from error
+    with reading(_CONTEXT, destination):
+        require_directory(destination)
+        try:
+            names = _live_names(destination)
+        except (ValueError, TypeError, KeyError, FileNotFoundError) as error:
+            message = f"Expected a consistent SpatialData 0.2 store on Zarr 3. Found {error!s}."
+            raise ReaderFormatError(message) from error
     if contains_element_name(names, key):
         message = f"Name {key!r} already exists in {destination}. Provide a different name."
         raise ValueError(message)

@@ -18,7 +18,7 @@ from spatialdata_io.readers._explorer.alignment import (
     read_global_transformation,
     read_keypoint_alignment,
 )
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.atera, pytest.mark.xenium]
 
 # Rows of a real Xenium Explorer H&E alignment (pancreas, XOA 1.6.0.8).
 MATRIX = [[0.00184638, 0.64417243, 1433.27392], [-0.6441724, 0.00184638, 12184.7121], [0.0, 0.0, 1.0]]
-CONTEXT = ReaderErrorContext("xenium", "image alignment", "6.0.0")
+CONTEXT = SourceIdentity("xenium", "image alignment", "6.0.0")
 KEYPOINT_HEADER = "fixedX,fixedY,alignmentX,alignmentY\n"
 
 
@@ -67,21 +67,21 @@ class TestReadAlignment:
         mocker.patch.object(alignment, "_MATRIX_BLOCK_BYTES", 128)
         path = _csv(tmp_path / "wrong.csv", "1,0,0\n" * 50_000 + "trailing,invalid,values\n")
         with pytest.raises(ReaderFormatError, match="3 x 3") as caught:
-            read_alignment(path, context=CONTEXT)
-        assert caught.value.found == "more than three matrix rows"
+            read_alignment(path)
+        assert "more than three matrix rows" in str(caught.value)
 
     def test_real_matrix(self, tmp_path: Path) -> None:
-        np.testing.assert_array_equal(read_alignment(_csv(tmp_path / "a.csv", MATRIX), context=CONTEXT), MATRIX)
+        np.testing.assert_array_equal(read_alignment(_csv(tmp_path / "a.csv", MATRIX)), MATRIX)
 
     def test_invertible_scale_with_underflowing_determinant(self, tmp_path: Path) -> None:
         path = _csv(tmp_path / "a.csv", "1e-200,0,0\n0,1e-200,0\n0,0,1\n")
-        np.testing.assert_array_equal(read_alignment(path, context=CONTEXT), np.diag([1e-200, 1e-200, 1.0]))
+        np.testing.assert_array_equal(read_alignment(path), np.diag([1e-200, 1e-200, 1.0]))
 
     @pytest.mark.parametrize("scale", ["5e-324", "1e308"])
     def test_singular_linear_part_at_extreme_scales(self, tmp_path: Path, scale: str) -> None:
         path = _csv(tmp_path / "a.csv", f"{scale},{scale},0\n-{scale},-{scale},0\n0,0,1\n")
         with pytest.raises(ReaderFormatError, match="invertible matrix"):
-            read_alignment(path, context=CONTEXT)
+            read_alignment(path)
 
     @pytest.mark.parametrize(
         ("text", "match"),
@@ -96,10 +96,8 @@ class TestReadAlignment:
         ids=["rows", "last-row", "singular", "text", "infinite", "extra-row"],
     )
     def test_rejects_malformed_matrices(self, tmp_path: Path, text: str, match: str) -> None:
-        with pytest.raises(ReaderFormatError, match=match) as caught:
-            read_alignment(_csv(tmp_path / "a.csv", text), context=CONTEXT)
-
-        assert caught.value.context == CONTEXT
+        with pytest.raises(ReaderFormatError, match=match):
+            read_alignment(_csv(tmp_path / "a.csv", text))
 
 
 class TestReadKeypointAlignment:
@@ -112,7 +110,7 @@ class TestReadKeypointAlignment:
             "-1,first,-3,-1,5\n-1,second,1,1,3\n1,third,-3,-1,-1\n1,fourth,1,1,1\n",
         )
 
-        matrix = read_keypoint_alignment(path, context=CONTEXT, model="similarity")
+        matrix = read_keypoint_alignment(path, model="similarity")
 
         # The points use x/y scales of 2 with an extra x residual of ±1.
         # Isotropic least squares projects the residual out of the similarity.
@@ -148,7 +146,7 @@ class TestReadKeypointAlignment:
             tmp_path / "sample_keypoints.csv", KEYPOINT_HEADER + "8,22,-1,-1\n10,24,1,-1\n8,16,-1,1\n14,18,1,1\n"
         )
 
-        matrix = read_keypoint_alignment(path, context=CONTEXT, model="affine")
+        matrix = read_keypoint_alignment(path, model="affine")
 
         # The source square has an x residual of ±1 orthogonal to the affine design.
         np.testing.assert_allclose(matrix, [[2, 1, 10], [1, -3, 20], [0, 0, 1]], atol=1e-14, rtol=0)
@@ -166,11 +164,8 @@ class TestReadKeypointAlignment:
     def test_invalid_affine_fit(self, tmp_path: Path, rows: str, match: str) -> None:
         path = _csv(tmp_path / "sample_keypoints.csv", KEYPOINT_HEADER + rows)
 
-        with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match=match) as caught:
-            read_keypoint_alignment(path, context=CONTEXT, model="affine")
-
-        assert caught.value.path == path
-        assert caught.value.context == CONTEXT
+        with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match=match):
+            read_keypoint_alignment(path, model="affine")
 
     @pytest.mark.parametrize(
         ("text", "match"),
@@ -188,11 +183,8 @@ class TestReadKeypointAlignment:
     def test_invalid_keypoints(self, tmp_path: Path, text: str, match: str) -> None:
         path = _csv(tmp_path / "sample_keypoints.csv", text)
 
-        with pytest.raises(ReaderFormatError, match=match) as caught:
-            read_keypoint_alignment(path, context=CONTEXT, model="similarity")
-
-        assert caught.value.path == path
-        assert caught.value.context == CONTEXT
+        with pytest.raises(ReaderFormatError, match=match):
+            read_keypoint_alignment(path, model="similarity")
 
 
 class TestReadGlobalTransformation:
@@ -200,7 +192,7 @@ class TestReadGlobalTransformation:
         matrix = _csv(tmp_path / "alignment.csv", "1,0,1e308\n0,1,0\n0,0,1\n")
         with pytest.raises(ReaderFormatError, match="unrepresentable alignment") as caught:
             read_global_transformation(matrix, pixel_size=2.0, context=CONTEXT)
-        assert caught.value.path == matrix
+        assert any(str(matrix) in note for note in caught.value.__notes__)
         assert isinstance(caught.value.__cause__, np.linalg.LinAlgError)
 
     @pytest.mark.parametrize("offset", [0, 10])

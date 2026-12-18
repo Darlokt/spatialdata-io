@@ -9,11 +9,10 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 import pandas as pd
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 
 type _IdentifierFamily = Literal["integer", "string"]
@@ -110,12 +109,7 @@ def _inferred_family(values: pd.Series | pd.Index) -> _IdentifierFamily | None:
     return None
 
 
-def _observed_identifier_kind(
-    values: pd.Series,
-    *,
-    context: ReaderErrorContext,
-    path: Path | None,
-) -> _ObservedIdentifiers:
+def _observed_identifier_kind(values: pd.Series) -> _ObservedIdentifiers:
     """Return the kind of the table instance identifiers.
 
     Only strings and parser-compatible 16-, 32- or 64-bit integers are accepted.
@@ -128,95 +122,75 @@ def _observed_identifier_kind(
         dtype = inspected.dtype
         if dtype in _OBSERVED_INTEGER_DTYPES:
             return cast("_IntegerDType", dtype)
-    raise context.error(
-        path,
-        found=f"instance identifiers with dtype {values.dtype!s}",
-        expected="homogeneous strings or parser-compatible signed or unsigned 16-, 32-, or 64-bit integer identifiers",
+    message = (
+        f"Expected homogeneous strings or parser-compatible signed or unsigned 16-, 32-, or 64-bit integer "
+        f"identifiers. Found instance identifiers with dtype {values.dtype!s}."
     )
+    raise ReaderFormatError(message)
 
 
-def _validate_region_values(
-    values: pd.Series,
-    linkage: TableLinkage,
-    *,
-    context: ReaderErrorContext,
-    path: Path | None,
-) -> None:
+def _validate_region_values(values: pd.Series, linkage: TableLinkage) -> None:
     """Require non-null string regions that are exactly the declared regions."""
     if bool(values.isna().any()):
-        raise context.error(
-            path,
-            found=f"null values in observation column {linkage.region_key!r}",
-            expected="non-null string region identifiers",
+        message = (
+            f"Expected non-null string region identifiers. "
+            f"Found null values in observation column {linkage.region_key!r}."
         )
+        raise ReaderFormatError(message)
     if len(values) == 0:
-        raise context.error(
-            path, found="no observed regions", expected=f"exactly the declared regions {linkage.regions!r}"
-        )
+        message = f"Expected exactly the declared regions {linkage.regions!r}. Found no observed regions."
+        raise ReaderFormatError(message)
     if _inferred_family(values) != "string":
-        raise context.error(
-            path,
-            found=f"region identifiers with dtype {values.dtype!s}",
-            expected="homogeneous non-null string region identifiers",
+        message = (
+            f"Expected homogeneous non-null string region identifiers. "
+            f"Found region identifiers with dtype {values.dtype!s}."
         )
+        raise ReaderFormatError(message)
 
     observed = tuple(pd.unique(values).tolist())
     if set(observed) != set(linkage.regions):
-        raise context.error(
-            path, found=f"observed regions {observed!r}", expected=f"exactly the declared regions {linkage.regions!r}"
-        )
+        message = f"Expected exactly the declared regions {linkage.regions!r}. Found observed regions {observed!r}."
+        raise ReaderFormatError(message)
 
 
-def _validate_instance_values(
-    values: pd.Series,
-    *,
-    context: ReaderErrorContext,
-    path: Path | None,
-) -> _ObservedIdentifiers:
+def _validate_instance_values(values: pd.Series) -> _ObservedIdentifiers:
     """Reject null instance identifiers and return their validated kind."""
     if bool(values.isna().any()):
-        raise context.error(
-            path,
-            found="null instance identifiers",
-            expected="non-null homogeneous string or integer instance identifiers",
+        message = (
+            "Expected non-null homogeneous string or integer instance identifiers. Found null instance identifiers."
         )
-    return _observed_identifier_kind(values, context=context, path=path)
+        raise ReaderFormatError(message)
+    return _observed_identifier_kind(values)
 
 
 def _validate_expected_index(
     index: pd.Index,
     *,
     region: str,
-    context: ReaderErrorContext,
-    path: Path | None,
 ) -> _IdentifierFamily:
     """Require a unique, non-null, one-level integer or string target index and return its family."""
     if index.nlevels != 1:
-        raise context.error(
-            path,
-            found=f"a {index.nlevels}-level target index for region {region!r}",
-            expected="a one-level target instance index",
+        message = (
+            f"Expected a one-level target instance index. "
+            f"Found a {index.nlevels}-level target index for region {region!r}."
         )
+        raise ReaderFormatError(message)
     if index.hasnans:
-        raise context.error(
-            path,
-            found=f"null target identifiers for region {region!r}",
-            expected="non-null target instance identifiers",
-        )
+        message = f"Expected non-null target instance identifiers. Found null target identifiers for region {region!r}."
+        raise ReaderFormatError(message)
     if not index.is_unique:
-        raise context.error(
-            path,
-            found=f"duplicate target identifiers for region {region!r}",
-            expected="unique target instance identifiers",
+        message = (
+            f"Expected unique target instance identifiers. Found duplicate target identifiers for region {region!r}."
         )
+        raise ReaderFormatError(message)
 
     family = _inferred_family(index)
     if family is None:
-        raise context.error(
-            path,
-            found=f"target identifiers with dtype {index.dtype!s} for region {region!r}",
-            expected="homogeneous non-boolean integer or string target identifiers",
+        message = (
+            f"Expected homogeneous non-boolean integer or string target identifiers. "
+            f"Found target identifiers with dtype {index.dtype!s} for region {region!r}."
         )
+        raise ReaderFormatError(message)
     return family
 
 
@@ -225,8 +199,6 @@ def _integer_comparison_values(
     *,
     dtype: _IntegerDType,
     region: str,
-    context: ReaderErrorContext,
-    path: Path | None,
 ) -> np.ndarray:
     """Return target identifiers cast to the observed integer dtype.
 
@@ -239,22 +211,20 @@ def _integer_comparison_values(
     maximum = int(values.max())
     limits = np.iinfo(dtype)
     if minimum < limits.min or maximum > limits.max:
-        raise context.error(
-            path,
-            found=f"target identifier range [{minimum}, {maximum}] for region {region!r}",
-            expected=f"values losslessly representable by observed dtype {dtype!s}",
+        message = (
+            f"Expected values losslessly representable by observed dtype {dtype!s}. "
+            f"Found target identifier range [{minimum}, {maximum}] for region {region!r}."
         )
+        raise ReaderFormatError(message)
     return values.astype(dtype, copy=False)
 
 
-def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnostic context.
+def _validate_membership(
     observed: pd.Index,
     target: pd.Index,
     kind: _ObservedIdentifiers,
     *,
     region: str,
-    context: ReaderErrorContext,
-    path: Path | None,
 ) -> None:
     """Require the same IDs on both sides of a regional link, in any order.
 
@@ -262,17 +232,17 @@ def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnos
     signed and unsigned 64-bit IDs can otherwise round distinct values to
     the same floating-point number.
     """
-    family = _validate_expected_index(target, region=region, context=context, path=path)
+    family = _validate_expected_index(target, region=region)
     expected_family = "string" if isinstance(kind, str) else "integer"
     if family != expected_family:
-        raise context.error(
-            path,
-            found=f"{family} target identifiers for region {region!r}",
-            expected=f"{expected_family} identifiers matching the table instance column",
+        message = (
+            f"Expected {expected_family} identifiers matching the table instance column. "
+            f"Found {family} target identifiers for region {region!r}."
         )
+        raise ReaderFormatError(message)
 
     if not isinstance(kind, str):
-        target = pd.Index(_integer_comparison_values(target, dtype=kind, region=region, context=context, path=path))
+        target = pd.Index(_integer_comparison_values(target, dtype=kind, region=region))
 
     if observed.equals(target):
         return
@@ -280,23 +250,16 @@ def _validate_membership(  # noqa: PLR0913 - compare one region with its diagnos
     missing = target.difference(observed, sort=False)
     unexpected = observed.difference(target, sort=False)
     if len(missing) or len(unexpected):
-        raise context.error(
-            path,
-            found=f"{len(missing)} target pairs missing from the table and {len(unexpected)} unexpected table pairs "
-            f"in region {region!r}; missing preview {missing[:_MISMATCH_PREVIEW_SIZE].tolist()!r}, "
-            f"unexpected preview {unexpected[:_MISMATCH_PREVIEW_SIZE].tolist()!r}",
-            expected="exact target-instance membership for every supplied region",
+        message = (
+            f"Expected exact target-instance membership for every supplied region. "
+            f"Found {len(missing)} target pairs missing from the table and {len(unexpected)} unexpected table pairs "
+            f"in region {region!r}; missing preview {missing[:_MISMATCH_PREVIEW_SIZE].tolist()!r}, unexpected "
+            f"preview {unexpected[:_MISMATCH_PREVIEW_SIZE].tolist()!r}."
         )
+        raise ReaderFormatError(message)
 
 
-def validate_instances(
-    obs: pd.DataFrame,
-    linkage: TableLinkage,
-    targets: Mapping[str, pd.Index],
-    *,
-    context: ReaderErrorContext,
-    path: Path | None = None,
-) -> None:
+def validate_instances(obs: pd.DataFrame, linkage: TableLinkage, targets: Mapping[str, pd.Index]) -> None:
     """Validate the linkage columns and supplied target indexes region by region.
 
     Every declared region must occur, and an instance ID may repeat only
@@ -306,16 +269,16 @@ def validate_instances(
     """
     missing_columns = tuple(key for key in (linkage.region_key, linkage.instance_key) if key not in obs)
     if missing_columns:
-        raise context.error(
-            path,
-            found=f"missing observation columns {missing_columns!r}",
-            expected=f"linkage columns {linkage.region_key!r} and {linkage.instance_key!r}",
+        message = (
+            f"Expected linkage columns {linkage.region_key!r} and {linkage.instance_key!r}. "
+            f"Found missing observation columns {missing_columns!r}."
         )
+        raise ReaderFormatError(message)
 
     region_values = obs[linkage.region_key]
     instance_values = obs[linkage.instance_key]
-    _validate_region_values(region_values, linkage, context=context, path=path)
-    identifiers = _validate_instance_values(instance_values, context=context, path=path)
+    _validate_region_values(region_values, linkage)
+    identifiers = _validate_instance_values(instance_values)
 
     groups = (
         ((linkage.regions[0], instance_values),)
@@ -326,11 +289,11 @@ def validate_instances(
         index = pd.Index(values.array)
         if not index.is_unique:
             preview = index[index.duplicated(keep=False)][:_MISMATCH_PREVIEW_SIZE].tolist()
-            raise context.error(
-                path,
-                found=f"duplicate (region, instance) pairs in region {region!r}; preview {preview!r}",
-                expected="unique instance identifiers within each region",
+            message = (
+                f"Expected unique instance identifiers within each region. "
+                f"Found duplicate (region, instance) pairs in region {region!r}; preview {preview!r}."
             )
+            raise ReaderFormatError(message)
 
         if region in targets:
-            _validate_membership(index, targets[region], identifiers, region=region, context=context, path=path)
+            _validate_membership(index, targets[region], identifiers, region=region)

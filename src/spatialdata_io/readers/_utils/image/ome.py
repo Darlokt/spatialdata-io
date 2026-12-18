@@ -24,13 +24,12 @@ from __future__ import annotations
 from math import isclose
 from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.units import OME_LENGTHS_UM, length_um
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
 
 # Declarations of one pixel size reach a reader through different arithmetic
@@ -47,7 +46,6 @@ def ome_pixel_sizes_um(
     *,
     series: int,
     axes: tuple[Literal["x", "y", "z"], ...],
-    context: ReaderErrorContext,
 ) -> tuple[float | None, ...]:
     """Return each requested declared OME pixel length in micrometres.
 
@@ -59,8 +57,6 @@ def ome_pixel_sizes_um(
         Selected TIFF series; inspection guarantees one OME image per series.
     axes
         Spatial axes whose declarations are requested, in output order.
-    context
-        Owning reader and artifact for malformed declaration errors.
 
     Returns
     -------
@@ -105,24 +101,21 @@ def ome_pixel_sizes_um(
         except (KeyError, ValueError, OverflowError):
             size = None
         if size is None or size <= 0:
-            raise context.error(
-                metadata.path,
-                found=f"PhysicalSize{axis.upper()}={value!r} {unit.value}",
-                expected="finite positive physical sizes in an OME physical length unit, representable in µm",
+            message = (
+                f"Expected finite positive physical sizes in an OME physical length unit, representable in µm. "
+                f"Found PhysicalSize{axis.upper()}={value!r} {unit.value}."
             )
+            raise ReaderFormatError(message)
         result.append(size)
     return tuple(result)
 
 
-def require_matching_pixel_sizes(  # noqa: PLR0913, RUF100 - Two declarations plus explicit error context.
+def require_matching_pixel_sizes(
     declared: Sequence[float | None],
     reference: Sequence[float | None],
     /,
     *,
     axes: str,
-    context: ReaderErrorContext,
-    path: Path,
-    expected: str,
 ) -> None:
     """Require two pixel-size declarations of one grid to agree wherever both are present.
 
@@ -135,12 +128,6 @@ def require_matching_pixel_sizes(  # noqa: PLR0913, RUF100 - Two declarations pl
         Sizes in micrometres of the grid it must share, in the same order.
     axes
         One letter per entry, such as ``"xy"``, used in the message.
-    context
-        Owning reader and artifact of ``declared``.
-    path
-        File that declared ``declared``.
-    expected
-        Reader-owned description of the required agreement.
 
     Raises
     ------
@@ -157,9 +144,8 @@ def require_matching_pixel_sizes(  # noqa: PLR0913, RUF100 - Two declarations pl
     for axis, size, reference_size in zip(axes, declared, reference, strict=True):
         if size is None or reference_size is None or isclose(size, reference_size, rel_tol=PIXEL_SIZE_RTOL):
             continue
-        raise context.error(
-            path, found=f"{axis.upper()} pixel size {size} versus {reference_size} µm", expected=expected
-        )
+        message = f"Expected matching pixel sizes. Found {axis.upper()} pixel size {size} versus {reference_size} µm."
+        raise ReaderFormatError(message)
 
 
 def ome_channel_names(
@@ -168,7 +154,6 @@ def ome_channel_names(
     series: int,
     count: int,
     samples: bool,
-    context: ReaderErrorContext,
 ) -> list[str] | None:
     """Return one unique OME identifier per raster channel.
 
@@ -187,8 +172,6 @@ def ome_channel_names(
         ``SamplesPerPixel`` raster channels. Otherwise the channel axis is the
         TIFF channel axis ``C``, or a length-one axis added by the reader, with
         one OME channel per raster channel.
-    context
-        Owning reader and artifact for malformed declaration errors.
 
     Returns
     -------
@@ -228,7 +211,8 @@ def ome_channel_names(
         found = f"{len(channels)} OME channels for {count} raster channels"
         expected = "one OME channel record per raster channel"
     if sum(sizes) != count:
-        raise context.error(metadata.path, found=found, expected=expected)
+        message = f"Expected {expected}. Found {found}."
+        raise ReaderFormatError(message)
 
     names = [channel.name for channel in channels]
     if all(names) and len(set(names)) == len(names):
@@ -236,11 +220,11 @@ def ome_channel_names(
     else:
         identifiers = [channel.id for channel in channels]
         if len(set(identifiers)) != len(identifiers):
-            raise context.error(
-                metadata.path,
-                found=f"duplicate OME channel names and IDs {identifiers!r}",
-                expected="unique nonempty OME channel names or unique OME channel IDs",
+            message = (
+                f"Expected unique nonempty OME channel names or unique OME channel IDs. "
+                f"Found duplicate OME channel names and IDs {identifiers!r}."
             )
+            raise ReaderFormatError(message)
     if not samples:
         return identifiers
     return [

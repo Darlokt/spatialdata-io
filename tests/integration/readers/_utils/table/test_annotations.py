@@ -15,7 +15,6 @@ from shapely.geometry import Point
 from spatialdata import SpatialData
 from spatialdata.models import ShapesModel, TableModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -54,7 +53,7 @@ class TestPrepareAnndataDataframe:
     ) -> None:
         """Persist two reader-shaped annotation contracts with exact target linkage."""
         region = "spots" if consumer == "visium" else "cells"
-        context = ReaderErrorContext(reader=consumer, artifact="final annotations")
+
         identifiers = (
             pd.Series(["002-1", "001-1", "003-1"], dtype=pd.ArrowDtype(pa.string())).array
             if consumer == "visium"
@@ -87,9 +86,9 @@ class TestPrepareAnndataDataframe:
         )
         compatible_string = obs["compatible_string"].array
 
-        prepare_anndata_dataframe(obs, context=context)
-        prepare_anndata_dataframe(var, context=context)
-        prepare_anndata_dataframe(metadata, context=context)
+        prepare_anndata_dataframe(obs)
+        prepare_anndata_dataframe(var)
+        prepare_anndata_dataframe(metadata)
 
         assert obs["compatible_string"].array is compatible_string
         assert obs["instance"].dtype == (
@@ -117,7 +116,6 @@ class TestPrepareAnndataDataframe:
         result = parse_linked_table(
             table,
             TableLinkage((region,), "region", "instance"),
-            context=context,
             expected_instance_ids={region: shapes.index},
         )
         spatial = SpatialData(shapes={region: shapes}, tables={"table": result})
@@ -148,7 +146,7 @@ class TestPrepareAnndataDataframe:
             frame[dtype] = pd.Series(values, dtype=f"{dtype}[pyarrow]").array
             frame[f"nullable_{dtype}"] = pd.Series([*values[:2], None], dtype=f"{dtype}[pyarrow]").array
 
-        prepare_anndata_dataframe(frame, context=ReaderErrorContext(reader="example", artifact="obs"))
+        prepare_anndata_dataframe(frame)
         table = ad.AnnData(obs=frame)
 
         restored = _roundtrip(table, tmp_path / f"integer_widths.{storage}", storage)
@@ -169,7 +167,7 @@ class TestPrepareAnndataDataframe:
             index=["a", "b", "c"],
         )
 
-        prepare_anndata_dataframe(frame, context=ReaderErrorContext(reader="example", artifact="obs"))
+        prepare_anndata_dataframe(frame)
         table = ad.AnnData(obs=frame)
         path = tmp_path / f"default.{storage}"
         setting = ad.settings.allow_write_nullable_strings

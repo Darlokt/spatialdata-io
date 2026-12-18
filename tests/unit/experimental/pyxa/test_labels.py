@@ -238,7 +238,7 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
         with pytest.raises(ReaderFormatError, match=r"invalid_geometries='drop'.*Region_2") as caught:
             _label_array(path, grid, policy=policy)
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_dropped_off_grid_slice_removes_the_entire_cell(
         self, tmp_path: Path, grid: MosaicGrid, mocker: MockerFixture
@@ -266,4 +266,4 @@ print(graph[4, 4, 6].compute(scheduler="synchronous").item())
         with pytest.raises(ReaderFormatError, match=r"duplicate .*\('Region_10', 99\)") as caught:
             _label_array(path, grid)
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)

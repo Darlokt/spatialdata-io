@@ -9,7 +9,7 @@ import pyarrow as pa
 import pytest
 from scipy import sparse
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.counts import (
     count_accumulation_dtype,
     count_batch_to_csr,
@@ -17,11 +17,7 @@ from spatialdata_io.readers._utils.table.counts import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pytest_mock import MockerFixture
-
-_CONTEXT = ReaderErrorContext("test_reader", "completed counts")
 
 
 class TestCountAccumulationDtype:
@@ -54,20 +50,11 @@ class TestFinalizeCountArrays:
         source.data = np.append(source.data, spare)
         source.indices = np.append(source.indices, 3)
         with np.errstate(over="raise", invalid="raise"):
-            (result,) = finalize_count_arrays((source,), context=_CONTEXT)
+            (result,) = finalize_count_arrays((source,))
         np.testing.assert_array_equal(result.data, [0, 1, 2])
         assert result.dtype == np.dtype(np.float32)
         np.testing.assert_array_equal(source.data, [0.0, 1.0, 2.0, spare])
         np.testing.assert_array_equal(source.indices, [0, 1, 2, 3])
-
-    @pytest.mark.parametrize("value", [-1, 2**53 + 1])
-    def test_numerical_errors_identify_source(self, tmp_path: Path, value: int) -> None:
-        path = tmp_path / "counts.h5"
-        source = sparse.csr_array([[value]], dtype=np.int64)
-        with pytest.raises(ReaderFormatError, match=str(path)) as caught:
-            finalize_count_arrays((source,), context=_CONTEXT, path=path)
-        assert caught.value.path == path
-        assert caught.value.context == _CONTEXT
 
     @pytest.mark.parametrize(
         ("dtype", "value", "expected"),
@@ -92,7 +79,7 @@ class TestFinalizeCountArrays:
     )
     def test_selects_by_maximum_and_keeps_floating_storage(self, dtype: str, value: int, expected: str) -> None:
         source = sparse.csr_array(np.array([[value]], dtype=dtype))
-        (result,) = finalize_count_arrays((source,), context=_CONTEXT)
+        (result,) = finalize_count_arrays((source,))
         assert result.dtype == np.dtype(expected)
         assert int(result.data[0]) == value
         assert result.has_canonical_format
@@ -106,36 +93,33 @@ class TestFinalizeCountArrays:
     def test_rejects_integer_counts_above_exact_float64_range(self, dtype: str, value: int) -> None:
         source = sparse.csr_array(np.array([[value]], dtype=dtype))
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53"):
-            finalize_count_arrays((source,), context=_CONTEXT)
+            finalize_count_arrays((source,))
         assert int(source.data[0]) == value
 
     @pytest.mark.parametrize("value", [-1, 0.5, np.nan, np.inf, -np.inf])
     def test_rejects_invalid_counts(self, value: float) -> None:
         source = sparse.csr_array([[value]])
         with pytest.raises(ReaderFormatError, match="finite nonnegative integer counts"):
-            finalize_count_arrays((source,), context=_CONTEXT)
+            finalize_count_arrays((source,))
 
     @pytest.mark.parametrize("dtype", ["int8", "int16", "int32", "int64", "float32", "float64"])
     def test_negative_storage_values_are_rejected_before_conversion(self, dtype: str) -> None:
         source = sparse.csr_array(np.array([[-1, 0, 1]], dtype=dtype))
         with pytest.raises(ReaderFormatError, match="nonnegative"):
-            finalize_count_arrays((source,), context=_CONTEXT)
+            finalize_count_arrays((source,))
         np.testing.assert_array_equal(source.data, [-1, 1])
         assert source.dtype == np.dtype(dtype)
 
     def test_floating_family_is_never_widened_but_mixed_storage_is(self) -> None:
         large = sparse.csr_array([[2**25 + 4]], dtype=np.float32)
         small = sparse.csr_array([[3]], dtype=np.float32)
-        assert all(
-            result.dtype == np.dtype(np.float32) for result in finalize_count_arrays((large, small), context=_CONTEXT)
-        )
-        mixed = finalize_count_arrays((large, sparse.csr_array([[3]], dtype=np.int32)), context=_CONTEXT)
+        assert all(result.dtype == np.dtype(np.float32) for result in finalize_count_arrays((large, small)))
+        mixed = finalize_count_arrays((large, sparse.csr_array([[3]], dtype=np.int32)))
         assert all(result.dtype == np.dtype(np.float64) for result in mixed)
         assert int(mixed[0].data[0]) == 2**25 + 4
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53"):
             finalize_count_arrays(
                 (sparse.csr_array([[2**60]], dtype=np.float64), sparse.csr_array([[1]], dtype=np.float32)),
-                context=_CONTEXT,
             )
 
     def test_family_dtype_includes_empty_arrays_and_ignores_order(self) -> None:
@@ -143,7 +127,7 @@ class TestFinalizeCountArrays:
         wide = sparse.csr_array([[2**24 + 1]], dtype=np.int32)
         empty = sparse.csr_array((1, 0), dtype=np.uint64)
         for family in ((ordinary, wide, empty), (empty, wide, ordinary)):
-            results = finalize_count_arrays(family, context=_CONTEXT)
+            results = finalize_count_arrays(family)
             assert all(result.dtype == np.dtype(np.float64) for result in results)
             assert [result.shape for result in results] == [array.shape for array in family]
 
@@ -157,7 +141,7 @@ class TestFinalizeCountArrays:
             ),
             shape=(1, 4),
         )
-        (result,) = finalize_count_arrays((source,), context=_CONTEXT)
+        (result,) = finalize_count_arrays((source,))
         assert result.nnz == 2
         np.testing.assert_array_equal(result.data, [0, 8])
         assert result.indices.dtype == source.indices.dtype
@@ -172,17 +156,17 @@ class TestFinalizeCountArrays:
         source = sparse.csr_array([[1, 0, 2]], dtype=np.float32)
         mocker.patch.object(source, "toarray", side_effect=AssertionError("densification"))
         mocker.patch.object(source, "astype", side_effect=AssertionError("unnecessary cast"))
-        assert finalize_count_arrays((source,), context=_CONTEXT)[0] is source
+        assert finalize_count_arrays((source,))[0] is source
 
     def test_validates_late_chunks(self, mocker: MockerFixture) -> None:
         mocker.patch("spatialdata_io.readers._utils.table.counts._VALIDATION_BATCH_SIZE", 2)
         source = sparse.csr_array([[1, 2, -3]], dtype=np.int32)
         with pytest.raises(ReaderFormatError, match="negative"):
-            finalize_count_arrays((source,), context=_CONTEXT)
+            finalize_count_arrays((source,))
 
     @pytest.mark.parametrize("shape", [(0, 4), (3, 0), (2, 3)])
     def test_zero_empty_counts(self, shape: tuple[int, int]) -> None:
-        (result,) = finalize_count_arrays((sparse.csr_array(shape, dtype=np.int64),), context=_CONTEXT)
+        (result,) = finalize_count_arrays((sparse.csr_array(shape, dtype=np.int64),))
         assert result.shape == shape
         assert result.nnz == 0
         assert result.dtype == np.dtype(np.float32)
@@ -190,19 +174,19 @@ class TestFinalizeCountArrays:
     def test_rejects_longdouble_beyond_float64_exact_integers(self) -> None:
         source = sparse.csr_array([[np.finfo(np.longdouble).max]], dtype=np.longdouble)
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53"):
-            finalize_count_arrays((source,), context=_CONTEXT)
+            finalize_count_arrays((source,))
 
 
 class TestCountBatchToCsr:
-    def test_rejects_integer_outside_exact_storage(self, tmp_path: Path) -> None:
+    def test_rejects_integer_outside_exact_storage(self) -> None:
         batch = pa.record_batch({"A": pa.array([2**53 + 1], pa.uint64())})
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53"):
-            count_batch_to_csr(batch, context=ReaderErrorContext("test", "counts"), path=tmp_path)
+            count_batch_to_csr(batch)
 
     @pytest.mark.parametrize(("value", "dtype"), [(0, "float32"), (2**24, "float32"), (2**24 + 1, "float64")])
-    def test_exact_projected_counts(self, value: int, dtype: str, tmp_path: Path) -> None:
+    def test_exact_projected_counts(self, value: int, dtype: str) -> None:
         batch = pa.record_batch({"B": pa.array([0, value], pa.uint64()), "A": pa.array([1, 0], pa.uint64())})
-        result = count_batch_to_csr(batch, context=ReaderErrorContext("test", "counts"), path=tmp_path)
+        result = count_batch_to_csr(batch)
         assert result.dtype == np.dtype(dtype)
         assert result.has_canonical_format
         assert result[0, 1] == 1

@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._positions import (
     _check_grid_size,
@@ -31,8 +31,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
-
-_CONTEXT = ReaderErrorContext("visium_hd", "test coordinates", "4.1.0")
 
 
 class TestGrid:
@@ -68,13 +66,13 @@ class TestReadGridShape:
         nested = pa.array([{"a": 90, "b": 91}] * len(table))
         pq.write_table(table.add_column(0, "extra", nested), path, row_group_size=12)
         mocker.patch.object(pq.ParquetFile, "iter_batches", side_effect=AssertionError("unexpected positions decoding"))
-        assert read_grid_shape(path, version=VERSION) == (3, 17)
+        assert read_grid_shape(path) == (3, 17)
 
     def test_projected_fallback(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
         path = _positions(tmp_path)
         pq.write_table(pq.read_table(path), path, write_statistics=["array_row"], row_group_size=32)
-        assert read_grid_shape(path, version=VERSION) == (17, 17)
+        assert read_grid_shape(path) == (17, 17)
 
     @pytest.mark.parametrize("invalid", ["empty", "null"])
     def test_invalid(self, tmp_path: Path, invalid: str) -> None:
@@ -89,19 +87,19 @@ class TestReadGridShape:
             )
         pq.write_table(table, path, write_statistics=False)
         with pytest.raises(ReaderFormatError):
-            read_grid_shape(path, version=VERSION)
+            read_grid_shape(path)
 
     def test_malformed_parquet(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "positions.parquet")
         path.write_bytes(b"not parquet")
         with pytest.raises(ReaderFormatError, match="positions Parquet"):
-            read_grid_shape(path, version=VERSION)
+            read_grid_shape(path)
 
 
 def _batches(path: ArtifactFile) -> list[tuple[pa.RecordBatch, np.ndarray]]:
-    with _open(path, version=VERSION) as source:
-        _check_grid_size(source, path, (17, 17), version=VERSION)
-        return list(_verified_batches(source, path, (17, 17), size_um=2, version=VERSION))
+    with _open(path) as source:
+        _check_grid_size(source, (17, 17))
+        return list(_verified_batches(source, (17, 17), size_um=2))
 
 
 class TestVerifiedBatches:
@@ -198,8 +196,8 @@ class TestReadPositions:
         assert_array_equal(result["pxl_col_in_fullres"], source["pxl_col_in_fullres"].to_numpy()[::-1])
         assert_array_equal(result["pxl_row_in_fullres"], source["pxl_row_in_fullres"].to_numpy()[::-1])
         # Even the partial far corner uses the whole bin's origin offset.
-        corners = apply_projective(HOMOGRAPHY, np.array([[0.0, 0.0], [factor - 1.0, factor - 1.0]]), context=_CONTEXT)
-        last = apply_projective(HOMOGRAPHY, np.array([[factor * (extent - 1.0)] * 2]), context=_CONTEXT)[0]
+        corners = apply_projective(HOMOGRAPHY, np.array([[0.0, 0.0], [factor - 1.0, factor - 1.0]]))
+        last = apply_projective(HOMOGRAPHY, np.array([[factor * (extent - 1.0)] * 2]))[0]
         assert_allclose(
             result.iloc[0][["pxl_col_in_fullres", "pxl_row_in_fullres"]].to_numpy(dtype=np.float64),
             last + (corners[1] - corners[0]) / 2,
@@ -234,7 +232,7 @@ class TestReadPositions:
             # The last partial bin contains only spot (16, 16). Neither its
             # captured centre nor the projected nominal centre is the vendor offset.
             point = 16.0 if mode == "clipped-edge" else 17.5
-            values[-1] = apply_projective(HOMOGRAPHY, np.array([[point, point]]), context=_CONTEXT)[0, 0]
+            values[-1] = apply_projective(HOMOGRAPHY, np.array([[point, point]]))[0, 0]
         pq.write_table(source.set_column(5, source.schema.field(5), pa.array(values)), path)
         with pytest.raises(ReaderFormatError, match="cross-bin registration"):
             read_positions(
@@ -285,7 +283,7 @@ class TestFitSlideFrame:
         with pytest.raises(ReaderFormatError, match="corrupt page") as error:
             fit_slide_frame(path, GRID_SHAPE, version=VERSION)
         assert source.closed
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
         assert isinstance(error.value.__cause__, pa.ArrowInvalid)
 
     def test_all_positions_reference(self, tmp_path: Path) -> None:

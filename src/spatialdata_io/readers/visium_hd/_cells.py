@@ -43,7 +43,7 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.table.counts import count_accumulation_dtype, finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.visium_hd._counts import read_counts, validate_nucleus_features
@@ -72,14 +72,11 @@ if TYPE_CHECKING:
 _BATCH_SIZE = 65_536
 
 
-def _aggregate_counts(  # noqa: PLR0913, RUF100 - Explicit operands, target size, source and version.
+def _aggregate_counts(
     counts: csr_array,
     rows: NDArray[np.int64],
     columns: NDArray[np.int64],
     observations: int,
-    path: ArtifactFile,
-    *,
-    version: str | None,
 ) -> csr_array:
     """Sum raw bin rows by nucleus, rejecting bounds that cannot guarantee exact integer sums."""
     if not rows.size:
@@ -89,11 +86,11 @@ def _aggregate_counts(  # noqa: PLR0913, RUF100 - Explicit operands, target size
     bound = int(counts.data.max(initial=0)) * int(contributing.max(initial=0))
     dtype = count_accumulation_dtype(bound)
     if dtype is None:
-        raise ReaderErrorContext("visium_hd", "nucleus aggregation", version).error(
-            path,
-            found="float64 exact-sum bound exceeds 2**53",
-            expected="maximum decoded count times maximum contributing bins at most 2**53",
+        message = (
+            "Expected maximum decoded count times maximum contributing bins at most 2**53. "
+            "Found float64 exact-sum bound exceeds 2**53."
         )
+        raise ReaderFormatError(message)
 
     # Let SciPy widen values during multiplication. Only narrow a source that
     # would otherwise force wider arithmetic, sharing its immutable structure.
@@ -106,15 +103,7 @@ def _aggregate_counts(  # noqa: PLR0913, RUF100 - Explicit operands, target size
     return as_csr_array(aggregated)
 
 
-def _mapping_rows(  # noqa: PLR0913 - Batch barcodes, source axis, shared coverage and diagnostics.
-    barcodes: pd.Index,
-    raw_names: pd.Index,
-    offset: int,
-    seen: NDArray[np.bool_],
-    *,
-    path: ArtifactFile,
-    context: ReaderErrorContext,
-) -> NDArray[np.int64]:
+def _mapping_rows(barcodes: pd.Index, raw_names: pd.Index, offset: int, seen: NDArray[np.bool_]) -> NDArray[np.int64]:
     """Match one mapping batch to raw 2 µm rows and mark them in the shared coverage mask.
 
     A batch matching the corresponding matrix slice already has distinct
@@ -130,7 +119,8 @@ def _mapping_rows(  # noqa: PLR0913 - Batch barcodes, source axis, shared covera
         invalid = np.any(indices < 0) or np.unique(indices).size != indices.size or np.any(seen[indices])
 
     if invalid:
-        raise context.error(path, found="unknown or repeated 2 µm barcode", expected="one mapping per raw 2 µm bin")
+        message = "Expected one mapping per raw 2 µm bin. Found unknown or repeated 2 µm barcode."
+        raise ReaderFormatError(message)
     seen[indices] = True
     return indices
 
@@ -149,8 +139,8 @@ def aggregate_nuclei(
     against all source nucleus IDs, including excluded cells. Only bins
     marked ``in_nucleus`` for a retained cell contribute to its expression.
     """
-    context = ReaderErrorContext("visium_hd", "nucleus aggregation", version)
-    mapping_context = ReaderErrorContext("visium_hd", "barcode mappings", version)
+    context = SourceIdentity("visium_hd", "nucleus aggregation", version)
+    mapping_context = SourceIdentity("visium_hd", "barcode mappings", version)
 
     source_rows: list[NDArray[np.int64]] = []
     target_rows: list[NDArray[np.int64]] = []
@@ -158,21 +148,21 @@ def aggregate_nuclei(
     seen = np.zeros(len(raw_names), dtype=np.bool_)
     offset = 0
 
-    with open_parquet(
-        mapping_file, MAPPINGS_SCHEMA, context=mapping_context, expected="a readable barcode mappings Parquet file"
-    ) as source:
+    with (
+        reading(mapping_context, mapping_file),
+        open_parquet(mapping_file, MAPPINGS_SCHEMA, expected="a readable barcode mappings Parquet file") as source,
+    ):
         for batch in source.iter_batches(batch_size=_BATCH_SIZE, columns=MAPPINGS_SCHEMA.names):
-            members = validate_mappings(batch, mapping_file, context=mapping_context)
+            members = validate_mappings(batch)
             barcodes = pd.Index(batch.column("square_002um"), dtype=raw_names.dtype)
-            indices = _mapping_rows(barcodes, raw_names, offset, seen, path=mapping_file, context=context)
+            indices = _mapping_rows(barcodes, raw_names, offset, seen)
             offset += len(barcodes)
 
             assigned: pd.Index[str] = pd.Index(batch.column("cell_id"), dtype=population_names.dtype)
             nonnull = assigned.dropna().unique()
-            if not pd.Index(parse_cell_barcodes(nonnull, mapping_file, version=version)).isin(known_cell_ids).all():
-                raise context.error(
-                    mapping_file, found="unknown mapped cell ID", expected="all assigned cells in nucleus geometry"
-                )
+            if not pd.Index(parse_cell_barcodes(nonnull)).isin(known_cell_ids).all():
+                message = "Expected all assigned cells in nucleus geometry. Found unknown mapped cell ID."
+                raise ReaderFormatError(message)
 
             # Validate every assignment above, but look up only bins that
             # can contribute. Most sites on a sparse slide have no owner.
@@ -181,15 +171,17 @@ def aggregate_nuclei(
             source_rows.append(indices[members][keep])
             target_rows.append(cells[keep])
 
-    if not seen.all():
-        raise context.error(mapping_file, found="incomplete barcode mappings", expected="one mapping per raw 2 µm bin")
+        if not seen.all():
+            message = "Expected one mapping per raw 2 µm bin. Found incomplete barcode mappings."
+            raise ReaderFormatError(message)
 
     # Complete coverage of a nonempty raw matrix guarantees at least one batch,
     # even when every batch contributes zero bins.
     rows = np.concatenate(target_rows)
     columns = np.concatenate(source_rows)
-    aggregated = _aggregate_counts(raw.X, rows, columns, len(population_names), raw.path, version=version)
-    return finalize_count_arrays((aggregated,), context=context, path=raw.path)[0]
+    with reading(context, raw.path):
+        aggregated = _aggregate_counts(raw.X, rows, columns, len(population_names))
+        return finalize_count_arrays((aggregated,))[0]
 
 
 def _select_cells(
@@ -201,9 +193,10 @@ def _select_cells(
     retained = cells.retained(policy)
     selected = retained[rows]
     if not selected.any():
-        raise ReaderErrorContext("visium_hd", "segmentation", cells.context.detected_version).error(
-            cells.path, found="empty selected population", expected="at least one retained cell"
-        )
+        message = "Expected at least one retained cell. Found empty selected population."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, SourceIdentity("visium_hd", "segmentation", cells.context.version), cells.path)
+        raise failure
     return cells.linked(rows[selected]), selected, None if owners is None else retained[owners]
 
 
@@ -232,7 +225,8 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
     target = source.nuclei
     nuclei = read_boundaries(target.path, frame, kind="nucleus", version=version) if target is not None else None
     population = read_counts(source.counts, version=version)
-    population.obs["instance_id"] = parse_cell_barcodes(population.obs.index, source.counts, version=version)
+    with reading(SourceIdentity("visium_hd", "cell barcodes", version), source.counts):
+        population.obs["instance_id"] = parse_cell_barcodes(population.obs.index)
     ids = pd.Index(population.obs["instance_id"])
     nucleus_rows = nuclei.rows_for(ids) if isinstance(target, CountedNuclei) and nuclei is not None else None
     if raw is not None:
@@ -247,18 +241,17 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
         # A second table needs independent annotations. Both tables may finalize their axes in place.
         shared = isinstance(target, CountedNuclei)
         complete = selected.all()
-        tables["cell_table"] = link_table(
-            population.X if complete else population.X[selected],
-            population.obs.loc[selected] if shared or not complete else population.obs,
-            population.var.copy() if shared else population.var,
-            "cell_boundaries",
-            linked.shapes.index,
-            centres=linked.centroids,
-            position="vendor cell centroid",
-            counts_path=source.counts,
-            version=version,
-            make_var_names_unique=make_var_names_unique,
-        )
+        with reading(SourceIdentity("visium_hd", "count matrix", version), source.counts):
+            tables["cell_table"] = link_table(
+                population.X if complete else population.X[selected],
+                population.obs.loc[selected] if shared or not complete else population.obs,
+                population.var.copy() if shared else population.var,
+                "cell_boundaries",
+                linked.shapes.index,
+                centres=linked.centroids,
+                position="vendor cell centroid",
+                make_var_names_unique=make_var_names_unique,
+            )
     if nuclei is None or target is None:
         return shapes, tables
 
@@ -267,9 +260,10 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
         retained &= retained_owners
     selected = retained if nucleus_rows is None else retained[nucleus_rows]
     if not selected.any():
-        raise nuclei.context.error(
-            nuclei.path, found="empty selected population", expected="at least one retained nucleus"
-        )
+        message = "Expected at least one retained nucleus. Found empty selected population."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, nuclei.context, nuclei.path)
+        raise failure
     if isinstance(target, NucleusBoundaries):
         shapes["nucleus_boundaries"] = nuclei.shapes.loc[selected]
         return shapes, tables
@@ -281,16 +275,15 @@ def read_segmentations(  # noqa: PLR0913 - Selected source populations, frame an
     shapes["nucleus_boundaries"] = linked.shapes
     obs = population.obs if selected.all() else population.obs.loc[selected]
     counts = aggregate_nuclei(raw, target.mappings, obs.index, nuclei.shapes.index, version=version)
-    tables["nucleus_table"] = link_table(
-        counts,
-        obs,
-        population.var,
-        "nucleus_boundaries",
-        linked.shapes.index,
-        centres=linked.centroids,
-        position="vendor nucleus centroid",
-        counts_path=raw.path,
-        version=version,
-        make_var_names_unique=make_var_names_unique,
-    )
+    with reading(SourceIdentity("visium_hd", "count matrix", version), raw.path):
+        tables["nucleus_table"] = link_table(
+            counts,
+            obs,
+            population.var,
+            "nucleus_boundaries",
+            linked.shapes.index,
+            centres=linked.centroids,
+            position="vendor nucleus centroid",
+            make_var_names_unique=make_var_names_unique,
+        )
     return shapes, tables

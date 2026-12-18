@@ -25,7 +25,7 @@ from spatialdata.transformations import Scale
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._explorer.alignment import AlignmentKeypoints, read_global_transformation
 from spatialdata_io.readers._explorer.images import read_post_run_image
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import require_file
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_CONTEXT = ReaderErrorContext("xenium", "aligned image")
+_CONTEXT = SourceIdentity("xenium", "aligned image")
 
 
 def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretation and raster options.
@@ -179,17 +179,18 @@ def xenium_aligned_image(  # noqa: PLR0913, RUF100 - Explicit source interpretat
         message = "An explicit keypoint_model requires keypoints_file."
         raise ValueError(message)
 
-    image = require_file(image_file, context=_CONTEXT)
-    alignment: ArtifactFile | AlignmentKeypoints | None = None
-    if keypoints_file is not None:
-        keypoints = require_file(keypoints_file, context=_CONTEXT)
-        alignment = (
-            AlignmentKeypoints(keypoints)
-            if keypoint_model is None
-            else AlignmentKeypoints(keypoints, model=keypoint_model)
-        )
-    elif alignment_file is not None:
-        alignment = require_file(alignment_file, context=_CONTEXT)
+    with reading(_CONTEXT):
+        image = require_file(image_file)
+        alignment: ArtifactFile | AlignmentKeypoints | None = None
+        if keypoints_file is not None:
+            keypoints = require_file(keypoints_file)
+            alignment = (
+                AlignmentKeypoints(keypoints)
+                if keypoint_model is None
+                else AlignmentKeypoints(keypoints, model=keypoint_model)
+            )
+        elif alignment_file is not None:
+            alignment = require_file(alignment_file)
 
     transformation: BaseTransformation = (
         Scale([pixel_size, pixel_size], axes=("y", "x"))

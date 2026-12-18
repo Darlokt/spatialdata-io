@@ -24,7 +24,7 @@ import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.ome import require_matching_pixel_sizes
 from spatialdata_io.readers.steinbock._schemas import (
     IMAGE_METADATA_CONTEXT,
@@ -38,13 +38,13 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.steinbock._schemas import ImageMetadata
 
 
-_GRID = ReaderErrorContext("steinbock", "acquisition grid")
+_GRID = SourceIdentity("steinbock", "acquisition grid")
 
 
 def read_image_metadata(path: ArtifactFile, selected: set[str]) -> dict[str, ImageMetadata]:
     """Return the normalized ``images.csv`` records of the ``selected`` image names."""
-    with open_csv_stream(path, context=IMAGE_METADATA_CONTEXT) as source:
-        types = image_metadata_types(csv_header(path, source=source, context=IMAGE_METADATA_CONTEXT), path)
+    with reading(IMAGE_METADATA_CONTEXT, path), open_csv_stream(path) as source:
+        types = image_metadata_types(csv_header(source))
         source.seek(0)
         table = pacsv.read_csv(
             source,
@@ -55,7 +55,8 @@ def read_image_metadata(path: ArtifactFile, selected: set[str]) -> dict[str, Ima
                 column_types=types, include_columns=types.names, null_values=[""], strings_can_be_null=False
             ),
         )
-    return normalize_image_metadata(table, selected, path)
+    with reading(IMAGE_METADATA_CONTEXT, path):
+        return normalize_image_metadata(table, selected)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,12 +93,14 @@ class Grid:
     def add_metadata(self, row: ImageMetadata, *, source: Literal["images.csv", "H5AD"], path: ArtifactFile) -> None:
         """Compare input channel counts across declarations, allowing filtered OME planes."""
         if row.shape != self.shape or (self._count is not None and row.count != self._count):
-            raise _GRID.error(
-                path,
-                found=f"{source} {self.acquisition.name} YX {row.shape}, num_channels {row.count}",
-                expected=f"raster YX {self.shape}"
-                + (f" and images.csv num_channels {self._count}" if self._count is not None else ""),
+            channels = f" and images.csv num_channels {self._count}" if self._count is not None else ""
+            message = (
+                f"Expected raster YX {self.shape}{channels}. "
+                f"Found {source} {self.acquisition.name} YX {row.shape}, num_channels {row.count}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _GRID, path)
+            raise failure
         self._count = row.count
         if row.spacing_um is not None:
             self.add_sizes(row.spacing_um, source=source, path=path)
@@ -115,14 +118,12 @@ class Grid:
         extents over rounded image OME spacing and the CSV over embedded extents.
         """
         for origin, reference in self._sizes.items():
-            require_matching_pixel_sizes(
-                sizes,
-                reference,
-                axes="xy",
-                context=_GRID,
-                path=path,
-                expected=f"{source} and {origin} calibration in agreement for {self.acquisition.name}",
-            )
+            with reading(SourceIdentity("steinbock", f"{source} and {origin}"), path):
+                require_matching_pixel_sizes(
+                    sizes,
+                    reference,
+                    axes="xy",
+                )
 
         self._sizes[source] = sizes
         x, y = sizes
@@ -130,11 +131,13 @@ class Grid:
             return
         for axis, n, s in zip("XY", reversed(self.shape), (x, y), strict=True):
             if s * 0.5 <= 0 or not math.isfinite(n * s):
-                raise _GRID.error(
-                    path,
-                    found=f"{self.acquisition.name} {source} {axis} size {n}, spacing {s}",
-                    expected="positive finite first pixel centre and outer edge",
+                message = (
+                    f"Expected positive finite first pixel centre and outer edge. "
+                    f"Found {self.acquisition.name} {source} {axis} size {n}, spacing {s}."
                 )
+                failure = ReaderFormatError(message)
+                add_source_note(failure, _GRID, path)
+                raise failure
 
         # Prefer acquisition extents to OME rounding, with the CSV authoritative.
         if (

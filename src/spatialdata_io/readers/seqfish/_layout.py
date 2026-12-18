@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 Element = Literal["table", "dapi_image", "cell_labels", "transcripts", "cell_boundaries", "cell_circles"]
 DEFAULT_ELEMENTS: tuple[Element, ...] = ("table", "dapi_image", "cell_labels", "transcripts", "cell_boundaries")
-_CONTEXT = ReaderErrorContext("seqfish", "ROI layout")
+_CONTEXT = SourceIdentity("seqfish", "ROI layout")
 _COUNTS = "_CellxGene.csv"
 _CELLS = "_CellCoordinates.csv"
 _EVENTS = "_TranscriptList.csv"
@@ -107,7 +107,8 @@ def discover_layout(
     follow lexical prefix order. Resolve each requested product within its
     own ROI and reject collisions after repairing the output names.
     """
-    root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
+    with reading(_CONTEXT):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     suffixes = {
         suffix
         for kind in (_PRIMARY if rois is not None or elements == "all" else elements)
@@ -117,19 +118,23 @@ def discover_layout(
     if elements == "all" and rois is None:
         suffixes.discard(_COUNTS)
 
-    entries = {entry.name for entry in list_directory(root.path, context=_CONTEXT)}
+    entries = {entry.name for entry in list_directory(root.path)}
     prefixes = {name.removesuffix(suffix) for name in entries for suffix in suffixes if name.endswith(suffix)}
 
     if rois is None:
         if not prefixes:
-            raise _CONTEXT.error(
-                root.path,
-                found="no ROI files for the selection",
-                expected=f"ROI prefixes followed by one of {sorted(suffixes)!r}",
+            message = (
+                f"Expected ROI prefixes followed by one of {sorted(suffixes)!r}. Found no ROI files for the selection."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _CONTEXT, root.path)
+            raise failure
         rois = tuple(sorted(prefixes))
     elif unknown := sorted(set(rois) - prefixes):
-        raise _CONTEXT.error(root.path, found=f"unknown ROIs {unknown!r}", expected=f"ROIs in {sorted(prefixes)!r}")
+        message = f"Expected ROIs in {sorted(prefixes)!r}. Found unknown ROIs {unknown!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, root.path)
+        raise failure
 
     def products(prefix: str) -> frozenset[Element]:
         """Require both cell files for a table even when points use the count header."""
@@ -140,18 +145,21 @@ def discover_layout(
             kind for kind, primary in _PRIMARY.items() if all(prefix + part in entries for part in primary)
         )
         if not available:
-            raise _CONTEXT.error(
-                root.path, found=f"no available elements for {prefix!r}", expected="at least one supported ROI product"
-            )
+            message = f"Expected at least one supported ROI product. Found no available elements for {prefix!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _CONTEXT, root.path)
+            raise failure
         return available
 
     layouts = tuple(_roi_layout(root, prefix, products(prefix), single=len(rois) == 1) for prefix in rois)
     if conflicts := colliding_element_names(roi.key(kind) for roi in layouts for kind in sorted(roi.elements)):
-        raise _CONTEXT.error(
-            root.path,
-            found=f"ROIs {rois!r} produce keys {conflicts!r} equal ignoring case",
-            expected="distinct repaired ROI names for keys and frames",
+        message = (
+            f"Expected distinct repaired ROI names for keys and frames. "
+            f"Found ROIs {rois!r} produce keys {conflicts!r} equal ignoring case."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, root.path)
+        raise failure
     return SeqfishLayout(root, layouts)
 
 
@@ -161,7 +169,8 @@ def _roi_layout(root: DatasetRoot, prefix: str, elements: frozenset[Element], *,
     def artifact(suffix: str) -> ArtifactFile:
         """Resolve a case-sensitive filename using the original ROI prefix."""
         role = suffix[1:].split(".", maxsplit=1)[0]
-        return root.file(prefix + suffix, context=ReaderErrorContext("seqfish", role))
+        with reading(SourceIdentity("seqfish", role)):
+            return root.file(prefix + suffix)
 
     name = sanitize_element_name(prefix, source="seqfish: the ROI file prefix", parameter=None)
     expression = None

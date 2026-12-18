@@ -19,39 +19,36 @@ in fixed-then-moving order as float64 before fitting.
 from __future__ import annotations
 
 from io import BytesIO
-from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
 from spatialdata_io.readers._utils.csv.header import csv_header
-
-if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 ALIGNMENT_TYPES = pa.schema([(str(index), pa.float64()) for index in range(3)])
 KEYPOINT_TYPES = pa.schema([(name, pa.float64()) for name in ("fixedX", "fixedY", "alignmentX", "alignmentY")])
 
 
-def is_keypoint_header(first_record: bytes, *, path: ArtifactFile, context: ReaderErrorContext) -> bool:
+def is_keypoint_header(first_record: bytes) -> bool:
     """Distinguish a named landmark header from a numeric first matrix row."""
     # Repeated matrix coefficients are legal. Only test for duplicate names
     # when the record could be a keypoint header.
     if not all(name.encode() in first_record for name in KEYPOINT_TYPES.names):
         return False
     with BytesIO(first_record) as source:
-        names = csv_header(path, context=context, source=source)
+        names = csv_header(source)
     return all(name in names for name in KEYPOINT_TYPES.names)
 
 
-def validate_keypoint_header(names: tuple[str, ...], *, path: ArtifactFile, context: ReaderErrorContext) -> None:
+def validate_keypoint_header(names: tuple[str, ...]) -> None:
     """Require the four landmark fields and nonempty names, allowing extra annotations."""
     missing = [name for name in KEYPOINT_TYPES.names if name not in names]
     if "" in names:
-        raise context.error(path, found=f"columns {names!r}", expected="nonempty keypoint column names")
+        message = f"Expected nonempty keypoint column names. Found columns {names!r}."
+        raise ReaderFormatError(message)
     if missing:
-        raise context.error(
-            path,
-            found=f"missing columns {missing!r} in {list(names)!r}",
-            expected="the four keypoint fields and nonempty column names",
+        message = (
+            f"Expected the four keypoint fields and nonempty column names. "
+            f"Found missing columns {missing!r} in {list(names)!r}."
         )
+        raise ReaderFormatError(message)

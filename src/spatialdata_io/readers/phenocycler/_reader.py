@@ -32,7 +32,7 @@ from spatialdata_io.readers._akoya._labels import read_mask
 from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.names import colliding_element_names, validate_element_name
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -213,7 +213,7 @@ def _assemble(
                 options=raster,
                 channel_names=coordinates,
                 placement=grid,
-                context=ReaderErrorContext("phenocycler", product),
+                context=SourceIdentity("phenocycler", product),
             )
             products[product] = {"key": key, **scan_attributes(scan, coordinates)}
             versions.add(scan.format_version)
@@ -221,7 +221,7 @@ def _assemble(
         if region.mask is not None:
             key = region.prefix + "instance_labels"
             labels[key] = read_mask(
-                region.mask, grid, options=raster, context=ReaderErrorContext("phenocycler", "segmentation mask")
+                region.mask, grid, options=raster, context=SourceIdentity("phenocycler", "segmentation mask")
             )
             matrix = region.mask.to_image or ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
             products["instance_labels"] = {"key": key, "labels_to_image": [list(row) for row in matrix]}

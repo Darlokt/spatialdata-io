@@ -6,10 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.membership import TableLinkage, validate_instances
-
-_CONTEXT = ReaderErrorContext(reader="test_reader", artifact="cell table", detected_version="1")
 
 
 def _observations(
@@ -92,7 +90,6 @@ class TestValidateInstances:
             validate_instances(
                 obs,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
                 targets={},
             )
 
@@ -104,7 +101,6 @@ class TestValidateInstances:
             validate_instances(
                 obs,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
                 targets={},
             )
 
@@ -118,7 +114,6 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("cells",), "region", "instance"),
-            context=_CONTEXT,
             targets={},
         )
 
@@ -142,7 +137,6 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("cells",), "region", "instance"),
-            context=_CONTEXT,
             targets={},
         )
 
@@ -152,7 +146,6 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("a", "b"), "region", "instance"),
-            context=_CONTEXT,
             targets={},
         )
 
@@ -167,7 +160,6 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("cells",), "region", "instance"),
-            context=_CONTEXT,
             targets={"cells": target},
         )
         pd.testing.assert_index_equal(target, before, exact=True)
@@ -177,7 +169,6 @@ class TestValidateInstances:
             validate_instances(
                 _observations(),
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
                 targets={"cells": pd.Index([], dtype=np.int64)},
             )
 
@@ -192,7 +183,6 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("a", "b"), "region", "instance"),
-            context=_CONTEXT,
             targets={"a": target},
         )
 
@@ -214,7 +204,6 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("a", "b"), "region", "instance"),
-            context=_CONTEXT,
             targets=targets,
         )
 
@@ -229,7 +218,6 @@ class TestValidateInstances:
             validate_instances(
                 obs,
                 TableLinkage(("a", "b"), "region", "instance"),
-                context=_CONTEXT,
                 targets={
                     "a": pd.Index(np.asarray([1], dtype=np.int64)),
                     "b": pd.Index(np.asarray([maximum - 1], dtype=np.uint64)),
@@ -256,7 +244,6 @@ class TestValidateInstances:
             validate_instances(
                 obs,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
                 targets={"cells": target},
             )
 
@@ -278,7 +265,6 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("cells",), "region", "instance"),
-            context=_CONTEXT,
             targets={"cells": target},
         )
 
@@ -288,6 +274,5 @@ class TestValidateInstances:
         validate_instances(
             obs,
             TableLinkage(("cells",), "region", "instance"),
-            context=_CONTEXT,
             targets={"cells": pd.Index(["1", "01"])},
         )

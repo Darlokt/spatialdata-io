@@ -7,10 +7,9 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 
-_CONTEXT = ReaderErrorContext(reader="example", artifact="annotations", detected_version="1")
 _INTEGER_TYPES = [pa.int8(), pa.int16(), pa.int32(), pa.int64(), pa.uint8(), pa.uint16(), pa.uint32(), pa.uint64()]
 
 
@@ -36,7 +35,7 @@ class TestPrepareAnndataDataframe:
         source = [*values, None] if nullable else values
         frame = pd.DataFrame({"id": pd.Series(source, dtype=pd.ArrowDtype(arrow_type)).array})
 
-        result = prepare_anndata_dataframe(frame, context=_CONTEXT)
+        result = prepare_anndata_dataframe(frame)
 
         assert result is frame
         if nullable:
@@ -54,7 +53,7 @@ class TestPrepareAnndataDataframe:
         values = [True, False, None] if nullable else [True, False]
         frame = pd.DataFrame({"flag": pd.Series(values, dtype=pd.ArrowDtype(pa.bool_())).array})
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame["flag"].dtype == (pd.BooleanDtype() if nullable else np.dtype(np.bool_))
         assert frame["flag"].iloc[:2].tolist() == [True, False]
@@ -72,7 +71,7 @@ class TestPrepareAnndataDataframe:
         arrow = pa.array(expected, type=arrow_type, from_pandas=False)
         frame = pd.DataFrame({"value": pd.Series(arrow, dtype=pd.ArrowDtype(arrow_type)).array})
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame["value"].dtype == dtype
         np.testing.assert_array_equal(
@@ -87,13 +86,12 @@ class TestPrepareAnndataDataframe:
         np.testing.assert_array_equal(frame["value"].isna(), [False, True, False])
 
         with pytest.raises(ReaderFormatError, match="explicit schema authorization") as error:
-            prepare_anndata_dataframe(frame, context=_CONTEXT)
+            prepare_anndata_dataframe(frame)
 
-        assert error.value.context is _CONTEXT
         assert "column 'value'" in str(error.value)
         assert isinstance(frame["value"].dtype, pd.ArrowDtype)
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT, allow_float_nulls=True)
+        prepare_anndata_dataframe(frame, allow_float_nulls=True)
 
         assert frame["value"].dtype == np.dtype(f"float{arrow_type.bit_width}")
         np.testing.assert_array_equal(frame["value"].to_numpy(), [1.25, np.nan, np.nan])
@@ -103,7 +101,7 @@ class TestPrepareAnndataDataframe:
         """Keep lexical identifiers, Unicode, whitespace, empty strings, and nulls."""
         frame = pd.DataFrame({"text": pd.Series(["001", "  β ", "", None], dtype=pd.ArrowDtype(arrow_type)).array})
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame["text"].dtype == pd.StringDtype(storage="pyarrow")
         assert frame["text"].tolist() == ["001", "  β ", "", pd.NA]
@@ -124,7 +122,7 @@ class TestPrepareAnndataDataframe:
         numeric = frame["integer"].to_numpy(copy=False)
         index = frame.index
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame.index is index
         for name, array in unchanged.items():
@@ -142,7 +140,7 @@ class TestPrepareAnndataDataframe:
         index = pd.Index(pd.Series(values, dtype=pd.ArrowDtype(arrow_type)).array, name="source_id")
         frame = pd.DataFrame({"value": [3, 4, 5]}, index=index)
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame.index.name == "source_id"
         assert frame.index.tolist() == [*values[:2], pd.NA]
@@ -157,7 +155,7 @@ class TestPrepareAnndataDataframe:
         expected = index.tolist()
         frame = pd.DataFrame(index=index)
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert isinstance(frame.index, pd.MultiIndex)
         assert frame.index.tolist() == expected
@@ -170,7 +168,7 @@ class TestPrepareAnndataDataframe:
         index = pd.MultiIndex.from_tuples([(1, "b"), (2, "a")])
         frame = pd.DataFrame(index=index)
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame.index is index
 
@@ -191,9 +189,8 @@ class TestPrepareAnndataDataframe:
         frame = pd.DataFrame({"unsupported": pd.Series([None], dtype=pd.ArrowDtype(arrow_type)).array})
 
         with pytest.raises(ReaderFormatError, match="column 'unsupported'") as error:
-            prepare_anndata_dataframe(frame, context=_CONTEXT)
+            prepare_anndata_dataframe(frame)
 
-        assert error.value.context is _CONTEXT
         assert str(arrow_type) in str(error.value)
 
     def test_unsupported_index_reports_its_name(self) -> None:
@@ -203,7 +200,7 @@ class TestPrepareAnndataDataframe:
         )
 
         with pytest.raises(ReaderFormatError, match="index 'bad_index'"):
-            prepare_anndata_dataframe(frame, context=_CONTEXT)
+            prepare_anndata_dataframe(frame)
 
     @pytest.mark.parametrize("arrow_type", [*_INTEGER_TYPES, pa.bool_(), pa.float32(), pa.float64(), pa.string()])
     def test_empty_columns_keep_declared_types(self, arrow_type: pa.DataType) -> None:
@@ -215,7 +212,7 @@ class TestPrepareAnndataDataframe:
             else np.dtype(arrow_type.to_pandas_dtype())
         )
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame.empty
         assert frame["empty"].dtype == expected
@@ -227,7 +224,7 @@ class TestPrepareAnndataDataframe:
         )
         frame.columns = pd.Index(["duplicate", "duplicate"])
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame.columns.tolist() == ["duplicate", "duplicate"]
         assert frame.iloc[:, 0].dtype == np.dtype(np.int16)
@@ -239,7 +236,7 @@ class TestPrepareAnndataDataframe:
         source = pa.chunked_array([[2**64 - 1], [2**63 + 1]], type=pa.uint64())
         frame = pd.DataFrame({"id": pd.Series(source, dtype=pd.ArrowDtype(pa.uint64())).array})
 
-        prepare_anndata_dataframe(frame, context=_CONTEXT)
+        prepare_anndata_dataframe(frame)
 
         assert frame["id"].dtype == np.dtype(np.uint64)
         assert frame["id"].tolist() == [2**64 - 1, 2**63 + 1]

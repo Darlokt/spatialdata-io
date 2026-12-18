@@ -12,7 +12,7 @@ import pytest
 from scipy import sparse
 from spatialdata.models import get_table_keys
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.mcmicro import _tables as mcmicro_tables
 from spatialdata_io.readers.mcmicro._rasters import ImageGrid
@@ -153,8 +153,7 @@ class TestReadTable:
         source = _quantification(tmp_path, "s", text)
         with pytest.raises(ReaderFormatError, match=match) as caught:
             _table(replace(source, dtype=np.dtype(np.uint8)))
-        assert caught.value.context == ReaderErrorContext("mcmicro", "quantification")
-        assert caught.value.path == source.path
+        assert any(str(source.path) in note for note in caught.value.__notes__)
 
     def test_duplicate_ids_across_batches_fail_at_final_linkage(self, tmp_path: Path, mocker: MockerFixture) -> None:
         mocker.patch.object(mcmicro_tables, "_BATCH_BYTES", 128)
@@ -162,10 +161,8 @@ class TestReadTable:
         source = _quantification(tmp_path, "s", text)
         with pytest.raises(ReaderFormatError, match=r"duplicate \(region, instance\) pairs") as caught:
             _table(source)
-        assert caught.value.context.reader == "mcmicro"
-        assert caught.value.context.artifact == "cell table"
-        assert "s_seg_cell" in caught.value.found
-        assert "7" in caught.value.found
+        assert "s_seg_cell" in str(caught.value)
+        assert "7" in str(caught.value)
 
     def test_tables_share_one_schema(self, tmp_path: Path) -> None:
         first = _quantification(tmp_path, "s1", _HEADER + "1,1,0,0,0,1,a\n")
@@ -200,7 +197,7 @@ class TestReadTable:
         source = _quantification(tmp_path, "s", _HEADER + "1,1,0,0,0,1," + "x" * 1024 + "\n")
         with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
             _table(source)
-        assert caught.value.path == source.path
+        assert any(str(source.path) in note for note in caught.value.__notes__)
 
 
 class TestReadMeasurements:
@@ -223,8 +220,7 @@ class TestReadMeasurements:
         else:
             with pytest.raises(ReaderFormatError, match=r"nonfinite|malformed CSV") as caught:
                 _table(source_table)
-            assert caught.value.context.reader == "mcmicro"
-            assert caught.value.path == path
+            assert any(str(path) in note for note in caught.value.__notes__)
         assert source.closed
 
     def test_open_error_preserves_type_and_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -244,8 +240,7 @@ class TestCalibratedMeasurements:
         second = replace(second, grid=ImageGrid("core_2", (10, 10), (1e308, 3), "core_2"))
         with pytest.raises(ReaderFormatError, match="nonfinite physical positions in 'core_2'") as caught:
             _table(first, second)
-        assert caught.value.path == second.path
-        assert caught.value.context == ReaderErrorContext("mcmicro", "quantification")
+        assert any(str(second.path) in note for note in caught.value.__notes__)
 
 
 def test_mixed_calibration_keeps_only_native_frames(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from spatialdata_io.experimental.pyxa._layout import Element, FullCounts, ImageOnly, RnaRegion, discover_layout
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from tests.integration.experimental.pyxa._fixtures import write_export
 
@@ -96,11 +96,10 @@ class TestDiscoverLayout:
         layout = _rna(root)
         assert layout.format_version == "v12"
         assert isinstance(layout.expression, FullCounts)
-        assert layout.expression.counts.context.detected_version == "v12"
         (root / "cell_metadata_v12.csv").write_text("cell_id,other\n", encoding="utf-8")
         with pytest.raises(ReaderFormatError, match="missing columns") as error:
             _rna(root)
-        assert error.value.context.detected_version == "v12"
+        assert any("v12" in note for note in error.value.__notes__)
 
     def test_does_not_alias_two_different_numeric_filename_spellings(self, tmp_path: Path) -> None:
         root = write_export(tmp_path, complete=False)
@@ -143,7 +142,7 @@ class TestDiscoverLayout:
             _rna(tmp_path)
         assert error.value.filename == str(tmp_path)
         assert error.value.errno == errno.ENOENT
-        assert "region layout" in str(error.value)
+        assert any("region layout" in note for note in error.value.__notes__)
 
     def test_split_selected_roles(self, tmp_path: Path) -> None:
         root = write_export(tmp_path)
@@ -170,7 +169,7 @@ class TestDiscoverLayout:
         sibling.touch()
         (directory / "zarr.json").symlink_to(sibling)
         with pytest.raises(ReaderFormatError, match="outside"):
-            selected.store.file("zarr.json", context=ReaderErrorContext("pyxa", "mosaic"))
+            selected.store.file("zarr.json")
         target = link_outside_root(archive)
         with pytest.raises(ReaderFormatError, match="outside"):
             _image(root, archive.name)
@@ -188,7 +187,7 @@ class TestDiscoverLayout:
         assert layout.mosaic is not None
         assert layout.mosaic.path == root / "mosaic_3d.ome.zarr.zip"
         assert layout.geometry is not None
-        assert layout.geometry.context.detected_version == "v1"
+        assert layout.geometry.context.version == "v1"
 
     def test_external_instrument_parent_uses_logical_names(self, tmp_path: Path) -> None:
         source = write_export(tmp_path / "blobs", split=True)

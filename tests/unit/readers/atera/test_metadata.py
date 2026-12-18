@@ -62,7 +62,7 @@ class TestReadManifest:
 
         with pytest.raises(ReaderFormatError, match=expected) as error:
             read_manifest(ArtifactFile(path))
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize(
         ("raw", "expected"),
@@ -77,7 +77,7 @@ class TestReadManifest:
         path.write_bytes(raw)
         with pytest.raises(ReaderFormatError, match=expected) as error:
             read_manifest(ArtifactFile(path))
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_accepts_exact_byte_limit(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)
@@ -94,7 +94,7 @@ class TestRequiredReference:
 
         assert reference == IMAGE_ENTRY
         assert context.artifact == "images.morphology_2d_filepath"
-        assert context.detected_version == "1.2"
+        assert context.version == "1.2"
 
     @pytest.mark.parametrize("explorer", [None, {}, {"cells_zarr_filepath": 10}, {"cells_zarr_filepath": " "}])
     def test_rejects_nontext_or_missing_reference(self, tmp_path: Path, explorer: object) -> None:
@@ -106,7 +106,7 @@ class TestRequiredReference:
 
         with pytest.raises(ReaderFormatError, match="nonempty native artifact path") as error:
             manifest.required_reference("explorer_files", "cells_zarr_filepath")
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
 
 class TestCscReference:
@@ -140,6 +140,5 @@ class TestSpacing:
         path.write_text(json.dumps(data))
         manifest = read_manifest(ArtifactFile(path))
 
-        with pytest.raises(ReaderFormatError, match="positive finite length in µm") as error:
+        with pytest.raises(ReaderFormatError, match="positive finite length in µm"):
             manifest.spacing(field)
-        assert error.value.context.artifact == field

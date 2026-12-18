@@ -39,7 +39,7 @@ from spatialdata_io.readers._akoya._images import QpiScan, scan_attributes
 from spatialdata_io.readers._akoya._labels import read_mask
 from spatialdata_io.readers._akoya._transforms import scan_placements, validate_xy_affine
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.axes import validate_data_axes
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff.selection import validate_tiff_index
@@ -442,7 +442,7 @@ def _assemble(
                 products["fullres_image"] = {"key": ref.image_key, "source_region": ref.region}
             if ref.mask:
                 mask = read_mask(
-                    ref.mask, placement, options=options, context=ReaderErrorContext("codex", "segmentation mask")
+                    ref.mask, placement, options=options, context=SourceIdentity("codex", "segmentation mask")
                 )
                 labels[ref.label_key] = mask
                 mask_dtype = (mask["scale0"]["image"] if isinstance(mask, DataTree) else mask).dtype

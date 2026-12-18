@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dask.array as da
@@ -14,7 +13,7 @@ from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _images
@@ -23,12 +22,14 @@ from spatialdata_io.readers.xenium._layout import MorphologyImage
 from tests.integration.readers.xenium import _fixtures as fx
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pytest_mock import MockerFixture
 
     from spatialdata_io.readers._utils.image.options import RasterOptions
 
 DEFAULT_OPTIONS = make_raster_options()
-CONTEXT = ReaderErrorContext("xenium", "morphology focus image", "6.0.0")
+CONTEXT = SourceIdentity("xenium", "morphology focus image", "6.0.0")
 
 
 def _focus_set(directory: Path, channels: tuple[str, ...]) -> tuple[MorphologyImage, np.ndarray]:
@@ -101,10 +102,8 @@ class TestReadMorphology:
     def test_pixel_size_must_match_experiment(self, tmp_path: Path) -> None:
         images, _ = _focus_set(tmp_path, ("DAPI",))
 
-        with pytest.raises(ReaderFormatError, match=r"0\.2 µm from experiment\.xenium") as caught:
+        with pytest.raises(ReaderFormatError, match=r"0\.2 µm from experiment\.xenium"):
             _read(images, pixel_size=0.2)
-
-        assert caught.value.context == CONTEXT
 
     def test_linked_set_must_equal_the_directory(self, tmp_path: Path) -> None:
         images, _ = _focus_set(tmp_path, fx.FOCUS_FOUR)
@@ -139,7 +138,7 @@ class TestReadMorphology:
         path = tmp_path / "plain.tif"
         tifffile.imwrite(path, np.zeros(fx.SHAPE, dtype=np.uint16))
 
-        with pytest.raises(ReaderFormatError, match="one OME image series; found a TIFF without OME metadata"):
+        with pytest.raises(ReaderFormatError, match="TIFF without OME metadata"):
             _read(MorphologyImage(ArtifactFile(path), path.name, frozenset({path.name})))
 
     def test_requires_one_series(self, tmp_path: Path) -> None:
@@ -148,7 +147,7 @@ class TestReadMorphology:
             writer.write(np.zeros(fx.SHAPE, dtype=np.uint16), metadata={"axes": "YX", "Channel": {"Name": ["DAPI"]}})
             writer.write(np.zeros(fx.SHAPE, dtype=np.uint16), metadata={"axes": "YX", "Channel": {"Name": ["DAPI"]}})
 
-        with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series"):
+        with pytest.raises(ReaderFormatError, match="2 TIFF series"):
             _read(MorphologyImage(ArtifactFile(path), path.name, frozenset({path.name})))
 
     def test_declared_axes_that_cannot_become_cyx_are_malformed(self, tmp_path: Path) -> None:
@@ -190,9 +189,6 @@ class TestReadMorphology:
             _read(images, raster=make_raster_options((4, 8)))
 
 
-GRID_CONTEXT = ReaderErrorContext("xenium", "pixel grid", "6.0.0")
-
-
 class TestCheckGrid:
     """Masks and morphology images share one calibrated pixel grid."""
 
@@ -204,13 +200,11 @@ class TestCheckGrid:
         assert isinstance(image, DataTree)
         assert isinstance(labels, DataArray)
 
-        check_grid({"morphology_focus": image, "cell_labels": labels}, Path("bundle"), GRID_CONTEXT)
+        check_grid({"morphology_focus": image, "cell_labels": labels})
 
     def test_unequal_grids_raise(self) -> None:
         image = Image2DModel.parse(np.zeros((2, 8, 6), dtype=np.float32), dims=("c", "y", "x"))
         labels = Labels2DModel.parse(da.zeros((8, 5), dtype=np.uint32), dims=("y", "x"))
 
-        with pytest.raises(ReaderFormatError, match="masks and morphology images on one pixel grid") as caught:
-            check_grid({"morphology_focus": image, "cell_labels": labels}, Path("bundle"), GRID_CONTEXT)
-
-        assert caught.value.context == GRID_CONTEXT
+        with pytest.raises(ReaderFormatError, match="masks and morphology images on one pixel grid"):
+            check_grid({"morphology_focus": image, "cell_labels": labels})

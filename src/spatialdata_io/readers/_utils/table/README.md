@@ -117,9 +117,8 @@ see [imported sparse duplicates](#imported-sparse-duplicates).
 
 ## Owned AnnData normalization
 
-Use `read_owned_h5ad(path)` from `table.h5ad` to read an
-in-memory table. AnnData decoding errors retain their type and gain a note
-with the reader, artifact and path. The table may contain dense values or
+Read an in-memory table with `anndata.read_h5ad(path)`. At the call site,
+preserve AnnData decoding errors and add a note identifying the source. The table may contain dense values or
 legacy sparse matrices. After the reader's final mutations, normalize its
 primary expression and any explicitly documented count layers in place.
 

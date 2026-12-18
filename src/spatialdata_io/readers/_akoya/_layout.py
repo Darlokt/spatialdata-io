@@ -21,11 +21,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 _EXTENSION = re.compile(r"(?:\.er\.qptiff|\.qptiff|\.ome\.tiff?|\.tiff?)$", re.IGNORECASE)
 
@@ -55,28 +56,28 @@ class ScanGroup:
     extended: tuple[Path, ...]
     ordinary: tuple[Path, ...]
 
-    def preferred(self, context: ReaderErrorContext) -> Path:
+    def preferred(self) -> Path:
         """Choose the extended scan when available."""
-        return self._unique(self.extended or self.ordinary, context)
+        return self._unique(self.extended or self.ordinary)
 
-    def companion(self, context: ReaderErrorContext) -> Path:
+    def companion(self) -> Path:
         """Require one ordinary encoding beside the extended reference."""
         if not self.extended or not self.ordinary:
-            raise context.error(
-                self.parent,
-                found=f"incomplete pair for {self.stem!r}",
-                expected="an extended .er.qptiff reference and ordinary .qptiff companion",
+            message = (
+                f"Expected an extended .er.qptiff reference and ordinary .qptiff companion. "
+                f"Found incomplete pair for {self.stem!r}."
             )
-        return self._unique(self.ordinary, context)
+            raise ReaderFormatError(message)
+        return self._unique(self.ordinary)
 
-    def _unique(self, paths: tuple[Path, ...], context: ReaderErrorContext) -> Path:
+    def _unique(self, paths: tuple[Path, ...]) -> Path:
         """Require one file at the chosen bit depth and report all ties together."""
         if len(paths) != 1:
-            raise context.error(
-                self.parent,
-                found=f"multiple files at the same bit-depth rank: {paths}",
-                expected="one file for the selected encoding",
+            message = (
+                f"Expected one file for the selected encoding. "
+                f"Found multiple files at the same bit-depth rank: {paths}."
             )
+            raise ReaderFormatError(message)
         return paths[0]
 
 

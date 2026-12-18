@@ -25,7 +25,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -430,7 +430,7 @@ def _raw_elements(
     for population, product in populations.items():
         name = population_stem(population)
         source = product.source
-        context = ReaderErrorContext("stereoseq", f"{name} counts", source.version)
+        context = SourceIdentity("stereoseq", f"{name} counts", source.version)
         table = product.table
         table.obsm["spatial"] = product.coordinates
 
@@ -452,16 +452,16 @@ def _raw_elements(
                 )
                 shapes[target] = geometry
                 index = geometry.index
-                table = select_cells(table, index, context=context, path=source.file)
+                with reading(context, source.file):
+                    table = select_cells(table, index)
 
-        finalize_positions(
-            table,
-            source.grid.resolution,
-            position,
-            calibration=f"GEF resolution = {source.grid.resolution} nm per grid unit",
-            context=context,
-            path=source.file,
-        )
-        tables[name + "_table"] = link_table(table, target, index, context=context, path=source.file)
+        with reading(context, source.file):
+            finalize_positions(
+                table,
+                source.grid.resolution,
+                position,
+                calibration=f"GEF resolution = {source.grid.resolution} nm per grid unit",
+            )
+            tables[name + "_table"] = link_table(table, target, index)
 
     return points, shapes, tables

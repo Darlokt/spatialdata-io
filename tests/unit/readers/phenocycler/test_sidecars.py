@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.phenocycler._sidecars import read_sidecars
 
@@ -17,11 +17,9 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.metadata.json import JsonValue
 
-_CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
-
 
 def _read(source: Path, *names: str) -> dict[str, JsonValue]:
-    path = require_file(source, context=_CONTEXT)
+    path = require_file(source)
     return read_sidecars(
         path if path.suffix == ".xpd" else None,
         path if path.suffix == ".csv" else None,
@@ -53,8 +51,8 @@ class TestReadSidecars:
                 path,
                 "CD3",
             )
-        assert exc.value.context.detected_version == "5"
-        assert exc.value.path == path
+        assert any("5" in note for note in exc.value.__notes__)
+        assert any(str(path) in note for note in exc.value.__notes__)
 
     @pytest.mark.parametrize("suffix", [".csv", ".xpd"])
     def test_sidecar_size_is_bounded(self, tmp_path: Path, mocker: MockerFixture, suffix: str) -> None:

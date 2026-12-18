@@ -42,18 +42,17 @@ from xarray import DataTree
 from spatialdata_io.readers._explorer.alignment import image_metadata, image_registration
 from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from xarray import DataArray
 
     from spatialdata_io.readers._explorer.alignment import ImageRegistration
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers.xenium._layout import MorphologyImage, XeniumLayout
@@ -63,7 +62,7 @@ _PIXEL_SIZE_RTOL = 1e-9
 
 
 def read_morphology(
-    image: MorphologyImage, *, pixel_size: float | None, raster: RasterOptions, context: ReaderErrorContext
+    image: MorphologyImage, *, pixel_size: float | None, raster: RasterOptions, context: SourceIdentity
 ) -> tuple[DataArray | DataTree, float]:
     """Return one lazy CYX morphology image and its full-resolution pitch in micrometres.
 
@@ -77,20 +76,29 @@ def read_morphology(
     ValueError
         If ``raster`` requests more downsampling than the image extent allows.
     """
-    metadata = inspect_tiff(image.entry, context=context)
+    with reading(context, image.entry):
+        metadata = inspect_tiff(image.entry)
 
-    selection = select_level(metadata, None, 0, context=context)
+    with reading(context, metadata.path):
+        selection = select_level(metadata, None, 0)
     # Inspection pairs every series with one OME image, so only OME's absence remains.
     if metadata.ome is None:
-        raise context.error(image.entry, found="a TIFF without OME metadata", expected="one OME image series")
+        message = "Expected one OME image series. Found a TIFF without OME metadata."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, image.entry)
+        raise failure
     pixels = metadata.ome.images[selection.series].pixels
 
     names = [channel.name for channel in pixels.channels]
     if any(not name for name in names) or len(set(names)) != len(names):
-        raise context.error(image.entry, found=f"channel names {names!r}", expected="unique nonempty OME channel names")
+        message = f"Expected unique nonempty OME channel names. Found channel names {names!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, image.entry)
+        raise failure
 
     if pixel_size is None:
-        pixel_size = ome_pitch(pixels.physical_size_x, pixels.physical_size_y, context=context, path=image.entry)
+        with reading(context, image.entry):
+            pixel_size = ome_pitch(pixels.physical_size_x, pixels.physical_size_y)
 
     for size, unit in (
         (pixels.physical_size_x, pixels.physical_size_x_unit),
@@ -101,11 +109,10 @@ def read_morphology(
             or unit != UnitsLength.MICROMETER
             or not math.isclose(size, pixel_size, rel_tol=_PIXEL_SIZE_RTOL)
         ):
-            raise context.error(
-                image.entry,
-                found=f"physical pixel size {size} {unit}",
-                expected=f"{pixel_size} µm from experiment.xenium",
-            )
+            message = f"Expected {pixel_size} µm from experiment.xenium. Found physical pixel size {size} {unit}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, image.entry)
+            raise failure
 
     # A block without a file reference lives in the entry file itself. Names are
     # compared, not resolved paths, so symlinked files keep their bundle names.
@@ -114,23 +121,26 @@ def read_morphology(
         for block in pixels.tiff_data_blocks
     }
     if linked != image.members:
-        raise context.error(
-            image.entry,
-            found=f"OME-linked files {sorted(linked)}",
-            expected=f"exactly the OME-TIFF files {sorted(image.members)}",
+        message = (
+            f"Expected exactly the OME-TIFF files {sorted(image.members)}. Found OME-linked files {sorted(linked)}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, image.entry)
+        raise failure
 
-    lazy = read_tiff(selection, context=context)
+    lazy = read_tiff(selection, identity=context)
     try:
         data = normalize_raster_axes(lazy.data, lazy.axes, target_axes=("c", "y", "x"), add_missing=("c",))
     except ValueError as cause:
-        raise context.error(
-            image.entry, found=str(cause), expected="channel, Y and X axes with only singleton other axes"
-        ) from cause
+        message = f"Expected channel, Y and X axes with only singleton other axes. Found {cause!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, image.entry)
+        raise failure from cause
     if data.shape[0] != len(names):
-        raise context.error(
-            image.entry, found=f"{data.shape[0]} channels for {len(names)} names", expected="one OME name per channel"
-        )
+        message = f"Expected one OME name per channel. Found {data.shape[0]} channels for {len(names)} names."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, image.entry)
+        raise failure
 
     scale_factors = raster.image_scale_factors(data, element="the morphology image")
     model = Image2DModel.parse(
@@ -167,7 +177,8 @@ def build_images(
             images[name], pitch = read_morphology(image, pixel_size=pixel_size, raster=raster, context=context)
             pitches.append(pitch)
 
-    check_grid(labels | images, layout.root.path, layout.experiment.context("pixel grid"))
+    with reading(layout.experiment.context("pixel grid")):
+        check_grid(labels | images)
 
     # A cell index may have been opened only to check transcript assignments.
     # Those coordinates are already physical and need no mask calibration.
@@ -208,8 +219,9 @@ def _scale0_shape(element: DataArray | DataTree) -> tuple[int, ...]:
     return tuple(element.shape)
 
 
-def check_grid(rasters: dict[str, DataArray | DataTree], root: Path, context: ReaderErrorContext) -> None:
+def check_grid(rasters: dict[str, DataArray | DataTree]) -> None:
     """Require all selected masks and morphology images to share the same full-resolution YX shape."""
     grids = {name: _scale0_shape(element)[-2:] for name, element in rasters.items()}
     if len(set(grids.values())) > 1:
-        raise context.error(root, found=f"grids {grids}", expected="masks and morphology images on one pixel grid")
+        message = f"Expected masks and morphology images on one pixel grid. Found grids {grids}."
+        raise ReaderFormatError(message)

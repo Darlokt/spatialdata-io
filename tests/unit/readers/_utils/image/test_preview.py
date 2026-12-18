@@ -2,28 +2,20 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.preview import PreviewReference, validate_preview_grid
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-
-_CONTEXT = ReaderErrorContext("visium_hd", "lowres image", "4.0.1")
-_PATH = ArtifactFile(Path("preview.png"))
 
 
 class TestValidatePreviewGrid:
     def test_standalone_preview(self) -> None:
-        validate_preview_grid((1, 1), 1e-308, context=_CONTEXT, path=_PATH)
+        validate_preview_grid((1, 1), 1e-308)
 
     @pytest.mark.parametrize("scale", [0.0, -1.0, float("inf"), float("nan"), 1e-308])
     def test_invalid_standalone_extent(self, scale: float) -> None:
-        with pytest.raises(ReaderFormatError, match="finite preview extent") as error:
-            validate_preview_grid((1, 2), scale, context=_CONTEXT, path=_PATH)
-        assert error.value.context == _CONTEXT
-        assert error.value.path == _PATH
+        with pytest.raises(ReaderFormatError, match="finite preview extent"):
+            validate_preview_grid((1, 2), scale)
 
     @pytest.mark.parametrize(
         ("shape", "scale", "reference"),
@@ -37,7 +29,7 @@ class TestValidatePreviewGrid:
     def test_inclusive_rounding_and_padding(
         self, shape: tuple[int, int], scale: float, reference: PreviewReference
     ) -> None:
-        validate_preview_grid(shape, scale, reference=reference, context=_CONTEXT, path=_PATH)
+        validate_preview_grid(shape, scale, reference=reference)
 
     @pytest.mark.parametrize(
         ("shape", "scale", "reference"),
@@ -51,7 +43,5 @@ class TestValidatePreviewGrid:
     )
     def test_incompatible_grid(self, shape: tuple[int, int], scale: float, reference: PreviewReference) -> None:
         with pytest.raises(ReaderFormatError, match=reference.name) as error:
-            validate_preview_grid(shape, scale, reference=reference, context=_CONTEXT, path=_PATH)
-        assert error.value.context == _CONTEXT
-        assert error.value.path == _PATH
+            validate_preview_grid(shape, scale, reference=reference)
         assert f"{shape[0]} by {shape[1]} pixels" in str(error.value)

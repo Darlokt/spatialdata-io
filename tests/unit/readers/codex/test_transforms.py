@@ -108,7 +108,7 @@ class TestReadExperiment:
         with pytest.raises(ReaderFormatError, match="positive") as caught:
             read_experiment(ArtifactFile(path))
 
-        assert caught.value.context.detected_version == "1.7.0.6"
+        assert any("1.7.0.6" in note for note in caught.value.__notes__)
 
     def test_huge_integer_resolution(self, tmp_path: Path) -> None:
         path = tmp_path / "experiment.json"
@@ -124,7 +124,7 @@ class TestReadExperiment:
         with pytest.raises(ReaderFormatError, match="representable positive micrometre scale") as caught:
             read_experiment(ArtifactFile(path))
 
-        assert caught.value.context.detected_version == "1.7.0.6"
+        assert any("1.7.0.6" in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         "metadata",

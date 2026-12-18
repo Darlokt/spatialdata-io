@@ -43,7 +43,7 @@ from spatialdata_io._positions import PositionDescriptions, set_position_metadat
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -53,7 +53,6 @@ from spatialdata_io.readers.mcmicro._schemas import (
     CELL_ID,
     CENTROIDS,
     MARKER_NAME,
-    MARKERS_CONTEXT,
     QUANTIFICATION_CONTEXT,
     REGION_KEY,
     QuantificationColumns,
@@ -75,7 +74,7 @@ _BATCH_BYTES = 1024 * 1024
 _NATIVE_FRAME_SUFFIX = "_regionprops_indices"
 _NATIVE_POSITION = "source_regionprops_centroid_zero_based_pixel_index_centres"
 _PHYSICAL_POSITION = "source_regionprops_centroid_in_raster_corner_frame"
-_TABLE_CONTEXT = ReaderErrorContext("mcmicro", "cell table")
+_TABLE_CONTEXT = SourceIdentity("mcmicro", "cell table")
 # Columns whose names the reader relies on or generates; source columns that
 # equal one ignoring case are renamed rather than these.
 _READER_OBS_COLUMNS = (REGION_KEY, CELL_ID, "spatial_frame", "spatial_pixel_frame")
@@ -119,15 +118,13 @@ def _read_measurements(
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
 
-    with open_csv_stream(path, context=QUANTIFICATION_CONTEXT) as handle:
-        header = csv_header(path, context=QUANTIFICATION_CONTEXT, source=handle)
+    with reading(QUANTIFICATION_CONTEXT, path), open_csv_stream(path) as handle:
+        header = csv_header(handle)
         if columns is None:
-            columns = quantification_columns(header, features, path, options)
+            columns = quantification_columns(header, features, options)
         elif set(header) != set(columns.types.names):
-            raise QUANTIFICATION_CONTEXT.error(
-                path, found=f"columns {header!r}", expected=f"the shared MCQuant schema {columns.types.names!r}"
-            )
-
+            message = f"Expected the shared MCQuant schema {columns.types.names!r}. Found columns {header!r}."
+            raise ReaderFormatError(message)
         annotation_names = [CELL_ID, *columns.morphology, *columns.text]
         handle.seek(0)
         with pacsv.open_csv(
@@ -142,17 +139,14 @@ def _read_measurements(
             ),
         ) as reader:
             for batch in reader:
-                validate_measurements(batch, columns, source.dtype, path, source.grid.shape)
-
+                validate_measurements(batch, columns, source.dtype, source.grid.shape)
                 dense = np.asarray(batch.select(columns.features).to_tensor(row_major=True))
                 # Projection fixes shape and dtype, so a failed CSR conversion means a nonfinite intensity.
                 try:
                     blocks.append(as_csr_array(dense))
                 except ValueError as error:
-                    raise QUANTIFICATION_CONTEXT.error(
-                        path, found="nonfinite marker intensities", expected="finite float64 marker intensities"
-                    ) from error
-
+                    message = "Expected finite float64 marker intensities. Found nonfinite marker intensities."
+                    raise ReaderFormatError(message) from error
                 annotations.append(batch.select(annotation_names))
 
     schema = pa.schema([columns.types.field(name) for name in annotation_names])
@@ -192,18 +186,18 @@ def read_measurements(sources: list[Quantification], panel: MarkerPanel, options
             measurements.append(region)
 
     if not measurements:
-        raise QUANTIFICATION_CONTEXT.error(
-            sources[0].path, found="no quantified cells", expected="at least one MCQuant row"
-        )
+        message = "Expected at least one MCQuant row. Found no quantified cells."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, QUANTIFICATION_CONTEXT, sources[0].path)
+        raise failure
     return measurements
 
 
 def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnData:
     """Finalize coordinates, annotations and linkage after target construction."""
     columns = measurements[0].columns
-    validate_position_columns(
-        columns, multiple=len({m.source.grid.name for m in measurements}) > 1, path=measurements[0].source.path
-    )
+    with reading(QUANTIFICATION_CONTEXT, measurements[0].source.path):
+        validate_position_columns(columns, multiple=len({m.source.grid.name for m in measurements}) > 1)
     regions = [m.source.key for m in measurements]
 
     obs, spatial = _observations(measurements, regions)
@@ -221,12 +215,13 @@ def build_table(measurements: list[Measurements], panel: MarkerPanel) -> ad.AnnD
     embeddings, descriptions = _positions(obs, spatial, measurements)
     table = ad.AnnData(
         X=expression,
-        obs=prepare_anndata_dataframe(obs, context=_TABLE_CONTEXT, allow_float_nulls=True),
-        var=prepare_anndata_dataframe(var, context=MARKERS_CONTEXT),
+        obs=prepare_anndata_dataframe(obs, allow_float_nulls=True),
+        var=prepare_anndata_dataframe(var),
     )
     table.obsm.update(embeddings)
     set_position_metadata(table, descriptions)
-    return parse_linked_table(table, TableLinkage(tuple(regions), REGION_KEY, CELL_ID), context=_TABLE_CONTEXT)
+    with reading(_TABLE_CONTEXT):
+        return parse_linked_table(table, TableLinkage(tuple(regions), REGION_KEY, CELL_ID))
 
 
 def _physical_positions(
@@ -245,13 +240,12 @@ def _physical_positions(
     offset = 0
     for measurement, spacing in calibrated:
         stop = offset + measurement.annotations.num_rows
-        scale_regionprops_centroids(
-            physical[offset:stop],
-            spacing,
-            frame=measurement.source.grid.frame,
-            context=QUANTIFICATION_CONTEXT,
-            path=measurement.source.path,
-        )
+        with reading(QUANTIFICATION_CONTEXT, measurement.source.path):
+            scale_regionprops_centroids(
+                physical[offset:stop],
+                spacing,
+                frame=measurement.source.grid.frame,
+            )
         offset = stop
     return physical
 

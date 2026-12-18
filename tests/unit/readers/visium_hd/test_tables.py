@@ -10,7 +10,6 @@ import pytest
 from scipy.sparse import csr_array
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd import _tables as tables
 
 if TYPE_CHECKING:
@@ -33,8 +32,6 @@ class TestLinkTable:
                 centres=None,
                 make_var_names_unique=True,
                 position="vendor cell centroid",
-                counts_path=ArtifactFile(tmp_path / "matrix.h5"),
-                version="4.1.0",
             )
             assert result.uns["spatialdata_attrs"]["region"] == "boundaries"
             assert not result.obsm

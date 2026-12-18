@@ -2,7 +2,7 @@
 
 Readers declare types and call :mod:`pyarrow.csv` directly. :func:`csv_header`
 rejects duplicate names. :func:`open_csv_stream` owns a plain or gzip stream
-and reports parse errors with reader context. :func:`csv_errors` supplies the
+and translates Arrow parsing failures. :func:`csv_errors` supplies the
 same diagnostics for borrowed streams and buffers.
 
 :func:`read_csv_blocks` builds lazy Arrow-backed Dask partitions from plain CSV.

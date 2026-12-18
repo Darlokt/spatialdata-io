@@ -18,14 +18,12 @@ References
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
 
 type Family = Literal["integer_ids", "hex_ids", "polygon_sets"]
 
@@ -40,21 +38,21 @@ _FAMILIES: dict[int, Family] = {
 _FIELDS = ("major_version", "minor_version", "patch_version")
 # XOA 1.0/1.1 software strings, e.g. "Xenium-1.0.1" or "xenium-1.0.2".
 _UNVERSIONED_SOFTWARE = re.compile(r"[Xx]enium-1\.[01](?:\.\d+)*(?:-.*)?")
-_CONTEXT = ReaderErrorContext("xenium", "experiment.xenium")
 
 
-def _field(experiment: Mapping[str, object], name: str, path: Path) -> int | None:
+def _field(experiment: Mapping[str, object], name: str) -> int | None:
     """Read one optional nonnegative version component from experiment metadata."""
     value = experiment.get(name)
     if value is None:
         return None
     # bool is an int subclass but never a version number.
     if type(value) is not int or value < 0:
-        raise _CONTEXT.error(path, found=f"{name} = {value!r}", expected="a non-negative integer format version field")
+        message = f"Expected a non-negative integer format version field. Found {name} = {value!r}."
+        raise ReaderFormatError(message)
     return value
 
 
-def detect_version(experiment: Mapping[str, object], software: str, *, path: Path) -> tuple[str | None, Family]:
+def detect_version(experiment: Mapping[str, object], software: str) -> tuple[str | None, Family]:
     """Return the dotted format version and bundle family of one parsed ``experiment.xenium``.
 
     Parameters
@@ -64,8 +62,6 @@ def detect_version(experiment: Mapping[str, object], software: str, *, path: Pat
     software
         Its validated ``analysis_sw_version``, used only to accept bundles that
         predate the version fields.
-    path
-        Source file for error context.
 
     Returns
     -------
@@ -81,30 +77,30 @@ def detect_version(experiment: Mapping[str, object], software: str, *, path: Pat
         If the fields are malformed, partially present, absent for software other
         than XOA 1.0/1.1, or name an unsupported major version (0 or 7+).
     """
-    major, minor, patch = (_field(experiment, name, path) for name in _FIELDS)
+    major, minor, patch = (_field(experiment, name) for name in _FIELDS)
 
     if major is None and minor is None and patch is None:
         if _UNVERSIONED_SOFTWARE.fullmatch(software) is None:
-            raise _CONTEXT.error(
-                path,
-                found=f"no format version fields with analysis_sw_version {software!r}",
-                expected="major_version and minor_version, which only XOA 1.0/1.1 bundles omit",
+            message = (
+                f"Expected major_version and minor_version, which only XOA 1.0/1.1 bundles omit. "
+                f"Found no format version fields with analysis_sw_version {software!r}."
             )
+            raise ReaderFormatError(message)
         return None, "integer_ids"
 
     if major is None or minor is None:
-        raise _CONTEXT.error(
-            path,
-            found=f"partial format version {dict(zip(_FIELDS, (major, minor, patch), strict=True))}",
-            expected="both major_version and minor_version",
+        message = (
+            f"Expected both major_version and minor_version. "
+            f"Found partial format version {dict(zip(_FIELDS, (major, minor, patch), strict=True))}."
         )
+        raise ReaderFormatError(message)
 
     version = ".".join(str(field) for field in (major, minor, patch) if field is not None)
     family = _FAMILIES.get(major)
     if family is None:
-        raise replace(_CONTEXT, detected_version=version).error(
-            path,
-            found=f"unsupported format major version {major}",
-            expected="a documented format major version 1-6 (XOA 1.2-4.x and Xenium Ranger outputs)",
+        message = (
+            f"Expected a documented format major version 1-6 (XOA 1.2-4.x and Xenium Ranger outputs). "
+            f"Found unsupported format major version {major} in {version}."
         )
+        raise ReaderFormatError(message)
     return version, family

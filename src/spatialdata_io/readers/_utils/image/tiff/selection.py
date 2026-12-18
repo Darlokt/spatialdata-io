@@ -3,8 +3,7 @@
 A TIFF can hold several image series (for example a stack and its label, or
 unrelated acquisitions), and each series several pyramid levels. Readers never
 pick the first of several series silently: without an explicit selection a
-file must hold exactly one series. The selectors raise ``IndexError`` with
-the reader's context when an explicit index is out of range.
+file must hold exactly one series. The selectors raise ``IndexError`` when an explicit index is out of range.
 """
 
 from __future__ import annotations
@@ -12,12 +11,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     import dask.array as da
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.raster import SampleColor
     from spatialdata_io.readers._utils.image.tiff.metadata import TiffLevelMetadata, TiffMetadata, TiffPageMetadata
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -116,7 +114,6 @@ def select_level(
     level: int,
     /,
     *,
-    context: ReaderErrorContext,
     option: str | None = None,
 ) -> TiffLevelSelection:
     """Select a series and level from the closed TIFF inspection records.
@@ -129,8 +126,6 @@ def select_level(
         A validated caller selection, or ``None`` for the file's only series.
     level
         Validated zero-based pyramid level within the resolved series.
-    context
-        Owning reader and artifact for ambiguity and range errors.
     option
         Public option that selects a series, named in the error; ``None`` for
         readers without one.
@@ -150,33 +145,30 @@ def select_level(
     if series is None:
         if len(metadata.series) != 1:
             expected = "one TIFF series" if option is None else f"one TIFF series or an explicit {option} selection"
-            raise context.error(metadata.path, found=f"{len(metadata.series)} TIFF series", expected=expected)
+            message = f"Expected {expected}. Found {len(metadata.series)} TIFF series."
+            raise ReaderFormatError(message)
         series = 0
     if not 0 <= series < len(metadata.series):
         error = IndexError(f"TIFF series index {series} is outside [0, {len(metadata.series)}).")
-        add_reader_context(error, context=context, path=metadata.path)
         raise error
     levels = metadata.series[series].levels
     if not 0 <= level < len(levels):
         error = IndexError(f"TIFF level index {level} is outside [0, {len(levels)}) for series {series}.")
-        add_reader_context(error, context=context, path=metadata.path)
         raise error
     return TiffLevelSelection(metadata, series, level, levels[level])
 
 
-def select_page(metadata: TiffMetadata, page: int, /, *, context: ReaderErrorContext) -> TiffPageSelection:
+def select_page(metadata: TiffMetadata, page: int, /) -> TiffPageSelection:
     """Select a zero-based top-level IFD from a TIFF inspected with physical pages.
 
     The page index follows file order, independently of logical series and
     pyramid levels. An absent physical inspection raises ``ValueError`` and an
-    index outside the range raises ``IndexError``, both with source context.
+    index outside the range raises ``IndexError``.
     """
     if metadata.pages is None:
         error = ValueError("A TIFF page selection needs metadata inspected with include_pages=True.")
-        add_reader_context(error, context=context, path=metadata.path)
         raise error
     if not 0 <= page < len(metadata.pages):
         error = IndexError(f"TIFF page index {page} is outside [0, {len(metadata.pages)}).")
-        add_reader_context(error, context=context, path=metadata.path)
         raise error
     return TiffPageSelection(metadata.path, metadata.pages[page])

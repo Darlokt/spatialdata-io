@@ -27,24 +27,21 @@ import pandas as pd
 import pyarrow as pa
 
 from spatialdata_io._positions import POSITIONS_KEY, set_position_metadata
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
-from spatialdata_io.readers.stereoseq._schemas import ANALYSIS_CONTEXT, EXPRESSION_LAYERS, decode_strings, schema_error
+from spatialdata_io.readers.stereoseq._schemas import ANALYSIS_CONTEXT, EXPRESSION_LAYERS, decode_strings
 from spatialdata_io.readers.stereoseq._transforms import physical_positions
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     import numpy as np
     import numpy.typing as npt
     from scipy.sparse import csr_array
 
     from spatialdata_io._positions import FixedFrame
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
     from spatialdata_io.readers._utils.table.owned import SparseDuplicateSummary
     from spatialdata_io.readers.stereoseq._analysis import AnalysisResult
@@ -59,18 +56,17 @@ def arrow_column(values: npt.NDArray[np.generic]) -> pd.api.extensions.Extension
     return pd.arrays.ArrowExtensionArray(pa.array(native, type=pa.from_numpy_dtype(native.dtype)))
 
 
-def feature_annotations(records: npt.NDArray[np.void], schema: FeatureSchema, path: ArtifactFile) -> pd.DataFrame:
+def feature_annotations(records: npt.NDArray[np.void], schema: FeatureSchema) -> pd.DataFrame:
     """Normalize feature identity while preserving source order and metadata."""
-    identities = decode_strings(records[schema.identity], path, "feature identities")
+    identities = decode_strings(records[schema.identity], "feature identities")
     if any(not value for value in identities) or len(set(identities)) != len(identities):
-        raise schema_error(
-            path, "feature identities", found=repr(identities[:5]), expected="nonempty unique source identities"
-        )
+        message = f"feature identities. Expected nonempty unique source identities. Found {identities[:5]!r}."
+        raise ReaderFormatError(message)
 
     frame = pd.DataFrame(index=pd.Index(identities))
     frame[schema.identity] = pd.array(identities, dtype="string[pyarrow]")
     if schema.name is not None:
-        frame[schema.name] = pd.array(decode_strings(records[schema.name], path, "geneName"), dtype="string[pyarrow]")
+        frame[schema.name] = pd.array(decode_strings(records[schema.name], "geneName"), dtype="string[pyarrow]")
     for name in schema.columns:
         frame[name] = arrow_column(records[name])
     return frame
@@ -87,7 +83,7 @@ def count_table(
     return table
 
 
-def select_cells(table: ad.AnnData, retained: pd.Index, *, context: ReaderErrorContext, path: Path) -> ad.AnnData:
+def select_cells(table: ad.AnnData, retained: pd.Index) -> ad.AnnData:
     """Keep the rows of cells whose contours survived the geometry policy.
 
     Counts are re-finalized because dropping rows can make float32 exact again.
@@ -97,29 +93,32 @@ def select_cells(table: ad.AnnData, retained: pd.Index, *, context: ReaderErrorC
         return table
     keep = table.obs_names.isin(selected)
     if not table.obs_names[keep].equals(selected):
-        raise context.error(path, found="inconsistent retained cells", expected="selected targets in source order")
+        message = "Expected selected targets in source order. Found inconsistent retained cells."
+        raise ReaderFormatError(message)
     table = table[keep].copy()
     layers = ("exon",) if "exon" in table.layers else ()
     completed = finalize_count_arrays(
         (cast("csr_array", table.X), *(cast("csr_array", table.layers[name]) for name in layers)),
-        context=context,
-        path=path,
     )
     table.X = completed[0]
     table.layers.update(zip(layers, completed[1:], strict=True))
     return table
 
 
-def finalize_positions(  # noqa: PLR0913 - position meaning and error context are separate inputs.
-    table: ad.AnnData, pitch_nm: int, position: str, *, calibration: str, context: ReaderErrorContext, path: Path
+def finalize_positions(
+    table: ad.AnnData,
+    pitch_nm: int,
+    position: str,
+    *,
+    calibration: str,
 ) -> None:
     """Preserve the native XY array and describe both grid and physical coordinates."""
     if "spatial_grid" in table.obsm or POSITIONS_KEY in table.uns:
-        raise context.error(
-            path,
-            found="reserved obsm['spatial_grid'] or uns['spatialdata_io_positions']",
-            expected="available destinations for native coordinates and physical declarations",
+        message = (
+            "Expected available destinations for native coordinates and physical declarations. "
+            "Found reserved obsm['spatial_grid'] or uns['spatialdata_io_positions']."
         )
+        raise ReaderFormatError(message)
 
     # Producers validated exact 32-bit grid values and a pitch of at most 64
     # bits, so the float64 product is always finite.
@@ -144,13 +143,11 @@ def finalize_positions(  # noqa: PLR0913 - position meaning and error context ar
     set_position_metadata(table, {"spatial": physical_description, "spatial_grid": native_description})
 
 
-def link_table(  # noqa: PLR0913 - Target, IDs and source context are shared, only H5ADs carry palettes.
+def link_table(
     table: ad.AnnData,
     target: str,
     index: pd.Index,
     *,
-    context: ReaderErrorContext,
-    path: Path,
     palettes: CategoricalPalettes | None = None,
 ) -> ad.AnnData:
     """Add the linkage columns once, then validate exact target membership."""
@@ -161,24 +158,21 @@ def link_table(  # noqa: PLR0913 - Target, IDs and source context are shared, on
     # values, but never replace a conflicting annotation with an invented link.
     for column, expected in (("region", target), ("instance_id", instances)):
         if column in obs and not obs[column].eq(expected).fillna(value=False).all():
-            raise context.error(
-                path, found=f"conflicting reserved column {column!r}", expected="absent or matching linkage metadata"
-            )
+            message = f"Expected absent or matching linkage metadata. Found conflicting reserved column {column!r}."
+            raise ReaderFormatError(message)
 
     obs["region"] = constant_categorical(target, len(obs))
     obs["instance_id"] = instances
     if palettes is not None:
-        palettes.validate(table, context=context, path=path)
+        palettes.validate(table)
 
     # Convert owned annotations only after their final mutation, immediately
     # before the shared AnnData/SpatialData compatibility and linkage boundary.
-    prepare_anndata_dataframe(obs, context=context)
-    prepare_anndata_dataframe(cast("pd.DataFrame", table.var), context=context)
+    prepare_anndata_dataframe(obs)
+    prepare_anndata_dataframe(cast("pd.DataFrame", table.var))
     return parse_linked_table(
         table,
         TableLinkage((target,), "region", "instance_id"),
-        context=context,
-        path=path,
         expected_instance_ids={target: index},
     )
 
@@ -194,32 +188,27 @@ def analysis_table(
     """
     source = analysis.source
     population = analysis.population
-    finalize_positions(
-        analysis.table,
-        analysis.resolution,
-        "vendor_cell_center" if population in ("cells", "adjusted_cells") else "source_bin_reference_position",
-        calibration=(
-            f"Matching raw GEF {population} resolution = {analysis.resolution} nm per grid unit"
-            if from_gef
-            else f"H5AD uns/resolution = {analysis.resolution} nm per grid unit"
-        ),
-        context=ANALYSIS_CONTEXT,
-        path=source.file,
-    )
+    with reading(ANALYSIS_CONTEXT, source.file):
+        finalize_positions(
+            analysis.table,
+            analysis.resolution,
+            "vendor_cell_center" if population in ("cells", "adjusted_cells") else "source_bin_reference_position",
+            calibration=(
+                f"Matching raw GEF {population} resolution = {analysis.resolution} nm per grid unit"
+                if from_gef
+                else f"H5AD uns/resolution = {analysis.resolution} nm per grid unit"
+            ),
+        )
 
-    normalize_owned_anndata(
-        analysis.table,
-        expression_layers=tuple(name for name in EXPRESSION_LAYERS if name in analysis.table.layers),
-        duplicate_sums=duplicate_sums,
-        context=ANALYSIS_CONTEXT,
-        path=source.file,
-    )
+        normalize_owned_anndata(
+            analysis.table,
+            expression_layers=tuple(name for name in EXPRESSION_LAYERS if name in analysis.table.layers),
+            duplicate_sums=duplicate_sums,
+        )
 
-    return link_table(
-        analysis.table,
-        target,
-        analysis.table.obs_names,
-        palettes=analysis.palettes,
-        context=ANALYSIS_CONTEXT,
-        path=source.file,
-    )
+        return link_table(
+            analysis.table,
+            target,
+            analysis.table.obs_names,
+            palettes=analysis.palettes,
+        )

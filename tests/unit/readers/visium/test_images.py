@@ -14,7 +14,7 @@ from dask.callbacks import Callback
 from spatialdata.transformations import get_transformation
 from xarray import DataArray, DataTree
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import ImageOptions, make_image_options
 from spatialdata_io.readers._utils.image.raster import LazyRaster, image_format
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -25,9 +25,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
-
-
-_FULLRES_CONTEXT = ReaderErrorContext("visium", "full-resolution image", "2.1.0")
 
 
 def _read(fullres: Path, options: ImageOptions | None = None) -> DataArray | DataTree:
@@ -193,8 +190,7 @@ class TestReadImages:
         with pytest.raises(ReaderFormatError, match="PhysicalSizeX") as caught:
             _read(path)
 
-        assert caught.value.context == _FULLRES_CONTEXT
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     # The shared CYX normalization tests every axis permutation; these check the reader's context.
     def test_unmappable_declared_axes_are_malformed_content(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -203,8 +199,7 @@ class TestReadImages:
         with pytest.raises(ReaderFormatError, match="absent from target_axes") as caught:
             _read(path)
 
-        assert caught.value.context == _FULLRES_CONTEXT
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert type(caught.value.__cause__) is ValueError
 
     def test_unmappable_data_axes_are_a_caller_error_with_context(self, tmp_path: Path, mocker: MockerFixture) -> None:
@@ -214,7 +209,7 @@ class TestReadImages:
             _read(path, make_image_options(data_axes="YX"))
 
         assert type(caught.value) is ValueError
-        assert caught.value.__notes__ == [f"While handling {_FULLRES_CONTEXT.describe(path=path)}."]
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_data_axes_resolve_an_unknown_axis(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = _fake_tiff(tmp_path, mocker, (3, 5, 7), ("Q", "Y", "X"))
@@ -245,9 +240,8 @@ class TestReadImages:
 
         with pytest.raises(ReaderFormatError, match="2 TIFF series") as caught:
             _read(path)
-        assert caught.value.context == _FULLRES_CONTEXT
-        assert caught.value.path == path
-        assert caught.value.expected == "one TIFF series or an explicit tiff_series selection"
+        assert any(str(path) in note for note in caught.value.__notes__)
+        assert "one TIFF series or an explicit tiff_series selection" in str(caught.value)
 
         selected = _read(path, make_image_options(tiff_series=1))
         assert selected.dtype == second.dtype

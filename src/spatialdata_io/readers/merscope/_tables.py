@@ -34,7 +34,7 @@ from scipy import sparse
 from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
@@ -48,7 +48,6 @@ from spatialdata_io.readers.merscope._schemas import (
     blank_columns,
     metadata_types,
     normalize_metadata,
-    schema_error,
     validate_output_annotations,
 )
 
@@ -57,8 +56,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.merscope._geometry import CellFootprints
     from spatialdata_io.readers.merscope._layout import Acquisition, TableFiles
 
-_METADATA_CONTEXT = ReaderErrorContext("merscope", METADATA)
-_TABLE_CONTEXT = ReaderErrorContext("merscope", "cell table")
+_METADATA_CONTEXT = SourceIdentity("merscope", METADATA)
+_TABLE_CONTEXT = SourceIdentity("merscope", "cell table")
 # Columns whose names the reader relies on or generates; source columns that
 # equal one ignoring case are renamed rather than these.
 _READER_OBS_COLUMNS = ("EntityID", "center_x", "center_y", *OUTPUT_ANNOTATIONS)
@@ -77,7 +76,7 @@ class Cells:
 
 def _read_metadata(path: ArtifactFile, types: dict[str, pa.DataType]) -> pd.DataFrame:
     """Read typed eager annotations, preserving additional source fields literally."""
-    with open_csv_stream(path, context=_METADATA_CONTEXT) as handle:
+    with reading(_METADATA_CONTEXT, path), open_csv_stream(path) as handle:
         source = pacsv.read_csv(
             handle,
             parse_options=pacsv.ParseOptions(newlines_in_values=True),
@@ -86,7 +85,8 @@ def _read_metadata(path: ArtifactFile, types: dict[str, pa.DataType]) -> pd.Data
             ),
         )
 
-    return normalize_metadata(source.to_pandas(types_mapper=pd.ArrowDtype), path)
+    with reading(_METADATA_CONTEXT, path):
+        return normalize_metadata(source.to_pandas(types_mapper=pd.ArrowDtype))
 
 
 def read_cells(
@@ -99,7 +99,8 @@ def read_cells(
     before any geometry policy can hide a conflicting cell.
     """
     counts = shared_counts if shared_counts is not None else read_count_schema(files.counts)
-    types = metadata_types(csv_header(files.metadata, context=_METADATA_CONTEXT), files.metadata)
+    with reading(_METADATA_CONTEXT, files.metadata):
+        types = metadata_types(csv_header(files.metadata))
 
     expression, identities = read_counts(files.counts, counts)
     observations = _read_metadata(files.metadata, types)
@@ -107,12 +108,9 @@ def read_cells(
     if not observations.index.equals(identities):
         positions = observations.index.get_indexer(identities)
         if len(observations) != len(identities) or (positions < 0).any():
-            raise schema_error(
-                files.metadata,
-                METADATA,
-                found="different cell populations",
-                expected="identical count and metadata IDs",
-            )
+            with reading(SourceIdentity("merscope", METADATA), files.metadata):
+                message = "Expected identical count and metadata IDs. Found different cell populations."
+                raise ReaderFormatError(message)
         observations = observations.iloc[positions]
 
     observations.columns = sanitize_column_names(
@@ -129,7 +127,8 @@ def read_cells(
     }
     if linked:
         annotations["cells_region"] = "cell_boundaries"
-    validate_output_annotations(observations, annotations, path=files.metadata)
+    with reading(_METADATA_CONTEXT, files.metadata):
+        validate_output_annotations(observations, annotations)
     return Cells(expression, observations, tuple(counts.names[1:]), annotations, files.metadata)
 
 
@@ -145,54 +144,53 @@ def build_table(cells: Cells, footprints: CellFootprints | None) -> ad.AnnData:
     expression = cells.expression
     features = cells.features
 
-    if footprints is not None and len(footprints.source_ids) != len(footprints.shapes):
-        keep = observations.index.isin(footprints.shapes.index)
-        observations = observations.loc[keep]
-        # Dropped rows may have held the only counts that needed float64.
-        (expression,) = finalize_count_arrays((expression[keep],), context=_TABLE_CONTEXT, path=cells.metadata_path)
+    with reading(_TABLE_CONTEXT, cells.metadata_path):
+        if footprints is not None and len(footprints.source_ids) != len(footprints.shapes):
+            keep = observations.index.isin(footprints.shapes.index)
+            observations = observations.loc[keep]
+            # Dropped rows may have held the only counts that needed float64.
+            (expression,) = finalize_count_arrays((expression[keep],))
 
-    is_blank = np.asarray(blank_columns(features), dtype=np.bool_)
-    genes = [name for name, blank in zip(features, is_blank, strict=True) if not blank]
-    blanks = [name for name, blank in zip(features, is_blank, strict=True) if blank]
-    if not is_blank.any():
-        gene_counts = expression
-        blank_counts = sparse.csr_array((len(observations), 0), dtype=expression.dtype)
-    elif is_blank.all():
-        gene_counts = sparse.csr_array((len(observations), 0), dtype=expression.dtype)
-        blank_counts = expression
-    else:
-        gene_counts = expression[:, ~is_blank]
-        blank_counts = expression[:, is_blank]
+        is_blank = np.asarray(blank_columns(features), dtype=np.bool_)
+        genes = [name for name, blank in zip(features, is_blank, strict=True) if not blank]
+        blanks = [name for name, blank in zip(features, is_blank, strict=True) if blank]
+        if not is_blank.any():
+            gene_counts = expression
+            blank_counts = sparse.csr_array((len(observations), 0), dtype=expression.dtype)
+        elif is_blank.all():
+            gene_counts = sparse.csr_array((len(observations), 0), dtype=expression.dtype)
+            blank_counts = expression
+        else:
+            gene_counts = expression[:, ~is_blank]
+            blank_counts = expression[:, is_blank]
 
-    spatial = observations[["center_x", "center_y"]].to_numpy(dtype=np.float64)
-    for name, value in cells.annotations.items():
-        observations[name] = constant_categorical(value, len(observations))
-    observations["EntityID"] = pd.Series(observations.index, index=observations.index, dtype=STRING_DTYPE)
+        spatial = observations[["center_x", "center_y"]].to_numpy(dtype=np.float64)
+        for name, value in cells.annotations.items():
+            observations[name] = constant_categorical(value, len(observations))
+        observations["EntityID"] = pd.Series(observations.index, index=observations.index, dtype=STRING_DTYPE)
 
-    table = ad.AnnData(
-        X=gene_counts,
-        obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
-        var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(genes)), context=_TABLE_CONTEXT),
-    )
-    table.obsm["blank"] = blank_counts
-    table.obsm["spatial"] = spatial
-    description: FixedFrame = {
-        "axes": ["x", "y"],
-        "units": "micrometer",
-        "frame": "global",
-        "position": "vendor cell centroid",
-        "calibration": {"global": "Vizgen cell_metadata center_x/center_y in micrometres"},
-    }
-    set_position_metadata(table, {"spatial": description})
-    table.uns["blank_names"] = blanks
+        table = ad.AnnData(
+            X=gene_counts,
+            obs=prepare_anndata_dataframe(observations),
+            var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(genes))),
+        )
+        table.obsm["blank"] = blank_counts
+        table.obsm["spatial"] = spatial
+        description: FixedFrame = {
+            "axes": ["x", "y"],
+            "units": "micrometer",
+            "frame": "global",
+            "position": "vendor cell centroid",
+            "calibration": {"global": "Vizgen cell_metadata center_x/center_y in micrometres"},
+        }
+        set_position_metadata(table, {"spatial": description})
+        table.uns["blank_names"] = blanks
 
-    if footprints is None:
-        return table
-    target = cells.annotations["cells_region"]
-    return parse_linked_table(
-        table,
-        TableLinkage((target,), "cells_region", "EntityID"),
-        expected_instance_ids={target: footprints.shapes.index},
-        context=_TABLE_CONTEXT,
-        path=cells.metadata_path,
-    )
+        if footprints is None:
+            return table
+        target = cells.annotations["cells_region"]
+        return parse_linked_table(
+            table,
+            TableLinkage((target,), "cells_region", "EntityID"),
+            expected_instance_ids={target: footprints.shapes.index},
+        )

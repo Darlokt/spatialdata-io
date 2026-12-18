@@ -1,4 +1,4 @@
-"""Own sequential plain and gzip streams and report CSV failures with reader context."""
+"""Own sequential plain and gzip streams and translate CSV parser failures."""
 
 from __future__ import annotations
 
@@ -9,14 +9,13 @@ from typing import TYPE_CHECKING, override
 
 import pyarrow as pa
 
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Generator
     from pathlib import Path
     from typing import BinaryIO
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 _READ_BYTES = 128 * 1024
 _GZIP_WINDOW = 31  # zlib's gzip mode validates the member header and trailer.
@@ -86,7 +85,7 @@ class _GzipStream(io.RawIOBase):
 
 @contextmanager
 def open_binary_stream(
-    path: Path, /, *, context: ReaderErrorContext, compressed: bool
+    path: Path, /, *, compressed: bool
 ) -> Generator[io.BufferedReader | io.BufferedReader[_GzipStream]]:
     """Open a plain or gzip stream for raw bytes, including Matrix Market records.
 
@@ -100,7 +99,7 @@ def open_binary_stream(
     ReaderFormatError
         If the gzip decoder encounters corruption while reading the stream.
     OSError
-        If opening or reading the file fails, with reader and path context.
+        If opening or reading the file fails.
     """
     try:
         with path.open("rb") as source:
@@ -112,15 +111,13 @@ def open_binary_stream(
     except (EOFError, zlib.error) as error:
         if not compressed:
             raise
-        raise context.error(path, found=f"invalid gzip data: {error}", expected="a readable gzip stream") from error
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
+        message = f"Expected a readable gzip stream. Found invalid gzip data: {error}."
+        raise ReaderFormatError(message) from error
 
 
 @contextmanager
-def csv_errors(*, context: ReaderErrorContext, path: Path) -> Generator[None]:
-    """Report malformed CSV in a borrowed stream or buffer with artifact context.
+def csv_errors() -> Generator[None]:
+    """Report malformed CSV in a borrowed stream or buffer.
 
     For files, :func:`open_csv_stream` already applies this handler.
 
@@ -128,23 +125,23 @@ def csv_errors(*, context: ReaderErrorContext, path: Path) -> Generator[None]:
     ------
     ReaderFormatError
         If Arrow raises :class:`pyarrow.ArrowInvalid` or :class:`UnicodeDecodeError`.
-        Preserve the parser message, including any column and row, in ``found``.
+        Preserve the parser message, including any column and row.
     """
     try:
         yield
     except (pa.ArrowInvalid, UnicodeDecodeError) as error:
-        raise context.error(
-            path,
-            found=f"malformed CSV ({error})",
-            expected="UTF-8 records of the header's width whose fields parse as their declared types",
-        ) from error
+        message = (
+            f"Expected UTF-8 records of the header's width whose fields parse as their declared types. "
+            f"Found malformed CSV ({error})."
+        )
+        raise ReaderFormatError(message) from error
 
 
 @contextmanager
 def open_csv_stream(
-    path: Path, /, *, context: ReaderErrorContext, compressed: bool = False
+    path: Path, /, *, compressed: bool = False
 ) -> Generator[io.BufferedReader | io.BufferedReader[_GzipStream]]:
-    """Open a CSV for eager reads or batch iteration with contextual parse errors.
+    """Open a CSV for eager reads or batch iteration with parser diagnostics.
 
     Pass the stream to Arrow and consume all requested batches inside the
     block. Plain input is the default even when the resolved path ends in
@@ -154,7 +151,7 @@ def open_csv_stream(
     Arrow parse failures and :func:`open_binary_stream` handles I/O errors.
     """
     with (
-        open_binary_stream(path, context=context, compressed=compressed) as stream,
-        csv_errors(context=context, path=path),
+        open_binary_stream(path, compressed=compressed) as stream,
+        csv_errors(),
     ):
         yield stream

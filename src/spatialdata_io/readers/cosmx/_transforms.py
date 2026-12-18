@@ -43,12 +43,11 @@ import pyarrow.csv as pacsv
 from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers.cosmx._schemas import (
     POSITIONS,
     placement_values,
     require_positive,
-    schema_error,
 )
 
 if TYPE_CHECKING:
@@ -56,7 +55,6 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.cosmx._layout import CosmxLayout, ProjectedCsv
 
 type Sign = Literal[1, -1]
@@ -137,7 +135,7 @@ def group_fov_rows(fovs: pd.Index) -> tuple[npt.NDArray[np.intp], dict[int, npt.
     return codes, {int(fov): group for fov, group in zip(ordered_fovs, np.split(rows, boundaries), strict=True)}
 
 
-def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp], path: ArtifactFile) -> dict[Sign, tuple[float, float]]:
+def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp]) -> dict[Sign, tuple[float, float]]:
     """Return the offset interval consistent with every selected cell, for each sign.
 
     Each centre pair contributes its printed uncertainty in both frames.
@@ -154,7 +152,8 @@ def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp], path: ArtifactF
             + _DECODING_ULPS * np.maximum(np.abs(local), np.abs(global_))
         )
     if not np.isfinite(rounding_tolerance).all():
-        raise _error(path, found="nonfinite printed-coordinate tolerance", expected="finite offset intervals")
+        message = "Expected finite offset intervals. Found nonfinite printed-coordinate tolerance."
+        raise ReaderFormatError(message)
 
     feasible: dict[Sign, tuple[float, float]] = {}
     for sign in (1, -1):
@@ -171,20 +170,15 @@ def _intervals(samples: AxisSamples, rows: npt.NDArray[np.intp], path: ArtifactF
     return feasible
 
 
-def _error(path: ArtifactFile, *, found: str, expected: str) -> ReaderFormatError:
-    """Describe a placement contract violation with the metadata artifact."""
-    return ReaderErrorContext("cosmx", "FOV placement").error(path, found=found, expected=expected)
-
-
-def _dataset_sign(candidates: dict[int, dict[Sign, tuple[float, float]]], axis: str, path: ArtifactFile) -> Sign:
+def _dataset_sign(candidates: dict[int, dict[Sign, tuple[float, float]]], axis: str) -> Sign:
     """Require one sign shared by every FOV whose cells determine it."""
     determined = {next(iter(feasible)) for feasible in candidates.values() if len(feasible) == 1}
     if len(determined) != 1:
-        raise _error(
-            path,
-            found=f"{axis} local-to-global signs {sorted(determined)}",
-            expected="one sign determined by cells with distinct local coordinates",
+        message = (
+            f"Expected one sign determined by cells with distinct local coordinates. "
+            f"Found {axis} local-to-global signs {sorted(determined)}."
         )
+        raise ReaderFormatError(message)
     return determined.pop()
 
 
@@ -193,9 +187,7 @@ def _midpoint(low: float, high: float) -> float:
     return low + (high - low) / 2 if low >= 0 or high <= 0 else (low + high) / 2
 
 
-def _position_offset(
-    value: float, half: float, interval: tuple[float, float] | None, name: str, path: ArtifactFile
-) -> float:
+def _position_offset(value: float, half: float, interval: tuple[float, float] | None, name: str) -> float:
     """Intersect a finite printed origin interval with the optional cell evidence.
 
     Preserve the printed origin when it is a feasible offset. If only
@@ -204,28 +196,27 @@ def _position_offset(
     """
     low, high = value - half, value + half
     if not np.isfinite([low, high]).all():
-        raise _error(path, found=f"{name} nonfinite pixel-position interval", expected="finite offset intervals")
+        message = f"Expected finite offset intervals. Found {name} nonfinite pixel-position interval."
+        raise ReaderFormatError(message)
     if interval is None:
         return value
 
     low, high = max(interval[0], low), min(interval[1], high)
     if low > high:
-        raise _error(
-            path,
-            found=f"{name} position {value} outside cell-derived {interval}",
-            expected="FOV positions consistent with every cell",
+        message = (
+            f"Expected FOV positions consistent with every cell. "
+            f"Found {name} position {value} outside cell-derived {interval}."
         )
+        raise ReaderFormatError(message)
     return value if low <= value <= high else _midpoint(low, high)
 
 
-def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placement evidence.
+def solve_placements(
     fov_rows: Mapping[int, npt.NDArray[np.intp]],
     samples: tuple[AxisSamples, AxisSamples],
     *,
     required: frozenset[int],
     positions: Mapping[int, FovPosition],
-    path: ArtifactFile,
-    position_path: ArtifactFile | None = None,
 ) -> dict[int, Placement]:
     """Derive every required FOV's placement from all of its cells, cross-checked by positions.
 
@@ -241,16 +232,16 @@ def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placeme
     candidates: tuple[dict[int, dict[Sign, tuple[float, float]]], dict[int, dict[Sign, tuple[float, float]]]] = ({}, {})
     for fov, rows in fov_rows.items():
         for axis, axis_samples in enumerate(samples):
-            feasible = _intervals(axis_samples, rows, path)
+            feasible = _intervals(axis_samples, rows)
             if not feasible:
-                raise _error(
-                    path,
-                    found=f"FOV {fov} {_AXES[axis]} coordinates inconsistent with any translation",
-                    expected="finite global = ±local + offset within the printed precision of every cell",
+                message = (
+                    f"Expected finite global = ±local + offset within the printed precision of every cell. "
+                    f"Found FOV {fov} {_AXES[axis]} coordinates inconsistent with any translation."
                 )
+                raise ReaderFormatError(message)
             candidates[axis][fov] = feasible
 
-    signs = (_dataset_sign(candidates[0], "x", path), _dataset_sign(candidates[1], "y", path))
+    signs = (_dataset_sign(candidates[0], "x"), _dataset_sign(candidates[1], "y"))
     placements: dict[int, Placement] = {}
 
     position_fovs = positions.keys() if signs == (1, 1) else ()
@@ -261,16 +252,16 @@ def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placeme
             interval = candidates[axis].get(fov, {}).get(sign)
             if position is not None and sign == 1:
                 value, half = (position.x, position.x_half) if axis == 0 else (position.y, position.y_half)
-                name = f"FOV {fov} {_AXES[axis]}" + (f" in {position_path}" if position_path else "")
-                offset = _position_offset(value, half, interval, name, path)
+                name = f"FOV {fov} {_AXES[axis]}"
+                offset = _position_offset(value, half, interval, name)
             elif interval is not None:
                 offset = _midpoint(*interval)
             else:
-                raise _error(
-                    path,
-                    found=f"FOV {fov} without cells or a pixel position",
-                    expected="a placement for every FOV with rasters",
+                message = (
+                    f"Expected a placement for every FOV with rasters. "
+                    f"Found FOV {fov} without cells or a pixel position."
                 )
+                raise ReaderFormatError(message)
             offsets.append(offset)
 
         placements[fov] = Placement(signs[0], signs[1], offsets[0], offsets[1])
@@ -280,10 +271,10 @@ def solve_placements(  # noqa: PLR0913 - Both paths identify conflicting placeme
 def read_fov_positions(source: ProjectedCsv) -> dict[int, FovPosition]:
     """Read projected pixel positions; stage-only exports provide no pixel cross-check."""
     path = source.path
-    context = ReaderErrorContext("cosmx", POSITIONS)
+    context = SourceIdentity("cosmx", POSITIONS)
     types = source.types
     fov_name, x_name, y_name = types.names
-    with open_csv_stream(path, context=context, compressed=source.compressed) as stream:
+    with reading(context, path), open_csv_stream(path, compressed=source.compressed) as stream:
         records = pacsv.read_csv(
             stream,
             parse_options=pacsv.ParseOptions(newlines_in_values=True),
@@ -292,17 +283,19 @@ def read_fov_positions(source: ProjectedCsv) -> dict[int, FovPosition]:
             ),
         )
 
-    require_positive(records[fov_name], path, POSITIONS, fov_name)
-    fovs = pd.Index(pd.arrays.ArrowExtensionArray(records[fov_name]))
-    if not fovs.is_unique:
-        raise schema_error(path, POSITIONS, found="repeated FOV positions", expected="one position per FOV")
+    with reading(context, path):
+        require_positive(records[fov_name], fov_name)
+        fovs = pd.Index(pd.arrays.ArrowExtensionArray(records[fov_name]))
+        if not fovs.is_unique:
+            message = "Expected one position per FOV. Found repeated FOV positions."
+            raise ReaderFormatError(message)
 
-    x, x_half = placement_values(records[x_name], path, POSITIONS, x_name)
-    y, y_half = placement_values(records[y_name], path, POSITIONS, y_name)
-    return {
-        int(fov): FovPosition(float(x[i]), float(y[i]), float(x_half[i]), float(y_half[i]))
-        for i, fov in enumerate(fovs)
-    }
+        x, x_half = placement_values(records[x_name], x_name)
+        y, y_half = placement_values(records[y_name], y_name)
+        return {
+            int(fov): FovPosition(float(x[i]), float(y[i]), float(x_half[i]), float(y_half[i]))
+            for i, fov in enumerate(fovs)
+        }
 
 
 def place_fovs(
@@ -316,19 +309,20 @@ def place_fovs(
     if not raster_fovs and (layout.source is None or layout.source.transcripts is None):
         return {}
 
-    placements = solve_placements(
-        fov_rows,
-        samples,
-        required=raster_fovs,
-        positions=positions,
-        path=layout.metadata.path,
-        position_path=None if source is None else source.path,
-    )
+    with reading(SourceIdentity("cosmx", "FOV placement"), layout.metadata.path):
+        try:
+            placements = solve_placements(fov_rows, samples, required=raster_fovs, positions=positions)
+        except ReaderFormatError as error:
+            if source is not None:
+                error.add_note(f"Comparing FOV positions from {source.path}")
+            raise
 
     if raster_fovs and any((p.sign_x, p.sign_y) != (1, 1) for p in placements.values()):
-        raise ReaderErrorContext("cosmx", "FOV rasters").error(
-            layout.metadata.path,
-            found="rasters in an export whose global axes are reversed relative to local axes",
-            expected="rasters only in exports with the evidenced local and global orientation",
+        message = (
+            "Expected rasters only in exports with the evidenced local and global orientation. "
+            "Found rasters in an export whose global axes are reversed relative to local axes."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, SourceIdentity("cosmx", "FOV rasters"), layout.metadata.path)
+        raise failure
     return placements

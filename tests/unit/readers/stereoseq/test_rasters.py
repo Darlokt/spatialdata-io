@@ -13,7 +13,7 @@ from numpy.testing import assert_array_equal
 from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.tiff import read as tiff_dask
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -173,11 +173,10 @@ class TestReadImage:
             writer.write(np.zeros((4, 5), dtype=np.uint8), metadata={"axes": "YX"})
             writer.write(np.zeros((6, 7), dtype=np.uint8), metadata={"axes": "YX"})
 
-        with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series") as caught:
+        with pytest.raises(ReaderFormatError, match="2 TIFF series"):
             read_image(
                 ImageSource(ArtifactFile(path), "registered", "image"), raster=DEFAULT_OPTIONS, transformations=FRAME
             )
-        assert caught.value.context == ReaderErrorContext("stereoseq", "registered")
 
     def test_rejects_unknown_nonsingleton_axis(self, tmp_path: Path) -> None:
         path = tmp_path / "sample_regist.tif"
@@ -189,8 +188,7 @@ class TestReadImage:
             read_image(
                 ImageSource(ArtifactFile(path), "registered", "image"), raster=DEFAULT_OPTIONS, transformations=FRAME
             )
-        assert caught.value.context == ReaderErrorContext("stereoseq", "registered")
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert type(caught.value.__cause__) is ValueError
 
 
@@ -279,9 +277,8 @@ class TestReadMask:
 
         with pytest.raises(ReaderFormatError, match="Axis 's' has length 3") as caught:
             read_mask(ImageSource(ArtifactFile(path), "mask", "labels"), raster=DEFAULT_OPTIONS, transformations=FRAME)
-        assert caught.value.context == ReaderErrorContext("stereoseq", "mask")
-        assert caught.value.path == path
-        assert caught.value.expected == "Y and X axes with only singleton other axes"
+        assert any(str(path) in note for note in caught.value.__notes__)
+        assert "Y and X axes with only singleton other axes" in str(caught.value)
 
     def test_rejects_floating_point(self, tmp_path: Path) -> None:
         path = tmp_path / "sample_mask.tif"

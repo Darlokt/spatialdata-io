@@ -139,7 +139,7 @@ def test_missing_marker_and_unused_dye(tmp_path: Path) -> None:
     assert row.marker == "CD3"
     assert row.fluorophore is None
     write_xml(path, scan_xml().replace(">CD3</M>", "></M>"))
-    with pytest.raises(ReaderFormatError, match=r"v1\.1.*no marker"):
+    with pytest.raises(ReaderFormatError, match=r"(?s)no marker.*v1\.1"):
         _header(path).measurement()
 
 

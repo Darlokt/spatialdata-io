@@ -47,7 +47,6 @@ def _samples(local: list[float], global_: list[float], half: float = 5e-7) -> Ax
 
 
 def _solve(
-    tmp_path: Path,
     fovs: list[int],
     samples: tuple[AxisSamples, AxisSamples],
     *,
@@ -59,7 +58,6 @@ def _solve(
         samples,
         required=required,
         positions=positions or {},
-        path=ArtifactFile(tmp_path / "metadata.csv"),
     )
 
 
@@ -113,9 +111,8 @@ class TestMidpoint:
 class TestSolvePlacements:
     """Signs and offsets are exact consequences of every cell's rounding interval."""
 
-    def test_positive_translation_per_fov(self, tmp_path: Path) -> None:
+    def test_positive_translation_per_fov(self) -> None:
         placements = _solve(
-            tmp_path,
             [2, 2, 10, 10],
             (
                 _samples([2, 6, 2, 6], [1002, 1006, 3002.25, 3006.25]),
@@ -124,26 +121,24 @@ class TestSolvePlacements:
         )
         assert placements == {2: Placement(1, 1, 1000.0, 5000.5), 10: Placement(1, 1, 3000.25, 7000.0)}
 
-    def test_reversed_y_axis(self, tmp_path: Path) -> None:
-        placements = _solve(tmp_path, [1, 1], (_samples([2, 6], [102, 106]), _samples([5, 2], [995, 998])))
+    def test_reversed_y_axis(self) -> None:
+        placements = _solve([1, 1], (_samples([2, 6], [102, 106]), _samples([5, 2], [995, 998])))
         assert placements == {1: Placement(1, -1, 100.0, 1000.0)}
 
-    def test_integer_rounded_local_values_narrow_the_offset(self, tmp_path: Path) -> None:
+    def test_integer_rounded_local_values_narrow_the_offset(self) -> None:
         # True offset 100.3: locals are rounded integers (±0.5), globals are exact to 1e-7.
         local = [1, 2, 3]
         global_ = [100.3 + 1.2, 100.3 + 1.8, 100.3 + 3.4]
         x = AxisSamples(np.asarray(local, float), np.asarray(global_), np.full(3, 0.5), np.full(3, 5e-8))
-        placements = _solve(tmp_path, [1, 1, 1], (x, _samples([1, 2, 3], [11, 12, 13])))
+        placements = _solve([1, 1, 1], (x, _samples([1, 2, 3], [11, 12, 13])))
         assert placements[1].offset_x == pytest.approx(100.3, abs=0.2)
 
-    def test_inconsistent_cells_fail_without_tolerance(self, tmp_path: Path) -> None:
+    def test_inconsistent_cells_fail_without_tolerance(self) -> None:
         with pytest.raises(ReaderFormatError, match="inconsistent with any translation"):
-            _solve(tmp_path, [1, 1], (_samples([2, 6], [102, 106.00001]), _samples([5, 2], [15, 12])))
+            _solve([1, 1], (_samples([2, 6], [102, 106.00001]), _samples([5, 2], [15, 12])))
 
-    def test_single_cell_fov_takes_the_dataset_sign(self, tmp_path: Path) -> None:
-        placements = _solve(
-            tmp_path, [1, 1, 2], (_samples([2, 6, 4], [102, 106, 204]), _samples([5, 2, 3], [15, 12, 23]))
-        )
+    def test_single_cell_fov_takes_the_dataset_sign(self) -> None:
+        placements = _solve([1, 1, 2], (_samples([2, 6, 4], [102, 106, 204]), _samples([5, 2, 3], [15, 12, 23])))
         assert placements[2] == Placement(1, 1, 200.0, 20.0)
 
     @pytest.mark.parametrize(
@@ -154,15 +149,14 @@ class TestSolvePlacements:
         ],
     )
     def test_undetermined_or_mixed_signs_fail(
-        self, tmp_path: Path, fovs: list[int], x: AxisSamples, y: AxisSamples, match: str
+        self, fovs: list[int], x: AxisSamples, y: AxisSamples, match: str
     ) -> None:
         with pytest.raises(ReaderFormatError, match=match):
-            _solve(tmp_path, fovs, (x, y))
+            _solve(fovs, (x, y))
 
-    def test_feasible_positions_are_preserved_and_place_fovs_without_cells(self, tmp_path: Path) -> None:
+    def test_feasible_positions_are_preserved_and_place_fovs_without_cells(self) -> None:
         positions = {1: FovPosition(100.0, 10.0, 5e-7, 5e-7), 3: FovPosition(300.5, 30.25, 5e-7, 5e-7)}
         placements = _solve(
-            tmp_path,
             [1, 1],
             (_samples([2, 6], [102, 106]), _samples([5, 2], [15, 12])),
             required=frozenset({3}),
@@ -175,12 +169,10 @@ class TestSolvePlacements:
         ("position", "half", "expected"),
         [(99.6, 0.35, 99.925), (100.4, 0.35, 100.075), (100.025, 0.001, 100.025)],
     )
-    def test_position_and_cell_intersection(
-        self, tmp_path: Path, axis: int, position: float, half: float, expected: float
-    ) -> None:
+    def test_position_and_cell_intersection(self, axis: int, position: float, half: float, expected: float) -> None:
         samples = (_samples([2, 6], [102, 106], half=0.05), _samples([2, 6], [102, 106], half=0.05))
         origin = FovPosition(position, 100, half, 0) if axis == 0 else FovPosition(100, position, 0, half)
-        placement = _solve(tmp_path, [1, 1], samples, positions={1: origin})[1]
+        placement = _solve([1, 1], samples, positions={1: origin})[1]
         offset = (placement.offset_x, placement.offset_y)[axis]
         assert offset == pytest.approx(expected, rel=0, abs=1e-12)
         assert position - half <= offset <= position + half
@@ -190,81 +182,76 @@ class TestSolvePlacements:
         allowance += 2 * np.finfo(np.float64).eps * np.maximum(np.abs(source.local), np.abs(source.global_))
         assert np.all(np.abs(source.global_ - source.local - offset) <= allowance)
 
-    def test_position_interval_touching_cell_interval(self, tmp_path: Path) -> None:
+    def test_position_interval_touching_cell_interval(self) -> None:
         samples = (_samples([0, 4], [0, 4], half=0), _samples([0, 4], [0, 4], half=0))
-        placement = _solve(tmp_path, [1, 1], samples, positions={1: FovPosition(1, -1, 1, 1)})[1]
+        placement = _solve([1, 1], samples, positions={1: FovPosition(1, -1, 1, 1)})[1]
         assert placement == Placement(1, 1, 0, 0)
 
-    def test_large_finite_offset_midpoint_does_not_overflow(self, tmp_path: Path) -> None:
+    def test_large_finite_offset_midpoint_does_not_overflow(self) -> None:
         samples = _samples([0, 1e300], [1.5e308, 1.50000001e308], half=0)
         with np.errstate(over="raise"):
-            placement = _solve(tmp_path, [1, 1], (samples, samples))[1]
+            placement = _solve([1, 1], (samples, samples))[1]
         assert np.isfinite([placement.offset_x, placement.offset_y]).all()
         assert placement.offset_x == pytest.approx(1.5e308, rel=1e-15)
 
-    def test_subnormal_roundoff_allowance_under_strict_numpy_errors(self, tmp_path: Path) -> None:
+    def test_subnormal_roundoff_allowance_under_strict_numpy_errors(self) -> None:
         samples = _samples([1e-300, 2e-300], [3e-300, 4e-300], half=5e-323)
         with np.errstate(all="raise"):
-            placement = _solve(tmp_path, [1, 1], (samples, samples))[1]
+            placement = _solve([1, 1], (samples, samples))[1]
         assert placement.sign_x == placement.sign_y == 1
         assert placement.offset_x == placement.offset_y == pytest.approx(2e-300, rel=1e-15, abs=0)
 
-    def test_position_must_agree_with_cells(self, tmp_path: Path) -> None:
+    def test_position_must_agree_with_cells(self) -> None:
         with pytest.raises(ReaderFormatError, match="outside cell-derived"):
             _solve(
-                tmp_path,
                 [1, 1],
                 (_samples([2, 6], [102, 106]), _samples([5, 2], [15, 12])),
                 positions={1: FovPosition(100.5, 10.0, 5e-7, 5e-7)},
             )
 
-    def test_unplaceable_required_fov_fails(self, tmp_path: Path) -> None:
+    def test_unplaceable_required_fov_fails(self) -> None:
         with pytest.raises(ReaderFormatError, match="FOV 3 without cells or a pixel position"):
-            _solve(
-                tmp_path, [1, 1], (_samples([2, 6], [102, 106]), _samples([5, 2], [15, 12])), required=frozenset({3})
-            )
+            _solve([1, 1], (_samples([2, 6], [102, 106]), _samples([5, 2], [15, 12])), required=frozenset({3}))
 
-    def test_reversed_axis_positions_are_not_used_as_offsets(self, tmp_path: Path) -> None:
+    def test_reversed_axis_positions_are_not_used_as_offsets(self) -> None:
         with pytest.raises(ReaderFormatError, match="FOV 3 without cells"):
             _solve(
-                tmp_path,
                 [1, 1],
                 (_samples([2, 6], [102, 106]), _samples([5, 2], [995, 998])),
                 required=frozenset({3}),
                 positions={3: FovPosition(300.0, 30.0, 0.5, 0.5)},
             )
 
-    def test_unrepresentable_wrong_sign_does_not_hide_finite_placement(self, tmp_path: Path) -> None:
+    def test_unrepresentable_wrong_sign_does_not_hide_finite_placement(self) -> None:
         samples = _samples([1e308, 1.1e308], [1e308, 1.1e308])
         with np.errstate(all="raise"):
-            placement = _solve(tmp_path, [1, 1], (samples, samples))[1]
+            placement = _solve([1, 1], (samples, samples))[1]
         assert placement == Placement(1, 1, 0, 0)
         np.testing.assert_array_equal(
             placement.local_to_global().to_affine_matrix(input_axes=_AXES, output_axes=_AXES), np.eye(3)
         )
 
-    def test_unrepresentable_offset_is_not_a_feasible_sign(self, tmp_path: Path) -> None:
+    def test_unrepresentable_offset_is_not_a_feasible_sign(self) -> None:
         samples = _samples([-1e308, -9e307], [1e308, 1.1e308])
         with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match="inconsistent with any translation"):
-            _solve(tmp_path, [1, 1], (samples, samples))
+            _solve([1, 1], (samples, samples))
 
-    def test_overflowing_interval_endpoints_fail(self, tmp_path: Path) -> None:
+    def test_overflowing_interval_endpoints_fail(self) -> None:
         samples = _samples([0, 1], [1.7e308, 1.7e308], half=5e307)
         with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match="finite global"):
-            _solve(tmp_path, [1, 1], (samples, samples))
+            _solve([1, 1], (samples, samples))
 
-    def test_nonfinite_tolerance_fails(self, tmp_path: Path) -> None:
+    def test_nonfinite_tolerance_fails(self) -> None:
         samples = _samples([0, 1], [10, 11], half=1e308)
         with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match="nonfinite printed-coordinate tolerance"):
-            _solve(tmp_path, [1, 1], (samples, samples))
+            _solve([1, 1], (samples, samples))
 
     @pytest.mark.parametrize("with_cells", [False, True])
-    def test_nonfinite_position_interval_fails(self, tmp_path: Path, *, with_cells: bool) -> None:
+    def test_nonfinite_position_interval_fails(self, *, with_cells: bool) -> None:
         samples = _samples([2, 6], [102, 106])
         fov = 1 if with_cells else 3
         with pytest.raises(ReaderFormatError, match="nonfinite pixel-position interval"):
             _solve(
-                tmp_path,
                 [1, 1],
                 (samples, samples),
                 required=frozenset({fov}),

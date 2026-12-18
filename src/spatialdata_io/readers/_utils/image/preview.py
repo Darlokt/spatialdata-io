@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,8 +22,6 @@ def validate_preview_grid(
     scale: float,
     *,
     reference: PreviewReference | None = None,
-    context: ReaderErrorContext,
-    path: ArtifactFile,
 ) -> None:
     """Check a preview's (width, height) and declared full-resolution-to-preview scale.
 
@@ -36,11 +31,11 @@ def validate_preview_grid(
     factors, even at the inclusive rounding boundary.
     """
     if not 0 < scale < float("inf") or not isfinite(max(shape) / scale):
-        raise context.error(
-            path,
-            found=f"{shape} at scale {scale}",
-            expected="a positive finite scale and finite preview extent in full-resolution pixels",
+        message = (
+            f"Expected a positive finite scale and finite preview extent in full-resolution pixels. "
+            f"Found {shape} at scale {scale}."
         )
+        raise ReaderFormatError(message)
     if reference is None:
         return
 
@@ -54,9 +49,8 @@ def validate_preview_grid(
         or abs(width - expected_width) > tolerance
         or abs(height - expected_height) > tolerance
     ):
-        raise context.error(
-            path,
-            found=f"{width} by {height} pixels",
-            expected=f"the {reference.name} grid scaled by {ratio:g} "
-            f"({expected_width:g} by {expected_height:g} before rounding or padding)",
+        message = (
+            f"Expected the {reference.name} grid scaled by {ratio:g} ({expected_width:g} by {expected_height:g} "
+            f"before rounding or padding). Found {width} by {height} pixels."
         )
+        raise ReaderFormatError(message)

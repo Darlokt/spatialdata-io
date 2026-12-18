@@ -10,7 +10,7 @@ import tifffile
 from dask.callbacks import Callback
 from spatialdata.transformations import Affine, Scale, get_transformation
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import xenium_aligned_image
 
@@ -47,7 +47,7 @@ class TestXeniumAlignedImage:
         alignment = _csv(tmp_path / "imagealignment.csv", rows)
         with pytest.raises(ReaderFormatError, match="finite, invertible image-to-micrometre") as caught:
             xenium_aligned_image(path, alignment, pixel_size=pixel_size)
-        assert caught.value.path == alignment
+        assert any(str(alignment) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("planar", [False, True])
     def test_rgb_samples_with_alignment(self, tmp_path: Path, *, planar: bool) -> None:
@@ -141,8 +141,7 @@ class TestXeniumAlignedImage:
 
         with pytest.raises(ReaderFormatError, match="degenerate source keypoints") as caught:
             xenium_aligned_image(path, pixel_size=PIXEL_SIZE, keypoints_file=landmarks, keypoint_model="affine")
-        assert caught.value.path == landmarks
-        assert caught.value.context == ReaderErrorContext("xenium", "image alignment keypoints")
+        assert any(str(landmarks) in note for note in caught.value.__notes__)
 
     def test_named_channels_on_the_morphology_grid(self, tmp_path: Path) -> None:
         data = np.arange(2 * 12 * 16, dtype=np.uint16).reshape(2, 12, 16)
@@ -238,8 +237,7 @@ class TestXeniumAlignedImage:
         with pytest.raises(ReaderFormatError, match="Axis 'z' has length 2") as caught:
             xenium_aligned_image(path, pixel_size=PIXEL_SIZE, already_registered=True)
 
-        assert caught.value.context == ReaderErrorContext("xenium", "aligned image")
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert type(caught.value.__cause__) is ValueError
 
     def test_scale_factors_must_fit_the_image(self, tmp_path: Path) -> None:
@@ -296,8 +294,8 @@ class TestXeniumAlignedImage:
         with pytest.raises(ValueError, match="rank 2 does not match array rank 3") as caught:
             xenium_aligned_image(tmp_path / "x.ome.tif", pixel_size=PIXEL_SIZE, already_registered=True, data_axes="yx")
         assert type(caught.value) is ValueError
-        context = ReaderErrorContext("xenium", "aligned image")
-        assert caught.value.__notes__ == [f"While handling {context.describe(path=tmp_path / 'x.ome.tif')}."]
+
+        assert any(str(tmp_path / "x.ome.tif") in note for note in caught.value.__notes__)
         with pytest.raises(FileNotFoundError):
             xenium_aligned_image(tmp_path / "missing.ome.tif", pixel_size=PIXEL_SIZE, already_registered=True)
         with pytest.raises(FileNotFoundError):

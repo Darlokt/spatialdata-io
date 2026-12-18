@@ -47,8 +47,7 @@ class TestReadBoundaries:
         )
         with pytest.raises(ReaderFormatError, match=r"missing Feature\.geometry") as caught:
             read_boundaries(path, instance_ids=pd.Index([9]), align=True, scale=Scale([1, 1], axes=("x", "y")))
-        assert caught.value.path == path
-        assert caught.value.context.artifact == "Boundaries"
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_keep_preserves_invalid_source_topology(self, tmp_path: Path) -> None:
         invalid = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
@@ -192,7 +191,7 @@ def test_invalid_scalar_properties(tmp_path: Path, values: list[object]) -> None
     path.write_text(json.dumps(document))
     with pytest.raises(ReaderFormatError, match="annotation") as error:
         read_boundaries(path, instance_ids=None, align=False, scale=Scale([1, 1], axes=("x", "y")))
-    assert error.value.path == path
+    assert any(str(path) in note for note in error.value.__notes__)
 
 
 def test_overflow_after_boundary_transform(tmp_path: Path) -> None:

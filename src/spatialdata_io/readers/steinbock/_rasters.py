@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -41,8 +41,8 @@ if TYPE_CHECKING:
 
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
-_IMAGE_CONTEXT = ReaderErrorContext("steinbock", "OME image")
-_MASK_CONTEXT = ReaderErrorContext("steinbock", "mask")
+_IMAGE_CONTEXT = SourceIdentity("steinbock", "OME image")
+_MASK_CONTEXT = SourceIdentity("steinbock", "mask")
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +89,12 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
             continue
 
         if data.dtype.kind not in {"i", "u"}:
-            raise _MASK_CONTEXT.error(acquisition.file, found=f"dtype {data.dtype}", expected="integer mask pixels")
-        x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"), context=_MASK_CONTEXT)
+            message = f"Expected integer mask pixels. Found dtype {data.dtype}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _MASK_CONTEXT, acquisition.file)
+            raise failure
+        with reading(_MASK_CONTEXT, tiff.path):
+            x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
         grid.add_sizes((x, y), source="mask OME", path=acquisition.file)
 
         paired = acquisition.image
@@ -105,17 +109,21 @@ def inspect_rasters(layout: ImageLayout | MaskLayout) -> dict[str, Rasters]:
 def _image(source: ImageSource, data: Array, tiff: TiffMetadata, grid: Grid) -> Image:
     """Check the image against its acquisition grid and distinguish marker names from fallback IDs."""
     if data.shape[-2:] != grid.shape:
-        raise _IMAGE_CONTEXT.error(
-            source.file,
-            found=f"image YX {data.shape[-2:]}",
-            expected=f"mask YX {grid.shape} of {grid.acquisition.name}",
-        )
+        message = f"Expected mask YX {grid.shape} of {grid.acquisition.name}. Found image YX {data.shape[-2:]}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, source.file)
+        raise failure
 
-    channels = ome_channel_names(tiff, series=0, count=int(data.shape[0]), samples=False, context=_IMAGE_CONTEXT)
+    with reading(_IMAGE_CONTEXT, tiff.path):
+        channels = ome_channel_names(tiff, series=0, count=int(data.shape[0]), samples=False)
     if channels is None or tiff.ome is None:
-        raise _IMAGE_CONTEXT.error(source.file, found="no OME metadata", expected="a Steinbock OME-TIFF export")
+        message = "Expected a Steinbock OME-TIFF export. Found no OME metadata."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, source.file)
+        raise failure
 
-    x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"), context=_IMAGE_CONTEXT)
+    with reading(_IMAGE_CONTEXT, tiff.path):
+        x, y = ome_pixel_sizes_um(tiff, series=0, axes=("x", "y"))
     grid.add_sizes((x, y), source="image OME", path=source.file)
     # The shared helper falls back to unique IDs if any name is missing or repeated.
     named = channels == [c.name for c in tiff.ome.images[0].pixels.channels]
@@ -165,11 +173,13 @@ def build_rasters(
 
 
 def _read_raster(
-    path: ArtifactFile, *, target_axes: tuple[str, ...], context: ReaderErrorContext
+    path: ArtifactFile, *, target_axes: tuple[str, ...], context: SourceIdentity
 ) -> tuple[Array, TiffMetadata]:
     """Return the lazy full-resolution pixels of the only series in the target axes, and the metadata."""
-    metadata = inspect_tiff(path, context=context)
-    raster = read_tiff(select_level(metadata, None, 0, context=context), context=context)
+    with reading(context, path):
+        metadata = inspect_tiff(path)
+    with reading(context, metadata.path):
+        raster = read_tiff(select_level(metadata, None, 0), identity=context)
     try:
         array = normalize_raster_axes(
             raster.data,
@@ -178,7 +188,8 @@ def _read_raster(
             add_missing=("c",) if "c" in target_axes else (),
         )
     except ValueError as error:
-        raise context.error(
-            path, found=str(error), expected=f"scientific 2D axes {target_axes}, with only singleton extra dimensions"
-        ) from error
+        message = f"Expected scientific 2D axes {target_axes}, with only singleton extra dimensions. Found {error!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure from error
     return array, metadata

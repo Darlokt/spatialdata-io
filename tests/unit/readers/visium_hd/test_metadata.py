@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import warnings
 from typing import TYPE_CHECKING
@@ -10,10 +11,10 @@ import h5py
 import numpy as np
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd import _metadata as metadata
-from tests.integration.readers.visium_hd._fixtures import HOMOGRAPHY, VERSION, write_bundle
+from tests.integration.readers.visium_hd._fixtures import HOMOGRAPHY, write_bundle
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -43,7 +44,7 @@ class TestReadSourceMetadata:
         for key in ("spot_colrow_to_microscope_colrow", "microscope_colrow_to_spot_colrow"):
             matrices[key] = (np.array(matrices[key]) * 1e160).tolist()
         _replace_metadata(path, json.dumps(values))
-        actual = metadata.read_source_metadata(path, version=VERSION)
+        actual = metadata.read_source_metadata(path)
         assert actual.microscope is not None
         np.testing.assert_allclose(actual.microscope / actual.microscope[2, 2], HOMOGRAPHY)
 
@@ -56,7 +57,7 @@ class TestReadSourceMetadata:
                 values["transform_matrices"][f"spot_colrow_to_{null}_colrow"] = None
                 values["transform_matrices"][f"{null}_colrow_to_spot_colrow"] = None
                 handle.attrs["metadata_json"] = json.dumps(values)
-        result = metadata.read_source_metadata(_source(tmp_path), version=VERSION)
+        result = metadata.read_source_metadata(_source(tmp_path))
         assert result.shape == (17, 17)
         assert (result.microscope is None) == (null == "microscope")
         if result.microscope is not None:
@@ -74,7 +75,7 @@ class TestReadSourceMetadata:
         write_bundle(tmp_path)
         _replace_metadata(_source(tmp_path), text)
         with pytest.raises(ReaderFormatError):
-            metadata.read_source_metadata(_source(tmp_path), version=VERSION)
+            metadata.read_source_metadata(_source(tmp_path))
 
     @pytest.mark.parametrize(
         "mode",
@@ -130,7 +131,7 @@ class TestReadSourceMetadata:
             matrices[key] = matrix_replacements[mode]
         _replace_metadata(path, json.dumps(values))
         with pytest.raises(ReaderFormatError):
-            metadata.read_source_metadata(path, version=VERSION)
+            metadata.read_source_metadata(path)
 
     def test_unconsumed_fields_are_ignored(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -140,7 +141,7 @@ class TestReadSourceMetadata:
         del values["sample_id"]
         values["hd_layout_json"] = "not JSON"
         _replace_metadata(path, json.dumps(values))
-        result = metadata.read_source_metadata(path, version=VERSION)
+        result = metadata.read_source_metadata(path)
         assert result.shape == (17, 17)
         np.testing.assert_array_equal(result.microscope, HOMOGRAPHY)
 
@@ -151,10 +152,8 @@ class TestReadSourceMetadata:
         with h5py.File(path, "r+") as handle:
             # h5py stores Python bytes as a variable-length string and returns "\udcff".
             handle.attrs["metadata_json"] = value
-        with pytest.raises(ReaderFormatError, match="non-UTF-8 bytes in attribute 'metadata_json'") as error:
-            metadata.read_source_metadata(path, version=VERSION)
-        assert error.value.context == ReaderErrorContext("visium_hd", "feature slice metadata", VERSION)
-        assert error.value.path == path
+        with pytest.raises(ReaderFormatError, match="non-UTF-8 bytes in attribute 'metadata_json'"):
+            metadata.read_source_metadata(path)
 
     def test_missing_attribute_and_io(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -162,11 +161,11 @@ class TestReadSourceMetadata:
         with h5py.File(path, "r+") as handle:
             del handle.attrs["metadata_json"]
         with pytest.raises(ReaderFormatError, match="attribute 'metadata_json' with value type NoneType"):
-            metadata.read_source_metadata(path, version=VERSION)
+            metadata.read_source_metadata(path)
         path.unlink()
         with pytest.raises(FileNotFoundError) as error:
-            metadata.read_source_metadata(path, version=VERSION)
-        assert "detected version '4.1.0'" in "".join(error.value.__notes__)
+            metadata.read_source_metadata(path)
+        assert error.value.errno == errno.ENOENT
 
 
 class TestReadIdentity:
@@ -231,9 +230,8 @@ class TestReadIdentity:
             handle.attrs["software_version"] = value
         with pytest.raises(ReaderFormatError) as error:
             metadata.read_identity(path)
-        assert error.value.context == ReaderErrorContext("visium_hd", "count identity")
-        assert error.value.path == path
-        assert found in error.value.found
+        assert any(str(path) in note for note in error.value.__notes__)
+        assert found in str(error.value)
 
     @pytest.mark.parametrize(
         ("value", "found"),
@@ -252,8 +250,8 @@ class TestReadIdentity:
             handle.attrs["library_ids"] = value
         with pytest.raises(ReaderFormatError) as error:
             metadata.read_identity(path)
-        assert error.value.context.detected_version == "4.1.0"
-        assert found in error.value.found
+        assert any("4.1.0" in note for note in error.value.__notes__)
+        assert found in str(error.value)
 
     @pytest.mark.parametrize(
         "value",
@@ -275,8 +273,7 @@ class TestReadIdentity:
 
         with pytest.raises(ReaderFormatError, match="positive integer matrix format version") as error:
             metadata.read_identity(path)
-        assert error.value.context.artifact == "count identity"
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_feature_slice_version_requires_text(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "feature_slice.h5")
@@ -285,14 +282,13 @@ class TestReadIdentity:
 
         with pytest.raises(ReaderFormatError, match="attribute 'version'") as error:
             metadata.read_identity(path, feature_slice=True)
-        assert error.value.context.artifact == "feature slice identity"
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_unreadable_file(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "identity.h5")
         with pytest.raises(FileNotFoundError) as error:
             metadata.read_identity(path)
-        assert "artifact 'count identity'" in "".join(error.value.__notes__)
+        assert "count identity" in "".join(error.value.__notes__)
 
 
 class TestReadBinScaleFactors:
@@ -313,12 +309,12 @@ class TestReadBinScaleFactors:
         path.write_text(json.dumps(values))
 
         with pytest.raises(ReaderFormatError, match=reason):
-            metadata.read_bin_scale_factors(path, 2, version=VERSION)
+            metadata.read_bin_scale_factors(path, 2)
 
     def test_values(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
         path = ArtifactFile(tmp_path / "binned_outputs/square_002um/spatial/scalefactors_json.json")
-        assert metadata.read_bin_scale_factors(path, 2, version=VERSION) == metadata.ScaleFactors(
+        assert metadata.read_bin_scale_factors(path, 2) == metadata.ScaleFactors(
             hires=0.5, lowres=0.25, microns_per_pixel=0.5
         )
 
@@ -341,7 +337,7 @@ class TestReadBinScaleFactors:
         values[field] = value
         path.write_text(json.dumps(values))
         with pytest.raises(ReaderFormatError):
-            metadata.read_bin_scale_factors(path, 2, version=VERSION)
+            metadata.read_bin_scale_factors(path, 2)
 
     def test_missing_bin_size(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -350,7 +346,7 @@ class TestReadBinScaleFactors:
         del values["bin_size_um"]
         path.write_text(json.dumps(values))
         with pytest.raises(ReaderFormatError, match="bin_size_um"):
-            metadata.read_bin_scale_factors(path, 2, version=VERSION)
+            metadata.read_bin_scale_factors(path, 2)
 
     @pytest.mark.parametrize("mode", ["valid", "size", "diameter"])
     def test_calibration(self, tmp_path: Path, mode: str) -> None:
@@ -363,10 +359,10 @@ class TestReadBinScaleFactors:
             values["spot_diameter_fullres"] = 9
         path.write_text(json.dumps(values))
         if mode == "valid":
-            assert metadata.read_bin_scale_factors(path, 2, version=VERSION).microns_per_pixel == 0.5
+            assert metadata.read_bin_scale_factors(path, 2).microns_per_pixel == 0.5
         else:
             with pytest.raises(ReaderFormatError):
-                metadata.read_bin_scale_factors(path, 2, version=VERSION)
+                metadata.read_bin_scale_factors(path, 2)
 
 
 class TestReconcileIdentities:
@@ -409,10 +405,8 @@ class TestReconcileIdentities:
         self._write(paths[1], version, "sample")
         with pytest.raises(ReaderFormatError) as caught:
             metadata.reconcile_identities(paths)
-        assert caught.value.path == paths[1]
-        assert caught.value.context.reader == "visium_hd"
-        assert caught.value.context.artifact == "count identity"
-        assert caught.value.context.detected_version == version
+        assert any(str(paths[1]) in note for note in caught.value.__notes__)
+        assert any(version in note for note in caught.value.__notes__)
 
     def test_known_library_conflict_after_unknown(self, tmp_path: Path) -> None:
         paths = [ArtifactFile(tmp_path / name) for name in ("unknown.h5", "first.h5", "second.h5")]
@@ -420,10 +414,10 @@ class TestReconcileIdentities:
             self._write(path, "4.0.1", library_id)
         with pytest.raises(ReaderFormatError) as caught:
             metadata.reconcile_identities(paths)
-        assert caught.value.path == paths[2]
-        assert caught.value.context.detected_version == "4.0.1"
-        assert "sample" in caught.value.expected
-        assert "other" in caught.value.found
+        assert any(str(paths[2]) in note for note in caught.value.__notes__)
+        assert any("4.0.1" in note for note in caught.value.__notes__)
+        assert "sample" in str(caught.value)
+        assert "other" in str(caught.value)
 
     def test_empty_sources(self) -> None:
         with pytest.raises(ReaderFormatError, match="identity-bearing"):
@@ -452,10 +446,9 @@ class TestReconcileIdentities:
             self._write(path, version, None)
         with pytest.raises(ReaderFormatError) as caught:
             metadata.reconcile_identities(paths)
-        assert caught.value.path == paths[2]
-        assert caught.value.context == ReaderErrorContext("visium_hd", "count identity", "4.1.0")
-        assert caught.value.found == "software_version='4.1.0'"
-        assert caught.value.expected == "software_version='4.0.1' shared by all consumed sources"
+        assert any(str(paths[2]) in note for note in caught.value.__notes__)
+        assert "software_version='4.1.0'" in str(caught.value)
+        assert "software_version='4.0.1' shared by all consumed sources" in str(caught.value)
 
     def test_library_conflict_without_version_names_known_version(self, tmp_path: Path) -> None:
         paths = [ArtifactFile(tmp_path / name) for name in ("first.h5", "second.h5")]
@@ -463,5 +456,4 @@ class TestReconcileIdentities:
         self._write(paths[1], None, "other")
         with pytest.raises(ReaderFormatError) as caught:
             metadata.reconcile_identities(paths)
-        assert caught.value.path == paths[1]
-        assert caught.value.context == ReaderErrorContext("visium_hd", "count identity", "4.0.1")
+        assert any(str(paths[1]) in note for note in caught.value.__notes__)

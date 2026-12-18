@@ -43,7 +43,7 @@ from spatialdata.transformations import Scale
 from spatialdata_io.readers._explorer.alignment import image_metadata, image_registration
 from spatialdata_io.readers._explorer.images import read_post_run_image
 from spatialdata_io.readers._explorer.transforms import ome_pitch, recover_pitch
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_channel_names, ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.atera._layout import AteraLayout, Morphology
 
 
-def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErrorContext, path: ArtifactFile) -> int:
+def _native_reduction(grids: tuple[tuple[int, int], ...]) -> int:
     """Find the unique common integer reduction at each native XY level.
 
     The source exposes full-resolution OME pixel sizes. For a lower level,
@@ -76,11 +76,11 @@ def _native_reduction(grids: tuple[tuple[int, int], ...], *, context: ReaderErro
         smallest = max(2, *(size // (result + 1) + 1 for size, result in axes))
         largest = min((size // result for size, result in axes if result > 1), default=0)
         if smallest != largest:
-            raise context.error(
-                path,
-                expected="one unambiguous integer XY reduction between successive, floor-rounded native grids",
-                found=f"native YX grids {previous} then {current}",
+            message = (
+                f"Expected one unambiguous integer XY reduction between successive, floor-rounded native grids. "
+                f"Found native YX grids {previous} then {current}."
             )
+            raise ReaderFormatError(message)
         reduction *= smallest
     return reduction
 
@@ -97,7 +97,7 @@ def read_aligned_images(
     images: dict[str, DataArray | DataTree] = {}
     for source in sources:
         image = source.image if isinstance(source, RegisteredStain) else source
-        context = ReaderErrorContext("atera", f"post-Atera {image.kind.upper()} image", version)
+        context = SourceIdentity("atera", f"post-Atera {image.kind.upper()} image", version)
         transformations, records[image.name] = image_registration(
             image.alignment,
             pixel_frame=f"{image.name}_pixels",
@@ -125,75 +125,77 @@ def read_morphology(
     establish an origin shared with transcripts. Pixel reads stay lazy.
     """
     z_step = source.z_step if isinstance(source, Volume) else None
-    context = ReaderErrorContext("atera", "3D morphology" if z_step is not None else "2D morphology", version)
-    metadata = inspect_tiff(source.path, context=context)
-    try:
-        selection = select_level(metadata, None, source.level, context=context)
-    except IndexError as error:
-        count = len(metadata.series[0].levels)
-        msg = f"{context.describe(path=source.path)} has {count} level(s), requested level {source.level}."
-        raise ValueError(msg) from error
-    levels = metadata.series[selection.series].levels
+    context = SourceIdentity("atera", "3D morphology" if z_step is not None else "2D morphology", version)
+    with reading(context, source.path):
+        metadata = inspect_tiff(source.path)
+        try:
+            selection = select_level(metadata, None, source.level)
+        except IndexError as error:
+            count = len(metadata.series[0].levels)
+            msg = (
+                f"{context.reader} {context.artifact} {source.path} has {count} level(s), requested level "
+                f"{source.level}."
+            )
+            raise ValueError(msg) from error
+        levels = metadata.series[selection.series].levels
 
-    prefix = levels[: source.level + 1]
-    grids = tuple(dict(zip(level.axes, level.shape, strict=True)) for level in prefix)
-    ome = metadata.ome
-    if ome is None:
-        raise context.error(source.path, expected="an OME morphology series", found="TIFF without OME metadata")
+        prefix = levels[: source.level + 1]
+        grids = tuple(dict(zip(level.axes, level.shape, strict=True)) for level in prefix)
+        ome = metadata.ome
+        if ome is None:
+            message = "Expected an OME morphology series. Found TIFF without OME metadata."
+            raise ReaderFormatError(message)
 
-    pixels = ome.images[selection.series].pixels
-    if mask_grid is not None and mask_grid[1] != (pixels.size_y, pixels.size_x):
-        raise context.error(
-            source.path,
-            expected=f"full-resolution focus YX matching {mask_grid[0]} mask {mask_grid[1]}",
-            found=f"focus YX {(pixels.size_y, pixels.size_x)}",
+        pixels = ome.images[selection.series].pixels
+        if mask_grid is not None and mask_grid[1] != (pixels.size_y, pixels.size_x):
+            message = (
+                f"Expected full-resolution focus YX matching {mask_grid[0]} mask {mask_grid[1]}. "
+                f"Found focus YX {(pixels.size_y, pixels.size_x)}."
+            )
+            raise ReaderFormatError(message)
+
+        axes = {"Y", "X"}
+        if pixels.size_c > 1:
+            axes.add("C")
+        if z_step is not None and pixels.size_z > 1:
+            axes.add("Z")
+        if (
+            pixels.type.value != np.dtype(np.uint16).name
+            or pixels.size_t != 1
+            or any(
+                level.dtype != np.uint16
+                or set(sizes) != axes
+                or sizes.get("Z", 1) != pixels.size_z
+                or sizes.get("C", 1) != pixels.size_c
+                for level, sizes in zip(prefix, grids, strict=True)
+            )
+        ):
+            summary = [(size, level.dtype) for size, level in zip(grids, prefix, strict=True)]
+            message = (
+                f"Expected uint16 OME levels with axes {sorted(axes)} and the declared channel and plane counts. "
+                f"Found OME type {pixels.type.value}, level grids and dtypes {summary}."
+            )
+            raise ReaderFormatError(message)
+
+        factor = _native_reduction(tuple((sizes["Y"], sizes["X"]) for sizes in grids))
+        calibration = ome_pixel_sizes_um(metadata, series=selection.series, axes=("x", "y", "z"))
+        require_matching_pixel_sizes(
+            calibration,
+            (source.pixel_size, source.pixel_size, z_step),
+            axes="xyz",
         )
 
-    axes = {"Y", "X"}
-    if pixels.size_c > 1:
-        axes.add("C")
-    if z_step is not None and pixels.size_z > 1:
-        axes.add("Z")
-    if (
-        pixels.type.value != np.dtype(np.uint16).name
-        or pixels.size_t != 1
-        or any(
-            level.dtype != np.uint16
-            or set(sizes) != axes
-            or sizes.get("Z", 1) != pixels.size_z
-            or sizes.get("C", 1) != pixels.size_c
-            for level, sizes in zip(prefix, grids, strict=True)
-        )
-    ):
-        summary = [(size, level.dtype) for size, level in zip(grids, prefix, strict=True)]
-        raise context.error(
-            source.path,
-            expected=f"uint16 OME levels with axes {sorted(axes)} and the declared channel and plane counts",
-            found=f"OME type {pixels.type.value}, level grids and dtypes {summary}",
-        )
+        channels = ome_channel_names(metadata, series=selection.series, count=pixels.size_c, samples=False)
 
-    factor = _native_reduction(tuple((sizes["Y"], sizes["X"]) for sizes in grids), context=context, path=source.path)
-    calibration = ome_pixel_sizes_um(metadata, series=selection.series, axes=("x", "y", "z"), context=context)
-    require_matching_pixel_sizes(
-        calibration,
-        (source.pixel_size, source.pixel_size, z_step),
-        axes="xyz",
-        context=context,
-        path=source.path,
-        expected="agreement with experiment.spatial",
-    )
+        # OME spacing describes the finest level. Scale only the returned image.
+        recovered = None
+        if source.pixel_size is None:
+            recovered = ome_pitch(calibration[0], calibration[1])
+            xy = recovered * factor
+        else:
+            xy = source.pixel_size * factor
 
-    channels = ome_channel_names(metadata, series=selection.series, count=pixels.size_c, samples=False, context=context)
-
-    # OME spacing describes the finest level. Scale only the returned image.
-    recovered = None
-    if source.pixel_size is None:
-        recovered = ome_pitch(calibration[0], calibration[1], context=context, path=source.path)
-        xy = recovered * factor
-    else:
-        xy = source.pixel_size * factor
-
-    decoded = read_tiff(selection, context=context)
+    decoded = read_tiff(selection, identity=context)
     if z_step is None:
         dims = ("c", "y", "x")
         cyx = normalize_raster_axes(decoded.data, decoded.axes, target_axes=dims, add_missing={"c"})
@@ -250,7 +252,7 @@ def build_images(
     recovered = recover_pitch(
         pitches,
         cells.recovered_spacing if cells else None,
-        context=ReaderErrorContext("atera", "pixel grid", layout.version),
+        context=SourceIdentity("atera", "pixel grid", layout.version),
         path=layout.root.path,
     )
 

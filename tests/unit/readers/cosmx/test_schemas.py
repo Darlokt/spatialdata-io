@@ -10,8 +10,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.cosmx._schemas import (
     _validate_columns,
     count_features,
@@ -29,54 +28,47 @@ from spatialdata_io.readers.cosmx._schemas import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
 _CENTERS = ["CenterX_local_px", "CenterY_local_px", "CenterX_global_px", "CenterY_global_px"]
-
-
-def _path(tmp_path: Path) -> ArtifactFile:
-    return ArtifactFile(tmp_path / "source.csv")
 
 
 class TestValidateColumns:
     """Empty names fail; csv_header has already rejected repeated names."""
 
     @pytest.mark.parametrize("columns", [[], ["a", ""], ["a\x00"]])
-    def test_rejects(self, tmp_path: Path, columns: list[str]) -> None:
+    def test_rejects(self, columns: list[str]) -> None:
         with pytest.raises(ReaderFormatError, match="nonempty field names"):
-            _validate_columns(columns, _path(tmp_path), "transcripts")
+            _validate_columns(columns)
 
 
 class TestValidateLabelIds:
     """The inspected label representation constrains linked positive cell IDs."""
 
     @pytest.mark.parametrize("dtype", ["uint8", "int8", "uint16", "int16", "uint32", "int32"])
-    def test_exact_limit_and_overflow(self, tmp_path: Path, dtype: str) -> None:
+    def test_exact_limit_and_overflow(self, dtype: str) -> None:
         label_dtype = np.dtype(dtype)
         limit = np.iinfo(label_dtype).max
-        validate_label_ids(pd.Index([1, limit], dtype="uint64[pyarrow]"), label_dtype, _path(tmp_path))
-        with pytest.raises(ReaderFormatError, match=r"outside.*label range") as error:
-            validate_label_ids(pd.Index([limit + 1], dtype="uint64[pyarrow]"), label_dtype, _path(tmp_path))
-        assert error.value.context == ReaderErrorContext("cosmx", "cell labels")
+        validate_label_ids(pd.Index([1, limit], dtype="uint64[pyarrow]"), label_dtype)
+        with pytest.raises(ReaderFormatError, match=r"outside.*label range"):
+            validate_label_ids(pd.Index([limit + 1], dtype="uint64[pyarrow]"), label_dtype)
 
     @pytest.mark.parametrize("dtype", ["uint64", "int64"])
-    def test_64_bit_and_empty(self, tmp_path: Path, dtype: str) -> None:
-        validate_label_ids(pd.Index([2**63 - 1], dtype="uint64[pyarrow]"), np.dtype(dtype), _path(tmp_path))
-        validate_label_ids(pd.Index([], dtype="uint64[pyarrow]"), np.dtype(dtype), _path(tmp_path))
+    def test_64_bit_and_empty(self, dtype: str) -> None:
+        validate_label_ids(pd.Index([2**63 - 1], dtype="uint64[pyarrow]"), np.dtype(dtype))
+        validate_label_ids(pd.Index([], dtype="uint64[pyarrow]"), np.dtype(dtype))
 
 
 class TestCountFeatures:
     """Every non-identifier field is expression, including controls, in source order."""
 
-    def test_order_and_controls(self, tmp_path: Path) -> None:
+    def test_order_and_controls(self) -> None:
         columns = ["fov", "HLA-A", "cell_ID", "NegPrb1", "SystemControl1"]
-        assert count_features(columns, _path(tmp_path)) == ("HLA-A", "NegPrb1", "SystemControl1")
+        assert count_features(columns) == ("HLA-A", "NegPrb1", "SystemControl1")
 
     @pytest.mark.parametrize(("columns", "match"), [(["fov", "A"], "missing"), (["fov", "cell_ID"], "no count")])
-    def test_rejects(self, tmp_path: Path, columns: list[str], match: str) -> None:
-        with pytest.raises(ReaderFormatError, match=match) as error:
-            count_features(columns, _path(tmp_path))
-        assert error.value.context == ReaderErrorContext("cosmx", "count matrix")
+    def test_rejects(self, columns: list[str], match: str) -> None:
+        with pytest.raises(ReaderFormatError, match=match):
+            count_features(columns)
 
     @pytest.mark.parametrize(
         "name",
@@ -94,18 +86,17 @@ class TestCountFeatures:
             "Mean.a",
         ],
     )
-    def test_annotations_cannot_be_targets(self, tmp_path: Path, name: str) -> None:
+    def test_annotations_cannot_be_targets(self, name: str) -> None:
         with pytest.raises(ReaderFormatError, match="annotation"):
-            count_features(("A", "fov", "cell_ID", name), _path(tmp_path))
+            count_features(("A", "fov", "cell_ID", name))
 
 
 class TestMetadataTypes:
     """Vendor morphology and intensities are typed; other annotations stay text."""
 
-    def test_roles(self, tmp_path: Path) -> None:
+    def test_roles(self) -> None:
         columns = metadata_types(
             ["cell", "fov", "cell_ID", *_CENTERS, "Area", "Area.um2", "Mean.DAPI", "Max.G", "Width", "version"],
-            _path(tmp_path),
         )
         assert columns.field("fov").type == columns.field("cell_ID").type == pa.uint64()
         for name in _CENTERS:
@@ -123,15 +114,14 @@ class TestMetadataTypes:
             (["fov", "cell_ID", *_CENTERS, "spatial_pixel_frame"], "a source 'spatial_pixel_frame' column"),
         ],
     )
-    def test_rejects(self, tmp_path: Path, columns: list[str], match: str) -> None:
-        with pytest.raises(ReaderFormatError, match=match) as error:
-            metadata_types(columns, _path(tmp_path))
-        assert error.value.context == ReaderErrorContext("cosmx", "cell metadata")
+    def test_rejects(self, columns: list[str], match: str) -> None:
+        with pytest.raises(ReaderFormatError, match=match):
+            metadata_types(columns)
 
 
 class TestNormalizeCellMetadata:
     @staticmethod
-    def _records(path: ArtifactFile, **overrides: Sequence[object]) -> pa.Table:
+    def _records(**overrides: Sequence[object]) -> pa.Table:
         values: dict[str, Sequence[object]] = {
             "fov": [2**64 - 1, 2**64 - 1],
             "cell_ID": [7, 9],
@@ -145,11 +135,10 @@ class TestNormalizeCellMetadata:
             "cell_id": ["007", "009"],
         }
         values.update(overrides)
-        return pa.Table.from_pydict(values, schema=metadata_types(tuple(values), path))
+        return pa.Table.from_pydict(values, schema=metadata_types(tuple(values)))
 
-    def test_exact_keys_nullable_annotations_and_vendor_alias(self, tmp_path: Path) -> None:
-        path = _path(tmp_path)
-        obs, keys = normalize_cell_metadata(self._records(path), path)
+    def test_exact_keys_nullable_annotations_and_vendor_alias(self) -> None:
+        obs, keys = normalize_cell_metadata(self._records())
 
         assert keys.tolist() == [(2**64 - 1, 7), (2**64 - 1, 9)]
         assert obs.columns.tolist() == ["fov", "cell_ID", "Area", "note", "cell"]
@@ -175,21 +164,15 @@ class TestNormalizeCellMetadata:
             ("cellSegmentationSetId", ["01", "1"], "conflicting cellSegmentationSetId"),
         ],
     )
-    def test_normalized_source_validation(
-        self, tmp_path: Path, name: str, values: Sequence[object], match: str
-    ) -> None:
-        path = _path(tmp_path)
-        with pytest.raises(ReaderFormatError, match=match) as caught:
-            normalize_cell_metadata(self._records(path, **{name: values}), path)
-        assert caught.value.path == path
-        assert caught.value.context == ReaderErrorContext("cosmx", "cell metadata")
+    def test_normalized_source_validation(self, name: str, values: Sequence[object], match: str) -> None:
+        with pytest.raises(ReaderFormatError, match=match):
+            normalize_cell_metadata(self._records(**{name: values}))
 
-    def test_segmentation_scope_and_literal_ids(self, tmp_path: Path) -> None:
-        path = _path(tmp_path)
+    def test_segmentation_scope_and_literal_ids(self) -> None:
         records = self._records(
-            path, fov=[1, 2], cellSegmentationSetId=["NA", "02"], slide_ID=["", "NA"], **{"Mean.DAPI": [-0.1, None]}
+            fov=[1, 2], cellSegmentationSetId=["NA", "02"], slide_ID=["", "NA"], **{"Mean.DAPI": [-0.1, None]}
         )
-        obs, _ = normalize_cell_metadata(records, path)
+        obs, _ = normalize_cell_metadata(records)
         assert obs["slide_ID"].tolist() == ["", "NA"]
         assert obs["cellSegmentationSetId"].tolist() == ["NA", "02"]
         assert obs["Mean.DAPI"].iloc[0] == -0.1
@@ -210,8 +193,8 @@ class TestFovPositionTypes:
             (["FOV", "x_global_mm", "y_global_mm"], None),
         ],
     )
-    def test_conventions(self, tmp_path: Path, columns: list[str], expected: tuple[str, ...] | None) -> None:
-        result = fov_position_types(columns, _path(tmp_path))
+    def test_conventions(self, columns: list[str], expected: tuple[str, ...] | None) -> None:
+        result = fov_position_types(columns)
         if expected is None:
             assert result is None
         else:
@@ -232,18 +215,17 @@ class TestFovPositionTypes:
             ["FOV", "X_mm", "Y_mm", "x_global_mm", "y_global_mm"],
         ],
     )
-    def test_rejects(self, tmp_path: Path, columns: list[str]) -> None:
-        with pytest.raises(ReaderFormatError) as error:
-            fov_position_types(columns, _path(tmp_path))
-        assert error.value.context == ReaderErrorContext("cosmx", "FOV positions")
+    def test_rejects(self, columns: list[str]) -> None:
+        with pytest.raises(ReaderFormatError):
+            fov_position_types(columns)
 
 
 class TestTranscriptTypes:
     """Required event fields and supported annotations are projected."""
 
-    def test_projection(self, tmp_path: Path) -> None:
+    def test_projection(self) -> None:
         names = ["fov", "cell_ID", "cell", "x_local_px", "y_local_px", "x_global_px", "y_global_px", "z", "target", "x"]
-        types = transcript_types(names, _path(tmp_path))
+        types = transcript_types(names)
         assert types.names == [
             "x_global_px",
             "y_global_px",
@@ -260,10 +242,9 @@ class TestTranscriptTypes:
         assert types.field("target").type == types.field("cell").type == pa.string()
         assert types.field("x_local_px").type == pa.float64()
 
-    def test_missing_fields(self, tmp_path: Path) -> None:
-        with pytest.raises(ReaderFormatError, match="missing") as error:
-            transcript_types(["fov", "target"], _path(tmp_path))
-        assert error.value.context == ReaderErrorContext("cosmx", "transcripts")
+    def test_missing_fields(self) -> None:
+        with pytest.raises(ReaderFormatError, match="missing"):
+            transcript_types(["fov", "target"])
 
 
 class TestCountTypes:
@@ -274,20 +255,19 @@ class TestCountTypes:
 
 class TestRequirePositive:
     @pytest.mark.parametrize("values", [[1, 2**64 - 1], []])
-    def test_positive_or_empty(self, tmp_path: Path, values: list[int]) -> None:
-        require_positive(pa.array(values, pa.uint64()), _path(tmp_path), "cell metadata", "fov")
+    def test_positive_or_empty(self, values: list[int]) -> None:
+        require_positive(pa.array(values, pa.uint64()), "fov")
 
     @pytest.mark.parametrize("values", [[0], [None]])
-    def test_missing_or_zero(self, tmp_path: Path, values: list[int | None]) -> None:
-        with pytest.raises(ReaderFormatError, match="missing or zero") as error:
-            require_positive(pa.array(values, pa.uint64()), _path(tmp_path), "cell metadata", "fov")
-        assert error.value.context == ReaderErrorContext("cosmx", "cell metadata")
+    def test_missing_or_zero(self, values: list[int | None]) -> None:
+        with pytest.raises(ReaderFormatError, match="missing or zero"):
+            require_positive(pa.array(values, pa.uint64()), "fov")
 
 
 class TestRequireFinite:
     @pytest.mark.parametrize("values", [[1.5, -1.0], [], [None, 1.0]])
-    def test_finite_optional_values(self, tmp_path: Path, values: list[float | None]) -> None:
-        require_finite(pa.array(values, pa.float64()), _path(tmp_path), "cell metadata", "Area", nullable=True)
+    def test_finite_optional_values(self, values: list[float | None]) -> None:
+        require_finite(pa.array(values, pa.float64()), "Area", nullable=True)
 
     @pytest.mark.parametrize(
         ("value", "nullable"),
@@ -301,62 +281,60 @@ class TestRequireFinite:
             (-np.inf, True),
         ],
     )
-    def test_required_or_nonfinite(self, tmp_path: Path, value: float | None, *, nullable: bool) -> None:
+    def test_required_or_nonfinite(self, value: float | None, *, nullable: bool) -> None:
         with pytest.raises(ReaderFormatError, match="nonfinite"):
-            require_finite(pa.array([value], pa.float64()), _path(tmp_path), "cell metadata", "Area", nullable=nullable)
+            require_finite(pa.array([value], pa.float64()), "Area", nullable=nullable)
 
 
 class TestPlacementValues:
-    def test_correct_rounding_and_printed_precision(self, tmp_path: Path) -> None:
+    def test_correct_rounding_and_printed_precision(self) -> None:
         tokens = ["162613.4", "159172.222222222", "0.10000000000000002", "-0"]
-        values, halves = placement_values(pa.array(tokens), _path(tmp_path), "cell metadata", "x")
+        values, halves = placement_values(pa.array(tokens), "x")
         np.testing.assert_array_equal(values, [float(token) for token in tokens])
         np.testing.assert_array_equal(halves, [0.05, 5e-10, 5e-18, 0.5])
         assert np.signbit(values[-1])
 
-    def test_nonfinite_coordinate(self, tmp_path: Path) -> None:
+    def test_nonfinite_coordinate(self) -> None:
         with pytest.raises(ReaderFormatError, match="nonfinite"):
-            placement_values(pa.array(["1" * 400]), _path(tmp_path), "cell metadata", "x")
+            placement_values(pa.array(["1" * 400]), "x")
 
 
 class TestHalfUnits:
     """Each bound is half a unit in the last printed decimal place."""
 
-    def test_bounds(self, tmp_path: Path) -> None:
+    def test_bounds(self) -> None:
         tokens = pa.array(["806", "159172.222222222", "5.", ".25", "1.5e+3", "-2E-2", "+7"])
         np.testing.assert_allclose(
-            half_units(tokens, _path(tmp_path), "cell metadata", "x"),
+            half_units(tokens, "x"),
             [0.5, 5e-10, 0.5, 5e-3, 50.0, 5e-3, 0.5],
             rtol=0,
             atol=0,
         )
 
     @pytest.mark.parametrize("token", ["0x10", "", " ", "1\n", " 1", "1 ", "nan", "inf", ".", "1e+-3", "1_0"])
-    def test_rejects_non_decimal(self, tmp_path: Path, token: str) -> None:
+    def test_rejects_non_decimal(self, token: str) -> None:
         with pytest.raises(ReaderFormatError, match="non-decimal"):
-            half_units(pa.array(["1", token]), _path(tmp_path), "cell metadata", "x")
+            half_units(pa.array(["1", token]), "x")
 
     @pytest.mark.parametrize("chunked", [False, True])
-    def test_every_representable_half_width_rounds_once(self, tmp_path: Path, *, chunked: bool) -> None:
+    def test_every_representable_half_width_rounds_once(self, *, chunked: bool) -> None:
         powers = range(-323, 309)
         tokens = [f"0e{power}" for power in powers]
         column = pa.chunked_array([tokens[:317], tokens[317:]]) if chunked else pa.array(tokens)
         # Exact rational arithmetic gives an independent oracle, including subnormals.
         expected = [float(Fraction(10) ** power / 2) for power in powers]
         with np.errstate(all="raise"):
-            actual = half_units(column, _path(tmp_path), "cell metadata", "x")
+            actual = half_units(column, "x")
         np.testing.assert_array_equal(actual, expected)
 
-    def test_representable_extremes_and_exponent_cancellation(self, tmp_path: Path) -> None:
+    def test_representable_extremes_and_exponent_cancellation(self) -> None:
         tokens = ["0e-323", "-0.000e-320", "0e308", "0." + "0" * 400 + "e400"]
-        np.testing.assert_array_equal(
-            half_units(pa.array(tokens), _path(tmp_path), "cell metadata", "x"), [5e-324, 5e-324, 5e307, 0.5]
-        )
+        np.testing.assert_array_equal(half_units(pa.array(tokens), "x"), [5e-324, 5e-324, 5e307, 0.5])
 
     @pytest.mark.parametrize(("sign", "expected"), [("+", 500.0), ("-", 0.0005)])
-    def test_zero_padded_exponent(self, tmp_path: Path, sign: str, expected: float) -> None:
+    def test_zero_padded_exponent(self, sign: str, expected: float) -> None:
         tokens = pa.array(["0e" + sign + "0" * 10_000 + "3"])
-        np.testing.assert_array_equal(half_units(tokens, _path(tmp_path), "cell metadata", "x"), [expected])
+        np.testing.assert_array_equal(half_units(tokens, "x"), [expected])
 
     @pytest.mark.parametrize(
         "token",
@@ -369,9 +347,7 @@ class TestHalfUnits:
             "0.0e-9223372036854775808",
         ],
     )
-    def test_unrepresentable_width_has_artifact_context(self, tmp_path: Path, token: str) -> None:
+    def test_unrepresentable_width_has_artifact_context(self, token: str) -> None:
         with np.errstate(all="raise"), pytest.raises(ReaderFormatError, match=r"rounding.*(width|exponent)") as caught:
-            half_units(pa.array([token]), _path(tmp_path), "cell metadata", "x")
-        assert caught.value.context == ReaderErrorContext("cosmx", "cell metadata")
-        assert caught.value.path == tmp_path / "source.csv"
+            half_units(pa.array([token]), "x")
         assert "'x'" in str(caught.value)

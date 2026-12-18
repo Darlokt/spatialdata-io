@@ -16,7 +16,7 @@ import zarr
 from tifffile.zarr import ZarrTiffStore
 
 import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
+from spatialdata_io.readers._utils.errors import RasterFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import _read_tiff_selection, _TiffArray, read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level, select_page
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from tests.integration.readers._utils.image.conftest import TiffFactory
 
 
-_RASTER_CONTEXT = ReaderErrorContext("test", "raster")
+_RASTER_CONTEXT = SourceIdentity("test", "raster")
 
 
 class _FinalPage(NamedTuple):
@@ -70,10 +70,10 @@ class TestReadTiff:
         with tifffile.TiffFile(path) as tiff:
             assert tiff.pages.first.databytecounts == (prod(plane_shape) * source.itemsize,)
             assert len(tiff.pages) == (1 if storage in {"single", "virtual-imagej"} else 3)
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(path)
         read_array = mocker.spy(tifffile.FileHandle, "read_array")
         zarr_open = mocker.spy(tiff_dask.zarr, "open_array")
-        raster = read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        raster = read_tiff(select_level(metadata, 0, 0), identity=_RASTER_CONTEXT)
         if storage == "shaped-axes":
             assert raster.axes == ("Y", "X", "C")
         result = raster.data
@@ -96,9 +96,9 @@ class TestReadTiff:
             writer.write(np.ones((7, 9), dtype=np.float32), software="PerkinElmer-QPI test fixture", metadata=None)
             writer.write(source, tile=(16, 16), photometric="rgb", compression="deflate", metadata=None)
             writer.write(late_plane, metadata=None)
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT, include_pages=True)
+        metadata = inspect_tiff(path, include_pages=True)
         selection_spy = mocker.spy(tiff_dask, "_read_tiff_selection")
-        result = read_tiff(select_page(metadata, 1, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        result = read_tiff(select_page(metadata, 1), identity=_RASTER_CONTEXT)
         selection_spy.assert_not_called()
         assert result.axes == ("Y", "X", "S")
         assert result.color == "rgb"
@@ -109,7 +109,7 @@ class TestReadTiff:
         selection_spy.assert_called_once()
         np.testing.assert_array_equal(result.data.compute(), source)
         np.testing.assert_array_equal(
-            read_tiff(select_page(metadata, 2, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data.compute(),
+            read_tiff(select_page(metadata, 2), identity=_RASTER_CONTEXT).data.compute(),
             late_plane,
         )
 
@@ -119,10 +119,10 @@ class TestReadTiff:
         with tifffile.TiffWriter(path) as writer:
             writer.write(np.ones((7, 9), dtype=np.uint16), metadata=None)
             writer.write(source, rowsperstrip=15, metadata=None)
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT, include_pages=True)
+        metadata = inspect_tiff(path, include_pages=True)
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 4 * 9 * source.itemsize)
         read_array = mocker.spy(tifffile.FileHandle, "read_array")
-        result = read_tiff(select_page(metadata, 1, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data
+        result = read_tiff(select_page(metadata, 1), identity=_RASTER_CONTEXT).data
 
         read_array.assert_not_called()
         assert result.chunks == ((4, 4, 4, 3), (9,))
@@ -133,26 +133,24 @@ class TestReadTiff:
     def test_physical_page_index_must_be_in_range(self, tmp_path: Path, page: int) -> None:
         path = ArtifactFile(tmp_path / "page.tif")
         tifffile.imwrite(path, np.ones((8, 8), dtype=np.uint16))
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT, include_pages=True)
+        metadata = inspect_tiff(path, include_pages=True)
 
-        with pytest.raises(IndexError, match="page index") as caught:
-            select_page(metadata, page, context=_RASTER_CONTEXT)
-
-        assert caught.value.__notes__ == [f"While handling {_RASTER_CONTEXT.describe(path=path)}."]
+        with pytest.raises(IndexError, match="page index"):
+            select_page(metadata, page)
 
     def test_requires_page_inspection(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "page.tif")
         tifffile.imwrite(path, np.ones((8, 8), dtype=np.uint16))
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(path)
 
         with pytest.raises(ValueError, match="include_pages=True"):
-            select_page(metadata, 0, context=_RASTER_CONTEXT)
+            select_page(metadata, 0)
 
     def test_missing_linked_plane_at_compute(self, linked_ome_tiff: tuple[Path, NDArray[np.uint16]]) -> None:
         path, _ = linked_ome_tiff
         image = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
         path.with_name("second.ome.tif").unlink()
         with pytest.raises(RasterFormatError, match=r"missing.*plane"):
@@ -166,7 +164,7 @@ class TestReadTiff:
         <Channel ID="Channel:1"/><TiffData IFD="0" PlaneCount="1"/></Pixels></Image></OME>"""
         tifffile.imwrite(path, np.ones((4, 5), dtype=np.uint16), description=xml, metadata=None)
         with pytest.raises(RasterFormatError, match=r"missing.*plane"):
-            inspect_tiff(path, context=_RASTER_CONTEXT, include_base_planes=True)
+            inspect_tiff(path, include_base_planes=True)
 
     @pytest.mark.parametrize("dtype", ["int64", "uint64", ">i8", ">u8"])
     def test_64bit_dtype_is_interoperable_without_pixel_conversion(self, tmp_path: Path, dtype: str) -> None:
@@ -176,8 +174,8 @@ class TestReadTiff:
         tifffile.imwrite(path, source, photometric="minisblack")
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         # TIFF decoding already returns native byte order, including for files
@@ -210,8 +208,8 @@ class TestReadTiff:
         selection_spy = mocker.spy(tiff_dask, "_read_tiff_selection")
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         selection_spy.assert_not_called()
@@ -251,8 +249,8 @@ class TestReadTiff:
         )
 
         result = read_tiff(
-            select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(path), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         assert result.data.chunks == expected_chunks
@@ -265,7 +263,7 @@ class TestReadTiff:
         write_tiff: TiffFactory,
     ) -> None:
         path = write_tiff(cyx_data, TiffOptions(compression="deflate", tile=(16, 16)))
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(path)
         level = metadata.series[0].levels[0]
         spec = _TiffArray(
             metadata.path, (0, 0), level.shape, level.dtype, _RASTER_CONTEXT, level.direct_row_axis is not None
@@ -297,8 +295,8 @@ class TestReadTiff:
         path = write_tiff(cyx_data, options)
         decoded = mocker.spy(tiff_dask, "_read_tiff_selection")
         result = read_tiff(
-            select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(path), 0, 0),
+            identity=_RASTER_CONTEXT,
             row_target=12,
         )
         with tifffile.TiffFile(path) as tiff:
@@ -362,8 +360,8 @@ class TestReadTiff:
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 3 * 7 * source.itemsize + 1)
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         assert result.data.chunks == ((1, 1), (3, 3, 3, 2), (7,))
@@ -388,12 +386,12 @@ class TestReadTiff:
         tifffile.imwrite(path, source, photometric=storage.photometric, rowsperstrip=1, byteorder=storage.byteorder)
         row_items = int(np.prod(storage.shape[1:]))
         mocker.patch.object(tiff_dask, "STRIP_BAND_BYTES", 4 * row_items * source.itemsize)
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
         zarr_open = mocker.spy(tiff_dask.zarr, "open_array")
         read_array = mocker.spy(tifffile.FileHandle, "read_array")
         file_close = mocker.spy(tifffile.FileHandle, "close")
 
-        result = read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        result = read_tiff(select_level(metadata, 0, 0), identity=_RASTER_CONTEXT)
 
         assert result.data.chunks[0] == (4, 4, 3)
         np.testing.assert_array_equal(result.data[5:7].compute(scheduler="synchronous"), source[5:7])
@@ -420,10 +418,10 @@ class TestReadTiff:
         tifffile.imwrite(
             path, data, photometric="minisblack", rowsperstrip=1, compression=compression, predictor=predictor
         )
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
         zarr_open = mocker.spy(tiff_dask.zarr, "open_array")
 
-        result = read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        result = read_tiff(select_level(metadata, 0, 0), identity=_RASTER_CONTEXT)
 
         np.testing.assert_array_equal(result.data.compute(scheduler="synchronous"), data)
         assert zarr_open.call_count == prod(map(len, result.data.chunks))
@@ -434,7 +432,7 @@ class TestReadTiff:
         path = tmp_path / "final.tif"
         source = np.arange(9 * 5, dtype=np.uint16).reshape(9, 5)
         tifffile.imwrite(path, source, photometric="minisblack", rowsperstrip=1)
-        metadata = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
         level = metadata.series[0].levels[0]
         spec = _TiffArray(
             metadata.path, (0, 0), level.shape, level.dtype, _RASTER_CONTEXT, level.direct_row_axis is not None
@@ -475,12 +473,11 @@ class TestReadTiff:
 
         result = read_tiff(
             select_level(
-                inspect_tiff(ArtifactFile(tmp_path / "first.ome.tif"), context=_RASTER_CONTEXT),
+                inspect_tiff(ArtifactFile(tmp_path / "first.ome.tif")),
                 1,
                 0,
-                context=_RASTER_CONTEXT,
             ),
-            context=_RASTER_CONTEXT,
+            identity=_RASTER_CONTEXT,
         )
 
         np.testing.assert_array_equal(result.data.compute(), second)
@@ -494,8 +491,8 @@ class TestReadTiff:
             tiff.pages.first.tags["StripByteCounts"].overwrite(0)
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         np.testing.assert_array_equal(result.data.compute(), np.zeros((16, 8), dtype=np.uint16))
@@ -510,8 +507,8 @@ class TestReadTiff:
             page.tags["TileByteCounts"].overwrite((0, page.databytecounts[1]))
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         source[:, :16] = 17
@@ -525,8 +522,8 @@ class TestReadTiff:
             page.tags["StripByteCounts"].overwrite(page.nbytes - 32)
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         with pytest.raises(tifffile.TiffFileError, match="corrupted strip"):
@@ -542,13 +539,14 @@ class TestReadTiff:
             assert isinstance(second, tifffile.TiffPage)
             second.tags["StripByteCounts"].overwrite((64, 64, 16))
 
-        level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
-        pixels = read_tiff(level, context=_RASTER_CONTEXT).data
+        level = select_level(inspect_tiff(path), 0, 0)
+        pixels = read_tiff(level, identity=_RASTER_CONTEXT).data
         np.testing.assert_array_equal(pixels[0].compute(), source[0])
         np.testing.assert_array_equal(pixels[1, :8].compute(), source[1, :8])
         with pytest.raises(tifffile.TiffFileError, match=r"corrupted strip 2.*16 bytes.*32") as caught:
             pixels[1, 8:].compute()
-        assert any(str(path) in note and "series=0, level=0" in note for note in caught.value.__notes__)
+        assert any(str(path) in note for note in caught.value.__notes__)
+        assert any("series=0, level=0" in note for note in caught.value.__notes__)
 
     def test_short_rgb_strip_on_physical_page_counts_all_samples(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "rgb.tif")
@@ -557,8 +555,8 @@ class TestReadTiff:
         with tifffile.TiffFile(path, mode="r+") as tiff:
             tiff.pages.first.tags["StripByteCounts"].overwrite((96, 72, 48))
 
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT, include_pages=True)
-        pixels = read_tiff(select_page(metadata, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data
+        metadata = inspect_tiff(path, include_pages=True)
+        pixels = read_tiff(select_page(metadata, 0), identity=_RASTER_CONTEXT).data
         np.testing.assert_array_equal(pixels[8:].compute(), source[8:])
         with pytest.raises(tifffile.TiffFileError, match=r"corrupted strip 1.*72 bytes.*96"):
             pixels[4:8].compute()
@@ -567,8 +565,8 @@ class TestReadTiff:
         path = ArtifactFile(tmp_path / "separate.tif")
         source = np.arange(3 * 10 * 8, dtype=np.uint8).reshape(3, 10, 8)
         tifffile.imwrite(path, source, photometric="rgb", planarconfig="separate", rowsperstrip=4)
-        level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
-        pixels = read_tiff(level, context=_RASTER_CONTEXT).data
+        level = select_level(inspect_tiff(path), 0, 0)
+        pixels = read_tiff(level, identity=_RASTER_CONTEXT).data
         with path.open("r+b") as output:
             output.truncate(path.stat().st_size - 1)
 
@@ -580,8 +578,8 @@ class TestReadTiff:
         path = ArtifactFile(tmp_path / "packed.tif")
         source = (np.arange(10 * 9) % 2 == 0).reshape(10, 9)
         tifffile.imwrite(path, source, rowsperstrip=4)
-        level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
-        pixels = read_tiff(level, context=_RASTER_CONTEXT).data
+        level = select_level(inspect_tiff(path), 0, 0)
+        pixels = read_tiff(level, identity=_RASTER_CONTEXT).data
         np.testing.assert_array_equal(pixels.compute(), source, strict=True)
 
     def test_contiguous_rgb_strips_form_bands(self, tmp_path: Path) -> None:
@@ -590,8 +588,8 @@ class TestReadTiff:
         tifffile.imwrite(path, source, photometric="rgb", rowsperstrip=2)
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         assert result.axes == ("Y", "X", "S")
@@ -613,8 +611,8 @@ class TestReadTiff:
         )
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         assert tuple(axis_chunks[0] for axis_chunks in result.data.chunks) == (1, 16, 16)
@@ -628,11 +626,9 @@ class TestReadTiff:
             writer.write(first, photometric="minisblack", metadata={"axes": "YX"})
             writer.write(second, photometric="minisblack", metadata={"axes": "YX"})
 
-        series_metadata = inspect_tiff(ArtifactFile(series_path), context=_RASTER_CONTEXT)
+        series_metadata = inspect_tiff(ArtifactFile(series_path))
         np.testing.assert_array_equal(
-            read_tiff(
-                select_level(series_metadata, 1, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT
-            ).data.compute(),
+            read_tiff(select_level(series_metadata, 1, 0), identity=_RASTER_CONTEXT).data.compute(),
             second,
         )
 
@@ -650,8 +646,8 @@ class TestReadTiff:
             )
             writer.write(reduced, tile=(16, 16), subfiletype=1, photometric="minisblack", compression="deflate")
 
-        pyramid_metadata = inspect_tiff(ArtifactFile(pyramid_path), context=_RASTER_CONTEXT)
-        result = read_tiff(select_level(pyramid_metadata, 0, 1, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        pyramid_metadata = inspect_tiff(ArtifactFile(pyramid_path))
+        result = read_tiff(select_level(pyramid_metadata, 0, 1), identity=_RASTER_CONTEXT)
         assert result.data.chunks == ((16, 3), (16, 7))
         np.testing.assert_array_equal(result.data.compute(), reduced)
 
@@ -659,8 +655,8 @@ class TestReadTiff:
         path, expected = linked_ome_tiff
 
         result = read_tiff(
-            select_level(inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(ArtifactFile(path)), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
 
         assert result.data.chunks == ((1, 1), (4,), (5,))
@@ -676,8 +672,8 @@ class TestReadTiff:
         selection_spy = mocker.spy(tiff_dask, "_read_tiff_selection")
 
         result = read_tiff(
-            select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(path), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
         rechunked = result.data.rechunk((1, 8, 8))
 
@@ -694,9 +690,9 @@ class TestReadTiff:
         write_tiff: TiffFactory,
     ) -> None:
         path = write_tiff(cyx_data, TiffOptions(compression="deflate", tile=(16, 16)))
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
-        first = read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data
-        second = read_tiff(select_level(metadata, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT).data
+        metadata = inspect_tiff(path)
+        first = read_tiff(select_level(metadata, 0, 0), identity=_RASTER_CONTEXT).data
+        second = read_tiff(select_level(metadata, 0, 0), identity=_RASTER_CONTEXT).data
 
         assert first.name == second.name
         assert len(first.dask.layers) == 2
@@ -712,6 +708,22 @@ class TestReadTiff:
         with dask.config.set(scheduler="processes"):
             np.testing.assert_array_equal(restored.compute(), cyx_data)
 
+    def test_merged_graph_preserves_distinct_roles_for_one_file(
+        self, cyx_data: NDArray[np.uint16], write_tiff: TiffFactory
+    ) -> None:
+        path = write_tiff(cyx_data)
+        level = select_level(inspect_tiff(path), 0, 0)
+        roles = ("reference", "comparison")
+        stack = da.stack([read_tiff(level, identity=SourceIdentity("test", role, "2.0")).data for role in roles])
+        restored = cloudpickle.loads(cloudpickle.dumps(stack))
+        np.testing.assert_array_equal(restored.compute(), np.stack([cyx_data, cyx_data]))
+        path.unlink()
+        for index, role in enumerate(roles):
+            with pytest.raises(FileNotFoundError) as caught:
+                restored[index].compute(scheduler="synchronous")
+            assert caught.value.filename == str(path)
+            assert any(role in note and "2.0" in note for note in caught.value.__notes__)
+
     def test_optimized_small_slice_culls_unrelated_source_tasks(
         self,
         cyx_data: NDArray[np.uint16],
@@ -719,8 +731,8 @@ class TestReadTiff:
     ) -> None:
         path = write_tiff(cyx_data, TiffOptions(compression="deflate", tile=(16, 16)))
         data = read_tiff(
-            select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(path), 0, 0),
+            identity=_RASTER_CONTEXT,
         ).data
         selection = data[:1, :2, :3]
 
@@ -737,7 +749,7 @@ class TestReadTiff:
             (0, 1, "level index"),
         ],
     )
-    def test_rejects_invalid_indices_with_reader_context(
+    def test_rejects_invalid_indices(
         self,
         cyx_data: NDArray[np.uint16],
         write_tiff: TiffFactory,
@@ -746,16 +758,10 @@ class TestReadTiff:
         match: str,
     ) -> None:
         path = write_tiff(cyx_data)
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
-        context = ReaderErrorContext("reader", "stitched image", detected_version="2.0")
+        metadata = inspect_tiff(path)
 
-        with pytest.raises(IndexError, match=match) as caught:
-            select_level(metadata, series, level, context=context)
-
-        assert caught.value.__notes__ == [f"While handling {context.describe(path=path)}."]
-        assert caught.value.__notes__[0] == (
-            f"While handling reader 'reader', artifact 'stitched image', detected version '2.0', path {str(path)!r}."
-        )
+        with pytest.raises(IndexError, match=match):
+            select_level(metadata, series, level)
 
     def test_closes_resources_and_adds_selection_context_after_source_change(
         self,
@@ -764,8 +770,8 @@ class TestReadTiff:
     ) -> None:
         path = write_tiff(cyx_data, TiffOptions(compression="deflate", tile=(16, 16)))
         result = read_tiff(
-            select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(path), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
         path.write_bytes(b"corrupt")
 
@@ -780,14 +786,14 @@ class TestReadTiff:
         mocker: MockerFixture,
     ) -> None:
         path = write_tiff(cyx_data, TiffOptions(compression="deflate", tile=(16, 16)))
-        metadata = inspect_tiff(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff(path)
         series = metadata.series[0]
         wrong_level = replace(series.levels[0], dtype=np.dtype(np.uint8))
         inconsistent = replace(metadata, series=(replace(series, levels=(wrong_level,)),))
         store_close = mocker.spy(ZarrTiffStore, "close")
         file_close = mocker.spy(tifffile.FileHandle, "close")
 
-        result = read_tiff(select_level(inconsistent, 0, 0, context=_RASTER_CONTEXT), context=_RASTER_CONTEXT)
+        result = read_tiff(select_level(inconsistent, 0, 0), identity=_RASTER_CONTEXT)
 
         with pytest.raises(RasterFormatError, match="does not match inspected metadata"):
             result.data[:1, :16, :16].compute(scheduler="synchronous")
@@ -802,9 +808,9 @@ def test_crop_across_row_bands(
 ) -> None:
     source = np.arange(height * 1024, dtype=np.uint16).reshape(height, 1024)
     path = write_tiff(source, TiffOptions(compression=compression, rowsperstrip=16))
-    level = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT)
+    level = select_level(inspect_tiff(path), 0, 0)
     spy = mocker.spy(tiff_dask, "_read_tiff_selection")
-    image = read_tiff(level, context=_RASTER_CONTEXT).data
+    image = read_tiff(level, identity=_RASTER_CONTEXT).data
     spy.assert_not_called()
     rows = image.chunks[0][0]
     assert rows < height
@@ -817,8 +823,8 @@ def test_crop_across_row_bands(
 def test_invalid_row_target(tmp_path: Path) -> None:
     path = ArtifactFile(tmp_path / "plane.tif")
     tifffile.imwrite(path, np.zeros((6, 7), dtype=np.uint16))
-    selection = select_level(inspect_tiff(path, context=_RASTER_CONTEXT), None, 0, context=_RASTER_CONTEXT)
+    selection = select_level(inspect_tiff(path), None, 0)
     with pytest.raises(TypeError, match="row_target"):
-        read_tiff(selection, context=_RASTER_CONTEXT, row_target=True)
+        read_tiff(selection, identity=_RASTER_CONTEXT, row_target=True)
     with pytest.raises(ValueError, match="row_target"):
-        read_tiff(selection, context=_RASTER_CONTEXT, row_target=0)
+        read_tiff(selection, identity=_RASTER_CONTEXT, row_target=0)

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.mcmicro._metadata import read_markers, read_nfcore, read_workflow
 
@@ -70,8 +70,7 @@ class TestReadWorkflow:
         path = _write(tmp_path, text)
         with pytest.raises(ReaderFormatError, match=match) as caught:
             read_workflow(path)
-        assert caught.value.context == ReaderErrorContext("mcmicro", "workflow parameters")
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_excessive_depth(self, tmp_path: Path) -> None:
         with pytest.raises(ReaderFormatError, match="malformed YAML"):
@@ -129,8 +128,7 @@ class TestReadMarkers:
         path = _write(tmp_path, text, "panel_v2.csv")
         with pytest.raises(ReaderFormatError, match=match) as caught:
             read_markers(path)
-        assert caught.value.context == ReaderErrorContext("mcmicro", "markers")
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
 
 def test_yaml_open_failure_has_context(tmp_path: Path, mocker: MockerFixture) -> None:

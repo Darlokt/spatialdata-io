@@ -17,7 +17,6 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, require_file
 from tests.integration.readers._utils.counts._fixtures import (
     BARCODES,
-    CONTEXT,
     COUNTS,
     FEATURE_IDS,
     FEATURE_NAMES,
@@ -84,7 +83,7 @@ class TestRead10xH5Axes:
             group = source.create_group("GRCh38")
             group["gene_names"] = [b"001", b"NA"]
             group["barcodes"] = [b"007"]
-        names, barcodes = read_10x_h5_axes(path, context=CONTEXT)
+        names, barcodes = read_10x_h5_axes(path)
         assert names.tolist() == ["001", "NA"]
         assert barcodes.tolist() == ["007"]
 
@@ -96,25 +95,22 @@ class TestRead10xH5Axes:
             barcodes = handle.create_dataset("matrix/barcodes", (300_000,), dtype="S8", fillvalue=b"spot")
             barcodes[-1] = b"X\0Y"
 
-        with pytest.raises(ReaderFormatError, match=r"/matrix/barcodes.*embedded NUL") as caught:
-            read_10x_h5_axes(path, context=CONTEXT)
-        assert caught.value.context == CONTEXT
-        assert caught.value.path == path
+        with pytest.raises(ReaderFormatError, match=r"/matrix/barcodes.*embedded NUL"):
+            read_10x_h5_axes(path)
         assert path.resolve() not in _open_hdf5_sources()
 
 
 class TestRead10xH5:
     def test_missing_source_preserves_io_error_and_adds_artifact_context(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "missing.h5")
-        with pytest.raises(FileNotFoundError) as caught:
-            read_10x_h5(path, context=CONTEXT)
-        assert caught.value.__notes__ == [f"While handling {CONTEXT.describe(path=path)}."]
+        with pytest.raises(FileNotFoundError):
+            read_10x_h5(path)
 
     def test_owned_sparse_buffers_and_aligned_annotations(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactFile(tmp_path / "source.h5")
         _write_h5_v3(path)
         mocker.patch.object(sparse.csr_array, "toarray", side_effect=AssertionError("dense expression"))
-        counts, obs, var = read_10x_h5(path, context=CONTEXT)
+        counts, obs, var = read_10x_h5(path)
         path.unlink()
         assert_sparse_equal(counts, COUNTS)
         assert counts.has_canonical_format
@@ -135,9 +131,7 @@ class TestRead10xH5:
             handle[key][0] = b"X\0Y"
 
         with pytest.raises(ReaderFormatError, match=rf"/{key}.*embedded NUL") as caught:
-            read_10x_h5(path, context=CONTEXT)
-        assert caught.value.context == CONTEXT
-        assert caught.value.path == path
+            read_10x_h5(path)
         assert isinstance(caught.value.__cause__, ValueError)
         assert path.resolve() not in _open_hdf5_sources()
 
@@ -172,9 +166,8 @@ class TestRead10xH5:
             if key in matrix:
                 del matrix[key]
             matrix.create_dataset(key, data=values)
-        with pytest.raises(ReaderFormatError, match=expected) as caught:
-            read_10x_h5(path, context=CONTEXT)
-        assert caught.value.path == path
+        with pytest.raises(ReaderFormatError, match=expected):
+            read_10x_h5(path)
 
     @pytest.mark.parametrize(
         ("name", "values", "problem"),
@@ -195,14 +188,12 @@ class TestRead10xH5:
             handle[f"matrix/features/{name}"] = values
 
         with pytest.raises(ReaderFormatError, match=problem) as caught:
-            read_10x_h5(path, context=CONTEXT)
-        assert name in caught.value.found
-        assert caught.value.path == path
-        assert caught.value.context == CONTEXT
+            read_10x_h5(path)
+        assert name in str(caught.value)
         assert isinstance(caught.value.__cause__, ValueError)
         assert path.resolve() not in _open_hdf5_sources()
 
-        names, barcodes = read_10x_h5_axes(path, context=CONTEXT)
+        names, barcodes = read_10x_h5_axes(path)
         assert tuple(names) == FEATURE_NAMES
         assert tuple(barcodes) == BARCODES
 
@@ -223,9 +214,8 @@ class TestRead10xH5:
                 layout = h5py.VirtualLayout(shape=(6,), dtype="i4")
                 layout[:] = h5py.VirtualSource("absent.h5", "/data", shape=(6,))
                 matrix.create_virtual_dataset("data", layout)
-        with pytest.raises(ReaderFormatError, match=r"(within the count file|stored in this HDF5 file)") as caught:
-            read_10x_h5(path, context=CONTEXT)
-        assert caught.value.path == path
+        with pytest.raises(ReaderFormatError, match=r"(within the count file|stored in this HDF5 file)"):
+            read_10x_h5(path)
         assert path.resolve() not in _open_hdf5_sources()
 
     def test_rejects_non_scalar_feature_values(self, tmp_path: Path) -> None:
@@ -234,7 +224,7 @@ class TestRead10xH5:
         with h5py.File(path, "r+") as handle:
             handle["matrix/features/targets"] = np.zeros(4, dtype=[("code", "i4")])
         with pytest.raises(ReaderFormatError, match="numeric feature annotations"):
-            read_10x_h5(path, context=CONTEXT)
+            read_10x_h5(path)
 
     def test_nested_names_do_not_override_matrix_or_feature_fields(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "matrix.h5")
@@ -242,7 +232,7 @@ class TestRead10xH5:
         with h5py.File(path, "r+") as handle:
             handle["matrix/features/target_sets/name"] = [b"unrelated"]
             handle["matrix/features/target_sets/data"] = [99]
-        counts, _, var = read_10x_h5(path, context=CONTEXT)
+        counts, _, var = read_10x_h5(path)
         assert tuple(var.index) == FEATURE_NAMES
         assert_sparse_equal(counts, COUNTS)
 
@@ -256,7 +246,7 @@ class TestRead10xH5:
             handle["matrix/barcodes"] = np.array(["007", "NA", "样本", "NULL"], dtype=h5py.string_dtype("utf-8"))
             # An entirely padded vector has no UTF-8 bytes after decoding.
             handle["matrix/features/note"] = np.zeros(4, dtype="S8")
-        expression, obs, var = read_10x_h5(path, context=CONTEXT)
+        expression, obs, var = read_10x_h5(path)
         table = ad.AnnData(expression, obs=obs, var=var)
         dest = tmp_path / f"table.{kind}"
         if kind == "h5ad":
@@ -278,7 +268,7 @@ class TestRead10xH5:
         _write_h5_v3(path)
         with h5py.File(path, "r+") as handle:
             handle.create_dataset("matrix/features/gene_id", data=np.array([b"007", b"002", b"004", b"003"]))
-        _, _, var = read_10x_h5(path, context=CONTEXT)
+        _, _, var = read_10x_h5(path)
         assert var["probe_ids"].tolist() == list(FEATURE_IDS)
         assert var["gene_ids"].tolist() == ["007", "002", "004", "003"]
 
@@ -287,7 +277,7 @@ class TestRead10xH5:
         _write_h5_v3(path)
         with h5py.File(path, "r+") as handle:
             handle["matrix/data"][0] = 2**24 + 1
-        expression, _, _ = read_10x_h5(require_file(path, context=CONTEXT), context=CONTEXT)
+        expression, _, _ = read_10x_h5(require_file(path))
         assert int(assert_canonical_sparse(expression)[0, 0]) == 2**24 + 1
 
     def test_rejects_repeated_barcode_feature_entries(self, tmp_path: Path) -> None:
@@ -298,7 +288,7 @@ class TestRead10xH5:
             handle["matrix/indices"][1] = 0
 
         with pytest.raises(ReaderFormatError, match=r"repeated \(barcode, feature\) entries"):
-            read_10x_h5(require_file(source, context=CONTEXT), context=CONTEXT)
+            read_10x_h5(require_file(source))
         assert source.resolve() not in _open_hdf5_sources()
 
     @pytest.mark.parametrize("value", [-1.0, 0.5])
@@ -311,7 +301,7 @@ class TestRead10xH5:
             del handle["matrix/data"]
             handle.create_dataset("matrix/data", data=values)
         with pytest.raises(ReaderFormatError, match=r"negative|fractional"):
-            read_10x_h5(require_file(source, context=CONTEXT), context=CONTEXT)
+            read_10x_h5(require_file(source))
 
     def test_v3_preserves_orientation_order_metadata_and_every_feature_type(self, tmp_path: Path) -> None:
         source = tmp_path / "matrix.h5"
@@ -319,9 +309,9 @@ class TestRead10xH5:
         with h5py.File(source, "r+") as handle:
             handle["matrix/features/on_target"] = np.asarray([True, False, True, False])
             handle["matrix/features/probe_code"] = np.asarray([0, 7, 2**53 + 1, 21], dtype=np.uint64)
-        path = require_file(source, context=CONTEXT)
+        path = require_file(source)
 
-        expression, obs, var = read_10x_h5(path, context=CONTEXT)
+        expression, obs, var = read_10x_h5(path)
 
         assert_canonical_sparse(expression)
         assert_sparse_equal(expression, COUNTS)
@@ -339,9 +329,9 @@ class TestRead10xH5:
     def test_v3_result_is_independent_from_removed_source(self, tmp_path: Path) -> None:
         source = tmp_path / "matrix.h5"
         _write_h5_v3(source)
-        path = require_file(source, context=CONTEXT)
+        path = require_file(source)
 
-        expression, obs, _ = read_10x_h5(path, context=CONTEXT)
+        expression, obs, _ = read_10x_h5(path)
         source.unlink()
 
         assert_canonical_sparse(expression)
@@ -351,9 +341,9 @@ class TestRead10xH5:
     def test_legacy_single_genome_is_selected_implicitly(self, tmp_path: Path) -> None:
         source = tmp_path / "legacy-single.h5"
         _write_h5_legacy(source, genomes=("GRCh38",))
-        path = require_file(source, context=CONTEXT)
+        path = require_file(source)
 
-        expression, obs, var = read_10x_h5(path, context=CONTEXT)
+        expression, obs, var = read_10x_h5(path)
 
         assert_canonical_sparse(expression)
         expected = sparse.csr_array(np.asarray([[1, 2], [3, 0]], dtype=np.int64))
@@ -366,12 +356,11 @@ class TestRead10xH5:
     def test_legacy_multiple_genomes_are_rejected_and_close_source(self, tmp_path: Path) -> None:
         source = tmp_path / "legacy-multiple.h5"
         _write_h5_legacy(source, genomes=("GRCh38", "mm10"))
-        path = require_file(source, context=CONTEXT)
+        path = require_file(source)
 
-        with pytest.raises(ReaderFormatError, match="contains more than one genome") as caught:
-            read_10x_h5(path, context=CONTEXT)
+        with pytest.raises(ReaderFormatError, match="contains more than one genome"):
+            read_10x_h5(path)
 
-        assert caught.value.path == path
         assert source.resolve() not in _open_hdf5_sources()
 
     def test_malformed_v3_preserves_failure_context_and_closes_source(self, tmp_path: Path) -> None:
@@ -386,10 +375,9 @@ class TestRead10xH5:
             matrix.create_dataset("id", data=np.asarray([b"gene-id"]))
             matrix.create_dataset("name", data=np.asarray([b"gene"]))
             matrix.create_dataset("feature_type", data=np.asarray([b"Gene Expression"]))
-        path = require_file(source, context=CONTEXT)
+        path = require_file(source)
 
-        with pytest.raises(ReaderFormatError, match="10x h5 has no features group") as caught:
-            read_10x_h5(path, context=CONTEXT)
+        with pytest.raises(ReaderFormatError, match="10x h5 has no features group"):
+            read_10x_h5(path)
 
-        assert caught.value.path == path
         assert source.resolve() not in _open_hdf5_sources()

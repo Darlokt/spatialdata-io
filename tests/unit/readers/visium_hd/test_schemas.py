@@ -10,8 +10,7 @@ import pyarrow as pa
 import pytest
 from numpy.testing import assert_array_equal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium_hd._schemas import (
     MAPPINGS_SCHEMA,
     POSITIONS_SCHEMA,
@@ -23,14 +22,9 @@ from spatialdata_io.readers.visium_hd._schemas import (
     validate_position_batch,
     validate_schema,
 )
-from tests.integration.readers.visium_hd._fixtures import VERSION
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pandas.api.extensions import ExtensionArray
-
-_CONTEXT = ReaderErrorContext("visium_hd", "test artifact", VERSION)
 
 
 class TestValidateProbeAnnotations:
@@ -54,9 +48,7 @@ class TestValidateProbeAnnotations:
             ("probe_name", ["other", "fields"], "conflicts with the stored probe names"),
         ],
     )
-    def test_invalid(
-        self, tmp_path: Path, column: str, values: list[str | int | None] | ExtensionArray | None, expected: str
-    ) -> None:
+    def test_invalid(self, column: str, values: list[str | int | None] | ExtensionArray | None, expected: str) -> None:
         obs = pd.DataFrame({"filtered_barcodes": [True, False]})
         var = pd.DataFrame(
             {
@@ -74,18 +66,16 @@ class TestValidateProbeAnnotations:
             frame[column] = values
 
         with pytest.raises(ReaderFormatError, match=expected):
-            validate_features(obs, var, tmp_path, context=_CONTEXT, probes=True)
+            validate_features(obs, var, probes=True)
 
 
 class TestValidateSchema:
     """Named source fields, duplicate rejection and extra-column policy."""
 
-    def test_reordered_extra_columns(self, tmp_path: Path) -> None:
+    def test_reordered_extra_columns(self) -> None:
         validate_schema(
             pa.schema([pa.field("extra", pa.string()), *reversed(POSITIONS_SCHEMA)]),
             POSITIONS_SCHEMA,
-            tmp_path,
-            context=_CONTEXT,
         )
 
     @pytest.mark.parametrize(
@@ -101,54 +91,48 @@ class TestValidateSchema:
             ),
         ],
     )
-    def test_invalid(self, tmp_path: Path, schema: pa.Schema) -> None:
-        with pytest.raises(ReaderFormatError) as error:
-            validate_schema(schema, POSITIONS_SCHEMA, tmp_path, context=_CONTEXT)
-        assert error.value.context == _CONTEXT
+    def test_invalid(self, schema: pa.Schema) -> None:
+        with pytest.raises(ReaderFormatError):
+            validate_schema(schema, POSITIONS_SCHEMA)
 
 
 class TestValidateBinBarcodes:
     """Canonical square identifiers and source observation order."""
 
-    def test_preserves_order(self, tmp_path: Path) -> None:
+    def test_preserves_order(self) -> None:
         rows = np.empty(2, dtype=np.uint32)
         cols = np.empty_like(rows)
         validate_bin_barcodes(
             pd.Index(["s_008um_00002_00001-1", "s_008um_00000_00003-1"]),
             8,
             (4, 4),
-            tmp_path,
-            version=VERSION,
             out=(rows, cols),
         )
         assert_array_equal(rows, [2, 0])
         assert_array_equal(cols, [1, 3])
 
-    def test_validation_without_position_buffers_checks_the_last_batch(self, tmp_path: Path) -> None:
+    def test_validation_without_position_buffers_checks_the_last_batch(self) -> None:
         outside = "s_002um_00017_00000-1"
         names = pd.Index(["s_002um_00000_00000-1"] * 131_072 + [outside])
-        with pytest.raises(ReaderFormatError, match=outside) as error:
-            validate_bin_barcodes(names, 2, (17, 17), tmp_path, version=VERSION)
-        assert error.value.path == tmp_path
+        with pytest.raises(ReaderFormatError, match=outside):
+            validate_bin_barcodes(names, 2, (17, 17))
 
     @pytest.mark.parametrize("names", [["x"], ["s_008um_00004_00000-1"], ["s_008um_00000_00004-1"]])
-    def test_invalid(self, tmp_path: Path, names: list[str]) -> None:
+    def test_invalid(self, names: list[str]) -> None:
         with pytest.raises(ReaderFormatError):
-            validate_bin_barcodes(pd.Index(names), 8, (4, 4), tmp_path, version=VERSION)
+            validate_bin_barcodes(pd.Index(names), 8, (4, 4))
 
 
 class TestParseCellBarcodes:
     """Accept only the documented fixed-width positive ID spelling."""
 
-    def test_exact(self, tmp_path: Path) -> None:
-        result = parse_cell_barcodes(
-            pd.Index(["cellid_999999999-1", "cellid_000000001-1"]), ArtifactFile(tmp_path), version="4.1.0"
-        )
+    def test_exact(self) -> None:
+        result = parse_cell_barcodes(pd.Index(["cellid_999999999-1", "cellid_000000001-1"]))
         np.testing.assert_array_equal(result, [999999999, 1])
         assert result.dtype == np.uint32
 
-    def test_empty(self, tmp_path: Path) -> None:
-        result = parse_cell_barcodes(pd.Index([], dtype=str), ArtifactFile(tmp_path), version="4.1.0")
+    def test_empty(self) -> None:
+        result = parse_cell_barcodes(pd.Index([], dtype=str))
         assert result.shape == (0,)
         assert result.dtype == np.uint32
 
@@ -164,9 +148,9 @@ class TestParseCellBarcodes:
             "cellid_4294967297-1",
         ],
     )
-    def test_invalid(self, tmp_path: Path, barcode: str) -> None:
+    def test_invalid(self, barcode: str) -> None:
         with pytest.raises(ReaderFormatError, match="cell"):
-            parse_cell_barcodes(pd.Index([barcode]), ArtifactFile(tmp_path), version="4.1.0")
+            parse_cell_barcodes(pd.Index([barcode]))
 
 
 class TestBinInstanceIds:
@@ -192,7 +176,7 @@ class TestValidatePositionBatch:
             ("pxl_row_in_fullres", float("inf")),
         ],
     )
-    def test_invalid(self, tmp_path: Path, field: str, value: str | float | None) -> None:
+    def test_invalid(self, field: str, value: str | float | None) -> None:
         data = {
             "barcode": ["s_002um_00000_00000-1"],
             "in_tissue": [1],
@@ -206,14 +190,14 @@ class TestValidatePositionBatch:
         ]
         with pytest.raises(ReaderFormatError):
             validate_position_batch(
-                pa.RecordBatch.from_arrays(arrays, schema=POSITIONS_SCHEMA), tmp_path, context=_CONTEXT
+                pa.RecordBatch.from_arrays(arrays, schema=POSITIONS_SCHEMA),
             )
 
 
 class TestMappingsSchema:
     """Projected barcode-mapping physical field types, in any order beside extra columns."""
 
-    def test_named_contract(self, tmp_path: Path) -> None:
+    def test_named_contract(self) -> None:
         assert [field.name for field in MAPPINGS_SCHEMA if field.nullable] == ["cell_id"]
         validate_schema(
             pa.schema(
@@ -226,15 +210,13 @@ class TestMappingsSchema:
                 ]
             ),
             MAPPINGS_SCHEMA,
-            tmp_path,
-            context=_CONTEXT,
         )
 
 
 class TestValidateMappings:
     """Mapping nullability and membership relationships."""
 
-    def test_valid_nullable_cell(self, tmp_path: Path) -> None:
+    def test_valid_nullable_cell(self) -> None:
         members = validate_mappings(
             pa.RecordBatch.from_pydict(
                 {
@@ -244,8 +226,6 @@ class TestValidateMappings:
                     "in_nucleus": [False, True, False],
                 }
             ),
-            tmp_path,
-            context=_CONTEXT,
         )
         assert_array_equal(members, np.array([False, True, False]), strict=True)
 
@@ -259,7 +239,7 @@ class TestValidateMappings:
             ("in_nucleus", [True]),
         ],
     )
-    def test_invalid(self, tmp_path: Path, column: str, values: list[str | bool | None]) -> None:
+    def test_invalid(self, column: str, values: list[str | bool | None]) -> None:
         data = {
             "square_002um": pa.array(["a"]),
             "cell_id": pa.array([None], type=pa.string()),
@@ -268,4 +248,4 @@ class TestValidateMappings:
         }
         data[column] = pa.array(values, type=data[column].type)
         with pytest.raises(ReaderFormatError):
-            validate_mappings(pa.RecordBatch.from_pydict(data), tmp_path, context=_CONTEXT)
+            validate_mappings(pa.RecordBatch.from_pydict(data))

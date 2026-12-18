@@ -21,6 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Literal
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note
 from spatialdata_io.readers.macsima._metadata import Acquisition
 
 if TYPE_CHECKING:
@@ -48,11 +49,10 @@ def _reconcile(headers: Sequence[Header]) -> None:
         if source.file_uuid is not None:
             uuid = source.file_uuid.lower()
             if uuid in documents:
-                raise source.context.error(
-                    source.path,
-                    found=f"duplicate UUID {uuid} from {documents[uuid]}",
-                    expected="distinct channel files",
-                )
+                message = f"Expected distinct channel files. Found duplicate UUID {uuid} from {documents[uuid]}."
+                failure = ReaderFormatError(message)
+                add_source_note(failure, source.context, source.path)
+                raise failure
             documents[uuid] = source.path
 
     for field in fields(Acquisition):
@@ -62,11 +62,10 @@ def _reconcile(headers: Sequence[Header]) -> None:
             if value is not None:
                 known.setdefault(value, source.path)
                 if len(known) > 1:
-                    raise source.context.error(
-                        source.path,
-                        found=f"conflicting {field.name} values {known}",
-                        expected=f"one {field.name} per region",
-                    )
+                    message = f"Expected one {field.name} per region. Found conflicting {field.name} values {known}."
+                    failure = ReaderFormatError(message)
+                    add_source_note(failure, source.context, source.path)
+                    raise failure
 
 
 def select_channels(
@@ -118,9 +117,8 @@ def _number_repeats(selected: Sequence[Channel]) -> tuple[Channel, ...]:
         channels.append(c if name == c.name else replace(c, name=name))
 
     if len({c.name for c in channels}) != len(channels):
-        raise selected[0].source.context.error(
-            selected[0].source.path,
-            found=f"channel names {[c.name for c in channels]}",
-            expected="unique channel names after numbering",
-        )
+        message = f"Expected unique channel names after numbering. Found channel names {[c.name for c in channels]}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, selected[0].source.context, selected[0].source.path)
+        raise failure
     return tuple(channels)

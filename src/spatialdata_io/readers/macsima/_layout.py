@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.macsima._channels import select_channels
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.macsima._metadata import Header
 
 Element = Literal["fullres_image", "channel_table", "nuclei_image", "nuclei_channel_table"]
-_CONTEXT = ReaderErrorContext("macsima", "dataset layout")
+_CONTEXT = SourceIdentity("macsima", "dataset layout")
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +73,7 @@ def _candidates(directory: ArtifactDirectory) -> list[Path]:
     pending: list[Path] = [directory]
     files = []
     while pending:
-        for path in list_directory(pending.pop(), context=_CONTEXT):
+        for path in list_directory(pending.pop()):
             if not _visible(path):
                 continue
             if path.is_dir():
@@ -90,16 +90,23 @@ def _inspect(root: DatasetRoot, directory: ArtifactDirectory, entry: Path, files
     seen: dict[tuple[int, int], Path] = {}
     for path in files:
         logical = entry / path.relative_to(directory)
-        file = root.file(path, context=_CONTEXT)
+        with reading(_CONTEXT):
+            file = root.file(path)
         stat = file.stat()
         key = (stat.st_dev, stat.st_ino)
         if stat.st_ino and key in seen:
-            raise _CONTEXT.error(logical, found=f"alias of {seen[key]}", expected="distinct channel files")
+            message = f"Expected distinct channel files. Found alias of {seen[key]}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _CONTEXT, logical)
+            raise failure
         seen[key] = logical
         if (header := read_channel(file, logical)) is not None:
             headers.append(header)
     if not headers:
-        raise _CONTEXT.error(entry, found="no OME channels", expected="processed .tif or .tiff measurements")
+        message = "Expected processed .tif or .tiff measurements. Found no OME channels."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, entry)
+        raise failure
     return headers
 
 
@@ -120,13 +127,10 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
     Automatic discovery can skip such a directory with a warning, whereas
     an explicit selection must yield a measurement for every named region.
     """
-    root = DatasetRoot.open(path, context=_CONTEXT, path_policy=path_policy)
+    with reading(_CONTEXT):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     multiple = layout == "multiple_regions"
-    entries = (
-        [p for p in list_directory(root.path, context=_CONTEXT) if _visible(p) and p.is_dir()]
-        if multiple
-        else [root.path]
-    )
+    entries = [p for p in list_directory(root.path) if _visible(p) and p.is_dir()] if multiple else [root.path]
     if regions and (missing := regions.difference(p.name for p in entries)):
         message = f"macsima: unknown regions {sorted(missing)} under {root.path}."
         raise ValueError(message)
@@ -135,7 +139,8 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
     for number, entry in enumerate(entries, 1):
         if regions and entry.name not in regions:
             continue
-        directory = root.directory(entry, context=_CONTEXT) if multiple else root.path
+        with reading(_CONTEXT):
+            directory = root.directory(entry) if multiple else root.path
         files = _candidates(directory)
         if not files and multiple and regions is None:
             warn_user(f"macsima: skipping empty region {entry} without TIFF files.")
@@ -164,5 +169,8 @@ def discover_layout(  # noqa: PLR0913 - Independent region and measurement selec
         )
 
     if not selected:
-        raise _CONTEXT.error(root.path, found="no regions", expected="at least one region with TIFF files")
+        message = "Expected at least one region with TIFF files. Found no regions."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, root.path)
+        raise failure
     return MacsimaLayout(root, tuple(selected))

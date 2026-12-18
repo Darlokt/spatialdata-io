@@ -96,8 +96,7 @@ class TestNormalizeTranscriptPartition:
         frame = _partition(**{name: pa.array(values) for name, values in columns.items()})
         with pytest.raises(ReaderFormatError) as caught:
             normalize_transcript_partition(frame, features=_NAMES, owners=None, path=ArtifactFile(tmp_path / "tx.csv"))
-        assert caught.value.found == found
-        assert caught.value.context.artifact == "TranscriptList"
+        assert found in str(caught.value)
 
 
 def _points(path: ArtifactFile) -> DataFrame:
@@ -161,8 +160,7 @@ class TestReadTranscripts:
         assert not points.partitions[0].compute().empty
         with pytest.raises(ReaderFormatError) as caught:
             points.partitions[-1].compute()
-        assert found in caught.value.found
-        assert caught.value.context.artifact == "TranscriptList"
+        assert found in str(caught.value)
 
     def test_projected_known_categories_construct_without_tasks_and_serialize(
         self, tmp_path: Path, mocker: MockerFixture
@@ -215,7 +213,7 @@ class TestReadTranscripts:
         assert set(first["name"]) == {"GeneB"}
         with pytest.raises(ReaderFormatError, match=message) as caught:
             points.partitions[-1].compute()
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("content", "message"),

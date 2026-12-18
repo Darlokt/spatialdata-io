@@ -570,8 +570,8 @@ class TestRegistration:
         with pytest.raises(ReaderFormatError, match="finite spot centres in micrometres") as caught:
             visium(tmp_path, fullres_image_file=original)
 
-        assert caught.value.context.artifact == "tissue positions"
-        assert caught.value.path == positions_path
+        assert any("tissue positions" in note for note in caught.value.__notes__)
+        assert any(str(positions_path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("metadata", "data_axes"),
@@ -636,8 +636,8 @@ class TestRegistration:
         with pytest.raises(ReaderFormatError, match="full-resolution") as caught:
             visium(tmp_path, fullres_image_file=original)
 
-        assert caught.value.context.artifact == f"{name} image"
-        assert caught.value.path == path
+        assert any(f"{name} image" in note for note in caught.value.__notes__)
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_only_previews_reject_incompatible_grid(self, tmp_path: Path) -> None:
         _write_calibrated_grid(tmp_path, np.zeros((80, 96), dtype=np.uint8))
@@ -645,7 +645,7 @@ class TestRegistration:
         lowres.write_bytes(imagecodecs.png_encode(np.zeros((16, 24), dtype=np.uint8)))
         with pytest.raises(ReaderFormatError, match="hires image") as error:
             visium(tmp_path)
-        assert error.value.path == lowres
+        assert any(str(lowres) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("calibrated", [False, True])
     def test_preserves_spot_centres_outside_the_microscope_grid(self, tmp_path: Path, *, calibrated: bool) -> None:
@@ -743,7 +743,7 @@ class TestImages:
 
         with pytest.raises(ReaderFormatError, match="2 TIFF series") as caught:
             visium(tmp_path, fullres_image_file=fullres)
-        assert caught.value.context.detected_version == "9.9.9"
+        assert any("9.9.9" in note for note in caught.value.__notes__)
 
         result = visium(tmp_path, fullres_image_file=fullres, tiff_series=1)
         assert result.images["fullres_image"].shape == (1, 9, 11)
@@ -791,7 +791,7 @@ class TestPathPolicy:
         _assert_table_contract(visium(tmp_path, dataset_id="sample", counts_source=mex.name))
         with pytest.raises(ReaderFormatError, match="resolving outside the dataset root") as caught:
             visium(tmp_path, dataset_id="sample", counts_source=mex)
-        assert caught.value.path == mex / "matrix.mtx"
+        assert any(str(mex / "matrix.mtx") in note for note in caught.value.__notes__)
 
     @pytest.mark.cli
     def test_staged_mex_ancestor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

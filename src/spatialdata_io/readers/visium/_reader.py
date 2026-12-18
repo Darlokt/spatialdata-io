@@ -26,6 +26,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.image.options import make_image_options
 from spatialdata_io.readers._utils.image.raster import image_format
 from spatialdata_io.readers._utils.names import validate_element_name
@@ -245,7 +246,8 @@ def _read_products(layout: VisiumLayout, options: ImageOptions, *, make_var_name
     tables = {}
     if isinstance(layout, SpatialLayout):
         # Even without previews, circles need the radius and both preview transforms.
-        scales = read_scale_factors(layout.scale_factors, version=version)
+        with reading(SourceIdentity("visium", "scale factors", version), layout.scale_factors):
+            scales = read_scale_factors(layout.scale_factors)
         grid = Grid(layout.dataset_id, scales, spacing)
         images.update(read_previews(layout, grid, reference=reference, raster=options.raster))
         if spots is not None:

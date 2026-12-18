@@ -36,7 +36,7 @@ class TestReadTransform:
         path.write_text("1 0 0\n0 1 0\n0 0 1\n\n \t\n0 0 1\n", encoding="utf-8")
         with pytest.raises(ReaderFormatError, match="malformed transform") as caught:
             read_transform(path)
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert isinstance(caught.value.__cause__, ValueError)
         assert "three rows of three coefficients" in str(caught.value.__cause__)
 
@@ -84,7 +84,7 @@ class TestReadTransform:
         path.write_text(f"{rows}\n0 0 1\n", encoding="utf-8")
         with pytest.raises(ReaderFormatError, match="finite 3x3 matrix") as caught:
             read_transform(path)
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(("coefficient", "value"), [("1e-400", 0.0), ("9007199254740993", 2.0**53)])
     def test_coefficients_round_to_float64(self, tmp_path: Path, coefficient: str, value: float) -> None:

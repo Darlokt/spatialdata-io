@@ -38,7 +38,7 @@ from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.codex._schemas import (
@@ -92,28 +92,27 @@ class Cells:
     region: str
 
 
-def _csr_expression(values: npt.NDArray[np.number], path: ArtifactFile) -> sparse.csr_array:
-    """Convert a typed 2D buffer and report nonfinite intensities with the source context."""
+def _csr_expression(values: npt.NDArray[np.number]) -> sparse.csr_array:
+    """Convert a typed 2D buffer and reject nonfinite intensities."""
     try:
         # NaN and infinity are retained by the dense-to-CSR conversion and
         # shared construction checks their finiteness on the stored values.
         return as_csr_array(values)
     except ValueError as error:
-        raise CELL_TABLE.error(
-            path, found="nonfinite cycle intensities", expected="finite real cycle intensities"
-        ) from error
+        message = "Expected finite real cycle intensities. Found nonfinite cycle intensities."
+        raise ReaderFormatError(message) from error
 
 
-def _csv_expression(batch: pa.RecordBatch, features: list[str], path: ArtifactFile) -> sparse.csr_array:
+def _csv_expression(batch: pa.RecordBatch, features: list[str]) -> sparse.csr_array:
     """Convert one bounded float64 expression batch directly to canonical CSR."""
     values = np.asarray(batch.select(features).to_tensor(row_major=True))
-    return _csr_expression(values, path)
+    return _csr_expression(values)
 
 
 def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataFrame, Expression | None]:
     """Read typed CSV batches, retaining expression sparsely and annotations in Arrow."""
-    columns, labels = csv_column_names(list(csv_header(path, context=CELL_TABLE)), path)
-    features, metadata = cell_columns(columns, path, native=native or labels is not None)
+    columns, labels = csv_column_names(list(csv_header(path)))
+    features, metadata = cell_columns(columns, native=native or labels is not None)
     if not full:
         metadata = ["cell_id", "region", "x", "y"]
     types = csv_types(columns, features)
@@ -121,7 +120,7 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
     blocks: list[sparse.csr_array] = []
     annotations: list[pa.RecordBatch] = []
     with (
-        open_csv_stream(path, context=CELL_TABLE) as source,
+        open_csv_stream(path) as source,
         pacsv.open_csv(
             source,
             read_options=pacsv.ReadOptions(
@@ -138,13 +137,14 @@ def _read_csv(path: ArtifactFile, *, full: bool, native: bool) -> tuple[pd.DataF
     ):
         for batch in reader:
             if full:
-                blocks.append(_csv_expression(batch, features, path))
+                blocks.append(_csv_expression(batch, features))
             annotations.append(batch.select(metadata))
     if not annotations:
-        raise CELL_TABLE.error(path, found="no cells", expected="a nonempty cell population")
+        message = "Expected a nonempty cell population. Found no cells."
+        raise ReaderFormatError(message)
 
     fields = pa.Table.from_batches(annotations)
-    validate_csv_annotations(fields, path)
+    validate_csv_annotations(fields)
     obs = fields.to_pandas(types_mapper=pd.ArrowDtype)
     if not full:
         return obs, None
@@ -166,28 +166,25 @@ def _read_fcs(path: ArtifactFile, *, full: bool) -> tuple[pd.DataFrame, Expressi
             source = read_fcs(handle)
     except ValueError as error:
         # FlowIO can fail while advancing to a second advertised dataset.
-        raise CELL_TABLE.error(path, found=str(error), expected="one readable list-mode FCS dataset") from error
-    except Exception as error:
-        # The third-party decoder raises arbitrary exception types for malformed bytes.
-        add_reader_context(error, context=CELL_TABLE, path=path)
-        raise
+        message = f"Expected one readable list-mode FCS dataset. Found {error!s}."
+        raise ReaderFormatError(message) from error
 
     frame = source.data
-    columns = fcs_columns(source.meta, source.channels, frame.shape, path)
-    features, metadata = cell_columns(columns, path, native=True)
+    columns = fcs_columns(source.meta, source.channels, frame.shape)
+    features, metadata = cell_columns(columns, native=True)
     frame.columns = columns
     obs = frame[metadata if full else ["cell_id", "region", "x", "y"]]
-    validate_fcs_metadata(obs, path)
-    obs["cell_id"] = fcs_cell_ids(obs["cell_id"], path)
+    validate_fcs_metadata(obs)
+    obs["cell_id"] = fcs_cell_ids(obs["cell_id"])
     if not full:
         return obs, None
 
-    values = frame[features].to_numpy(dtype=expression_dtype(frame, features, path), copy=False)
+    values = frame[features].to_numpy(dtype=expression_dtype(frame, features), copy=False)
     var = pd.DataFrame(index=pd.Index(features, dtype=STRING_DTYPE))
     if any(f"p{i}s" in source.meta for i in range(1, len(columns) + 1)):
         markers = [source.meta.get(f"p{i}s", "") for i in range(1, len(columns) + 1)]
         var["marker"] = pd.Series(markers, index=columns, dtype=STRING_DTYPE).reindex(features)
-    return obs, Expression(_csr_expression(values, path), var)
+    return obs, Expression(_csr_expression(values), var)
 
 
 def read_cells(source: CellTableSource, *, full: bool, expected_region: str | None = None) -> Cells:
@@ -197,14 +194,15 @@ def read_cells(source: CellTableSource, *, full: bool, expected_region: str | No
     Full reads also preserve annotations and sparse expression in source order.
     """
     path = source.path
-    if source.kind == "fcs":
-        obs, expression = _read_fcs(path, full=full)
-    else:
-        obs, expression = _read_csv(path, full=full, native=source.native)
+    with reading(CELL_TABLE, path):
+        if source.kind == "fcs":
+            obs, expression = _read_fcs(path, full=full)
+        else:
+            obs, expression = _read_csv(path, full=full, native=source.native)
 
-    coordinates = validate_observations(obs, path)
-    identifiers = obs["cell_id"].to_numpy(dtype=np.uint64, copy=False)
-    region = region_name(obs["region"], path, expected_region=expected_region)
+        coordinates = validate_observations(obs)
+        identifiers = obs["cell_id"].to_numpy(dtype=np.uint64, copy=False)
+        region = region_name(obs["region"], expected_region=expected_region)
 
     if full:
         obs.index = pd.RangeIndex(len(obs)).astype(STRING_DTYPE)

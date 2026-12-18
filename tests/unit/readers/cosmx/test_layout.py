@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.cosmx._layout import (
     Element,
     PointsSource,
@@ -114,8 +114,7 @@ class TestDiscoverLayout:
             (directory / ".DS_Store").touch()
         with pytest.raises(ReaderFormatError, match="no cell labels rasters") as error:
             discover_layout(root, file_prefix=None, elements=None)
-        assert error.value.path == directory
-        assert error.value.context == ReaderErrorContext("cosmx", "cell labels")
+        assert any(str(directory) in note for note in error.value.__notes__)
 
     def test_empty_composites_remain_optional(self, tmp_path: Path) -> None:
         root = _touch(tmp_path, *_CORE)
@@ -152,8 +151,7 @@ class TestDiscoverLayout:
         _touch(root, overflow)
         with pytest.raises(ReaderFormatError, match="within uint64") as error:
             discover_layout(root, file_prefix=None, elements=None)
-        assert error.value.path == root / overflow
-        assert error.value.context == ReaderErrorContext("cosmx", artifact)
+        assert any(artifact in note and str(root / overflow) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("artifact", ["CellLabels", "CellComposite"])
     def test_raster_directory_wrong_kind(self, tmp_path: Path, artifact: str) -> None:
@@ -177,7 +175,7 @@ class TestDiscoverLayout:
     def test_rejects(self, tmp_path: Path, files: tuple[str, ...], artifact: str, match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match) as error:
             discover_layout(_touch(tmp_path, *files), file_prefix=None, elements=None)
-        assert error.value.context == ReaderErrorContext("cosmx", artifact)
+        assert any(artifact in note for note in error.value.__notes__)
 
     def test_explicit_prefix_without_files(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match=r"Run_2_metadata_file\.csv"):

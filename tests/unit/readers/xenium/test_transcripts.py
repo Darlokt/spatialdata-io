@@ -16,7 +16,7 @@ from spatialdata.models import PointsModel
 from spatialdata.transformations import Identity, get_transformation
 
 from spatialdata_io.readers._utils.csv import blocks
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _transcripts
 from spatialdata_io.readers.xenium._layout import TabularSource
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 COLUMNS_1_0 = ["transcript_id", "cell_id", "overlaps_nucleus", "feature_name", "x", "y", "z", "qv"]
 COLUMNS_3_0 = [*COLUMNS_1_0, "fov_name", "nucleus_distance", "codeword_index", "codeword_category", "is_gene"]
 _COORDINATE_SOURCES = {"x": "x_location", "y": "y_location", "z": "z_location"}
-CONTEXT = ReaderErrorContext("xenium", "transcripts", "5.0.0")
+CONTEXT = SourceIdentity("xenium", "transcripts", "5.0.0")
 
 
 def _cells(bundle: fx.XeniumFixture) -> pd.Index:
@@ -263,9 +263,8 @@ class TestReadTranscripts:
 
         # Only the partition holding the defect fails.
         points.get_partition(1).compute()
-        with pytest.raises(ReaderFormatError, match=match) as caught:
+        with pytest.raises(ReaderFormatError, match=match):
             points.get_partition(0).compute()
-        assert caught.value.context == CONTEXT
 
     @pytest.mark.parametrize("kind", ["csv", "parquet"])
     def test_overlap_flag_is_checked_in_its_own_partition(
@@ -350,9 +349,8 @@ class TestReadTranscripts:
         points = _read(bundle, "csv")
 
         if expected is None:
-            with pytest.raises(ReaderFormatError, match="decimal digits or -1") as caught:
+            with pytest.raises(ReaderFormatError, match="decimal digits or -1"):
                 points.compute()
-            assert caught.value.context == CONTEXT
         else:
             frame = points.compute()
             assert frame["cell_id"].dtype == pd.ArrowDtype(pa.int64())
@@ -381,9 +379,8 @@ class TestReadTranscripts:
         path = bundle.root / "transcripts.csv"
         path.write_text(path.read_text() + "1,2\n")
 
-        with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
+        with pytest.raises(ReaderFormatError, match="malformed CSV"):
             _read(bundle, "csv").compute()
-        assert caught.value.context == CONTEXT
 
     # CSV has no null spelling: an empty numeric field is malformed, and NaN text is a nonfinite number.
     @pytest.mark.parametrize(

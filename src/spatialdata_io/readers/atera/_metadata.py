@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
 from spatialdata_io.readers.atera._version import native_version
 
@@ -71,27 +71,34 @@ class Manifest:
             return False
         mapping = self._fields[section]
         if not isinstance(mapping, dict):
-            raise ReaderErrorContext("atera", section, self.version).error(
-                self.path, found=repr(mapping), expected="a manifest object"
-            )
+            message = f"Expected a manifest object. Found {mapping!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, SourceIdentity("atera", section, self.version), self.path)
+            raise failure
         return key in mapping
 
-    def required_reference(self, section: ManifestSection, key: str) -> tuple[str, ReaderErrorContext]:
+    def required_reference(self, section: ManifestSection, key: str) -> tuple[str, SourceIdentity]:
         """Return the declared text and context for a selected required artifact."""
         value = self._value(section, key)
-        context = ReaderErrorContext("atera", f"{section}.{key}", self.version)
+        context = SourceIdentity("atera", f"{section}.{key}", self.version)
         if not isinstance(value, str) or not value.strip():
-            raise context.error(self.path, expected="a nonempty native artifact path", found=repr(value))
+            message = f"Expected a nonempty native artifact path. Found {value!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, self.path)
+            raise failure
         return value, context
 
-    def csc_reference(self) -> tuple[str, ReaderErrorContext] | None:
+    def csc_reference(self) -> tuple[str, SourceIdentity] | None:
         """Return the optional CSC archive reference when declared."""
         value = self._value("explorer_files", _CSC_FIELD)
         if value is None:
             return None
-        context = ReaderErrorContext("atera", _CSC_FIELD, self.version)
+        context = SourceIdentity("atera", _CSC_FIELD, self.version)
         if not isinstance(value, str) or not value.strip():
-            raise context.error(self.path, expected="a nonempty CSC archive path", found=repr(value))
+            message = f"Expected a nonempty CSC archive path. Found {value!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, self.path)
+            raise failure
         return value, context
 
     def pixel_size(self) -> float | None:
@@ -102,27 +109,35 @@ class Manifest:
         """Return one positive finite physical spacing in micrometres."""
         value = self._fields.get(field)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-            raise ReaderErrorContext("atera", field, self.version).error(
-                self.path, expected="a positive finite length in µm", found=repr(value)
-            )
+            message = f"Expected a positive finite length in µm. Found {value!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, SourceIdentity("atera", field, self.version), self.path)
+            raise failure
         return float(value)
 
 
 def read_manifest(path: ArtifactFile) -> Manifest:
     """Validate the manifest version, Atera chemistry and optional producer release."""
-    context = ReaderErrorContext("atera", "experiment.spatial")
-    fields = read_json_object(path, context=context, max_bytes=_MANIFEST_LIMIT)
+    context = SourceIdentity("atera", "experiment.spatial")
+    with reading(context, path):
+        fields = read_json_object(path, max_bytes=_MANIFEST_LIMIT)
 
     version = native_version(fields.get("major_version"), fields.get("minor_version"), artifact=path)
-    context = ReaderErrorContext("atera", "experiment.spatial", version)
+    context = SourceIdentity("atera", "experiment.spatial", version)
     chemistry = fields.get("chemistry_version")
     if not isinstance(chemistry, str) or chemistry.split(maxsplit=1)[:1] != ["Atera"]:
-        raise context.error(path, expected="native Atera chemistry", found=repr(chemistry))
+        message = f"Expected native Atera chemistry. Found {chemistry!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
     analysis = fields.get("analysis_sw_version")
     if analysis is not None and (
         not isinstance(analysis, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]*", analysis)
     ):
-        raise context.error(path, expected="nonempty analysis_sw_version release token", found=repr(analysis))
+        message = f"Expected nonempty analysis_sw_version release token. Found {analysis!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
 
     selected_fields = {
         key: fields[key] for key in ("explorer_files", "images", "pixel_size", "z_step_size") if key in fields
@@ -139,18 +154,23 @@ def _valid_field(key: str, value: JSON) -> bool:
     return isinstance(value, str) and bool(value)
 
 
-def _hyperparameters(item: JSON, artifact: ArtifactFile, context: ReaderErrorContext) -> str:
+def _hyperparameters(item: JSON) -> str:
     """Retain the typed resolution from the producer's embedded JSON object."""
     if not isinstance(item, str):
-        raise context.error(artifact, expected="JSON text in hyperparameters", found=type(item).__name__)
-    params = parse_json_object(item, context=context, path=artifact)
+        message = f"Expected JSON text in hyperparameters. Found {type(item).__name__}."
+        raise ReaderFormatError(message)
+    params = parse_json_object(item)
     if "resolution" in params and type(params["resolution"]) not in (int, float):
-        raise context.error(artifact, expected="numeric clustering resolution", found="invalid hyperparameters")
+        message = "Expected numeric clustering resolution. Found invalid hyperparameters."
+        raise ReaderFormatError(message)
     return json.dumps({k: v for k, v in params.items() if k == "resolution"})
 
 
 def _descriptor(
-    value: JSON, *, fields: tuple[str, ...], artifact: ArtifactFile, context: ReaderErrorContext
+    value: JSON,
+    *,
+    fields: tuple[str, ...],
+    artifact: ArtifactFile,
 ) -> dict[str, object]:
     """Project only known scientific fields, including inside embedded parameter JSON.
 
@@ -159,7 +179,8 @@ def _descriptor(
     name. Unknown producer fields may contain private paths or commands.
     """
     if not isinstance(value, dict):
-        raise context.error(artifact, expected="a descriptor object", found=type(value).__name__)
+        message = f"Expected a descriptor object. Found {type(value).__name__}."
+        raise ReaderFormatError(message)
 
     result: dict[str, object] = {}
     for key in fields:
@@ -169,29 +190,30 @@ def _descriptor(
 
         if key == "cell_annotation_levels":
             if not isinstance(item, list):
-                raise context.error(artifact, expected="a list of cell_annotation_levels", found=type(item).__name__)
+                message = f"Expected a list of cell_annotation_levels. Found {type(item).__name__}."
+                raise ReaderFormatError(message)
 
             result[key] = [
                 _descriptor(
                     level,
                     fields=("level_name", "level_prefix", "cell_type_names", "cell_type_prefixes", "diffexp"),
                     artifact=artifact,
-                    context=context,
                 )
                 for level in item
             ]
         elif key == "diffexp":
-            result[key] = _descriptor(item, fields=("method",), artifact=artifact, context=context)
+            result[key] = _descriptor(item, fields=("method",), artifact=artifact)
         elif key == "hyperparameters":
-            result[key] = _hyperparameters(item, artifact, context)
+            result[key] = _hyperparameters(item)
         elif _valid_field(key, item):
             result[key] = item
         else:
-            raise context.error(artifact, expected=f"valid descriptor field {key}", found=type(item).__name__)
+            message = f"Expected valid descriptor field {key}. Found {type(item).__name__}."
+            raise ReaderFormatError(message)
     return result
 
 
-def analysis_descriptors(root: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> dict[str, str]:
+def analysis_descriptors(root: Group, artifact: ArtifactFile) -> dict[str, str]:
     """Publish recognized analysis descriptors as portable JSON strings.
 
     Keep clustering and annotation metadata in source order. Discard
@@ -219,10 +241,11 @@ def analysis_descriptors(root: Group, artifact: ArtifactFile, context: ReaderErr
         if value is None:
             continue
         if not isinstance(value, list):
-            raise context.error(artifact, expected="a descriptor list", found=f"invalid {key} metadata")
+            message = f"Expected a descriptor list. Found invalid {key} metadata."
+            raise ReaderFormatError(message)
 
         result[key] = json.dumps(
-            [_descriptor(d, fields=fields, artifact=artifact, context=context) for d in value],
+            [_descriptor(d, fields=fields, artifact=artifact) for d in value],
             ensure_ascii=False,
             allow_nan=False,
         )

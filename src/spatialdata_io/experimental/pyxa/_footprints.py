@@ -26,7 +26,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
@@ -65,7 +65,7 @@ def stage_planes(source: BoundarySource) -> Generator[sqlite3.Connection]:
 
             yield store
     except sqlite3.Error as error:
-        add_reader_context(error, context=source.context, path=source.path)
+        add_source_note(error, source.context, source.path)
         raise
 
 
@@ -139,11 +139,10 @@ def footprints(groups: Iterator[_Group], cell_ids: pd.Index, source: BoundarySou
 
 def no_retained_planes(source: BoundarySource) -> ReaderFormatError:
     """Report a boundary selection that has no shapes to return."""
-    return source.context.error(
-        source.path,
-        found="no retained source planes",
-        expected="at least one shape after applying the invalid-geometry policy",
-    )
+    message = "Expected at least one shape after applying the invalid-geometry policy. Found no retained source planes."
+    failure = ReaderFormatError(message)
+    add_source_note(failure, source.context, source.path)
+    return failure
 
 
 def _union_footprint(
@@ -208,11 +207,14 @@ def _polygon_members(geometry: shapely.Geometry) -> Iterator[shapely.Polygon]:
 
 def _footprint_error(cell_id: str, planes: NDArray[np.int64] | list[int], source: BoundarySource) -> ReaderFormatError:
     """Identify the cell and native planes that failed to produce a usable union."""
-    return source.context.error(
-        source.path,
-        found=f"invalid XY union for {cell_id!r} from ZIndex {planes if isinstance(planes, list) else planes.tolist()}",
-        expected="a valid polygonal footprint with finite positive area",
+    message = (
+        f"Expected a valid polygonal footprint with finite positive area. "
+        f"Found invalid XY union for {cell_id!r} from ZIndex "
+        f"{(planes if isinstance(planes, list) else planes.tolist())}."
     )
+    failure = ReaderFormatError(message)
+    add_source_note(failure, source.context, source.path)
+    return failure
 
 
 def _ordered_unions[Group, Result](

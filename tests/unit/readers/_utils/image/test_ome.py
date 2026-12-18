@@ -9,7 +9,7 @@ import pytest
 from ome_types import OME
 from ome_types.model import Channel, Image, Pixels, UnitsLength
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.ome import (
     PIXEL_SIZE_RTOL,
     ome_channel_names,
@@ -19,7 +19,6 @@ from spatialdata_io.readers._utils.image.ome import (
 from spatialdata_io.readers._utils.image.tiff.metadata import TiffMetadata
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_CONTEXT = ReaderErrorContext("test", "OME calibration")
 _PATH = Path("source.tif")
 
 
@@ -75,7 +74,7 @@ class TestOmePixelSizesUm:
         pixels.physical_size_x = 1
         for symbol, expected in lengths.items():
             pixels.physical_size_x_unit = UnitsLength(symbol)
-            assert ome_pixel_sizes_um(_metadata(pixels), series=0, axes=("x",), context=_CONTEXT) == (expected,), symbol
+            assert ome_pixel_sizes_um(_metadata(pixels), series=0, axes=("x",)) == (expected,), symbol
 
     @pytest.mark.parametrize("axis", ["x", "y", "z"])
     def test_axis_order_and_partial_declarations(self, axis: str) -> None:
@@ -85,7 +84,7 @@ class TestOmePixelSizesUm:
         metadata = _metadata(pixels)
         before = pixels.model_dump()
 
-        actual = ome_pixel_sizes_um(metadata, series=0, axes=("z", "y", "x"), context=_CONTEXT)
+        actual = ome_pixel_sizes_um(metadata, series=0, axes=("z", "y", "x"))
 
         assert actual == tuple(0.3 if other == axis else None for other in "zyx")
         assert pixels.model_dump() == before
@@ -106,29 +105,31 @@ class TestOmePixelSizesUm:
         pixels.physical_size_x = value
         pixels.physical_size_x_unit = UnitsLength(unit)
 
-        assert ome_pixel_sizes_um(_metadata(pixels), series=0, axes=("x",), context=_CONTEXT) == (expected,)
+        assert ome_pixel_sizes_um(_metadata(pixels), series=0, axes=("x",)) == (expected,)
         # Multiplication by the inexact 0.001 gives 0.009000000000000001 for 9 nm.
         assert 9.0 * 0.001 != 0.009
 
     def test_absent_ome_and_sizes_and_default_unit(self) -> None:
         assert ome_pixel_sizes_um(
-            TiffMetadata(ArtifactFile(_PATH), (), None), series=0, axes=("x", "y"), context=_CONTEXT
+            TiffMetadata(ArtifactFile(_PATH), (), None),
+            series=0,
+            axes=("x", "y"),
         ) == (
             None,
             None,
         )
         pixels = _pixels()
         metadata = _metadata(pixels)
-        assert ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CONTEXT) == (None, None)
+        assert ome_pixel_sizes_um(metadata, series=0, axes=("x", "y")) == (None, None)
         pixels.physical_size_x = 2
         pixels.physical_size_y = 3
-        assert ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=_CONTEXT) == (2, 3)
+        assert ome_pixel_sizes_um(metadata, series=0, axes=("x", "y")) == (2, 3)
 
     def test_selected_series(self) -> None:
         first, second = _pixels(), _pixels()
         first.physical_size_x = 1
         second.physical_size_x = 2
-        assert ome_pixel_sizes_um(_metadata(first, second), series=1, axes=("x",), context=_CONTEXT) == (2,)
+        assert ome_pixel_sizes_um(_metadata(first, second), series=1, axes=("x",)) == (2,)
 
     @pytest.mark.parametrize(
         ("value", "unit"),
@@ -150,9 +151,8 @@ class TestOmePixelSizesUm:
         # invariants independently of the external model's validation policy.
         pixels.__dict__["physical_size_x"] = value
         pixels.physical_size_x_unit = UnitsLength(unit)
-        with pytest.raises(ReaderFormatError, match="PhysicalSizeX") as caught:
-            ome_pixel_sizes_um(_metadata(pixels), series=0, axes=("x", "y"), context=_CONTEXT)
-        assert "source.tif" in str(caught.value)
+        with pytest.raises(ReaderFormatError, match="PhysicalSizeX"):
+            ome_pixel_sizes_um(_metadata(pixels), series=0, axes=("x", "y"))
 
 
 def _channels(
@@ -175,11 +175,11 @@ class TestOmeChannelNames:
     def test_unique_names_in_ome_order(self) -> None:
         metadata = _channels("DAPI", "CD3")
 
-        assert ome_channel_names(metadata, series=0, count=2, samples=False, context=_CONTEXT) == ["DAPI", "CD3"]
+        assert ome_channel_names(metadata, series=0, count=2, samples=False) == ["DAPI", "CD3"]
 
     @pytest.mark.parametrize("names", [("DAPI", "DAPI"), ("DAPI", None), ("DAPI", "")])
     def test_repeated_or_missing_names_use_ids(self, names: tuple[str | None, ...]) -> None:
-        assert ome_channel_names(_channels(*names), series=0, count=2, samples=False, context=_CONTEXT) == [
+        assert ome_channel_names(_channels(*names), series=0, count=2, samples=False) == [
             "Channel:0:0",
             "Channel:0:1",
         ]
@@ -188,14 +188,14 @@ class TestOmeChannelNames:
     def test_without_ome_returns_none(self, *, samples: bool) -> None:
         metadata = TiffMetadata(ArtifactFile(_PATH), (), None)
 
-        assert ome_channel_names(metadata, series=0, count=3, samples=samples, context=_CONTEXT) is None
+        assert ome_channel_names(metadata, series=0, count=3, samples=samples) is None
 
     def test_selected_series(self) -> None:
         first, second = _pixels(), _pixels()
         first.channels = [Channel(id="Channel:0:0", name="DAPI")]
         second.channels = [Channel(id="Channel:1:0", name="HE", samples_per_pixel=3)]
 
-        assert ome_channel_names(_metadata(first, second), series=1, count=3, samples=True, context=_CONTEXT) == [
+        assert ome_channel_names(_metadata(first, second), series=1, count=3, samples=True) == [
             "HE:sample:0",
             "HE:sample:1",
             "HE:sample:2",
@@ -212,12 +212,12 @@ class TestOmeChannelNames:
         """OME declares interleaved RGB as one channel record with three samples per pixel."""
         metadata = _channels(name, samples=(3,))
 
-        assert ome_channel_names(metadata, series=0, count=3, samples=True, context=_CONTEXT) == expected
+        assert ome_channel_names(metadata, series=0, count=3, samples=True) == expected
 
     def test_multiple_channels_expand_in_ome_then_sample_order(self) -> None:
         metadata = _channels("before", "after", samples=(3, 3))
 
-        assert ome_channel_names(metadata, series=0, count=6, samples=True, context=_CONTEXT) == [
+        assert ome_channel_names(metadata, series=0, count=6, samples=True) == [
             "before:sample:0",
             "before:sample:1",
             "before:sample:2",
@@ -230,7 +230,7 @@ class TestOmeChannelNames:
         """An absent SamplesPerPixel counts as one sample; counts may differ between records."""
         metadata = _channels("RG", "B", "DAPI", samples=(2, None, 1))
 
-        assert ome_channel_names(metadata, series=0, count=4, samples=True, context=_CONTEXT) == [
+        assert ome_channel_names(metadata, series=0, count=4, samples=True) == [
             "RG:sample:0",
             "RG:sample:1",
             "B:sample:0",
@@ -241,13 +241,13 @@ class TestOmeChannelNames:
         """Without a samples channel axis, each OME record names one raster channel."""
         metadata = _channels("left", "right", samples=(3, 3))
 
-        assert ome_channel_names(metadata, series=0, count=2, samples=False, context=_CONTEXT) == ["left", "right"]
+        assert ome_channel_names(metadata, series=0, count=2, samples=False) == ["left", "right"]
 
     def test_samples_fall_back_to_ids_and_stay_unique(self) -> None:
         """Expanded IDs remain unique, even when an ID resembles another expanded identifier."""
         metadata = _channels("same", "same", ids=("Channel:0", "Channel:0:sample:0"), samples=(2, 1))
 
-        assert ome_channel_names(metadata, series=0, count=3, samples=True, context=_CONTEXT) == [
+        assert ome_channel_names(metadata, series=0, count=3, samples=True) == [
             "Channel:0:sample:0",
             "Channel:0:sample:1",
             "Channel:0:sample:0:sample:0",
@@ -265,18 +265,15 @@ class TestOmeChannelNames:
     def test_rejects_count_mismatch(self, names: tuple[str, ...], *, samples: bool, count: int, message: str) -> None:
         metadata = _channels(*names, samples=(3,) * len(names))
 
-        with pytest.raises(ReaderFormatError, match=message) as raised:
-            ome_channel_names(metadata, series=0, count=count, samples=samples, context=_CONTEXT)
-
-        assert raised.value.context == _CONTEXT
-        assert raised.value.path == _PATH
+        with pytest.raises(ReaderFormatError, match=message):
+            ome_channel_names(metadata, series=0, count=count, samples=samples)
 
     @pytest.mark.parametrize(("samples", "count"), [(False, 2), (True, 6)])
     def test_rejects_duplicate_ids_when_names_are_not_unique(self, *, samples: bool, count: int) -> None:
         metadata = _channels("DAPI", "DAPI", ids=("Channel:0", "Channel:0"), samples=(3, 3))
 
         with pytest.raises(ReaderFormatError, match="unique OME channel IDs"):
-            ome_channel_names(metadata, series=0, count=count, samples=samples, context=_CONTEXT)
+            ome_channel_names(metadata, series=0, count=count, samples=samples)
 
 
 class TestRequireMatchingPixelSizes:
@@ -298,7 +295,9 @@ class TestRequireMatchingPixelSizes:
         self, declared: tuple[float | None, ...], reference: tuple[float | None, ...]
     ) -> None:
         require_matching_pixel_sizes(
-            declared, reference, axes="xy", context=_CONTEXT, path=_PATH, expected="agreeing sizes"
+            declared,
+            reference,
+            axes="xy",
         )
 
     @pytest.mark.parametrize(
@@ -315,25 +314,27 @@ class TestRequireMatchingPixelSizes:
     ) -> None:
         with pytest.raises(ReaderFormatError) as caught:
             require_matching_pixel_sizes(
-                declared, reference, axes="xy", context=_CONTEXT, path=_PATH, expected="agreeing sizes"
+                declared,
+                reference,
+                axes="xy",
             )
 
-        assert caught.value.context == _CONTEXT
-        assert caught.value.path == _PATH
-        assert caught.value.found == found
-        assert caught.value.expected == "agreeing sizes"
+        assert found in str(caught.value)
+        assert "matching pixel sizes" in str(caught.value)
 
     def test_tolerance_is_relative(self) -> None:
         size = 1e-6
         within = size * (1 + PIXEL_SIZE_RTOL / 2)
         beyond = size * (1 + PIXEL_SIZE_RTOL * 4)
 
-        require_matching_pixel_sizes((within,), (size,), axes="z", context=_CONTEXT, path=_PATH, expected="agreement")
+        require_matching_pixel_sizes((within,), (size,), axes="z")
         with pytest.raises(ReaderFormatError, match="Z pixel size"):
             require_matching_pixel_sizes(
-                (beyond,), (size,), axes="z", context=_CONTEXT, path=_PATH, expected="agreement"
+                (beyond,),
+                (size,),
+                axes="z",
             )
 
     def test_rejects_declarations_of_different_lengths(self) -> None:
         with pytest.raises(ValueError, match="zip"):
-            require_matching_pixel_sizes((0.5,), (0.5, 0.5), axes="xy", context=_CONTEXT, path=_PATH, expected="")
+            require_matching_pixel_sizes((0.5,), (0.5, 0.5), axes="xy")

@@ -93,7 +93,7 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match=error) as exc:
             phenocycler(tmp_path, elements=["companion_image"])
         assert "S.er.qptiff" in str(exc.value)
-        assert exc.value.path == tmp_path / "S.qptiff"
+        assert any(str(tmp_path / "S.qptiff") in note for note in exc.value.__notes__)
 
     def test_hard_link_to_companion(self, tmp_path: Path) -> None:
         (tmp_path / "A.er.qptiff").touch()

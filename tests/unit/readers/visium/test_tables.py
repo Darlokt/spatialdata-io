@@ -10,7 +10,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium._schemas import POSITION_COLUMNS
 from spatialdata_io.readers.visium._tables import align_positions, read_positions
@@ -21,8 +21,6 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
     from spatialdata_io.readers.visium._schemas import PositionFormat
-
-_CONTEXT = ReaderErrorContext("visium", "tissue positions", "2.1.0")
 
 
 def _position_rows() -> str:
@@ -47,7 +45,7 @@ class TestReadPositions:
                 writer.writerow(POSITION_COLUMNS)
             writer.writerow([barcode, "1", "9007199254740993", "2", "0.10000000000000002", "20"])
 
-        result = read_positions(path, position_format, context=_CONTEXT)
+        result = read_positions(path, position_format)
 
         assert result.index.tolist() == [barcode]
         assert result["array_row"].tolist() == [2**53 + 1]
@@ -74,7 +72,7 @@ class TestReadPositions:
         assert source.find(b"\n", quote_offset) == newline_offset
         path.write_bytes(source)
 
-        result = read_positions(path, "headered", context=_CONTEXT)
+        result = read_positions(path, "headered")
 
         assert result.index.tolist() == [*barcodes, "pad", barcode]
         assert "extension" not in result.columns
@@ -86,7 +84,7 @@ class TestReadPositions:
         path.write_text(",".join((*POSITION_COLUMNS, "quality")) + "\na,1,0,0,10,20,extra,surplus\n", encoding="utf-8")
 
         with pytest.raises(ReaderFormatError, match="header's width"):
-            read_positions(path, "headered", context=_CONTEXT)
+            read_positions(path, "headered")
 
     @pytest.mark.parametrize("position_format", ["headerless", "headered"])
     def test_reads_schema_without_reordering_rows(self, tmp_path: Path, position_format: PositionFormat) -> None:
@@ -95,7 +93,7 @@ class TestReadPositions:
         header = ",".join(POSITION_COLUMNS) + "\n" if position_format == "headered" else ""
         path.write_text(header + _position_rows(), encoding="utf-8")
 
-        result = read_positions(path, position_format, context=_CONTEXT)
+        result = read_positions(path, position_format)
 
         assert result.index.tolist() == ["b", "a", "extra"]
         assert result["in_tissue"].dtype == pd.ArrowDtype(pa.uint8())
@@ -109,18 +107,15 @@ class TestReadPositions:
         path = ArtifactFile(tmp_path / "positions.csv")
         path.write_text(",".join(POSITION_COLUMNS) + "\na,1,2.0,3,4,5\n")
 
-        with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
-            read_positions(path, "headered", context=_CONTEXT)
-
-        assert caught.value.context is _CONTEXT
-        assert caught.value.path == path
+        with pytest.raises(ReaderFormatError, match="malformed CSV"):
+            read_positions(path, "headered")
 
     def test_source_closes_on_success(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = ArtifactFile(tmp_path / "positions.csv")
         path.write_text("a,1,2,3,4,5\n")
         opened = mocker.spy(type(path), "open")
 
-        read_positions(path, "headerless", context=_CONTEXT)
+        read_positions(path, "headerless")
 
         assert opened.spy_return.closed
 
@@ -133,7 +128,7 @@ class TestReadPositions:
         opened = mocker.spy(type(path), "open")
 
         with pytest.raises(ReaderFormatError):
-            read_positions(path, "headerless", context=_CONTEXT)
+            read_positions(path, "headerless")
 
         assert opened.spy_return.closed
 
@@ -143,16 +138,16 @@ class TestReadPositions:
         path.write_text("barcode,in_tissue,x\na,1,2\n", encoding="utf-8")
 
         with pytest.raises(ReaderFormatError, match="required columns"):
-            read_positions(path, "headered", context=_CONTEXT)
+            read_positions(path, "headered")
 
     def test_source_failure_keeps_its_error_with_context(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "positions.csv")
         path.mkdir()
 
         with pytest.raises(IsADirectoryError) as caught:
-            read_positions(path, "headered", context=_CONTEXT)
+            read_positions(path, "headered")
 
-        assert any("tissue positions" in note for note in caught.value.__notes__)
+        assert caught.value.filename == str(path)
 
 
 class TestAlignPositions:
@@ -162,18 +157,10 @@ class TestAlignPositions:
         """A missing row must be reported even alongside a matched off-tissue spot."""
         path = ArtifactFile(tmp_path / "positions.csv")
         path.write_text(_position_rows())
-        positions = read_positions(path, "headerless", context=_CONTEXT)
+        positions = read_positions(path, "headerless")
 
-        with pytest.raises(ReaderFormatError, match=r"absent from tissue positions.*missing") as caught:
+        with pytest.raises(ReaderFormatError, match=r"absent from tissue positions.*missing"):
             align_positions(
                 positions,
                 pd.Index(["b", "missing"]),
-                role="filtered",
-                position_path=path,
-                position_context=_CONTEXT,
-                barcode_path=ArtifactFile(tmp_path / "barcodes.tsv"),
-                count_context=ReaderErrorContext("visium", "count matrix", "2.1.0"),
             )
-
-        assert caught.value.path == path
-        assert caught.value.context == _CONTEXT

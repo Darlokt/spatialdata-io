@@ -40,7 +40,7 @@ class TestVisiumHDCommand:
         )
         assert invoked.exit_code == 1
         assert isinstance(invoked.exception, ReaderFormatError)
-        assert invoked.exception.path == path
+        assert any(str(path) in note for note in invoked.exception.__notes__)
         assert "same microns_per_pixel" in str(invoked.exception)
         assert not output.exists()
 

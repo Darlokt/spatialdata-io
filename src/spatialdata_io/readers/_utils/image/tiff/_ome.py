@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 import tifffile
 from ome_types import from_xml
 
-from spatialdata_io.readers._utils.errors import RasterFormatError
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -27,9 +27,6 @@ if TYPE_CHECKING:
     from ome_types import OME
     from ome_types._conversion import AnyElementTree
     from ome_types.model import Pixels, TiffData
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 _TIFF_SIGNATURES = frozenset({b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"})
@@ -63,7 +60,7 @@ def _validate_channel_ids(tree: AnyElementTree) -> AnyElementTree:
 
 
 def parse_ome_xml(path: Path, ome_xml: str | None) -> OME | None:
-    """Parse optional OME metadata and attach source context to malformed XML."""
+    """Parse optional OME metadata and report malformed XML."""
     if ome_xml is None:
         return None
     try:
@@ -243,20 +240,14 @@ def _tiff_data_path(root: Path, ome: OME, block: TiffData, paths_by_uuid: dict[s
     return linked
 
 
-def validate_ome_grid(
-    pixels: Pixels,
-    stored: dict[str, int],
-    *,
-    context: ReaderErrorContext,
-    path: ArtifactFile,
-) -> None:
+def validate_ome_grid(pixels: Pixels, stored: dict[str, int]) -> None:
     """Verify the OME base grid in named storage axes."""
     for axis, declared in (("X", pixels.size_x), ("Y", pixels.size_y), ("Z", pixels.size_z)):
         # Inspection keeps singleton X/Y axes and omits singleton Z.
         actual = stored.get(axis, 1 if axis == "Z" else None)
         if actual != declared:
-            raise context.error(
-                path,
-                found=f"OME {axis} dimension {declared} disagrees with its base raster (storage size {actual})",
-                expected="matching source and OME spatial dimensions",
+            message = (
+                f"Expected matching source and OME spatial dimensions. "
+                f"Found OME {axis} dimension {declared} disagrees with its base raster (storage size {actual})."
             )
+            raise ReaderFormatError(message)

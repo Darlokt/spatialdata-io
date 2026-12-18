@@ -71,7 +71,7 @@ def test_generated_region_cannot_claim_imported_colors(tmp_path: Path) -> None:
     table = ad.AnnData(np.zeros((1, 1)), obs=pd.DataFrame(index=["7"]))
     table.uns["region_colors"] = ["red"]
     table.write_h5ad(path)
-    with pytest.raises(ReaderFormatError, match=r"cells.h5ad.*region_colors"):
+    with pytest.raises(ReaderFormatError, match=r"(?s)region_colors.*cells.h5ad"):
         _read(path)
 
 

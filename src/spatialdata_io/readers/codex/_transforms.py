@@ -33,7 +33,7 @@ import numpy as np
 from spatialdata.transformations import Affine, Identity, Scale
 
 from spatialdata_io.readers._akoya._transforms import Placement, has_finite_inverse, validate_xy_affine
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 
 if TYPE_CHECKING:
@@ -89,8 +89,9 @@ def read_experiment(path: ArtifactFile) -> Calibration:
     Require the acquisition fields that identify an Akoya experiment and
     convert its positive finite XY resolution from nanometres to micrometres.
     """
-    context = ReaderErrorContext("codex", "experiment calibration")
-    metadata = read_json_object(path, context=context)
+    context = SourceIdentity("codex", "experiment calibration")
+    with reading(context, path):
+        metadata = read_json_object(path)
 
     producer_version = metadata.get("version")
     if producer_version is not None and (
@@ -98,8 +99,11 @@ def read_experiment(path: ArtifactFile) -> Calibration:
         or not producer_version.strip()
         or not re.fullmatch(r"[\w.+ ()-]+", producer_version)
     ):
-        raise context.error(path, found=repr(producer_version), expected="a nonblank producer version string")
-    context = ReaderErrorContext("codex", "experiment calibration", detected_version=producer_version)
+        message = f"Expected a nonblank producer version string. Found {producer_version!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
+    context = SourceIdentity("codex", "experiment calibration", version=producer_version)
 
     # Both HuBMAP Akoya acquisition schemas require these fields with the same types.
     # They identify the layout carrying the nanometre convention, independent of the software release.
@@ -111,19 +115,27 @@ def read_experiment(path: ArtifactFile) -> Calibration:
         or not isinstance(pitch, (int, float))
         or any(type(size) is not int or size <= 0 for size in (width, height))
     ):
-        raise context.error(
-            path,
-            expected="Akoya acquisition metadata with numeric zPitch and positive integer tileWidth and tileHeight",
-            found=f"zPitch={pitch!r}, tileWidth={width!r}, tileHeight={height!r}",
+        message = (
+            f"Expected Akoya acquisition metadata with numeric zPitch and positive integer tileWidth and tileHeight. "
+            f"Found zPitch={pitch!r}, tileWidth={width!r}, tileHeight={height!r}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
 
     # Strict JSON numbers are finite; booleans are ints in Python but never a size.
     value = metadata.get("xyResolution")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise context.error(path, found=repr(value), expected="positive xyResolution in nm/pixel")
+        message = f"Expected positive xyResolution in nm/pixel. Found {value!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
     size_um = value / 1000
     if size_um == 0:
-        raise context.error(path, found=repr(value), expected="representable positive micrometre scale")
+        message = f"Expected representable positive micrometre scale. Found {value!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure
     return Calibration(size_um, _EXPERIMENT_SOURCE, producer_version)
 
 

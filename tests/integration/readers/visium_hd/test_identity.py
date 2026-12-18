@@ -57,7 +57,7 @@ class TestSourceIdentity:
 
         with pytest.raises(ReaderFormatError) as error:
             visium_hd(tmp_path, elements="all", bin_sizes=(8, 2))
-        assert str(coarse) in str(error.value)
+        assert any(str(coarse) in note for note in error.value.__notes__)
         assert "native" in str(error.value)
 
     @pytest.mark.parametrize(
@@ -79,7 +79,7 @@ class TestSourceIdentity:
         with pytest.raises(ReaderFormatError) as error:
             visium_hd(tmp_path, bin_sizes=(8, 16))
         message = str(error.value)
-        assert str(conflicting) in message
+        assert any(str(conflicting) in note for note in error.value.__notes__)
         assert version in message
         assert "4.1.0" in message
         fit.assert_not_called()
@@ -96,7 +96,7 @@ class TestSourceIdentity:
         with pytest.raises(ReaderFormatError) as error:
             visium_hd(tmp_path, elements=("bins", "cell_table", "nucleus_table"), bin_sizes=(8, 16))
         message = str(error.value)
-        assert str(conflicting) in message
+        assert any(str(conflicting) in note for note in error.value.__notes__)
         assert "expected-library" in message
         assert "other-library" in message
         fit.assert_not_called()

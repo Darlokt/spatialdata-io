@@ -255,7 +255,7 @@ class TestReadBoundaries:
                 policy="keep",
             )
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         close.assert_called_once()
 
         write_planes(path, [("Region_2", -1, _VALID)])

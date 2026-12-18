@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import require_file
 from spatialdata_io.readers.atera import _counts
 from spatialdata_io.readers.atera._archive import open_group
@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-_CONTEXT = ReaderErrorContext("atera", "matrix fixture")
 _SHAPE = (3, 4)
 
 
@@ -50,7 +49,7 @@ class TestReadMatrixSource:
         with ZipFile(csr) as archive:
             source_attrs = json.loads(archive.read(member))
         rewrite_member(csr, member, json.dumps(source_attrs | attrs))
-        artifact = require_file(csr, context=_CONTEXT)
+        artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _), pytest.raises(ReaderFormatError, match=message):
             read_matrix_source(root, artifact, shape, axis="cell")
 
@@ -71,7 +70,7 @@ class TestReadMatrixSource:
         csr, _ = write_matrices(
             tmp_path, include_csc=False, csr_overrides={name: values}, include_optional_annotations=False
         )
-        artifact = require_file(csr, context=_CONTEXT)
+        artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _), pytest.raises(ReaderFormatError, match=message):
             read_matrix_source(root, artifact, _SHAPE, axis="cell")
 
@@ -91,7 +90,7 @@ class TestReadExpression:
         csr, _ = write_matrices(
             tmp_path, include_csc=False, csr_overrides={name: values}, include_optional_annotations=False
         )
-        artifact = require_file(csr, context=_CONTEXT)
+        artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _):
             source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
             with pytest.raises(ReaderFormatError, match=message):
@@ -110,7 +109,7 @@ class TestReadExpression:
                 "data": np.asarray([11, 1, 2, 1, 5, 13, 17, 19, 7], np.int32),
             },
         )
-        artifact = require_file(csr, context=_CONTEXT)
+        artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _):
             source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
             with pytest.raises(ReaderFormatError, match="duplicate X coordinates"):
@@ -132,7 +131,7 @@ class TestReadExpression:
         )
         monkeypatch.setattr(_counts, "_NNZ_BATCH", 3)
         monkeypatch.setattr(_counts, "_ROW_BATCH", 2)
-        artifact = require_file(csr, context=_CONTEXT)
+        artifact = require_file(csr)
         with open_group(artifact, version=matrix_version) as (root, _):
             source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
             counts = read_expression(source, np.asarray(columns, dtype=np.intp))
@@ -148,7 +147,7 @@ class TestReadExpression:
         path, _ = write_matrices(
             tmp_path, include_csc=False, csr_overrides={"data": np.array([11, 3, 1, 5, 13, 0, 19, 7], np.int32)}
         )
-        artifact = require_file(path, context=_CONTEXT)
+        artifact = require_file(path)
         with open_group(artifact, version=matrix_version) as (root, _):
             source = read_matrix_source(root, artifact, _SHAPE, axis="cell")
             result = read_expression(
@@ -170,7 +169,7 @@ class TestReadExpression:
         x_attrs["shape"] = [3, width]
         rewrite_member(path, ".zattrs", json.dumps(root_attrs))
         rewrite_member(path, "X/.zattrs", json.dumps(x_attrs))
-        artifact = require_file(path, context=_CONTEXT)
+        artifact = require_file(path)
         with open_group(artifact, version=matrix_version) as (root, _):
             matrix = read_matrix_source(root, artifact, (3, width), axis="cell")
             result = read_expression(matrix, None)

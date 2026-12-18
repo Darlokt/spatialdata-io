@@ -24,12 +24,12 @@ from dask import delayed
 from scipy.ndimage import map_coordinates
 from shapely.geometry import MultiPoint, Polygon, box
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM, apply_projective, check_footprint
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers.visium_hd._transforms import SlideFrame
 
@@ -44,7 +44,7 @@ _ROUNDING = 16 * np.finfo(np.float64).eps
 
 
 def _warp_grid(
-    source_shape: tuple[int, int], source_to_global: NDArray[np.float64], *, context: ReaderErrorContext
+    source_shape: tuple[int, int], source_to_global: NDArray[np.float64]
 ) -> tuple[tuple[int, int], NDArray[np.float64], Polygon]:
     """Derive the axis-aligned output grid and its projected source footprint.
 
@@ -56,14 +56,14 @@ def _warp_grid(
     height, width = source_shape
     corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64)
 
-    check_footprint(source_to_global, corners, context=context)
+    check_footprint(source_to_global, corners)
     with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
-        footprint = apply_projective(source_to_global, corners, context=context)
+        footprint = apply_projective(source_to_global, corners)
 
         # The absolute Jacobian determinant gives area in µm² even for a reflected image.
         center = np.array([[width / 2, height / 2]], dtype=np.float64)
         denominator = float(center[0] @ source_to_global[2, :2] + source_to_global[2, 2])
-        mapped = apply_projective(source_to_global, center, context=context)[0]
+        mapped = apply_projective(source_to_global, center)[0]
         jacobian = (source_to_global[:2, :2] - np.outer(mapped, source_to_global[2, :2])) / denominator
         step = float(np.sqrt(abs(np.linalg.det(jacobian))))
 
@@ -84,17 +84,19 @@ def _warp_grid(
         or np.any(dimensions < 1)
         or np.any(dimensions >= 2**63)
     ):
-        raise context.error(
-            found=f"output dimensions {dimensions.tolist()} at pitch {step}",
-            expected="a finite positive output pitch and two positive output dimensions within int64",
+        message = (
+            f"Expected a finite positive output pitch and two positive output dimensions within int64. "
+            f"Found output dimensions {dimensions.tolist()} at pitch {step}."
         )
+        raise ReaderFormatError(message)
 
     matrix = np.array([[step, 0, origin[0]], [0, step, origin[1]], [0, 0, 1]], dtype=np.float64)
     polygon = Polygon(output_footprint)
     if not polygon.is_valid:
-        raise context.error(
-            found="degenerate projected source rectangle", expected="a representable, nondegenerate output footprint"
+        message = (
+            "Expected a representable, nondegenerate output footprint. Found degenerate projected source rectangle."
         )
+        raise ReaderFormatError(message)
     return (int(dimensions[1]), int(dimensions[0])), matrix, polygon
 
 
@@ -103,8 +105,6 @@ def _source_window(
     output_to_source: NDArray[np.float64],
     output_slice: tuple[int, int, int, int],
     source_shape: tuple[int, int],
-    *,
-    context: ReaderErrorContext,
 ) -> tuple[int, int, int, int] | None:
     """Bound bilinear sampling by clipping the output tile to the finite footprint."""
     y0, y1, x0, x1 = output_slice
@@ -120,7 +120,7 @@ def _source_window(
 
     # The inverse denominator has one sign on the footprint. Coordinate extrema
     # therefore occur at the clipped vertices, even when a tile crosses the horizon.
-    mapped = apply_projective(output_to_source, clipped, context=context) - 0.5
+    mapped = apply_projective(output_to_source, clipped) - 0.5
     height, width = source_shape
     left, top = np.clip(np.floor(mapped.min(axis=0)), 0, [width, height]).astype(np.int64)
     right, bottom = np.clip(np.ceil(mapped.max(axis=0)) + 1, 0, [width, height]).astype(np.int64)
@@ -178,12 +178,7 @@ def _warp_tile(
 
 
 def warp_cytassist(
-    pixels: da.Array,
-    frame: SlideFrame,
-    spot_to_cytassist: NDArray[np.float64],
-    options: RasterOptions,
-    *,
-    context: ReaderErrorContext,
+    pixels: da.Array, frame: SlideFrame, spot_to_cytassist: NDArray[np.float64], options: RasterOptions
 ) -> tuple[da.Array, NDArray[np.float64]]:
     """Return the lazy bilinear resampling and its pixel-to-global affine.
 
@@ -196,16 +191,17 @@ def warp_cytassist(
     spot_to_grid_um[:2, 2] = SPOT_PITCH_UM / 2
     source_to_global = frame.grid_um_to_global @ spot_to_grid_um @ np.linalg.inv(spot_to_cytassist)
     source_shape = (int(pixels.shape[1]), int(pixels.shape[2]))
-    shape, matrix, footprint = _warp_grid(source_shape, source_to_global, context=context)
+    shape, matrix, footprint = _warp_grid(source_shape, source_to_global)
     output_to_source = np.linalg.inv(source_to_global) @ matrix
 
     chunks = options.image_chunks()
     tile_count = ((shape[0] + chunks["y"] - 1) // chunks["y"]) * ((shape[1] + chunks["x"] - 1) // chunks["x"])
     if tile_count > MAX_WARP_TILES:
-        raise context.error(
-            found=f"{tile_count} CytAssist tiles for {shape}",
-            expected=f"at most {MAX_WARP_TILES} tiles. Check the registration or increase the spatial chunks",
+        message = (
+            f"Expected at most {MAX_WARP_TILES} tiles. Check the registration or increase the spatial chunks. "
+            f"Found {tile_count} CytAssist tiles for {shape}."
         )
+        raise ReaderFormatError(message)
 
     rows: list[da.Array] = []
     for y0 in range(0, shape[0], chunks["y"]):
@@ -215,7 +211,7 @@ def warp_cytassist(
             x1 = min(x0 + chunks["x"], shape[1])
 
             output_slice = (y0, y1, x0, x1)
-            window = _source_window(footprint, output_to_source, output_slice, source_shape, context=context)
+            window = _source_window(footprint, output_to_source, output_slice, source_shape)
             tile_shape = (pixels.shape[0], y1 - y0, x1 - x0)
             if window is None:
                 tile = da.zeros(tile_shape, dtype=pixels.dtype, chunks=tile_shape)

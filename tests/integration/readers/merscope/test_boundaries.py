@@ -302,7 +302,7 @@ class TestOriginalPopulations:
                 boundary_z_layers=(0, 2),
                 invalid_geometries="drop",
             )
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         with pytest.raises(ReaderFormatError, match="9999"):
             merscope(
                 fixture.root,

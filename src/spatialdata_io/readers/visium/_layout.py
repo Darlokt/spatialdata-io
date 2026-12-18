@@ -60,12 +60,13 @@ References
 from __future__ import annotations
 
 import csv
+import errno
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles, MtxMember
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path
@@ -155,7 +156,7 @@ class SpatialLayout:
 
 type VisiumLayout = SpatialLayout | OriginalOnly
 
-_COUNTS = ReaderErrorContext("visium", "count matrix")
+_COUNTS = SourceIdentity("visium", "count matrix")
 
 
 def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot) -> MtxFiles:
@@ -165,7 +166,7 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot) -> Mtx
     be compressed independently. Reject multiple complete prefixes or
     both compressed and plain copies of the same selected member.
     """
-    names = frozenset(entry.name for entry in list_directory(path, context=_COUNTS))
+    names = frozenset(entry.name for entry in list_directory(path))
 
     # Only modern families declare feature types. The decoder reads exactly
     # the three selected files, so extra legacy gene tables cannot relabel them.
@@ -181,9 +182,10 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot) -> Mtx
         found = (
             "no complete MEX triplet" if not prefixes else f"multiple MEX triplets with prefixes {sorted(prefixes)!r}"
         )
-        raise _COUNTS.error(
-            path, found=found, expected="exactly one matrix/barcodes/features triplet with a common prefix"
-        )
+        message = f"Expected exactly one matrix/barcodes/features triplet with a common prefix. Found {found}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _COUNTS, path)
+        raise failure
 
     prefix = prefixes[0]
 
@@ -192,15 +194,18 @@ def _inspect_mtx_directory(path: ArtifactDirectory, *, root: DatasetRoot) -> Mtx
         plain = f"{prefix}{kind}"
         gzip_name = f"{plain}.gz"
         if plain in names and gzip_name in names:
-            raise _COUNTS.error(
-                path,
-                found=f"ambiguous MEX member spellings {plain!r} and {gzip_name!r}",
-                expected="one plain or gzip-compressed file per MEX member",
+            message = (
+                f"Expected one plain or gzip-compressed file per MEX member. "
+                f"Found ambiguous MEX member spellings {plain!r} and {gzip_name!r}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _COUNTS, path)
+            raise failure
 
         compressed = gzip_name in names
         candidate = path / (gzip_name if compressed else plain)
-        return MtxMember(root.file(candidate, context=_COUNTS), compressed=compressed)
+        with reading(_COUNTS):
+            return MtxMember(root.file(candidate), compressed=compressed)
 
     return MtxFiles(member("matrix.mtx"), member("barcodes.tsv"), member("features.tsv"))
 
@@ -222,30 +227,37 @@ def _count_source(
     if source is not None:
         path = Path(source).expanduser()
         if path.suffix.lower() in _H5_SUFFIXES:
-            return path.stem, root.caller_file(path, context=_COUNTS)
-        owner, directory = root.caller_directory(path, context=_COUNTS)
+            with reading(_COUNTS):
+                return path.stem, root.caller_file(path)
+        with reading(_COUNTS):
+            owner, directory = root.caller_directory(path)
         stem = path.name
-    elif (file := root.optional_file(FILTERED_H5, context=_COUNTS)) is not None:
+    elif (file := root.optional_file(FILTERED_H5)) is not None:
         return FILTERED_STEM, file
-    elif (directory := root.optional_directory(FILTERED_STEM, context=_COUNTS)) is not None:
+    elif (directory := root.optional_directory(FILTERED_STEM)) is not None:
         stem = FILTERED_STEM
     else:
         suffixes = (f"_{FILTERED_H5}", f"_{FILTERED_STEM}")
-        entries = list_directory(root.path, context=_COUNTS)
-        candidate = optional_unique_path(
-            (entry for entry in entries if entry.name.endswith(suffixes)), context=_COUNTS, search_path=root.path
-        )
+        with reading(_COUNTS):
+            entries = list_directory(root.path)
+            candidate = optional_unique_path(
+                (entry for entry in entries if entry.name.endswith(suffixes)), search_path=root.path
+            )
         if candidate is None:
             if optional:
                 return None
-            raise _COUNTS.missing(
-                root.path / FILTERED_H5,
-                found="no filtered count matrix",
-                expected="a filtered HDF5 file or MEX directory, or an explicit counts_source",
+            message = (
+                "Expected a filtered HDF5 file or MEX directory, or an explicit counts_source. "
+                "Found no filtered count matrix."
             )
+            failure = FileNotFoundError(errno.ENOENT, message, str(root.path / FILTERED_H5))
+            add_source_note(failure, _COUNTS, root.path / FILTERED_H5)
+            raise failure
         if candidate.name.endswith(FILTERED_H5):
-            return candidate.stem, root.file(candidate, context=_COUNTS)
-        directory = root.directory(candidate, context=_COUNTS)
+            with reading(_COUNTS):
+                return candidate.stem, root.file(candidate)
+        with reading(_COUNTS):
+            directory = root.directory(candidate)
         stem = candidate.name
 
     return stem, _inspect_mtx_directory(directory, root=owner)
@@ -259,7 +271,7 @@ def _matrix_identity(stem: str) -> tuple[MatrixRole, str | None]:
     return "custom", None
 
 
-def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> PositionFormat:
+def _position_format(path: ArtifactFile) -> PositionFormat:
     """Distinguish a named header from a six-field spot record using strict CSV quoting.
 
     The first logical record can span lines. In a headerless file the
@@ -269,17 +281,14 @@ def _position_format(path: ArtifactFile, *, context: ReaderErrorContext) -> Posi
     try:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             columns = next(csv.reader(stream, strict=True), [])
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
     except UnicodeDecodeError as error:
-        raise context.error(path, found="invalid UTF-8 header", expected="UTF-8 position CSV") from error
+        message = "Expected UTF-8 position CSV. Found invalid UTF-8 header."
+        raise ReaderFormatError(message) from error
     except csv.Error as error:
-        raise context.error(
-            path, found=f"cannot parse first CSV row ({error})", expected="a valid header or six-field data row"
-        ) from error
+        message = f"Expected a valid header or six-field data row. Found cannot parse first CSV row ({error})."
+        raise ReaderFormatError(message) from error
 
-    return classify_position_row(columns, path=path, context=context)
+    return classify_position_row(columns)
 
 
 def _discover_spots(
@@ -313,11 +322,14 @@ def _discover_spots(
             reserved=("_",),
         )
 
-    context = ReaderErrorContext("visium", "tissue positions", version)
-    positions = root.optional_file(f"spatial/{POSITIONS_V2}", context=context)
+    context = SourceIdentity("visium", "tissue positions", version)
+    with reading(context):
+        positions = root.optional_file(f"spatial/{POSITIONS_V2}")
     if positions is None:
-        positions = root.file(f"spatial/{POSITIONS_V1}", context=context)
-    return SpotSource(counts, role, positions, _position_format(positions, context=context)), dataset_id
+        with reading(context):
+            positions = root.file(f"spatial/{POSITIONS_V1}")
+    with reading(context, positions):
+        return SpotSource(counts, role, positions, _position_format(positions)), dataset_id
 
 
 def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
@@ -335,7 +347,8 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     while explicit selections require only their named products. A supplied
     original can stand alone without a scale document.
     """
-    root = DatasetRoot.open(path, context=ReaderErrorContext("visium", "dataset root"), path_policy=path_policy)
+    with reading(SourceIdentity("visium", "dataset root")):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     explicit = elements if isinstance(elements, frozenset) else None
 
     spots = None
@@ -348,36 +361,37 @@ def discover_layout(  # noqa: PLR0913 - Independent input and product choices.
     fullres = None
     if original is not None:
         filename, kind = original
-        context = ReaderErrorContext("visium", "full-resolution image", version)
-        fullres = Original(root.caller_file(filename, context=context), kind)
+        context = SourceIdentity("visium", "full-resolution image", version)
+        with reading(context):
+            fullres = Original(root.caller_file(filename), kind)
 
     # Positions already require spatial/. Only count-free discovery can
     # have optional previews under an absent parent directory.
     hires = lowres = None
-    if (
-        explicit is not None
-        or spots is not None
-        or root.optional_directory("spatial", context=ReaderErrorContext("visium", "spatial directory")) is not None
-    ):
+    if explicit is not None or spots is not None or root.optional_directory("spatial") is not None:
         resolve = root.optional_file if explicit is None else root.file
         if explicit is None or "hires_image" in explicit:
-            hires = resolve(f"spatial/{HIRES_IMAGE}", context=ReaderErrorContext("visium", "hires image", version))
+            with reading(SourceIdentity("visium", "hires image", version)):
+                hires = resolve(f"spatial/{HIRES_IMAGE}")
         if explicit is None or "lowres_image" in explicit:
-            lowres = resolve(f"spatial/{LOWRES_IMAGE}", context=ReaderErrorContext("visium", "lowres image", version))
+            with reading(SourceIdentity("visium", "lowres image", version)):
+                lowres = resolve(f"spatial/{LOWRES_IMAGE}")
 
     if spots is None and hires is None and lowres is None:
         if fullres is None:
-            raise ReaderErrorContext("visium", "elements").error(
-                root.path, found="no available elements", expected="a count matrix, a preview or a supplied original"
-            )
+            message = "Expected a count matrix, a preview or a supplied original. Found no available elements."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, SourceIdentity("visium", "elements"), root.path)
+            raise failure
         return OriginalOnly(root, dataset_id, fullres)
 
-    return SpatialLayout(
-        root,
-        dataset_id,
-        fullres,
-        root.file(f"spatial/{SCALE_FACTORS}", context=ReaderErrorContext("visium", "scale factors", version)),
-        hires,
-        lowres,
-        spots,
-    )
+    with reading(SourceIdentity("visium", "scale factors", version)):
+        return SpatialLayout(
+            root,
+            dataset_id,
+            fullres,
+            root.file(f"spatial/{SCALE_FACTORS}"),
+            hires,
+            lowres,
+            spots,
+        )

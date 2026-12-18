@@ -15,14 +15,13 @@ import pytest
 from spatialdata_io.readers._utils.csv import streams
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import csv_errors, open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
 
-_CONTEXT = ReaderErrorContext("test", "cells", "2.0")
 _HEADER = b"id,value\n"
 _ROWS = b"1,2\n3,4\n"
 _MEMBER = gzip.compress(_ROWS, mtime=0)
@@ -43,8 +42,8 @@ class TestOpenCsvStream:
         path = tmp_path / "artifact"
         path.write_bytes(payload)
 
-        with open_csv_stream(path, context=_CONTEXT, compressed=compressed) as stream:
-            assert csv_header(path, context=_CONTEXT, source=stream) == ("id", "value")
+        with open_csv_stream(path, compressed=compressed) as stream:
+            assert csv_header(stream) == ("id", "value")
             assert stream.tell() == len(_HEADER)
             assert stream.read() == _ROWS
             assert stream.tell() == len(_HEADER + _ROWS)
@@ -54,7 +53,7 @@ class TestOpenCsvStream:
     def test_plain_by_default_even_with_gzip_suffix(self, tmp_path: Path) -> None:
         path = tmp_path / "payload.gz"
         path.write_bytes(_HEADER + _ROWS)
-        with open_csv_stream(path, context=_CONTEXT) as stream:
+        with open_csv_stream(path) as stream:
             assert pacsv.read_csv(stream).to_pydict() == {"id": [1, 3], "value": [2, 4]}
 
     def test_late_batch_failure_closes_gzip_stream(self, tmp_path: Path) -> None:
@@ -63,7 +62,7 @@ class TestOpenCsvStream:
         seen: list[int] = []
         with (
             pytest.raises(ReaderFormatError, match="invalid value 'bad'") as caught,
-            open_csv_stream(path, context=_CONTEXT, compressed=True) as stream,
+            open_csv_stream(path, compressed=True) as stream,
             pacsv.open_csv(
                 stream,
                 read_options=pacsv.ReadOptions(block_size=32, use_threads=False),
@@ -73,8 +72,6 @@ class TestOpenCsvStream:
             seen.extend(batch.num_rows for batch in batches)
 
         assert seen
-        assert caught.value.context == _CONTEXT
-        assert caught.value.path == path
         assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
         assert stream.closed
 
@@ -82,7 +79,7 @@ class TestOpenCsvStream:
         path = tmp_path / "cells.csv"
         path.write_bytes(_HEADER + _ROWS)
         failure = ValueError("unrelated")
-        with pytest.raises(ValueError, match="unrelated") as caught, open_csv_stream(path, context=_CONTEXT) as stream:
+        with pytest.raises(ValueError, match="unrelated") as caught, open_csv_stream(path) as stream:
             raise failure
         assert caught.value is failure
         assert stream.closed
@@ -94,7 +91,7 @@ class TestOpenCsvStream:
         second = _WITH_FHCRC + _VALID_HEADER_CRC + _MEMBER[10:]
         path.write_bytes(first + b"\0" * 32 + second + b"\0" * 64)
 
-        with open_csv_stream(path, context=_CONTEXT, compressed=True) as stream:
+        with open_csv_stream(path, compressed=True) as stream:
             assert stream.readline() == _HEADER
             assert stream.read(3) == _ROWS[:3]
             assert stream.read() == _ROWS[3:]
@@ -103,8 +100,8 @@ class TestOpenCsvStream:
         path = tmp_path / "cells.csv.gz"
         path.write_bytes(gzip.compress(_HEADER + _ROWS * 100_000, mtime=0)[:-4])
 
-        with open_csv_stream(path, context=_CONTEXT, compressed=True) as stream:
-            assert csv_header(path, context=_CONTEXT, source=stream) == ("id", "value")
+        with open_csv_stream(path, compressed=True) as stream:
+            assert csv_header(stream) == ("id", "value")
 
         assert stream.closed
 
@@ -114,7 +111,7 @@ class TestOpenCsvStream:
 
         with (
             pytest.raises(ReaderFormatError, match="compressed file ended before the end of a gzip member"),
-            open_csv_stream(path, context=_CONTEXT, compressed=True) as stream,
+            open_csv_stream(path, compressed=True) as stream,
         ):
             stream.read()
 
@@ -136,24 +133,21 @@ class TestOpenCsvStream:
         path.write_bytes(gzip.compress(_HEADER, mtime=0) + member)
 
         with (
-            pytest.raises(ReaderFormatError, match="invalid gzip data") as caught,
-            open_csv_stream(path, context=_CONTEXT, compressed=True) as stream,
+            pytest.raises(ReaderFormatError, match="invalid gzip data"),
+            open_csv_stream(path, compressed=True) as stream,
         ):
             stream.read()
 
-        assert caught.value.context == _CONTEXT
-        assert caught.value.path == path
         assert stream.closed
 
     @pytest.mark.parametrize("compressed", [False, True])
     def test_missing_file_retains_os_error(self, tmp_path: Path, *, compressed: bool) -> None:
         path = tmp_path / "missing"
-        with pytest.raises(FileNotFoundError) as caught, open_csv_stream(path, context=_CONTEXT, compressed=compressed):
+        with pytest.raises(FileNotFoundError) as caught, open_csv_stream(path, compressed=compressed):
             pytest.fail("opening a missing file succeeded")
 
         assert caught.value.errno == errno.ENOENT
         assert caught.value.filename == str(path)
-        assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
 
     def test_eof_error_in_plain_stream_is_preserved(self, tmp_path: Path, mocker: MockerFixture) -> None:
         path = tmp_path / "cells.csv"
@@ -161,7 +155,7 @@ class TestOpenCsvStream:
         failed = EOFError("injected read failure")
         mocker.patch.object(type(path), "open", return_value=source)
         mocker.patch.object(source, "read", side_effect=failed)
-        with pytest.raises(EOFError) as caught, open_csv_stream(path, context=_CONTEXT) as stream:
+        with pytest.raises(EOFError) as caught, open_csv_stream(path) as stream:
             stream.read()
 
         assert caught.value is failed
@@ -176,12 +170,11 @@ class TestOpenCsvStream:
 
         with (
             pytest.raises(OSError, match="injected read failure") as caught,
-            open_csv_stream(path, context=_CONTEXT) as stream,
+            open_csv_stream(path) as stream,
         ):
-            csv_header(path, context=_CONTEXT, source=stream)
+            csv_header(stream)
 
         assert caught.value is failed
-        assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
         assert stream.closed
 
     @pytest.mark.parametrize(
@@ -196,22 +189,20 @@ class TestOpenCsvStream:
         path = tmp_path / "cells.csv"
         path.write_bytes(payload)
         options = pacsv.ConvertOptions(column_types={"a": pa.string(), "b": pa.uint64()}, null_values=[])
-        with pytest.raises(ReaderFormatError, match=found) as raised, open_csv_stream(path, context=_CONTEXT) as stream:
+        with pytest.raises(ReaderFormatError, match=found) as raised, open_csv_stream(path) as stream:
             pacsv.read_csv(stream, convert_options=options)
 
         assert stream.closed
-        assert raised.value.context == _CONTEXT
-        assert raised.value.path == path
         assert isinstance(raised.value.__cause__, pa.ArrowInvalid)
 
 
 class TestCsvErrors:
-    def test_passes_other_errors_and_results_through(self, tmp_path: Path) -> None:
-        path = tmp_path / "cells.csv"
-        with csv_errors(context=_CONTEXT, path=path):
+    def test_passes_other_errors_and_results_through(self) -> None:
+
+        with csv_errors():
             table = pacsv.read_csv(io.BytesIO(b"a\n1\n"))
         assert table.column("a").to_pylist() == [1]
         unrelated = KeyError("a")
-        with pytest.raises(KeyError) as raised, csv_errors(context=_CONTEXT, path=path):
+        with pytest.raises(KeyError) as raised, csv_errors():
             raise unrelated
         assert raised.value is unrelated

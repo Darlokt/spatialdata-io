@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import anndata as ad
 import h5py
@@ -17,6 +17,9 @@ from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.stereoseq import _schemas
 from tests.integration.readers.stereoseq._fixtures import write_cell_gef
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 
 class TestRequireGroup:
     """Require groups without leaking HDF5 KeyError failures."""
@@ -27,7 +30,7 @@ class TestRequireGroup:
             handle["array"] = np.ones(1)
             for name in ("missing", "array"):
                 with pytest.raises(ReaderFormatError, match="HDF5 group"):
-                    _schemas.require_group(handle, name, path)
+                    _schemas.require_group(handle, name)
 
 
 class TestRequireDataset:
@@ -40,7 +43,7 @@ class TestRequireDataset:
             handle["array"] = np.ones((2, 2))
             for name in ("missing", "group", "array"):
                 with pytest.raises(ReaderFormatError, match="one-dimensional"):
-                    _schemas.require_dataset(handle, name, path)
+                    _schemas.require_dataset(handle, name)
 
     @pytest.mark.parametrize("storage", ["external_bytes", "virtual"])
     def test_rejects_external_storage(self, tmp_path: Path, storage: str) -> None:
@@ -54,7 +57,7 @@ class TestRequireDataset:
                 handle.create_virtual_dataset("array", layout)
 
             with pytest.raises(ReaderFormatError, match="externally backed dataset"):
-                _schemas.require_dataset(handle, "array", path)
+                _schemas.require_dataset(handle, "array")
 
 
 class TestFeatureSchema:
@@ -82,7 +85,7 @@ class TestFeatureSchema:
             dataset = handle.create_dataset("gene", data=np.empty(0, dtype=fields))
 
             with pytest.raises(ReaderFormatError):
-                _schemas.feature_schema(dataset, path, kind="square" if kind == "square" else "cell")
+                _schemas.feature_schema(dataset, kind="square" if kind == "square" else "cell")
 
     def test_lowercase_cellcount_and_reordered_fields(self, tmp_path: Path) -> None:
         path = ArtifactFile(write_cell_gef(tmp_path / "s.gef"))
@@ -97,7 +100,7 @@ class TestFeatureSchema:
                 values["cellcount" if name == "cellCount" else name] = dataset[name][:]
             del handle["cellBin/gene"]
             dataset = handle.create_dataset("cellBin/gene", data=values)
-            schema = _schemas.feature_schema(dataset, path, kind="cell")
+            schema = _schemas.feature_schema(dataset, kind="cell")
 
             assert schema.count == "cellcount"
 
@@ -107,8 +110,8 @@ class TestIntegerDtype:
 
     @pytest.mark.parametrize("byteorder", ["<", ">"])
     @pytest.mark.parametrize("width", [1, 2, 4, 8])
-    def test_unsigned_widths_accept_either_byteorder(self, tmp_path: Path, byteorder: str, width: int) -> None:
-        _schemas.integer_dtype(np.dtype(f"{byteorder}u{width}"), ArtifactFile(tmp_path), "count")
+    def test_unsigned_widths_accept_either_byteorder(self, byteorder: str, width: int) -> None:
+        _schemas.integer_dtype(np.dtype(f"{byteorder}u{width}"), "count")
 
 
 class TestExpressionSchema:
@@ -123,7 +126,7 @@ class TestExpressionSchema:
             dataset = handle.create_dataset("expression", data=np.empty(0, dtype=dtype))
 
             with pytest.raises(ReaderFormatError, match="byte widths"):
-                _schemas.expression_schema(dataset, path, kind="square" if dtype[0][0] == "x" else "cell")
+                _schemas.expression_schema(dataset, kind="square" if dtype[0][0] == "x" else "cell")
 
 
 class TestValidateSpans:
@@ -132,23 +135,21 @@ class TestValidateSpans:
     @pytest.mark.parametrize(
         ("offsets", "lengths", "records"), [([1], [1], 2), ([0], [3], 2), ([0], [1], 2), ([0, 0], [2**64 - 1, 2], 2)]
     )
-    def test_invalid_extents(self, tmp_path: Path, offsets: list[int], lengths: list[int], records: int) -> None:
+    def test_invalid_extents(self, offsets: list[int], lengths: list[int], records: int) -> None:
         with pytest.raises(ReaderFormatError):
-            _schemas.validate_spans(
-                np.array(offsets, dtype="u8"), np.array(lengths, dtype="u8"), records, ArtifactFile(tmp_path), "spans"
-            )
+            _schemas.validate_spans(np.array(offsets, dtype="u8"), np.array(lengths, dtype="u8"), records, "spans")
 
-    def test_empty_features_and_zero_length_spans(self, tmp_path: Path) -> None:
-        result = _schemas.validate_spans(np.array([0, 0, 2]), np.array([0, 2, 0]), 2, ArtifactFile(tmp_path), "spans")
+    def test_empty_features_and_zero_length_spans(self) -> None:
+        result = _schemas.validate_spans(np.array([0, 0, 2]), np.array([0, 2, 0]), 2, "spans")
         assert_array_equal(result, [0, 0, 2, 2])
 
 
 class TestDecodeStrings:
     """Reject malformed encoding rather than replacing feature names."""
 
-    def test_invalid_utf8(self, tmp_path: Path) -> None:
+    def test_invalid_utf8(self) -> None:
         with pytest.raises(ReaderFormatError, match="invalid UTF-8"):
-            _schemas.decode_strings(np.array([b"\xff"], dtype="S1"), ArtifactFile(tmp_path), "text")
+            _schemas.decode_strings(np.array([b"\xff"], dtype="S1"), "text")
 
 
 class TestIntegerAttribute:
@@ -162,7 +163,7 @@ class TestIntegerAttribute:
                 handle.attrs["resolution"] = value
 
             with pytest.raises(ReaderFormatError):
-                _schemas.integer_attribute(handle.attrs, "resolution", path, "pitch", positive=True)
+                _schemas.integer_attribute(handle.attrs, "resolution", "pitch", positive=True)
 
 
 class TestFormatVersion:
@@ -178,12 +179,12 @@ class TestFormatVersion:
         with h5py.File(path, "w") as handle:
             handle.attrs["version"] = value
 
-            assert _schemas.format_version(handle.attrs, path) == "gef-4"
+            assert _schemas.format_version(handle.attrs) == "gef-4"
 
     def test_absent_version_is_unknown(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "s.gef")
         with h5py.File(path, "w") as handle:
-            assert _schemas.format_version(handle.attrs, path) is None
+            assert _schemas.format_version(handle.attrs) is None
 
     @pytest.mark.parametrize(
         "value",
@@ -195,9 +196,8 @@ class TestFormatVersion:
         with h5py.File(path, "w") as handle:
             handle.attrs["version"] = value
 
-            with pytest.raises(ReaderFormatError, match="GEF version") as caught:
-                _schemas.format_version(handle.attrs, path)
-        assert caught.value.path == path
+            with pytest.raises(ReaderFormatError, match="GEF version"):
+                _schemas.format_version(handle.attrs)
 
 
 class TestValidateTranscriptomics:
@@ -221,7 +221,7 @@ class TestValidateTranscriptomics:
         with h5py.File(path, "w") as handle:
             if value is not None:
                 handle.attrs["omics"] = value
-            _schemas.validate_transcriptomics(handle.attrs, path)
+            _schemas.validate_transcriptomics(handle.attrs)
 
     @pytest.mark.parametrize(
         "value",
@@ -244,7 +244,7 @@ class TestValidateTranscriptomics:
             handle.attrs["omics"] = value
 
             with pytest.raises(ReaderFormatError, match="omics"):
-                _schemas.validate_transcriptomics(handle.attrs, path)
+                _schemas.validate_transcriptomics(handle.attrs)
 
     def test_reference_is_not_a_modality_name(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "s.gef")
@@ -252,7 +252,7 @@ class TestValidateTranscriptomics:
             handle.attrs["omics"] = handle.ref
 
             with pytest.raises(ReaderFormatError, match="omics"):
-                _schemas.validate_transcriptomics(handle.attrs, path)
+                _schemas.validate_transcriptomics(handle.attrs)
 
 
 class TestSampleId:
@@ -264,7 +264,7 @@ class TestSampleId:
         with h5py.File(path, "w") as handle:
             handle.attrs["sn"] = value
 
-            assert _schemas.sample_id(handle, path) == "sample"
+            assert _schemas.sample_id(handle) == "sample"
 
     @pytest.mark.parametrize("value", ["", 3, ["a", "b"], np.bytes_(b"\xff")])
     def test_invalid_source_text(self, tmp_path: Path, value: str | int | list[str] | np.bytes_) -> None:
@@ -273,7 +273,7 @@ class TestSampleId:
             handle.attrs["sn"] = value
 
             with pytest.raises(ReaderFormatError):
-                _schemas.sample_id(handle, path)
+                _schemas.sample_id(handle)
 
     def test_variable_length_invalid_utf8_is_rejected(self, tmp_path: Path) -> None:
         # h5py returns stored b"\xff" in a variable-length string as a lone surrogate.
@@ -284,9 +284,9 @@ class TestSampleId:
             assert handle.attrs["sn"] == "chip\udcff"
 
             with pytest.raises(ReaderFormatError, match="non-UTF-8 bytes in attribute 'sn'"):
-                _schemas.sample_id(handle, path)
+                _schemas.sample_id(handle)
             with pytest.raises(ReaderFormatError, match="non-UTF-8 bytes in attribute 'omics'"):
-                _schemas.validate_transcriptomics(handle.attrs, path)
+                _schemas.validate_transcriptomics(handle.attrs)
 
     def test_reference_is_not_a_text_identifier(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "s.gef")
@@ -294,7 +294,7 @@ class TestSampleId:
             handle.attrs["sn"] = handle.ref
 
             with pytest.raises(ReaderFormatError, match="attribute 'sn' with value type Reference"):
-                _schemas.sample_id(handle, path)
+                _schemas.sample_id(handle)
 
 
 class TestOptionalCounts:
@@ -307,7 +307,7 @@ class TestOptionalCounts:
             handle["float"] = np.ones(2)
             for name in ("short", "float"):
                 with pytest.raises(ReaderFormatError):
-                    _schemas.optional_counts(handle, name, 2, path)
+                    _schemas.optional_counts(handle, name, 2)
 
 
 def _native_analysis() -> ad.AnnData:
@@ -329,7 +329,7 @@ class TestValidateAnalysisTable:
     def test_accepts_native_and_integer_float_storage_without_mutation(self) -> None:
         table = _native_analysis()
         table.obsm["spatial"] = np.asarray(table.obsm["spatial"], dtype=np.float64)
-        result = _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+        result = _schemas.validate_analysis_table(table, cell=True)
 
         assert result.bin_type == "cell_bins"
         assert result.bin_size == 1
@@ -358,7 +358,7 @@ class TestValidateAnalysisTable:
             table.var.index = pd.Index([1, 2])
 
         with pytest.raises(ReaderFormatError, match=r"unique|nonempty"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
 
     @pytest.mark.parametrize("case", ["none", "complex"])
     def test_rejects_nonmaterialized_or_nonnumerical_expression(self, case: str) -> None:
@@ -369,7 +369,7 @@ class TestValidateAnalysisTable:
             table.X = np.array([[1j, 0], [1, 2]])
 
         with pytest.raises(ReaderFormatError, match=r"expression|numerical"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
 
     @pytest.mark.parametrize(
         "case", ["missing", "shape", "text", "nan", "inf", "fractional", "negative", "overflow", "disagreement"]
@@ -391,7 +391,7 @@ class TestValidateAnalysisTable:
             table.obsm["spatial"] = np.array([[invalid, 10], [9, 13]])
 
         with pytest.raises(ReaderFormatError, match=r"spatial|obs/x"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
 
     @pytest.mark.parametrize("key", ["resolution", "bin_size"])
     @pytest.mark.parametrize("value", [True, 1.5, 0, -1, "500", None])
@@ -400,7 +400,7 @@ class TestValidateAnalysisTable:
         table.uns[key] = value
 
         with pytest.raises(ReaderFormatError, match="positive integer"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
 
     @pytest.mark.parametrize(
         "case",
@@ -429,7 +429,7 @@ class TestValidateAnalysisTable:
             table.uns["sn"] = pd.DataFrame({"sn": [""]})
 
         with pytest.raises(ReaderFormatError):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
 
     @pytest.mark.parametrize("case", ["opaque_identity", "wrong_reindex", "float_id", "negative_id", "duplicate_id"])
     def test_rejects_malformed_native_identities(self, case: str) -> None:
@@ -446,14 +446,14 @@ class TestValidateAnalysisTable:
             table.obs["id"] = [7, 7]
 
         with pytest.raises(ReaderFormatError):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
 
     def test_rejects_unknown_bin_type(self) -> None:
         table = _native_analysis()
         table.uns["bin_type"] = "unknown"
 
         with pytest.raises(ReaderFormatError, match="bin_type"):
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
 
     @pytest.mark.parametrize("original", ["sample", "arbitrary_label"])
     def test_validates_native_chip_serial_and_preserves_arbitrary_labels(self, original: str) -> None:
@@ -461,31 +461,28 @@ class TestValidateAnalysisTable:
         table.obs["orig.ident"] = [original, original]
         table.uns["sn"] = pd.DataFrame({"batch": ["-1"], "sn": ["real_chip"]})
 
-        assert (
-            _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True).sample_id
-            == "real_chip"
-        )
+        assert _schemas.validate_analysis_table(table, cell=True).sample_id == "real_chip"
 
     def test_nongeneric_orig_ident_without_sn_does_not_claim_chip_identity(self) -> None:
         table = _native_analysis()
         table.obs["orig.ident"] = ["real_chip", "real_chip"]
 
-        assert _schemas.validate_analysis_table(table, ArtifactFile(Path("analysis.h5ad")), cell=True).sample_id is None
+        assert _schemas.validate_analysis_table(table, cell=True).sample_id is None
 
     @pytest.mark.parametrize("index", ["renamed", "packed"])
     def test_float32_coordinate_limit(self, index: str) -> None:
         table = _native_analysis()
         assert isinstance(table.obs, pd.DataFrame)
         table.obs = table.obs.drop(columns=["x", "y"])
-        path = ArtifactFile(Path("analysis.h5ad"))
+
         limit = np.float32(2**32)
         table.obsm["spatial"] = np.array([[limit, 10], [9, 13]], dtype=np.float32)
         if index == "renamed":
             table.obs_names = ["a", "b"]
         with pytest.raises(ReaderFormatError, match="uint32"):
-            _schemas.validate_analysis_table(table, path, cell=True)
+            _schemas.validate_analysis_table(table, cell=True)
         for x in (np.nextafter(limit, np.float32(0)), np.uint32(2**32 - 1)):
             table.obsm["spatial"] = np.array([[x, 10], [9, 13]], dtype=x.dtype)
             table.obs_names = [str((int(x) << 32) | 10), str((9 << 32) | 13)]
-            schema = _schemas.validate_analysis_table(table, path, cell=True)
+            schema = _schemas.validate_analysis_table(table, cell=True)
             assert int(schema.coordinates[0, 0]) == int(x)

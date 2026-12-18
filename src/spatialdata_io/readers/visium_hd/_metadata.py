@@ -84,7 +84,7 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
 from spatialdata_io.readers.visium_hd._bins import bin_name
@@ -129,48 +129,50 @@ class SourceMetadata:
     cytassist: NDArray[np.float64] | None
 
 
-def _positive(values: dict[str, object], name: str, *, path: ArtifactFile, context: ReaderErrorContext) -> float:
+def _positive(values: dict[str, object], name: str) -> float:
     """Read a positive numeric calibration value from strict JSON metadata."""
     value = values.get(name)
     # Strict JSON numbers are finite; booleans are ints in Python but never a size.
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
-        raise context.error(path, found=f"{name}={value!r}", expected="a positive number")
+        message = f"Expected a positive number. Found {name}={value!r}."
+        raise ReaderFormatError(message)
     return float(value)
 
 
 def read_bin_scale_factors(
-    path: ArtifactFile, size_um: int, *, version: str | None, reference_pixel_size: float | None = None
+    path: ArtifactFile, size_um: int, *, reference_pixel_size: float | None = None
 ) -> ScaleFactors:
     """Read raster scales and validate the expected bin's nominal calibration."""
-    context = ReaderErrorContext("visium_hd", "scale factors", version)
-    values = read_json_object(path, context=context)
+    values = read_json_object(path)
     factors = ScaleFactors(
-        hires=_positive(values, "tissue_hires_scalef", path=path, context=context),
-        lowres=_positive(values, "tissue_lowres_scalef", path=path, context=context),
-        microns_per_pixel=_positive(values, "microns_per_pixel", path=path, context=context),
+        hires=_positive(values, "tissue_hires_scalef"),
+        lowres=_positive(values, "tissue_lowres_scalef"),
+        microns_per_pixel=_positive(values, "microns_per_pixel"),
     )
     if not all(math.isfinite(1 / factor) for factor in (factors.hires, factors.lowres)):
-        raise context.error(path, found="unrepresentable preview scale", expected="finite inverse preview scales")
+        message = "Expected finite inverse preview scales. Found unrepresentable preview scale."
+        raise ReaderFormatError(message)
 
-    diameter = _positive(values, "spot_diameter_fullres", path=path, context=context)
-    bin_size = _positive(values, "bin_size_um", path=path, context=context)
+    diameter = _positive(values, "spot_diameter_fullres")
+    bin_size = _positive(values, "bin_size_um")
     if bin_size != size_um:
-        raise context.error(path, found=f"bin_size_um={bin_size!r}", expected=f"bin_size_um={size_um}")
+        message = f"Expected bin_size_um={size_um}. Found bin_size_um={bin_size!r}."
+        raise ReaderFormatError(message)
     if not math.isclose(size_um / diameter, factors.microns_per_pixel, rel_tol=1e-12):
-        raise context.error(
-            path,
-            found="inconsistent bin pitch, diameter and microns_per_pixel",
-            expected="bin_size_um / spot_diameter_fullres = microns_per_pixel",
+        message = (
+            "Expected bin_size_um / spot_diameter_fullres = microns_per_pixel. "
+            "Found inconsistent bin pitch, diameter and microns_per_pixel."
         )
+        raise ReaderFormatError(message)
 
     if reference_pixel_size is not None and not math.isclose(
         factors.microns_per_pixel, reference_pixel_size, rel_tol=1e-12
     ):
-        raise context.error(
-            path,
-            found=f"microns_per_pixel={factors.microns_per_pixel}",
-            expected=f"the same microns_per_pixel={reference_pixel_size} across selected grids",
+        message = (
+            f"Expected the same microns_per_pixel={reference_pixel_size} across selected grids. "
+            f"Found microns_per_pixel={factors.microns_per_pixel}."
         )
+        raise ReaderFormatError(message)
     return factors
 
 
@@ -183,49 +185,56 @@ def read_identity(path: ArtifactFile, *, feature_slice: bool = False) -> Identit
     Return these values independently of the open file.
     """
     artifact = "feature slice identity" if feature_slice else "count identity"
-    context = ReaderErrorContext("visium_hd", artifact)
+    context = SourceIdentity("visium_hd", artifact)
     try:
         with h5py.File(path, "r") as source:
             software: tuple[str, ...] = ()
             version: str | None = None
             if "software_version" in source.attrs:
-                text = decode_hdf5_text(
-                    source.attrs["software_version"], attribute="software_version", context=context, path=path
-                )
+                with reading(context, path):
+                    text = decode_hdf5_text(
+                        source.attrs["software_version"],
+                        attribute="software_version",
+                    )
                 version = text.removeprefix("spaceranger-") or text
                 software = (text,)
-                context = ReaderErrorContext("visium_hd", artifact, version)
+                context = SourceIdentity("visium_hd", artifact, version)
 
             raw: object = source.attrs.get("library_ids")
             if isinstance(raw, np.ndarray) and raw.ndim:
                 if raw.size != 1:
-                    raise context.error(path, found=f"{raw.size} library IDs", expected="exactly one library ID")
+                    message = f"Expected exactly one library ID. Found {raw.size} library IDs."
+                    failure = ReaderFormatError(message)
+                    add_source_note(failure, context, path)
+                    raise failure
                 raw = raw.reshape(-1)[0]
-            library_id = (
-                None if raw is None else decode_hdf5_text(raw, attribute="library_ids", context=context, path=path)
-            )
+            with reading(context, path):
+                library_id = None if raw is None else decode_hdf5_text(raw, attribute="library_ids")
 
             declared: object = source.attrs.get("version")
             if declared is None:
                 return Identity(version, library_id, software)
 
             if feature_slice:
-                return Identity(
-                    version,
-                    library_id,
-                    software,
-                    feature_slice_format_version=decode_hdf5_text(
-                        declared, attribute="version", context=context, path=path
-                    ),
-                )
+                with reading(context, path):
+                    return Identity(
+                        version,
+                        library_id,
+                        software,
+                        feature_slice_format_version=decode_hdf5_text(
+                            declared,
+                            attribute="version",
+                        ),
+                    )
 
             if isinstance(declared, bool) or not isinstance(declared, int | np.integer) or declared <= 0:
-                raise context.error(
-                    path, found=f"version={declared!r}", expected="a positive integer matrix format version"
-                )
+                message = f"Expected a positive integer matrix format version. Found version={declared!r}."
+                failure = ReaderFormatError(message)
+                add_source_note(failure, context, path)
+                raise failure
             return Identity(version, library_id, software, (int(declared),))
     except OSError as error:
-        add_reader_context(error, context=context, path=path)
+        add_source_note(error, context, path)
         raise
 
 
@@ -240,9 +249,10 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
     if feature_slice is not None:
         paths[feature_slice] = None
     if not paths:
-        raise ReaderErrorContext("visium_hd", "count identity").error(
-            found="no selected identity source", expected="at least one selected identity-bearing artifact"
-        )
+        message = "Expected at least one selected identity-bearing artifact. Found no selected identity source."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, SourceIdentity("visium_hd", "count identity"))
+        raise failure
 
     version: str | None = None
     library_id: str | None = None
@@ -253,25 +263,29 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
         is_feature_slice = path == feature_slice
         candidate = read_identity(path, feature_slice=is_feature_slice)
         artifact = "feature slice identity" if is_feature_slice else "count identity"
-        context = ReaderErrorContext("visium_hd", artifact, candidate.spaceranger_version or version)
+        context = SourceIdentity("visium_hd", artifact, candidate.spaceranger_version or version)
 
         if candidate.spaceranger_version is not None:
             if version is not None and candidate.spaceranger_version != version:
-                raise context.error(
-                    path,
-                    found=f"software_version={candidate.spaceranger_version!r}",
-                    expected=f"software_version={version!r} shared by all consumed sources",
+                message = (
+                    f"Expected software_version={version!r} shared by all consumed sources. "
+                    f"Found software_version={candidate.spaceranger_version!r}."
                 )
+                failure = ReaderFormatError(message)
+                add_source_note(failure, context, path)
+                raise failure
             version = candidate.spaceranger_version
             software_versions.update(candidate.source_software_versions)
 
         if candidate.library_id is not None:
             if library_id is not None and candidate.library_id != library_id:
-                raise context.error(
-                    path,
-                    found=f"library_id={candidate.library_id!r}",
-                    expected=f"library_id={library_id!r} shared by all known library IDs",
+                message = (
+                    f"Expected library_id={library_id!r} shared by all known library IDs. "
+                    f"Found library_id={candidate.library_id!r}."
                 )
+                failure = ReaderFormatError(message)
+                add_source_note(failure, context, path)
+                raise failure
             library_id = candidate.library_id
 
         matrix_versions.update(candidate.count_matrix_format_versions)
@@ -283,7 +297,7 @@ def reconcile_identities(counts: Sequence[ArtifactFile], *, feature_slice: Artif
     )
 
 
-def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErrorContext) -> NDArray[np.float64] | None:
+def _matrix(value: object, *, name: str) -> NDArray[np.float64] | None:
     """Return a read-only 3-by-3 registration matrix or preserve a null declaration."""
     if value is None:
         return None
@@ -292,40 +306,43 @@ def _matrix(value: object, *, path: ArtifactFile, name: str, context: ReaderErro
     if numeric.shape not in {(9,), (3, 3)} or any(
         isinstance(element, bool) or not isinstance(element, int | float) for element in numeric.flat
     ):
-        raise context.error(path, found=f"malformed {name}", expected="a numeric 3 by 3 matrix or null")
+        message = f"Expected a numeric 3 by 3 matrix or null. Found malformed {name}."
+        raise ReaderFormatError(message)
 
     # Strict JSON numbers are finite, so only singularity needs checking.
     matrix = numeric.astype(np.float64).reshape(3, 3)
     if np.linalg.slogdet(matrix)[0] == 0:
-        raise context.error(path, found=f"singular {name}", expected="an invertible matrix")
+        message = f"Expected an invertible matrix. Found singular {name}."
+        raise ReaderFormatError(message)
 
     matrix.flags.writeable = False
     return matrix
 
 
-def _dimension(values: dict[str, object], name: str, *, path: ArtifactFile, context: ReaderErrorContext) -> int:
+def _dimension(values: dict[str, object], name: str) -> int:
     """Read one strictly positive integer grid dimension."""
     value = values.get(name)
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise context.error(path, found=f"{name}={value!r}", expected="a positive integer grid dimension")
+        message = f"Expected a positive integer grid dimension. Found {name}={value!r}."
+        raise ReaderFormatError(message)
 
     return value
 
 
-def _matrix_pair(
-    values: dict[str, object], frame: str, *, path: ArtifactFile, context: ReaderErrorContext
-) -> NDArray[np.float64] | None:
+def _matrix_pair(values: dict[str, object], frame: str) -> NDArray[np.float64] | None:
     """Validate both directions of a registration and retain the spot-to-image matrix."""
     forward = f"spot_colrow_to_{frame}_colrow"
     inverse = f"{frame}_colrow_to_spot_colrow"
     if forward not in values or inverse not in values:
-        raise context.error(path, found=f"incomplete {frame} matrix pair", expected="both forward and inverse keys")
+        message = f"Expected both forward and inverse keys. Found incomplete {frame} matrix pair."
+        raise ReaderFormatError(message)
 
-    first = _matrix(values[forward], path=path, name=forward, context=context)
-    second = _matrix(values[inverse], path=path, name=inverse, context=context)
+    first = _matrix(values[forward], name=forward)
+    second = _matrix(values[inverse], name=inverse)
 
     if (first is None) != (second is None):
-        raise context.error(path, found=f"partly null {frame} matrix pair", expected="two matrices or two null values")
+        message = f"Expected two matrices or two null values. Found partly null {frame} matrix pair."
+        raise ReaderFormatError(message)
 
     if first is not None and second is not None:
         # Homographies describe the same map up to a nonzero scalar factor.
@@ -333,45 +350,38 @@ def _matrix_pair(
         # avoid overflow when both producers use large homogeneous scales.
         product = (first / np.abs(first).max()) @ (second / np.abs(second).max())
         if product[2, 2] == 0 or not np.allclose(product / product[2, 2], np.eye(3), rtol=1e-6, atol=1e-6):
-            raise context.error(path, found=f"inconsistent {frame} matrix pair", expected="mutual inverses")
+            message = f"Expected mutual inverses. Found inconsistent {frame} matrix pair."
+            raise ReaderFormatError(message)
 
     return first
 
 
-def read_source_metadata(path: ArtifactFile, *, version: str | None) -> SourceMetadata:
+def read_source_metadata(path: ArtifactFile) -> SourceMetadata:
     """Validate feature metadata, retaining dimensions and the forward registration maps.
 
     Require the manufactured 2 µm pitch. For each camera, check that
     both transform keys are present and hold two nulls or mutual inverses.
     Keep the grid-to-pixel maps for image placement.
     """
-    context = ReaderErrorContext("visium_hd", "feature slice metadata", version)
-    try:
-        with h5py.File(path, "r") as source:
-            text = decode_hdf5_text(
-                source.attrs.get("metadata_json"), attribute="metadata_json", context=context, path=path
-            )
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
-
-    values = parse_json_object(text, context=context, path=path)
+    with h5py.File(path, "r") as source:
+        text = decode_hdf5_text(source.attrs.get("metadata_json"), attribute="metadata_json")
+    values = parse_json_object(text)
 
     matrices = values.get("transform_matrices")
     if not isinstance(matrices, dict):
-        raise context.error(
-            path, found="missing transform_matrices object", expected="nullable forward/inverse matrix pairs"
-        )
+        message = "Expected nullable forward/inverse matrix pairs. Found missing transform_matrices object."
+        raise ReaderFormatError(message)
 
-    microscope = _matrix_pair(matrices, "microscope", path=path, context=context)
-    cytassist = _matrix_pair(matrices, "cytassist", path=path, context=context)
+    microscope = _matrix_pair(matrices, "microscope")
+    cytassist = _matrix_pair(matrices, "cytassist")
 
-    pitch = _positive(values, "spot_pitch", path=path, context=context)
+    pitch = _positive(values, "spot_pitch")
     if pitch != SPOT_PITCH_UM:
-        raise context.error(path, found=f"spot_pitch={pitch!r}", expected="the supported 2 micrometre HD grid pitch")
+        message = f"Expected the supported 2 micrometre HD grid pitch. Found spot_pitch={pitch!r}."
+        raise ReaderFormatError(message)
 
-    rows = _dimension(values, "nrows", path=path, context=context)
-    cols = _dimension(values, "ncols", path=path, context=context)
+    rows = _dimension(values, "nrows")
+    cols = _dimension(values, "ncols")
     return SourceMetadata((rows, cols), microscope, cytassist)
 
 
@@ -381,9 +391,8 @@ def deposited_metadata(layout: DepositedBins) -> dict[str, JsonValue]:
     bins: dict[str, JsonValue] = {}
     pixel_size = None
     for source in layout.bins:
-        scales = read_bin_scale_factors(
-            source.scale_factors, source.size_um, version=version, reference_pixel_size=pixel_size
-        )
+        with reading(SourceIdentity("visium_hd", "scale factors", version), source.scale_factors):
+            scales = read_bin_scale_factors(source.scale_factors, source.size_um, reference_pixel_size=pixel_size)
         if pixel_size is None:
             pixel_size = scales.microns_per_pixel
         bins[bin_name(source.size_um)] = {

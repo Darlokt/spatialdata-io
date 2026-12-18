@@ -12,17 +12,12 @@ import pytest
 from scipy import sparse
 from spatialdata.models import TableModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pytest_mock import MockerFixture
-
-
-_CONTEXT = ReaderErrorContext(reader="test_reader", artifact="cell table", detected_version="1")
 
 
 def _table(
@@ -71,7 +66,7 @@ class TestParseLinkedTable:
         adata = _table()
         expression = adata.X
         parser = mocker.patch.object(TableModel, "parse", side_effect=_public_parser_stub)
-        assert parse_linked_table(adata, TableLinkage(("cells",), "region", "instance"), context=_CONTEXT) is adata
+        assert parse_linked_table(adata, TableLinkage(("cells",), "region", "instance")) is adata
         assert adata.X is expression
         parser.assert_called_once_with(adata, region="cells", region_key="region", instance_key="instance")
 
@@ -82,7 +77,6 @@ class TestParseLinkedTable:
         parse_linked_table(
             adata,
             TableLinkage(("a", "b"), "region", "instance"),
-            context=_CONTEXT,
         )
 
         parser.assert_called_once_with(adata, region=["a", "b"], region_key="region", instance_key="instance")
@@ -96,7 +90,6 @@ class TestParseLinkedTable:
             parse_linked_table(
                 view,
                 TableLinkage(("cells",), "missing", "also_missing"),
-                context=_CONTEXT,
             )
 
         validation.assert_not_called()
@@ -112,7 +105,6 @@ class TestParseLinkedTable:
             parse_linked_table(
                 adata,
                 TableLinkage(("cells",), "missing", "also_missing"),
-                context=_CONTEXT,
             )
 
         validation.assert_not_called()
@@ -125,13 +117,11 @@ class TestParseLinkedTable:
         expression = adata.X
         parser = mocker.patch.object(TableModel, "parse")
 
-        with pytest.raises(ValueError, match="must be absent") as raised:
+        with pytest.raises(ValueError, match="must be absent"):
             parse_linked_table(
                 adata,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
             )
-        assert raised.value.__notes__ == [f"While handling {_CONTEXT.describe()}."]
 
         assert adata.X is expression
         assert adata.uns[TableModel.ATTRS_KEY] is stale
@@ -146,22 +136,19 @@ class TestParseLinkedTable:
             parse_linked_table(
                 adata,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
             )
 
         parser.assert_called_once()
         assert raised.value is original
-        assert "test_reader" in raised.value.__notes__[0]
         assert isinstance(adata.X, sparse.csr_array)
 
-    def test_linkage_failure_precedes_parser_and_records_path(self, tmp_path: Path, mocker: MockerFixture) -> None:
-        source = tmp_path / "table.h5ad"
+    def test_linkage_failure_precedes_parser_and_records_path(self, mocker: MockerFixture) -> None:
+
         parser = mocker.patch.object(TableModel, "parse")
 
-        with pytest.raises(ReaderFormatError, match="observed regions") as raised:
-            parse_linked_table(_table(), TableLinkage(("nuclei",), "region", "instance"), context=_CONTEXT, path=source)
+        with pytest.raises(ReaderFormatError, match="observed regions"):
+            parse_linked_table(_table(), TableLinkage(("nuclei",), "region", "instance"))
 
-        assert raised.value.path == source
         parser.assert_not_called()
 
     def test_rejects_mapping_key_outside_descriptor(self) -> None:
@@ -171,6 +158,5 @@ class TestParseLinkedTable:
             parse_linked_table(
                 adata,
                 TableLinkage(("cells",), "region", "instance"),
-                context=_CONTEXT,
                 expected_instance_ids={"other": pd.Index([1, 2])},
             )

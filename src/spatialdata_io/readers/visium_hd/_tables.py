@@ -37,7 +37,6 @@ from anndata import AnnData
 from anndata.utils import make_index_unique
 
 from spatialdata_io._positions import set_position_metadata
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -49,7 +48,6 @@ if TYPE_CHECKING:
     from scipy.sparse import csr_array
 
     from spatialdata_io._positions import FixedFrame
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and calibration.
@@ -62,17 +60,14 @@ def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and
     centres: NDArray[np.float64] | None,
     position: str,
     pixel_frame: bool = False,
-    counts_path: ArtifactFile,
-    version: str | None,
     make_var_names_unique: bool,
 ) -> AnnData:
     """Finalize owned annotations and link rows by instance ID, retaining the supplied coordinate frame."""
-    context = ReaderErrorContext("visium_hd", "count matrix", version)
     if make_var_names_unique:
         var.index = make_index_unique(var.index)
     obs["region"] = constant_categorical(target, len(obs))
-    prepare_anndata_dataframe(obs, context=context)
-    prepare_anndata_dataframe(var, context=context)
+    prepare_anndata_dataframe(obs)
+    prepare_anndata_dataframe(var)
     table = AnnData(counts, obs=obs, var=var)
 
     if centres is not None:
@@ -91,7 +86,5 @@ def link_table(  # noqa: PLR0913 - Completed expression, annotations, target and
     return parse_linked_table(
         table,
         TableLinkage((target,), "region", "instance_id"),
-        context=context,
         expected_instance_ids={target: identifiers},
-        path=counts_path,
     )

@@ -60,12 +60,13 @@ References
 
 from __future__ import annotations
 
+import errno
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
 from spatialdata_io.readers.visium_hd._metadata import reconcile_identities
@@ -223,9 +224,9 @@ def counted_nuclei(segmentation: Segmentation | None) -> CountedNuclei | None:
     return None
 
 
-def _context(artifact: str) -> ReaderErrorContext:
+def _context(artifact: str) -> SourceIdentity:
     """Identify the Visium HD artifact involved in a layout error."""
-    return ReaderErrorContext(reader="visium_hd", artifact=artifact)
+    return SourceIdentity(reader="visium_hd", artifact=artifact)
 
 
 def _download_prefix(name: str, suffixes: tuple[str, ...]) -> str | None:
@@ -243,16 +244,18 @@ _MAPPING_NAMES = ("barcode_mappings.parquet",)
 
 
 def _packaged_directories(
-    root: DatasetRoot, entries: tuple[Path, ...], stem: str, context: ReaderErrorContext
+    root: DatasetRoot,
+    entries: tuple[Path, ...],
+    stem: str,
 ) -> dict[Path, ArtifactDirectory]:
     """Keep staged names for prefix checks and validated paths for listing."""
     directories = {}
     for entry in entries:
         if entry.name == stem:
-            directories[entry] = root.directory(entry, context=context)
+            directories[entry] = root.directory(entry)
         elif _download_prefix(entry.name, (stem,)):
             path = entry / stem
-            nested = root.optional_directory(path, context=context)
+            nested = root.optional_directory(path)
             if nested is not None:
                 directories[path] = nested
     return directories
@@ -261,11 +264,12 @@ def _packaged_directories(
 def _bin_entries(root: DatasetRoot, entries: tuple[Path, ...]) -> tuple[Path, tuple[Path, ...]]:
     """Select one logical bin root without combining deposits."""
     context = _context("bin layout")
-    candidates = _packaged_directories(root, entries, "binned_outputs", context)
-    if any(_BIN_DIRECTORY.fullmatch(entry.name) for entry in entries):
-        candidates[root.path] = root.path
-    parent = require_unique_path(candidates, context=context, search_path=root.path)
-    return parent, entries if parent == root.path else list_directory(candidates[parent], context=context)
+    with reading(context):
+        candidates = _packaged_directories(root, entries, "binned_outputs")
+        if any(_BIN_DIRECTORY.fullmatch(entry.name) for entry in entries):
+            candidates[root.path] = root.path
+        parent = require_unique_path(candidates, search_path=root.path)
+        return parent, entries if parent == root.path else list_directory(candidates[parent])
 
 
 def _image_names(selection: Selection) -> dict[str, str]:
@@ -285,10 +289,11 @@ def _root_images(root: DatasetRoot, entries: tuple[Path, ...], wanted: dict[str,
     context = _context("image directory")
     candidates = [
         path
-        for path, directory in _packaged_directories(root, entries, "spatial", context).items()
-        if any(item.name in wanted.values() for item in list_directory(directory, context=context))
+        for path, directory in _packaged_directories(root, entries, "spatial").items()
+        if any(item.name in wanted.values() for item in list_directory(directory))
     ]
-    return optional_unique_path(candidates, context=context, search_path=root.path)
+    with reading(context):
+        return optional_unique_path(candidates, search_path=root.path)
 
 
 def _check_downloads(
@@ -305,16 +310,19 @@ def _check_downloads(
             prefixes[mapping] = prefix
     if images is not None and images.parent != root.path:
         if not prefixes:
-            raise _context("image directory").error(
-                images,
-                found="a spatial download without a matching prefix on another selected source",
-                expected="matching download prefixes or verified images staged under spatial/",
+            message = (
+                "Expected matching download prefixes or verified images staged under spatial/. "
+                "Found a spatial download without a matching prefix on another selected source."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _context("image directory"), images)
+            raise failure
         prefixes[images.parent] = images.parent.name.removesuffix("_spatial")
     if len(set(prefixes.values())) > 1:
-        raise _context("download prefixes").error(
-            root.path, found=", ".join(path.name for path in prefixes), expected="one common download prefix"
-        )
+        message = f"Expected one common download prefix. Found {', '.join(path.name for path in prefixes)}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _context("download prefixes"), root.path)
+        raise failure
 
 
 def _bin_directories(
@@ -346,14 +354,18 @@ def _bin_directories(
         if needed is not None and size not in needed:
             continue
         if not valid_size or size in candidates:
-            raise context.error(parent, found=entry.name, expected="unique positive even bin sizes")
+            message = f"Expected unique positive even bin sizes. Found {entry.name}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, parent)
+            raise failure
         candidates[size] = entry
 
     if sizes != "all" and (absent := set(sizes).difference(candidates)):
-        raise _context("bin selection").error(
-            root.path, found=f"missing sizes {sorted(absent)}", expected=f"available sizes {sorted(available)}"
-        )
-    directories = {size: root.directory(entry, context=context) for size, entry in candidates.items()}
+        message = f"Expected available sizes {sorted(available)}. Found missing sizes {sorted(absent)}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _context("bin selection"), root.path)
+        raise failure
+    directories = {size: root.directory(entry) for size, entry in candidates.items()}
     selected = directories if sizes == "all" else {size: directories[size] for size in sizes}
     return directories.get(SPOT_PITCH_UM), selected
 
@@ -361,13 +373,13 @@ def _bin_directories(
 def _mappings(root: DatasetRoot, segmented: ArtifactDirectory, entries: tuple[Path, ...]) -> ArtifactFile | None:
     """Require one mapping across root and segmented outputs."""
     context = _context("barcode mappings")
-    candidate = optional_unique_path(entries, context=context, search_path=root.path)
-    loose = root.file(candidate, context=context) if candidate is not None else None
-    nested = root.optional_file(segmented / "barcode_mappings.parquet", context=context)
-    if loose is not None and nested is not None:
-        raise context.error(
-            root.path, found="root and segmented mappings", expected="exactly one barcode_mappings.parquet"
-        )
+    with reading(context, root.path):
+        candidate = optional_unique_path(entries, search_path=root.path)
+        loose = root.file(candidate) if candidate is not None else None
+        nested = root.optional_file(segmented / "barcode_mappings.parquet")
+        if loose is not None and nested is not None:
+            message = "Expected exactly one barcode_mappings.parquet. Found root and segmented mappings."
+            raise ReaderFormatError(message)
 
     return loose or nested
 
@@ -387,14 +399,16 @@ def _resolve_nuclei(  # noqa: PLR0913 - Mappings and raw counts can each have tw
     if mapping is None:
         if not required:
             return None
-        mapping = root.file("barcode_mappings.parquet", context=_context("barcode mappings"))
+        with reading(_context("barcode mappings")):
+            mapping = root.file("barcode_mappings.parquet")
 
     if native is not None and native.role == "raw":
         raw = native.path
     else:
         path = base / "raw_feature_bc_matrix.h5"
         context = _context("raw 2 micrometre counts")
-        raw = root.file(path, context=context) if required else root.optional_file(path, context=context)
+        with reading(context):
+            raw = root.file(path) if required else root.optional_file(path)
         if raw is None:
             return None
 
@@ -429,14 +443,16 @@ def _segmentation(
         return None
 
     resolve_directory = root.optional_directory if items is None else root.directory
-    directory = resolve_directory("segmented_outputs", context=_context("segmented outputs"))
+    directory = resolve_directory("segmented_outputs")
     if directory is None:
         return None
 
     cell_path, nucleus_path = _polygon_paths(directory)
     resolve = root.optional_file if items is None else root.file
-    cell = resolve(cell_path, context=_context("cell boundaries")) if want_cells else None
-    nucleus = resolve(nucleus_path, context=_context("nucleus boundaries")) if want_nuclei else None
+    with reading(_context("cell boundaries")):
+        cell = resolve(cell_path) if want_cells else None
+    with reading(_context("nucleus boundaries")):
+        nucleus = resolve(nucleus_path) if want_nuclei else None
     boundaries = NucleusBoundaries(nucleus) if nucleus is not None else None
 
     # Only a cell table or a derived nucleus table consumes the cell population.
@@ -444,7 +460,7 @@ def _segmentation(
     if cell is None and (nucleus is None or not derive):
         return boundaries
     find_counts = root.file if cell is not None or require_table else root.optional_file
-    counts = find_counts(directory / f"{selection.cell_counts}_feature_cell_matrix.h5", context=_context("cell counts"))
+    counts = find_counts(directory / f"{selection.cell_counts}_feature_cell_matrix.h5")
     if counts is None:
         return boundaries
 
@@ -467,17 +483,18 @@ def _images(
     original = None
     if selection.fullres_image_file is not None:
         path = Path(selection.fullres_image_file)
-        original = FullresImageSource(
-            root.caller_file(path, context=_context("full-resolution image")), path.suffix.lower()
-        )
+        with reading(_context("full-resolution image")):
+            original = FullresImageSource(root.caller_file(path), path.suffix.lower())
     # Each root image takes precedence independently. A malformed entry must fail.
     resolve = root.optional_file if selection.explicit_elements is None else root.file
     files = {}
     for key, name in wanted.items():
         context = _context(key.replace("_", " "))
-        image = root.optional_file(spatial / name, context=context) if spatial is not None else None
+        with reading(context):
+            image = root.optional_file(spatial / name) if spatial is not None else None
         if image is None and base is not None:
-            image = resolve(base / "spatial" / name, context=context)
+            with reading(context):
+                image = resolve(base / "spatial" / name)
         files[key] = image
     if original is None and not any(files.values()):
         return None
@@ -487,8 +504,8 @@ def _images(
 def _grid_files(root: DatasetRoot, directory: ArtifactDirectory) -> tuple[ArtifactFile, ArtifactFile]:
     """Bind each grid to its own positions and scale declarations, even without counts."""
     return (
-        root.file(directory / "spatial/tissue_positions.parquet", context=_context("tissue positions")),
-        root.file(directory / "spatial/scalefactors_json.json", context=_context("scale factors")),
+        root.file(directory / "spatial/tissue_positions.parquet"),
+        root.file(directory / "spatial/scalefactors_json.json"),
     )
 
 
@@ -500,16 +517,19 @@ def _require_bins_only(
     wanted: dict[str, str],
 ) -> None:
     """Reduced grids cannot register images or segmentation alongside the selected bins."""
-    segmented = root.optional_directory("segmented_outputs", context=_context("segmented outputs"))
+    with reading(_context("segmented outputs")):
+        segmented = root.optional_directory("segmented_outputs")
     has_shapes = segmented is not None and any(
-        root.optional_file(path, context=_context("segmentation")) is not None for path in _polygon_paths(segmented)
+        root.optional_file(path) is not None for path in _polygon_paths(segmented)
     )
     if has_shapes or _images(root, base, selection, spatial, wanted) is not None:
-        raise _context("calibration").error(
-            root.path,
-            found="images or segmentation with a bins-only layout",
-            expected="a native 2 µm grid and calibrated geometry, or an explicit bins-only selection",
+        message = (
+            "Expected a native 2 µm grid and calibrated geometry, or an explicit bins-only selection. "
+            "Found images or segmentation with a bins-only layout."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _context("calibration"), root.path)
+        raise failure
 
 
 def _selected_bins(
@@ -535,7 +555,8 @@ def _selected_bins(
     for size, directory in sorted(directories.items()):
         calibration = size == SPOT_PITCH_UM and not deposited
         resolve = root.optional_file if calibration and optional_native else root.file
-        path = resolve(directory / filename, context=context)
+        with reading(context):
+            path = resolve(directory / filename)
         if path is None:
             continue
 
@@ -568,9 +589,10 @@ def _validate_products(
             message = "bin_geometry requires available bins."
             raise ValueError(message)
         if images is None and segmentation is None:
-            raise _context("dataset layout").error(
-                root.path, found="no available elements", expected="bins, images or segmentation"
-            )
+            message = "Expected bins, images or segmentation. Found no available elements."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _context("dataset layout"), root.path)
+            raise failure
 
 
 def discover_layout(
@@ -581,9 +603,11 @@ def discover_layout(
     Only bins can be read from deposited coarse grids alone. A feature slice supplies run
     identity when no count source is selected, and provides the registration needed for CytAssist.
     """
-    root = DatasetRoot.open(path, context=_context("dataset root"), path_policy=path_policy)
+    with reading(_context("dataset root")):
+        root = DatasetRoot.open(path, path_policy=path_policy)
 
-    entries = list_directory(root.path, context=_context("dataset root"))
+    with reading(_context("dataset root")):
+        entries = list_directory(root.path)
     parent, bin_entries = _bin_entries(root, entries)
     base, directories = _bin_directories(root, parent, bin_entries, selection)
     deposited = selection.bin_geometry == "source_points" or (base is None and selection.allows_bins_only)
@@ -594,11 +618,13 @@ def discover_layout(
         _require_bins_only(root, base, selection, spatial, wanted)
 
     if base is None and (not deposited or not directories):
-        raise _context("bin layout").missing(
-            parent / "square_002um",
-            found="no usable grid for the selected elements",
-            expected="a native 2 µm grid for images or segmentation, or a stored grid for bins",
+        message = (
+            "Expected a native 2 µm grid for images or segmentation, or a stored grid for bins. "
+            "Found no usable grid for the selected elements."
         )
+        failure = FileNotFoundError(errno.ENOENT, message, str(parent / "square_002um"))
+        add_source_note(failure, _context("bin layout"), parent / "square_002um")
+        raise failure
 
     native, bins = _selected_bins(root, selection, directories, deposited=deposited)
     sources = [native.path] if native is not None else []
@@ -619,15 +645,16 @@ def discover_layout(
         sources.append(nuclei.raw)
 
     context = _context("feature slice")
-    candidate = optional_unique_path(
-        (entry for entry in entries if _download_prefix(entry.name, _FEATURE_NAMES) is not None),
-        context=context,
-        search_path=root.path,
-    )
+    with reading(context):
+        candidate = optional_unique_path(
+            (entry for entry in entries if _download_prefix(entry.name, _FEATURE_NAMES) is not None),
+            search_path=root.path,
+        )
     _check_downloads(root, parent, spatial, candidate, mappings if nuclei is not None else ())
     feature = None
     if candidate is not None or not sources or (images is not None and images.cytassist is not None):
-        feature = root.file(candidate or "feature_slice.h5", context=context)
+        with reading(context):
+            feature = root.file(candidate or "feature_slice.h5")
 
     return VisiumHDLayout(
         reconcile_identities(sources, feature_slice=feature),

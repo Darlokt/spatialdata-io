@@ -35,6 +35,7 @@ from spatialdata_io.experimental.pyxa._tables import align_cells, build_cells, l
 from spatialdata_io.experimental.pyxa._transcripts import read_transcripts
 from spatialdata_io.experimental.pyxa._transforms import calibrate
 from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -344,7 +345,10 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
     grid = grids.labels
     factors = None if grid is None else raster.pyramid_scale_factors(grid.shape, element="cell_labels")
 
-    metadata = read_metadata(layout.metadata)
+    version = layout.format_version
+    metadata_source = SourceIdentity("pyxa", "cell metadata", version)
+    with reading(metadata_source, layout.metadata.path):
+        metadata = read_metadata(layout.metadata)
     studio = None
     expression = None
     order = None
@@ -352,19 +356,26 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
     source = layout.expression
     if source is not None:
         features = tuple(source.counts.schema.names[1:])
-        expression, ids = read_counts(source.counts, expression=isinstance(source, FullCounts))
-        order = align_cells(metadata.index, ids, layout.metadata)
+        with reading(SourceIdentity("pyxa", "count matrix", version), source.counts.path):
+            expression, ids = read_counts(source.counts, expression=isinstance(source, FullCounts))
+        with reading(metadata_source, layout.metadata.path):
+            order = align_cells(metadata.index, ids)
         if isinstance(source, FullCounts) and source.studio is not None:
-            studio = read_studio(source.studio, ids)
+            with reading(SourceIdentity("pyxa", "Studio annotations", version), source.studio.path):
+                studio = read_studio(source.studio, ids)
         if source.transcripts is not None:
-            points["transcripts"] = read_transcripts(source.transcripts, counts=source.counts, cell_ids=metadata.index)
+            points["transcripts"] = read_transcripts(
+                source.transcripts, counts=source.counts, cell_ids=metadata.index, version=version
+            )
 
     ranks = None
     if layout.geometry is not None:
-        calibration = calibrate(metadata, layout.metadata.path, context=layout.metadata.context)
+        with reading(metadata_source, layout.metadata.path):
+            calibration = calibrate(metadata)
+            if grid is not None:
+                ranks = label_ranks(metadata.index)
         builder = None
-        if grid is not None:
-            ranks = label_ranks(metadata.index, layout.metadata)
+        if grid is not None and ranks is not None:
             builder = label_candidates(grid, calibration, layout.geometry, ranks)
 
         shapes, excluded = read_segmentation(
@@ -383,8 +394,9 @@ def _read_region(  # noqa: PLR0913 - resolved artifacts, inspected grids and pro
             )
 
     if expression is not None:
-        tables["table"], points["cell_centroids"] = build_cells(
-            expression, features, metadata, layout.metadata, order=order, studio=studio, ranks=ranks
-        )
+        with reading(SourceIdentity("pyxa", "cell table", version), layout.metadata.path):
+            tables["table"], points["cell_centroids"] = build_cells(
+                expression, features, metadata, order=order, studio=studio, ranks=ranks
+            )
 
     return SpatialData(tables=tables, points=points, shapes=shapes, images=images, labels=labels)

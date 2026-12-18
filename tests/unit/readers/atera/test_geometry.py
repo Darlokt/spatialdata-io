@@ -119,7 +119,7 @@ class TestReadBoundaries:
     def test_no_outlines_reports_the_empty_shape_product(self, tmp_path: Path) -> None:
         path = tmp_path / "cells.zarr.zip"
         fx.write_cells(path, overrides={"polygon_sets/1/num_vertices": np.zeros(3, dtype=np.int32)})
-        with pytest.raises(ReaderFormatError, match=r"cell boundaries.*no polygons"):
+        with pytest.raises(ReaderFormatError, match=r"no polygons"):
             _read(path)
 
     @pytest.mark.parametrize(
@@ -127,7 +127,7 @@ class TestReadBoundaries:
         [
             ("polygon_set_names", "cell", "polygon_set_names.*unique"),
             ("polygon_set_names", ["nucleus", 0], "polygon_set_names.*unique"),
-            ("polygon_set_names", ["nucleus"], "expected a 'cell' polygon set"),
+            ("polygon_set_names", ["nucleus"], "a 'cell' polygon set"),
             ("segmentation_methods", [], "segmentation_methods.*unique"),
             ("segmentation_methods", ["DAPI", "DAPI"], "segmentation_methods.*unique"),
         ],

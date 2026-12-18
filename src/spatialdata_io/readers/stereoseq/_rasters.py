@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 from spatialdata.models import Image2DModel, Labels2DModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import raster_channel_names
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -54,9 +54,11 @@ if TYPE_CHECKING:
 
 def _read(source: ImageSource) -> TiffRaster:
     """Read the single full-resolution series of one registered TIFF."""
-    context = ReaderErrorContext("stereoseq", source.name)
-    metadata = inspect_tiff(source.file, context=context)
-    return read_tiff(select_level(metadata, None, 0, context=context), context=context)
+    context = SourceIdentity("stereoseq", source.name)
+    with reading(context, source.file):
+        metadata = inspect_tiff(source.file)
+    with reading(context, metadata.path):
+        return read_tiff(select_level(metadata, None, 0), identity=context)
 
 
 def _normalize(
@@ -66,9 +68,10 @@ def _normalize(
     try:
         return normalize_raster_axes(lazy.data, axes, target_axes=target, add_missing=("c",) if "c" in target else ())
     except ValueError as error:
-        raise ReaderErrorContext("stereoseq", source.name).error(
-            source.file, found=str(error), expected=expected
-        ) from error
+        message = f"Expected {expected}. Found {error!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, SourceIdentity("stereoseq", source.name), source.file)
+        raise failure from error
 
 
 def read_image(
@@ -110,9 +113,10 @@ def read_mask(
         lazy, source, lazy.axes, target=("y", "x"), expected="Y and X axes with only singleton other axes"
     )
     if data.dtype.kind not in "biu":
-        raise ReaderErrorContext("stereoseq", source.name).error(
-            source.file, found=f"{data.dtype} pixels", expected="a boolean or integer mask"
-        )
+        message = f"Expected a boolean or integer mask. Found {data.dtype} pixels."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, SourceIdentity("stereoseq", source.name), source.file)
+        raise failure
 
     scale_factors = raster.label_scale_factors(data, element=f"Stereo-seq mask {source.name!r}")
 

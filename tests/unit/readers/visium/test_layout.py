@@ -9,7 +9,7 @@ import h5py
 import pytest
 
 from spatialdata_io.readers._utils.counts.mtx import MtxFiles
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium._layout import H5Counts, SpatialLayout, SpotSource, _position_format, discover_layout
 from spatialdata_io.readers.visium._metadata import CountMetadata
@@ -18,9 +18,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
-
-
-_CONTEXT = ReaderErrorContext("visium", "tissue positions")
 
 
 def _write_h5(path: Path, **attributes: bytes) -> None:
@@ -61,7 +58,7 @@ class TestDiscoverLayout:
         _write_h5(tmp_path / "filtered_feature_bc_matrix.h5")
         (tmp_path / "spatial" / "tissue_positions.csv").write_bytes(b"\xff,1,0,0,1,2\n")
 
-        with pytest.raises(ReaderFormatError, match=r"visium.*tissue positions.*invalid UTF-8") as caught:
+        with pytest.raises(ReaderFormatError, match=r"invalid UTF-8") as caught:
             _discover(tmp_path)
 
         assert isinstance(caught.value.__cause__, UnicodeDecodeError)
@@ -104,8 +101,7 @@ class TestDiscoverLayout:
 
         with pytest.raises(ReaderFormatError, match="no complete MEX triplet") as caught:
             _discover(tmp_path)
-        assert caught.value.path == mex
-        assert caught.value.context == ReaderErrorContext("visium", "count matrix")
+        assert any(str(mex) in note for note in caught.value.__notes__)
 
         features.touch()
         counts = _discover(tmp_path).counts
@@ -144,7 +140,7 @@ class TestDiscoverLayout:
 
         with pytest.raises(ReaderFormatError, match="no complete MEX triplet") as caught:
             discover_layout(tmp_path, elements="all")
-        assert caught.value.path == mex
+        assert any(str(mex) in note for note in caught.value.__notes__)
 
         layout = discover_layout(tmp_path, elements="all", counts_source=h5)
         assert layout.dataset_id == "library"
@@ -247,9 +243,8 @@ class TestDiscoverLayout:
         assert layout.version == "2.1.0"
 
         (tmp_path / "spatial" / "tissue_positions.csv").write_text("a,1,0,0,1\n", encoding="utf-8")
-        with pytest.raises(ReaderFormatError, match="six positional") as caught:
+        with pytest.raises(ReaderFormatError, match="six positional"):
             _discover(tmp_path)
-        assert caught.value.context == ReaderErrorContext("visium", "tissue positions", "2.1.0")
 
     @pytest.mark.parametrize("compressed", [False, True])
     def test_explicit_mex_directory_has_no_version_or_prefix(self, tmp_path: Path, *, compressed: bool) -> None:
@@ -282,7 +277,7 @@ class TestPositionFormat:
         path.write_text(f'{bom}"barcode\ncontinued",1,0,0,1,2\n', encoding="utf-8")
         opened = mocker.spy(type(path), "open")
 
-        result = _position_format(ArtifactFile(path), context=_CONTEXT)
+        result = _position_format(ArtifactFile(path))
 
         assert result == "headerless"
         assert opened.spy_return.closed
@@ -299,25 +294,21 @@ class TestPositionFormat:
         path.write_bytes(content)
         opened = mocker.spy(type(path), "open")
 
-        with pytest.raises(ReaderFormatError) as caught:
-            _position_format(ArtifactFile(path), context=_CONTEXT)
+        with pytest.raises(ReaderFormatError):
+            _position_format(ArtifactFile(path))
 
-        assert caught.value.path == path
-        assert caught.value.context.reader == "visium"
-        assert caught.value.context.artifact == "tissue positions"
         assert opened.spy_return.closed
 
     def test_wide_header_reports_the_parser_limit(self, tmp_path: Path) -> None:
         path = tmp_path / "positions.csv"
         path.write_text("barcode," + "x" * 140_000 + "\n")
         with pytest.raises(ReaderFormatError, match="field limit"):
-            _position_format(ArtifactFile(path), context=_CONTEXT)
+            _position_format(ArtifactFile(path))
 
     def test_preserves_source_failure_with_artifact_context(self, tmp_path: Path) -> None:
         path = tmp_path / "missing.csv"
 
         with pytest.raises(FileNotFoundError) as caught:
-            _position_format(ArtifactFile(path), context=_CONTEXT)
+            _position_format(ArtifactFile(path))
 
         assert caught.value.filename == str(path)
-        assert any("visium" in note and "tissue positions" in note for note in caught.value.__notes__)

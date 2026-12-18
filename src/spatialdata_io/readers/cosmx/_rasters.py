@@ -33,7 +33,7 @@ from spatialdata.models import Image2DModel, Labels2DModel
 from spatialdata.transformations import Scale
 from spatialdata.transformations import Sequence as TransformSequence
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
@@ -61,19 +61,21 @@ if TYPE_CHECKING:
 
 _IMAGE_AXES = ("c", "y", "x")
 _LABEL_AXES = ("y", "x")
-_IMAGE_CONTEXT = ReaderErrorContext("cosmx", IMAGES)
-_LABEL_CONTEXT = ReaderErrorContext("cosmx", LABELS)
-_PLACEMENT_CONTEXT = ReaderErrorContext("cosmx", "FOV raster placement")
+_IMAGE_CONTEXT = SourceIdentity("cosmx", IMAGES)
+_LABEL_CONTEXT = SourceIdentity("cosmx", LABELS)
+_PLACEMENT_CONTEXT = SourceIdentity("cosmx", "FOV raster placement")
 
 
-def _source(path: ArtifactFile, encoding: RasterEncoding, context: ReaderErrorContext) -> LazyRaster | TiffRaster:
+def _source(path: ArtifactFile, encoding: RasterEncoding, context: SourceIdentity) -> LazyRaster | TiffRaster:
     """Read one full-resolution raster through the shared suffix-specific boundary."""
     if encoding == "jpeg":
-        return read_jpeg(path, context=context)
+        return read_jpeg(path, identity=context)
     if encoding == "png":
-        return read_png(path, context=context)
-    metadata = inspect_tiff(path, context=context)
-    return read_tiff(select_level(metadata, None, 0, context=context), context=context)
+        return read_png(path, identity=context)
+    with reading(context, path):
+        metadata = inspect_tiff(path)
+    with reading(context, metadata.path):
+        return read_tiff(select_level(metadata, None, 0), identity=context)
 
 
 def _frames(
@@ -88,11 +90,13 @@ def _frames(
     with np.errstate(over="ignore", invalid="ignore", under="ignore"):
         matrix = global_.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
     if not np.isfinite(matrix).all():
-        raise _PLACEMENT_CONTEXT.error(
-            path,
-            found=f"FOV {fov} nonfinite global raster affine",
-            expected="a finite affine after pixel-centre placement and calibration",
+        message = (
+            f"Expected a finite affine after pixel-centre placement and calibration. "
+            f"Found FOV {fov} nonfinite global raster affine."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _PLACEMENT_CONTEXT, path)
+        raise failure
     return {fov_frame(fov): local, global_frame(pixel_size_um): global_}
 
 
@@ -105,7 +109,8 @@ def read_image(
 ) -> tuple[DataArray | DataTree, tuple[int, int]]:
     """Return a lazy CYX FOV image and its trusted YX grid."""
     raster = _source(item.path, item.encoding, _IMAGE_CONTEXT)
-    image, channels = normalize_cyx_image(raster, None, context=_IMAGE_CONTEXT)
+    with reading(_IMAGE_CONTEXT, raster.path):
+        image, channels = normalize_cyx_image(raster, None)
     scale_factors = options.image_scale_factors(image, element="a CosMx FOV raster")
     # Raster inspection provides finite integer dimensions; Dask also permits NaN dimensions.
     grid = cast("tuple[int, int]", image.shape[-2:])
@@ -132,12 +137,19 @@ def read_labels(
     """Return lazy integer YX labels and their dtype, matching any selected image grid."""
     path = item.path
     raster = _source(path, item.encoding, _LABEL_CONTEXT)
-    labels = normalize_yx_plane(raster, context=_LABEL_CONTEXT)
+    with reading(_LABEL_CONTEXT, raster.path):
+        labels = normalize_yx_plane(raster)
 
     if grid is not None and labels.shape != grid:
-        raise _LABEL_CONTEXT.error(path, found=f"YX shape {labels.shape}", expected=f"the FOV image grid {grid}")
+        message = f"Expected the FOV image grid {grid}. Found YX shape {labels.shape}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LABEL_CONTEXT, path)
+        raise failure
     if labels.dtype.kind not in {"i", "u"}:
-        raise _LABEL_CONTEXT.error(path, found=str(labels.dtype), expected="integer labels with background zero")
+        message = f"Expected integer labels with background zero. Found {labels.dtype!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LABEL_CONTEXT, path)
+        raise failure
 
     scale_factors = options.label_scale_factors(labels, element="a CosMx FOV mask")
 
@@ -186,7 +198,8 @@ def build_rasters(
         )
         # The inspected dtype bounds the IDs without reading label pixels.
         if (rows := metadata.fov_rows.get(item.fov)) is not None:
-            validate_label_ids(pd.Index(metadata.obs[CELL_ID].array[rows]), dtype, item.path)
+            with reading(SourceIdentity("cosmx", "cell labels"), item.path):
+                validate_label_ids(pd.Index(metadata.obs[CELL_ID].array[rows]), dtype)
 
     return images, labels
 
@@ -196,7 +209,8 @@ def label_regions(metadata: CellMetadata, labels: CellLabels) -> tuple[str, ...]
     targets = {item.fov: item.key for item in labels.files}
     missing = sorted(metadata.fov_rows.keys() - targets.keys())
     if missing:
-        raise ReaderErrorContext("cosmx", LABELS).error(
-            labels.directory, found=f"no labels for FOVs {missing}", expected="labels for every FOV with cells"
-        )
+        message = f"Expected labels for every FOV with cells. Found no labels for FOVs {missing}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, SourceIdentity("cosmx", LABELS), labels.directory)
+        raise failure
     return tuple(targets[fov] for fov in metadata.fov_rows)

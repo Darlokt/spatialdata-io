@@ -29,7 +29,7 @@ import yaml
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.json import read_json_object
 from spatialdata_io.readers.mcmicro._schemas import (
     MARKERS_CONTEXT,
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.mcmicro._schemas import PanelFormat
 
-_CONTEXT = ReaderErrorContext("mcmicro", "workflow parameters")
+_CONTEXT = SourceIdentity("mcmicro", "workflow parameters")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,14 +65,23 @@ def _yaml(path: ArtifactFile) -> yaml.Node:
         with path.open(encoding="utf-8-sig") as source:
             node = yaml.compose(source, Loader=yaml.SafeLoader)
     except OSError as error:
-        add_reader_context(error, context=_CONTEXT, path=path)
+        add_source_note(error, _CONTEXT, path)
         raise
     except UnicodeDecodeError as error:
-        raise _CONTEXT.error(path, found="invalid UTF-8", expected="UTF-8 YAML") from error
+        message = "Expected UTF-8 YAML. Found invalid UTF-8."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, path)
+        raise failure from error
     except (yaml.YAMLError, RecursionError) as error:
-        raise _CONTEXT.error(path, found=f"malformed YAML: {error}", expected="one YAML document") from error
+        message = f"Expected one YAML document. Found malformed YAML: {error}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, path)
+        raise failure from error
     if node is None:
-        raise _CONTEXT.error(path, found="an empty document", expected="a mapping")
+        message = "Expected a mapping. Found an empty document."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, path)
+        raise failure
     return node
 
 
@@ -80,11 +89,14 @@ def _member(node: yaml.Node | None, key: str, path: ArtifactFile, *, required: b
     """Reject duplicate declarations before interpreting a selected workflow key."""
     if node is None and not required:
         return None
-    if not isinstance(node, yaml.MappingNode):
-        raise _CONTEXT.error(path, found=f"non-mapping for {key!r}", expected="a mapping")
-    values = [v for k, v in node.value if isinstance(k, yaml.ScalarNode) and k.value == key]
-    if len(values) > 1 or (required and not values):
-        raise _CONTEXT.error(path, found=f"{len(values)} {key!r} entries", expected=f"exactly one {key!r} entry")
+    with reading(_CONTEXT, path):
+        if not isinstance(node, yaml.MappingNode):
+            message = f"Expected a mapping. Found non-mapping for {key!r}."
+            raise ReaderFormatError(message)
+        values = [v for k, v in node.value if isinstance(k, yaml.ScalarNode) and k.value == key]
+        if len(values) > 1 or (required and not values):
+            message = f"Expected exactly one {key!r} entry. Found {len(values)} {key!r} entries."
+            raise ReaderFormatError(message)
     return values[0] if values else None
 
 
@@ -97,7 +109,10 @@ def _flag(node: yaml.Node | None, key: str, path: ArtifactFile) -> bool:
         value = yaml.SafeLoader.bool_values.get(flag.value.lower())
         if value is not None:
             return value
-    raise _CONTEXT.error(path, found=f"workflow.{key} tagged {flag.tag}", expected=f"a boolean workflow.{key}")
+    message = f"Expected a boolean workflow.{key}. Found workflow.{key} tagged {flag.tag}."
+    failure = ReaderFormatError(message)
+    add_source_note(failure, _CONTEXT, path)
+    raise failure
 
 
 def _text(node: yaml.Node | None, key: str, path: ArtifactFile) -> str:
@@ -106,7 +121,10 @@ def _text(node: yaml.Node | None, key: str, path: ArtifactFile) -> str:
     if value is None:
         return ""
     if not isinstance(value, yaml.ScalarNode):
-        raise _CONTEXT.error(path, found=f"{key} tagged {value.tag}", expected="a literal option string")
+        message = f"Expected a literal option string. Found {key} tagged {value.tag}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, path)
+        raise failure
     return value.value
 
 
@@ -132,7 +150,10 @@ def read_workflow(
     )
     options = _member(root, "options", path) if masks or table or (tma and cores) else None
     if tma and cores and "--outputChan" in _text(options, "coreograph", path):
-        raise _CONTEXT.error(path, found="Coreograph --outputChan", expected="an all-channel core")
+        message = "Expected an all-channel core. Found Coreograph --outputChan."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, path)
+        raise failure
 
     mode = None
     if masks:
@@ -167,21 +188,23 @@ def read_workflow(
 
 def read_nfcore(path: ArtifactFile, *, masks: bool) -> Workflow:
     """Read the nf-core flags without following any paths in the run report."""
-    report = read_json_object(path, context=_CONTEXT)
-    tma, backsub = report.get("tma_dearray"), report.get("backsub")
-    if not isinstance(tma, bool) or not isinstance(backsub, bool):
-        raise _CONTEXT.error(path, found=f"tma_dearray={tma!r}, backsub={backsub!r}", expected="two JSON booleans")
+    with reading(_CONTEXT, path):
+        report = read_json_object(path)
+        tma, backsub = report.get("tma_dearray"), report.get("backsub")
+        if not isinstance(tma, bool) or not isinstance(backsub, bool):
+            message = f"Expected two JSON booleans. Found tma_dearray={tma!r}, backsub={backsub!r}."
+            raise ReaderFormatError(message)
 
-    methods = ()
-    if masks:
-        raw = report.get("segmentation")
-        if not isinstance(raw, str):
-            raise _CONTEXT.error(path, found=f"segmentation={raw!r}", expected="comma-separated segmenters")
-        methods = tuple(raw.split(",")) if raw else ()
-        if len(set(methods)) != len(methods) or set(methods) - {"cellpose", "mesmer", "mccellpose"}:
-            raise _CONTEXT.error(
-                path, found=f"segmentation={raw!r}", expected="unique cellpose, mesmer or mccellpose methods"
-            )
+        methods = ()
+        if masks:
+            raw = report.get("segmentation")
+            if not isinstance(raw, str):
+                message = f"Expected comma-separated segmenters. Found segmentation={raw!r}."
+                raise ReaderFormatError(message)
+            methods = tuple(raw.split(",")) if raw else ()
+            if len(set(methods)) != len(methods) or set(methods) - {"cellpose", "mesmer", "mccellpose"}:
+                message = f"Expected unique cellpose, mesmer or mccellpose methods. Found segmentation={raw!r}."
+                raise ReaderFormatError(message)
     return Workflow("nf_core", tma, "backsub" if backsub else None, methods)
 
 
@@ -189,12 +212,12 @@ def read_markers(path: ArtifactFile, *, panel_format: PanelFormat = "markers") -
     """Read a wide CSV or project the nf-core report into one row per plane."""
     report = panel_format == "prelude"
     delimiter = "\t" if report else ","
-    with open_csv_stream(path, context=MARKERS_CONTEXT) as source:
-        columns = csv_header(path, context=MARKERS_CONTEXT, source=source, delimiter=delimiter)
+    with reading(MARKERS_CONTEXT, path), open_csv_stream(path) as source:
+        columns = csv_header(source, delimiter=delimiter)
         types = (
             pa.schema([("row_id", pa.uint64()), ("variable_name", pa.string()), ("value", pa.string())])
             if report
-            else marker_types(columns, path)
+            else marker_types(columns)
         )
         source.seek(0)
         table = pacsv.read_csv(
@@ -207,5 +230,7 @@ def read_markers(path: ArtifactFile, *, panel_format: PanelFormat = "markers") -
 
     frame = table.to_pandas(types_mapper=pd.ArrowDtype)
     if report:
-        frame = report_panel(frame, path)
-    return normalize_markers(frame, path, panel_format=panel_format)
+        with reading(MARKERS_CONTEXT, path):
+            frame = report_panel(frame)
+    with reading(MARKERS_CONTEXT, path):
+        return normalize_markers(frame, panel_format=panel_format)

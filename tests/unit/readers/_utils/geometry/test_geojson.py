@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 import shapely
 from shapely.geometry import MultiPolygon, Polygon, mapping
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
 
-CONTEXT = ReaderErrorContext("synthetic", "boundaries")
-PATH = Path("boundaries.geojson")
 SQUARE = [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]
 
 
@@ -31,7 +28,7 @@ class TestGeojsonPolygons:
         decoded = [_decoded(geometry) for geometry in source]
         before = json.dumps(decoded)
 
-        result = geojson_polygons(decoded, context=CONTEXT, path=PATH)
+        result = geojson_polygons(decoded)
 
         assert result.shape == (3,)
         assert [geometry.geom_type for geometry in result] == ["Polygon", "MultiPolygon", "Polygon"]
@@ -41,11 +38,11 @@ class TestGeojsonPolygons:
 
     def test_mixed_integer_and_float_vertices_are_exact(self) -> None:
         ring = [[2**53, 0.5], [2**53 + 2, 0.5], [2**53 + 2, 4], [2**53, 0.5]]
-        result = geojson_polygons([{"type": "Polygon", "coordinates": [ring]}], context=CONTEXT, path=PATH)
+        result = geojson_polygons([{"type": "Polygon", "coordinates": [ring]}])
         assert list(result[0].exterior.coords) == [(float(x), float(y)) for x, y in ring]
 
     def test_empty_sequence(self) -> None:
-        assert geojson_polygons([], context=CONTEXT, path=PATH).shape == (0,)
+        assert geojson_polygons([]).shape == (0,)
 
     @pytest.mark.parametrize(
         "geometry",
@@ -65,7 +62,7 @@ class TestGeojsonPolygons:
     )
     def test_missing_nonpolygon_or_empty_geometry(self, geometry: object) -> None:
         with pytest.raises(ReaderFormatError, match="geometry 1"):
-            geojson_polygons([{"type": "Polygon", "coordinates": [SQUARE]}, geometry], context=CONTEXT, path=PATH)
+            geojson_polygons([{"type": "Polygon", "coordinates": [SQUARE]}, geometry])
 
     @pytest.mark.parametrize(
         ("ring", "found"),
@@ -83,12 +80,11 @@ class TestGeojsonPolygons:
     )
     def test_malformed_rings_are_never_closed_or_coerced(self, ring: object, found: str) -> None:
         with pytest.raises(ReaderFormatError, match=found) as caught:
-            geojson_polygons([{"type": "Polygon", "coordinates": [SQUARE, ring]}], context=CONTEXT, path=PATH)
+            geojson_polygons([{"type": "Polygon", "coordinates": [SQUARE, ring]}])
         assert "geometry 0" in str(caught.value)
-        assert "boundaries.geojson" in str(caught.value)
 
     @pytest.mark.parametrize("x", [2**53 + 1, -(2**53 + 1), 2**60 + 1])
     def test_large_integer_vertices_round_to_float64(self, x: int) -> None:
         ring = [[x, 0], [x + 4, 0], [x + 4, 4], [x, 4], [x, 0]]
-        result = geojson_polygons([{"type": "Polygon", "coordinates": [ring]}], context=CONTEXT, path=PATH)
+        result = geojson_polygons([{"type": "Polygon", "coordinates": [ring]}])
         assert result[0].exterior.coords[0] == (float(x), 0.0)

@@ -17,7 +17,6 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from tests.integration.readers._utils.counts._fixtures import (
     BARCODES,
-    CONTEXT,
     COUNTS,
     FEATURE_IDS,
     FEATURE_NAMES,
@@ -80,7 +79,7 @@ class TestRead10xMtxFields:
     def test_projection_preserves_order_and_literal_utf8(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "features.tsv")
         path.write_text('007\t"样本"\tGene Expression\tunused\nNULL\tNA\tAntibody Capture\tother\n', encoding="utf-8")
-        frame = read_10x_mtx_fields(MtxMember(path, compressed=False), {"symbol": 1, "id": 0}, context=CONTEXT)
+        frame = read_10x_mtx_fields(MtxMember(path, compressed=False), {"symbol": 1, "id": 0})
         assert frame.columns.tolist() == ["symbol", "id"]
         assert frame["symbol"].tolist() == ['"样本"', "NA"]
         assert frame["id"].tolist() == ["007", "NULL"]
@@ -101,7 +100,7 @@ class TestRead10xMtx:
             path.write_bytes(gzip.compress(data) if compressed else data)
             members.append(MtxMember(path, compressed=compressed))
 
-        expression, obs, var = read_10x_mtx(MtxFiles(members[0], members[1], members[2]), context=CONTEXT)
+        expression, obs, var = read_10x_mtx(MtxFiles(members[0], members[1], members[2]))
 
         assert_sparse_equal(assert_canonical_sparse(expression), COUNTS)
         assert tuple(obs.index) == BARCODES
@@ -118,10 +117,9 @@ class TestRead10xMtx:
             compressed=False,
         )
         with pytest.raises(ReaderFormatError) as caught:
-            read_10x_mtx(files, context=CONTEXT)
-        assert caught.value.context == CONTEXT
-        assert caught.value.path == files.matrix.file
-        assert "10x integer coordinate matrix" in caught.value.expected
+            read_10x_mtx(files)
+        assert any(str(files.matrix.file) in note for note in caught.value.__notes__)
+        assert "10x integer coordinate matrix" in str(caught.value)
 
     @pytest.mark.parametrize("symmetric", [False, True])
     def test_duplicates_symmetry_and_exact_sum(self, tmp_path: Path, *, symmetric: bool) -> None:
@@ -132,7 +130,7 @@ class TestRead10xMtx:
         )
         files.features.file.write_text("a\tA\tGene Expression\nb\tB\tGene Expression\n")
         files.barcodes.file.write_text("x\ny\n")
-        matrix = assert_canonical_sparse(read_10x_mtx(files, context=CONTEXT)[0])
+        matrix = assert_canonical_sparse(read_10x_mtx(files)[0])
         assert matrix.dtype == np.float64
         assert matrix.nnz == 2 + symmetric
         assert matrix[0, 1] == 16777217
@@ -145,15 +143,15 @@ class TestRead10xMtx:
         files.barcodes.file.write_text("x\ny\n")
         files.matrix.file.write_text("%%MatrixMarket matrix coordinate integer symmetric\n2 2 1\n1 2 7\n")
         with pytest.raises(ReaderFormatError, match="lower triangle"):
-            read_10x_mtx(files, context=CONTEXT)
+            read_10x_mtx(files)
 
     def test_missing_feature_type_reports_feature_artifact(self, tmp_path: Path) -> None:
         files = _files(tmp_path)
         files.features.file.write_text("a\tA\n")
         files.barcodes.file.write_text("x\n")
         with pytest.raises(ReaderFormatError, match="MEX annotation fields") as caught:
-            read_10x_mtx(files, context=CONTEXT)
-        assert caught.value.path == files.features.file
+            read_10x_mtx(files)
+        assert any(str(files.features.file) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(("features", "barcodes"), [(0, 0), (1, 0), (0, 1)])
     @pytest.mark.parametrize("compressed", [False, True])
@@ -166,7 +164,7 @@ class TestRead10xMtx:
             ("%%MatrixMarket matrix coordinate integer general", f"{features} {barcodes} 0"),
             compressed=compressed,
         )
-        expression, obs, var = read_10x_mtx(files, context=CONTEXT)
+        expression, obs, var = read_10x_mtx(files)
         assert expression.shape == (barcodes, features)
         assert len(obs) == barcodes
         assert len(var) == features
@@ -184,7 +182,7 @@ class TestRead10xMtx:
         )
         for layout in (sparse.coo_array, sparse.csr_array):
             mocker.patch.object(layout, "toarray", side_effect=AssertionError("dense expression"))
-        expression, obs, var = read_10x_mtx(files, context=CONTEXT)
+        expression, obs, var = read_10x_mtx(files)
         assert obs.index.tolist() == ["NA"]
         assert var.index.tolist() == ['"样本"']
         assert var["gene_ids"].tolist() == ["NULL"]
@@ -195,7 +193,7 @@ class TestRead10xMtx:
         files.matrix.file.write_text("%%MatrixMarket matrix coordinate integer general\n2 1 0\n")
         files.features.file.write_text("a\tA\tGene Expression\nb\tB\tGene Expression\n")
         files.barcodes.file.write_text("x\n")
-        counts = assert_canonical_sparse(read_10x_mtx(files, context=CONTEXT)[0])
+        counts = assert_canonical_sparse(read_10x_mtx(files)[0])
         assert counts.shape == (1, 2)
         assert counts.nnz == 0
         assert counts.dtype == np.float32
@@ -205,7 +203,7 @@ class TestRead10xMtx:
         files.matrix.file.write_text("%%MatrixMarket matrix coordinate integer general\n1 1 1\n1 1 16777217\n")
         files.features.file.write_text("007\t001\tGene Expression\n")
         files.barcodes.file.write_text("0001\n")
-        expression, obs, var = read_10x_mtx(files, context=CONTEXT)
+        expression, obs, var = read_10x_mtx(files)
         assert obs.index.tolist() == ["0001"]
         assert var.index.tolist() == ["001"]
         assert var["gene_ids"].tolist() == ["007"]
@@ -217,7 +215,7 @@ class TestRead10xMtx:
         payload = source.read_text()
         source.write_text(payload.replace("coordinate integer", "coordinate real", 1))
         with pytest.raises(ReaderFormatError, match="integer coordinate"):
-            read_10x_mtx(files, context=CONTEXT)
+            read_10x_mtx(files)
 
     @pytest.mark.parametrize(("compressed", "prefix"), [(False, ""), (False, "sample_"), (True, ""), (True, "样本_")])
     def test_v3_preserves_orientation_order_every_feature_type_and_literal_names(
@@ -228,7 +226,7 @@ class TestRead10xMtx:
         prefix: str,
     ) -> None:
         files = _write_mex(tmp_path, prefix=prefix, compressed=compressed)
-        expression, obs, var = read_10x_mtx(files, context=CONTEXT)
+        expression, obs, var = read_10x_mtx(files)
 
         assert_canonical_sparse(expression)
         assert_sparse_equal(expression, COUNTS)
@@ -243,7 +241,7 @@ class TestRead10xMtx:
 
     def test_legacy_uses_two_gene_fields(self, tmp_path: Path) -> None:
         files = _write_mex(tmp_path, prefix="legacy_", legacy=True)
-        expression, obs, var = read_10x_mtx(files, context=CONTEXT)
+        expression, obs, var = read_10x_mtx(files)
 
         assert_canonical_sparse(expression)
         assert_sparse_equal(expression, COUNTS)
@@ -256,5 +254,5 @@ class TestRead10xMtx:
         files = _write_mex(tmp_path, prefix="broken_", compressed=True)
         files.features.file.unlink()
         with pytest.raises(FileNotFoundError) as caught:
-            read_10x_mtx(files, context=CONTEXT)
+            read_10x_mtx(files)
         assert caught.value.filename == str(files.features.file)

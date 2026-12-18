@@ -34,7 +34,7 @@ class TestReadScaleFactors:
             encoding="utf-8",
         )
 
-        result = read_scale_factors(ArtifactFile(path), version=None)
+        result = read_scale_factors(ArtifactFile(path))
 
         assert result.hires == 0.5
         assert result.lowres == 0.25
@@ -52,7 +52,7 @@ class TestReadScaleFactors:
         path.write_text(json.dumps(values), encoding="utf-8")
 
         with pytest.raises(ReaderFormatError, match=r"positive|finite"):
-            read_scale_factors(ArtifactFile(path), version=None)
+            read_scale_factors(ArtifactFile(path))
 
     def test_accepts_small_scales_with_finite_inverse(self, tmp_path: Path) -> None:
         path = tmp_path / "scales.json"
@@ -62,7 +62,7 @@ class TestReadScaleFactors:
             encoding="utf-8",
         )
 
-        result = read_scale_factors(ArtifactFile(path), version=None)
+        result = read_scale_factors(ArtifactFile(path))
 
         assert result.hires == tiny
         assert result.lowres == tiny
@@ -76,7 +76,7 @@ class TestReadScaleFactors:
         )
 
         with pytest.raises(ReaderFormatError, match="positive numeric 'spot_diameter_fullres'"):
-            read_scale_factors(path, version=None)
+            read_scale_factors(path)
 
     def test_accepts_smallest_representable_positive_radius(self, tmp_path: Path) -> None:
         path = tmp_path / "scales.json"
@@ -86,7 +86,7 @@ class TestReadScaleFactors:
             encoding="utf-8",
         )
 
-        result = read_scale_factors(ArtifactFile(path), version=None)
+        result = read_scale_factors(ArtifactFile(path))
 
         assert result.radius == radius
 
@@ -107,7 +107,7 @@ class TestReadScaleFactors:
             )
         )
         with pytest.raises(ReaderFormatError, match=reason):
-            read_scale_factors(ArtifactFile(path), version=None)
+            read_scale_factors(ArtifactFile(path))
 
 
 class TestReadCountMetadata:
@@ -137,7 +137,7 @@ class TestReadCountMetadata:
 
         with pytest.raises(ReaderFormatError, match="positive integer matrix format version") as caught:
             read_count_metadata(path)
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_absent_attributes_are_none(self, tmp_path: Path) -> None:
         path = tmp_path / "counts.h5"
@@ -174,8 +174,7 @@ class TestReadCountMetadata:
         with pytest.raises(ReaderFormatError, match=message) as caught:
             read_count_metadata(ArtifactFile(path))
 
-        assert caught.value.context.artifact == "count metadata"
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_unreadable_file_keeps_its_error_with_context(self, tmp_path: Path) -> None:
         path = tmp_path / "counts.h5"

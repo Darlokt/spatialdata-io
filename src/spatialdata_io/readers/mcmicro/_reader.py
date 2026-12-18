@@ -21,7 +21,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import warn_user
+from spatialdata_io.readers._utils.errors import reading, warn_user
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
 from spatialdata_io.readers.mcmicro._layout import (
@@ -42,7 +42,7 @@ from spatialdata_io.readers.mcmicro._rasters import (
     read_labels,
     read_mask,
 )
-from spatialdata_io.readers.mcmicro._schemas import MarkerPanel, validate_reduction
+from spatialdata_io.readers.mcmicro._schemas import MARKERS_CONTEXT, MarkerPanel, validate_reduction
 from spatialdata_io.readers.mcmicro._tables import Quantification, build_table, read_measurements
 
 if TYPE_CHECKING:
@@ -152,7 +152,8 @@ def _inspect(
     if layout.corrected:
         if layout.corrected.panel:
             reduced = read_markers(layout.corrected.panel, panel_format=layout.corrected.panel_format)
-            validate_reduction(panel, reduced, layout.corrected.panel, nf_core=layout.workflow.pipeline == "nf_core")
+            with reading(MARKERS_CONTEXT, layout.corrected.panel):
+                validate_reduction(panel, reduced, nf_core=layout.workflow.pipeline == "nf_core")
             panel = reduced
         else:
             panel = None

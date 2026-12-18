@@ -43,7 +43,7 @@ from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Scale
 
 from spatialdata_io.readers._explorer.transforms import mask_spacing
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, read_zarr
 from spatialdata_io.readers.atera._archive import array, open_group
 from spatialdata_io.readers.atera._geometry import BoundarySource, box_overlap, read_boundaries
@@ -87,56 +87,54 @@ class Cells:
     recovered_spacing: tuple[float, float] | None = None
 
 
-def _number_cells(group: Group, artifact: ArtifactFile, context: ReaderErrorContext) -> int:
+def _number_cells(group: Group) -> int:
     """Validate the segmentation archive identity and get the count of representable cell ordinals."""
     attrs = group.attrs
     name = attrs.get("name")
     if name != "CellSegmentationDataset":
-        raise context.error(artifact, expected="name='CellSegmentationDataset'", found=f"name={name!r}")
+        message = f"Expected name='CellSegmentationDataset'. Found name={name!r}."
+        raise ReaderFormatError(message)
     count = attrs.get("number_cells")
     if type(count) is not int or not 0 <= count <= _MAX_ORDINAL:
-        raise context.error(
-            artifact, expected=f"an integer number_cells in [0, {_MAX_ORDINAL}]", found=f"number_cells={count!r}"
-        )
+        message = f"Expected an integer number_cells in [0, {_MAX_ORDINAL}]. Found number_cells={count!r}."
+        raise ReaderFormatError(message)
     return count
 
 
-def _read_ids(group: Group, artifact: ArtifactFile, context: ReaderErrorContext, count: int) -> pd.Index:
+def _read_ids(group: Group, count: int) -> pd.Index:
     """Pack source prefix and suffix pairs into unique cell IDs in mask ordinal order."""
     ids = array(group, "cell_id")
     if ids.shape != (count, 2) or np.dtype(ids.dtype) != np.uint32:
-        raise context.error(
-            artifact,
-            expected=f"a uint32 cell_id array with shape ({count}, 2)",
-            found=f"cell_id with shape {ids.shape} and dtype {ids.dtype}",
+        message = (
+            f"Expected a uint32 cell_id array with shape ({count}, 2). "
+            f"Found cell_id with shape {ids.shape} and dtype {ids.dtype}."
         )
+        raise ReaderFormatError(message)
 
     decoded = pd.Index(pack_ids(np.asarray(ids[:], dtype=np.uint32)), name="cell_id")
     if not decoded.is_unique or -1 in decoded:
-        raise context.error(
-            artifact,
-            expected="unique packed cell IDs without the unassigned sentinel",
-            found="duplicate or unassigned cell IDs",
+        message = (
+            "Expected unique packed cell IDs without the unassigned sentinel. Found duplicate or unassigned cell IDs."
         )
+        raise ReaderFormatError(message)
     return decoded
 
 
-def _read_boxes(  # noqa: PLR0913 - Shared box scan for two independent windows.
-    group: Group, artifact: ArtifactFile, context: ReaderErrorContext, ids: pd.Index, bbox: Box | None, *, retain: bool
+def _read_boxes(
+    group: Group, ids: pd.Index, bbox: Box | None, *, retain: bool
 ) -> tuple[pd.Index | None, NDArray[np.float64] | None]:
     """Select IDs by positive-area overlap and retain the full box array only for gridded outlines."""
     if bbox is None and not retain:
         return None, None
-    boxes = cell_boxes(group, len(ids), artifact=artifact, context=context)
+    boxes = cell_boxes(group, len(ids))
     selected = np.zeros(len(ids), dtype=bool) if bbox is not None else None
     bounds = np.empty((len(ids), _BOX_FIELDS), dtype=np.float64) if retain else None
     for start in range(0, len(ids), _BOX_BATCH):
         stop = min(start + _BOX_BATCH, len(ids))
         batch = np.asarray(boxes[start * _BOX_FIELDS : stop * _BOX_FIELDS], dtype=np.float64).reshape(-1, _BOX_FIELDS)
         if not np.isfinite(batch).all() or (batch[:, :2] > batch[:, 2:]).any():
-            raise context.error(
-                artifact, expected="finite ordered cell boxes", found=f"invalid bboxes in cell rows {start}:{stop}"
-            )
+            message = f"Expected finite ordered cell boxes. Found invalid bboxes in cell rows {start}:{stop}."
+            raise ReaderFormatError(message)
         if bounds is not None:
             bounds[start:stop] = batch
         if selected is not None and bbox is not None:
@@ -144,36 +142,32 @@ def _read_boxes(  # noqa: PLR0913 - Shared box scan for two independent windows.
     return (ids[selected] if selected is not None else None), bounds
 
 
-def _mask_spacing(
-    group: Group, artifact: ArtifactFile, context: ReaderErrorContext, pixel_size: float | None
-) -> tuple[float, float]:
+def _mask_spacing(group: Group, pixel_size: float | None) -> tuple[float, float]:
     """Verify the physical-to-pixel transform against the manifest and recover XY spacing in micrometres."""
     units = group.attrs.get("spatial_units")
     if units != "microns":
-        raise context.error(artifact, expected="spatial_units='microns'", found=f"spatial_units={units!r}")
+        message = f"Expected spatial_units='microns'. Found spatial_units={units!r}."
+        raise ReaderFormatError(message)
 
     transform = array(group, "masks/homogeneous_transform")
     if transform.shape != _TRANSFORM_SHAPE or np.dtype(transform.dtype) != np.float32:
-        raise context.error(
-            artifact,
-            expected="a 4 x 4 float32 masks/homogeneous_transform",
-            found=f"transform with shape {transform.shape} and dtype {transform.dtype}",
+        message = (
+            f"Expected a 4 x 4 float32 masks/homogeneous_transform. "
+            f"Found transform with shape {transform.shape} and dtype {transform.dtype}."
         )
+        raise ReaderFormatError(message)
 
     matrix = np.asarray(transform[:], dtype=np.float64)
-    return mask_spacing(matrix, pixel_size=pixel_size, context=context, path=artifact)
+    return mask_spacing(matrix, pixel_size=pixel_size)
 
 
-def _mask_source(group: Group, artifact: ArtifactFile, context: ReaderErrorContext, key: str) -> ZarrArraySource:
+def _mask_source(group: Group, artifact: ArtifactFile, key: str) -> ZarrArraySource:
     """Capture the validated YX mask header for lazy reads after the ZIP closes."""
     node = array(group, key)
     dtype = np.dtype(node.dtype)
     if node.ndim != _MASK_RANK or min(node.shape) <= 0 or dtype != np.uint32:
-        raise context.error(
-            artifact,
-            expected=f"a nonempty YX uint32 label array at {key}",
-            found=f"shape {node.shape} and dtype {dtype}",
-        )
+        message = f"Expected a nonempty YX uint32 label array at {key}. Found shape {node.shape} and dtype {dtype}."
+        raise ReaderFormatError(message)
     return ZarrArraySource(artifact, key, 2, node.shape, node.chunks, dtype)
 
 
@@ -183,9 +177,9 @@ def _labels(
     """Register lazy mask arrays to the physical XY grid and apply the requested pyramid."""
     labels: dict[str, DataArray | DataTree] = {}
     for name, source in sources.items():
-        context = ReaderErrorContext("atera", name, version)
+        context = SourceIdentity("atera", name, version)
         transformation = Scale(list(pixel_sizes), axes=("x", "y"))
-        data = read_zarr(source, context=context)
+        data = read_zarr(source, identity=context)
         labels[name] = Labels2DModel.parse(
             data,
             dims=("y", "x"),
@@ -214,34 +208,39 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
     artifact = source.path
     shapes: dict[str, GeoDataFrame] = {}
     with open_group(artifact) as (group, version):
-        context = ReaderErrorContext("atera", "cells archive", version)
+        context = SourceIdentity("atera", "cells archive", version)
         discover_all = isinstance(source, Segmentation) and source.discover_all
         boundaries = not elements.isdisjoint(BOUNDARIES)
         if discover_all and grid is None and "polygon_set_names" not in group.attrs and "polygon_sets" not in group:
             boundaries = False
-        count = _number_cells(group, artifact, context)
+        with reading(context, artifact):
+            count = _number_cells(group)
         need_ids = boundaries or not elements.isdisjoint(("table", "transcripts"))
-        ids = _read_ids(group, artifact, context, count) if need_ids else None
+        with reading(context, artifact):
+            ids = _read_ids(group, count) if need_ids else None
         positions = match_cells(counts, ids, artifact) if counts is not None and ids is not None else None
 
         selected = boxes = None
         if ids is not None:
             window = counts.query.bbox if counts is not None else None
-            selected, boxes = _read_boxes(group, artifact, context, ids, window, retain=grid is not None)
+            with reading(context, artifact):
+                selected, boxes = _read_boxes(group, ids, window, retain=grid is not None)
         if not isinstance(source, Segmentation):
             return Cells({}, {}, ids, selected, positions)
 
-        spacing = _mask_spacing(group, artifact, context, source.pixel_size)
+        with reading(context, artifact):
+            spacing = _mask_spacing(group, source.pixel_size)
         masks = {
-            name: _mask_source(group, artifact, context, key)
+            name: _mask_source(group, artifact, key)
             for name, key in (("cell_labels", "masks/1"), ("nucleus_labels", "masks/0"))
             if name in elements and (not discover_all or key in group)
         }
         grids = {mask.shape for mask in masks.values()}
         if len(grids) > 1:
-            raise context.error(
-                artifact, expected="cell and nucleus masks on the same YX grid", found=f"mask shapes {sorted(grids)}"
-            )
+            message = f"Expected cell and nucleus masks on the same YX grid. Found mask shapes {sorted(grids)}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, artifact)
+            raise failure
 
         if boundaries and ids is not None:
             polygons = BoundarySource.from_group(group, artifact=artifact, version=version, pixel_sizes=spacing)
@@ -264,7 +263,10 @@ def read_cells(  # noqa: PLR0913 - Independent native selections and optional pr
             and target not in masks
             and target not in shapes
         ):
-            raise context.error(artifact, found=f"missing {target}", expected="the selected table target")
+            message = f"Expected the selected table target. Found missing {target}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, artifact)
+            raise failure
     labels = _labels(masks, pixel_sizes=spacing, version=version, raster=raster)
     return Cells(
         labels,

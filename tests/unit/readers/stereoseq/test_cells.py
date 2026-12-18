@@ -56,7 +56,7 @@ class TestReadCells:
             handle["cellBin/cellExp"] = np.array([(0, value), (1, 22)], dtype=[("geneID", "u4"), ("count", "u8")])
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53") as caught:
             read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("slot", ["cellExp", "cellExpExon"])
     @pytest.mark.parametrize("value", [2**53 + 1, 2**53 + 2, 2**63])
@@ -76,7 +76,7 @@ class TestReadCells:
         mocker.patch.object(h5py, "File", return_value=handle)
         with pytest.raises(ReaderFormatError, match=r"above 2\*\*53") as caught:
             read_cells(source)
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert not handle.id.valid
 
     def test_mixed_signedness_coordinates_are_widened_exactly(self, tmp_path: Path) -> None:
@@ -151,7 +151,7 @@ class TestReadCells:
 
         with pytest.raises(ReaderFormatError, match="GEF version") as caught:
             read_cells(inspect_cells(ArtifactFile(path), "cells", borders=False))
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_unsorted_features_keep_exon_alignment_and_exact_float64_counts(self, tmp_path: Path) -> None:
         path = write_cell_gef(tmp_path / "s.gef")

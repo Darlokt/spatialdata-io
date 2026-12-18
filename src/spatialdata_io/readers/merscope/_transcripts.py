@@ -33,13 +33,12 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.merscope._schemas import (
     COUNTS,
     STRING_DTYPE,
     TRANSCRIPTS,
-    schema_error,
     transcript_types,
     validate_transcript_fields,
 )
@@ -50,7 +49,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.merscope._layout import TranscriptSource
 
-_CONTEXT = ReaderErrorContext("merscope", TRANSCRIPTS)
+_CONTEXT = SourceIdentity("merscope", TRANSCRIPTS)
 
 
 def normalize_transcript_partition(
@@ -66,40 +65,38 @@ def normalize_transcript_partition(
     ``cell_population`` is the unique Arrow-string index of current cells;
     assigned events must belong to it. ``None`` skips the check.
     """
-    validate_transcript_fields(frame, path)
-    frame["gene"] = categorize_features(frame["gene"], features, context=_CONTEXT, path=path)
-    for column, axis in (("global_x", "x"), ("global_y", "y")):
-        # PointsModel requires native NumPy coordinate columns.
-        frame[axis] = frame.pop(column).to_numpy(dtype=np.float64)
-    for column in ("global_z", "fov", "barcode_id"):
-        if column in frame:
-            frame["z_raw" if column == "global_z" else column] = frame.pop(column)
-    if "cell_id" in frame:
-        identifiers = frame.pop("cell_id")
-        if assignment == "current" and cell_population is not None:
-            _validate_assignments(identifiers, cell_population, path)
-        frame["original_cell_id" if assignment == "original" else "cell_id"] = identifiers
-    return frame
+    with reading(_CONTEXT, path):
+        validate_transcript_fields(frame)
+        frame["gene"] = categorize_features(frame["gene"], features)
+        for column, axis in (("global_x", "x"), ("global_y", "y")):
+            # PointsModel requires native NumPy coordinate columns.
+            frame[axis] = frame.pop(column).to_numpy(dtype=np.float64)
+        for column in ("global_z", "fov", "barcode_id"):
+            if column in frame:
+                frame["z_raw" if column == "global_z" else column] = frame.pop(column)
+        if "cell_id" in frame:
+            identifiers = frame.pop("cell_id")
+            if assignment == "current" and cell_population is not None:
+                _validate_assignments(identifiers, cell_population)
+            frame["original_cell_id" if assignment == "original" else "cell_id"] = identifiers
+        return frame
 
 
-def _validate_assignments(identifiers: pd.Series, cell_population: pd.Index, path: ArtifactFile) -> None:
+def _validate_assignments(identifiers: pd.Series, cell_population: pd.Index) -> None:
     """Require every assigned event to name a cell of the current population."""
     # An Arrow-string population index builds its hash table once for all partitions.
     assigned = pd.Index(identifiers[identifiers.ne("-1")])
     if (cell_population.get_indexer(assigned) < 0).any():
-        raise schema_error(
-            path,
-            TRANSCRIPTS,
-            found="unknown assigned cells",
-            expected="current cell IDs or the -1 unassigned sentinel",
-        )
+        message = "Expected current cell IDs or the -1 unassigned sentinel. Found unknown assigned cells."
+        raise ReaderFormatError(message)
 
 
 def project_transcripts(path: ArtifactFile) -> dd.DataFrame:
     """Bind the event projection without reading transcript records."""
-    names = csv_header(path, context=_CONTEXT)
-    schema = pa.schema(transcript_types(names, path))
-    return read_csv_blocks(path, header=names, schema=schema, context=_CONTEXT)
+    with reading(_CONTEXT, path):
+        names = csv_header(path)
+        schema = pa.schema(transcript_types(names))
+    return read_csv_blocks(path, header=names, schema=schema, identity=_CONTEXT)
 
 
 def build_transcripts(
@@ -136,12 +133,11 @@ def build_transcripts(
         meta=meta,
     )
 
-    return parse_transcript_points(
-        normalized,
-        axes="xy",
-        feature_key="gene",
-        instance_key="cell_id" if source.assignment == "current" and "cell_id" in dataframe.columns else None,
-        transformations={"global": Identity()},
-        context=ReaderErrorContext("merscope", COUNTS),
-        path=source.vocabulary,
-    )
+    with reading(SourceIdentity("merscope", COUNTS), source.vocabulary):
+        return parse_transcript_points(
+            normalized,
+            axes="xy",
+            feature_key="gene",
+            instance_key="cell_id" if source.assignment == "current" and "cell_id" in dataframe.columns else None,
+            transformations={"global": Identity()},
+        )

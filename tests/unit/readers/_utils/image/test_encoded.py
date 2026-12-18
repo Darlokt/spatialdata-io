@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
+from spatialdata_io.readers._utils.errors import RasterFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image._encoded import _EncodedHeader, encoded_result, validate_decoded_size
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -61,8 +61,8 @@ class TestEncodedResult:
         )
 
         path = ArtifactFile(Path("/not/opened/image.png"))
-        context = ReaderErrorContext("test", "encoded image")
-        result = encoded_result(path, "png", metadata, context=context)
+        context = SourceIdentity("test", "encoded image")
+        result = encoded_result(path, "png", metadata, identity=context)
 
         assert result.axes == ("y", "x", "s")
         assert result.color == "rgb"
@@ -72,4 +72,5 @@ class TestEncodedResult:
         with pytest.raises(FileNotFoundError) as caught:
             result.data.compute(scheduler="synchronous")
 
-        assert f"While handling {context.describe(path=path)}." in caught.value.__notes__
+        assert caught.value.filename == str(path)
+        assert any(context.artifact in note for note in caught.value.__notes__)

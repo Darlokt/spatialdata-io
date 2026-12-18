@@ -26,7 +26,7 @@ import tifffile
 import zarr
 from dask.base import tokenize
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, add_source_note
 from spatialdata_io.readers._utils.image.tiff._rows import check_strip_sizes, physical_page, read_contiguous_rows
 from spatialdata_io.readers._utils.image.tiff._tiles import read_single_tile
 from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from tifffile.zarr import ZarrTiffStore
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.tiff.metadata import _TiffRasterMetadata
     from spatialdata_io.readers._utils.image.tiff.selection import TiffLevelSelection, TiffPageSelection
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -168,20 +168,20 @@ def _read_tiff_selection(source: _TiffArray, selection: ChunkSelection) -> NDArr
         with tifffile.TiffFile(source.path) as tiff:
             result = _decode_selection(tiff, source, selection, location)
     except Exception as error:
-        error.add_note(f"Failed TIFF selection path={source.path}, {location}, selection={selection}.")
-        add_reader_context(error, context=source.context, path=source.path)
+        error.add_note(f"Failed TIFF selection {location}, selection={selection}.")
+        add_source_note(error, source.identity, source.path)
         raise
 
     expected_shape = tuple(part.stop - part.start for part in selection)
     if result.shape != expected_shape or result.dtype != source.dtype:
         message = (
-            f"TIFF selection result does not match inspected metadata for {source.path}: "
+            f"TIFF selection result does not match inspected metadata: "
             f"{location}, selection={selection}, "
             f"expected shape={expected_shape}, dtype={source.dtype}; "
             f"got shape={result.shape}, dtype={result.dtype}."
         )
         error = RasterFormatError(message)
-        add_reader_context(error, context=source.context, path=source.path)
+        add_source_note(error, source.identity, source.path)
         raise error
     return result
 
@@ -199,7 +199,7 @@ class _TiffArray:
     index: int | tuple[int, int]
     shape: tuple[int, ...]
     dtype: np.dtype[np.generic]
-    context: ReaderErrorContext
+    identity: SourceIdentity
     direct_rows: bool = False
 
     @property
@@ -222,7 +222,7 @@ def read_tiff(
     selection: TiffLevelSelection | TiffPageSelection,
     /,
     *,
-    context: ReaderErrorContext,
+    identity: SourceIdentity,
     row_target: int | None = None,
 ) -> TiffRaster:
     """Construct a storage-aligned lazy TIFF array for a series level or physical page.
@@ -236,7 +236,7 @@ def read_tiff(
     selection
         Validated series level from :func:`select_level` or physical top-level
         IFD from :func:`select_page`.
-    context
+    identity
         Reader and artifact identity added to delayed task failures.
 
     row_target
@@ -281,7 +281,7 @@ def read_tiff(
             raise ValueError(message)
     selected = selection.storage
     source = _TiffArray(
-        selection.path, selection.index, selected.shape, selected.dtype, context, selected.direct_row_axis is not None
+        selection.path, selection.index, selected.shape, selected.dtype, identity, selected.direct_row_axis is not None
     )
     chunks = _task_chunks(selected, row_target)
     name = f"spatialdata-io-tiff-{tokenize(source, chunks)}"

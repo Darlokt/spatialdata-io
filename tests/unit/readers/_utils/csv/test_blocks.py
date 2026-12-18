@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import io
 from functools import partial
+from traceback import format_exception_only
 from typing import TYPE_CHECKING
 
 import cloudpickle
@@ -15,7 +16,7 @@ import pytest
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     import dask.dataframe as dd
     from pytest_mock import MockerFixture
 
-_CONTEXT = ReaderErrorContext("test", "transcripts")
+_CONTEXT = SourceIdentity("test", "transcripts")
 _HEADER = ("id", "gene", "x")
 
 
@@ -42,12 +43,12 @@ class TestReadCsvBlocks:
     def test_cr_only_source_is_rejected(self, tmp_path: Path) -> None:
         path = _file(tmp_path, b"id,v\rfirst,1\rsecond,2\r")
         with pytest.raises(ReaderFormatError, match="line ending"):
-            csv_header(path, context=_CONTEXT)
+            csv_header(path)
 
     def test_rejects_bare_cr_in_data_after_lf_header(self, tmp_path: Path) -> None:
         path = _file(tmp_path, b"id,v\nfirst,1\rsecond,2\n")
         blocks = read_csv_blocks(
-            path, header=csv_header(path, context=_CONTEXT), schema=pa.schema({"id": pa.string()}), context=_CONTEXT
+            path, header=csv_header(path), schema=pa.schema({"id": pa.string()}), identity=_CONTEXT
         )
         with pytest.raises(ReaderFormatError, match="bare carriage return"):
             blocks.compute()
@@ -57,9 +58,9 @@ class TestReadCsvBlocks:
         path = _file(tmp_path, "id,v\nfirst,1\n\ufeffsecond,2\n".encode())
         result = read_csv_blocks(
             path,
-            header=csv_header(path, context=_CONTEXT),
+            header=csv_header(path),
             schema=pa.schema({"id": pa.string()}),
-            context=_CONTEXT,
+            identity=_CONTEXT,
             block_bytes=block_bytes,
         ).compute()
         assert result["id"].tolist() == ["first", "\ufeffsecond"]
@@ -85,7 +86,7 @@ class TestReadCsvBlocks:
         path = _file(tmp_path, b"id,gene,x\n" + token + b",A,0\n")
 
         frame = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"id": kind, "gene": pa.string()}), context=_CONTEXT
+            path, header=_HEADER, schema=pa.schema({"id": kind, "gene": pa.string()}), identity=_CONTEXT
         )
         result = frame.compute()
 
@@ -109,13 +110,12 @@ class TestReadCsvBlocks:
     )
     def test_arrow_grammar_rejects_only_when_computed(self, tmp_path: Path, token: bytes, kind: pa.DataType) -> None:
         path = _file(tmp_path, b"id,gene,x\n" + token + b",A,0\n")
-        frame = read_csv_blocks(path, header=_HEADER, schema=pa.schema({"id": kind}), context=_CONTEXT)
+        frame = read_csv_blocks(path, header=_HEADER, schema=pa.schema({"id": kind}), identity=_CONTEXT)
 
         with pytest.raises(ReaderFormatError) as caught:
             frame.compute()
 
-        assert caught.value.context == _CONTEXT
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert isinstance(caught.value.__cause__, pa.ArrowInvalid)
 
     @pytest.mark.parametrize("payload", [b"id,gene,x\n", b"id,gene,x"])
@@ -123,7 +123,7 @@ class TestReadCsvBlocks:
         path = _file(tmp_path, payload)
         types = {"id": pa.uint64(), "x": pa.float64()}
 
-        frame = read_csv_blocks(path, header=_HEADER, schema=pa.schema(types), context=_CONTEXT)
+        frame = read_csv_blocks(path, header=_HEADER, schema=pa.schema(types), identity=_CONTEXT)
 
         result = frame.compute()
         assert frame.npartitions == 1
@@ -134,7 +134,7 @@ class TestReadCsvBlocks:
         path = _file(tmp_path, b'\xef\xbb\xbfid,gene,x\r\n001,"say ""hi""",0\r\n002,"A,B",1')
 
         result = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"gene": pa.string(), "id": pa.string()}), context=_CONTEXT
+            path, header=_HEADER, schema=pa.schema({"gene": pa.string(), "id": pa.string()}), identity=_CONTEXT
         ).compute()
 
         assert list(result.columns) == ["gene", "id"]
@@ -154,12 +154,11 @@ class TestReadCsvBlocks:
 
         for block_bytes in range(4, path.stat().st_size + 2):
             frame = read_csv_blocks(
-                path, header=_HEADER, schema=pa.schema({"id": pa.string()}), context=_CONTEXT, block_bytes=block_bytes
+                path, header=_HEADER, schema=pa.schema({"id": pa.string()}), identity=_CONTEXT, block_bytes=block_bytes
             )
             with pytest.raises(ReaderFormatError, match="odd number of double quotes") as raised:
                 frame.compute(scheduler="synchronous")
-            assert raised.value.context == _CONTEXT
-            assert raised.value.path == path
+            assert any(str(path) in note for note in raised.value.__notes__)
             assert any(repr(line) in str(raised.value) for line in lines)
 
     def test_paired_quotes_give_the_same_records_at_every_block_size(self, tmp_path: Path) -> None:
@@ -169,7 +168,11 @@ class TestReadCsvBlocks:
 
         for block_bytes in range(4, path.stat().st_size + 2):
             frame = read_csv_blocks(
-                path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), context=_CONTEXT, block_bytes=block_bytes
+                path,
+                header=_HEADER,
+                schema=pa.schema({"gene": pa.string()}),
+                identity=_CONTEXT,
+                block_bytes=block_bytes,
             )
             assert frame.compute(scheduler="synchronous")["gene"].tolist() == expected
 
@@ -178,7 +181,7 @@ class TestReadCsvBlocks:
         opened = mocker.spy(type(path), "open")
 
         frame = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"gene": pa.string(), "x": pa.string()}), context=_CONTEXT
+            path, header=_HEADER, schema=pa.schema({"gene": pa.string(), "x": pa.string()}), identity=_CONTEXT
         )
 
         assert all(call.args[0] != path for call in opened.call_args_list)
@@ -195,14 +198,14 @@ class TestReadCsvBlocks:
         path = _file(tmp_path, b"id,gene,x\n" + b"".join(rows))
         types = {"x": pa.float64()}
         whole = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"id": pa.string(), "gene": pa.string(), **types}), context=_CONTEXT
+            path, header=_HEADER, schema=pa.schema({"id": pa.string(), "gene": pa.string(), **types}), identity=_CONTEXT
         )
 
         frame = read_csv_blocks(
             path,
             header=_HEADER,
             schema=pa.schema({"id": pa.string(), "gene": pa.string(), **types}),
-            context=_CONTEXT,
+            identity=_CONTEXT,
             block_bytes=block_bytes,
         )
         partitions = _partitions(frame)
@@ -222,7 +225,7 @@ class TestReadCsvBlocks:
         path = _file(tmp_path, b"id,gene,x\n1,A,0\n2," + b"G" * 100 + b",1\n3,C,2\n")
 
         frame = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"id": pa.string()}), context=_CONTEXT, block_bytes=16
+            path, header=_HEADER, schema=pa.schema({"id": pa.string()}), identity=_CONTEXT, block_bytes=16
         )
         partitions = _partitions(frame)
 
@@ -232,7 +235,7 @@ class TestReadCsvBlocks:
     def test_exact_record_boundaries_and_last_record_without_lf(self, tmp_path: Path) -> None:
         path = _file(tmp_path, b"id,x\r\n1,1\r\n2,2\r\n3,3\r\n4,4")
         frame = read_csv_blocks(
-            path, header=("id", "x"), schema=pa.schema({"id": pa.uint64()}), context=_CONTEXT, block_bytes=6
+            path, header=("id", "x"), schema=pa.schema({"id": pa.uint64()}), identity=_CONTEXT, block_bytes=6
         )
 
         assert frame.get_partition(3).compute()["id"].tolist() == [4]
@@ -245,11 +248,11 @@ class TestReadCsvBlocks:
         header_bytes = ",".join(columns).encode() + b"\r\n"
         values = ",".join(map(str, range(len(columns)))).encode()
         path = _file(tmp_path, header_bytes + values)
-        header = csv_header(path, context=_CONTEXT)
+        header = csv_header(path)
         projected = tuple(range(31_999, 0, -31))
         schema = pa.schema([(columns[index], pa.uint16()) for index in projected])
 
-        frame = read_csv_blocks(path, header=header, schema=schema, context=_CONTEXT, block_bytes=64 * 1024)
+        frame = read_csv_blocks(path, header=header, schema=schema, identity=_CONTEXT, block_bytes=64 * 1024)
         parts = _partitions(frame)
 
         assert len(header_bytes) > 1024 * 1024
@@ -265,25 +268,28 @@ class TestReadCsvBlocks:
     def test_long_record_keeps_its_projected_identity(self, tmp_path: Path, block_bytes: int, ending: bytes) -> None:
         path = _file(tmp_path, b"id,gene,x\nfirst," + b"A" * 900_000 + b",0\nlast," + b"G" * 2_200_000 + b",1" + ending)
         frame = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"id": pa.string()}), context=_CONTEXT, block_bytes=block_bytes
+            path, header=_HEADER, schema=pa.schema({"id": pa.string()}), identity=_CONTEXT, block_bytes=block_bytes
         )
         assert frame.compute()["id"].tolist() == ["first", "last"]
 
-    @pytest.mark.parametrize("record", [b"1,A\n", b"1,A,0,extra\n"])
-    def test_unprojected_record_width_errors_only_when_its_partition_runs(self, tmp_path: Path, record: bytes) -> None:
+    @pytest.mark.parametrize(("record", "scheduler"), [(b"1,A\n", "processes"), (b"1,A,0,extra\n", "synchronous")])
+    def test_unprojected_record_width_errors_only_when_its_partition_runs(
+        self, tmp_path: Path, record: bytes, scheduler: str
+    ) -> None:
         path = _file(tmp_path, b"id,gene,x\n" + b"0,A,0\n" * 4 + record)
         frame = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), context=_CONTEXT, block_bytes=16
+            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), identity=_CONTEXT, block_bytes=16
         )
 
         first = frame.partitions[0].compute()["gene"].tolist()
         assert first
         assert set(first) == {"A"}
         with pytest.raises(ReaderFormatError, match="malformed CSV") as raised:
-            frame.partitions[-1].compute()
+            frame.partitions[-1].compute(scheduler=scheduler, num_workers=1)
 
-        assert raised.value.context == _CONTEXT
-        assert raised.value.path == path
+        diagnostic = "".join(format_exception_only(raised.value))
+        assert str(path) in diagnostic
+        assert _CONTEXT.artifact in diagnostic
 
     def test_literal_glob_characters_in_the_path(self, tmp_path: Path) -> None:
         directory = tmp_path / "[roi]*?"
@@ -291,7 +297,7 @@ class TestReadCsvBlocks:
         path = _file(directory, b"id,gene,x\n1,A,0\n")
 
         result = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), context=_CONTEXT
+            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), identity=_CONTEXT
         ).compute()
 
         assert result["gene"].tolist() == ["A"]
@@ -309,7 +315,7 @@ class TestReadCsvBlocks:
             path = _file(directory, b"id,gene,x\n1,A,2\n")
 
         result = read_csv_blocks(
-            path, header=csv_header(path, context=_CONTEXT), schema=pa.schema({"gene": pa.string()}), context=_CONTEXT
+            path, header=csv_header(path), schema=pa.schema({"gene": pa.string()}), identity=_CONTEXT
         ).compute()
 
         assert result["gene"].tolist() == ["A"]
@@ -318,7 +324,7 @@ class TestReadCsvBlocks:
     def test_unavailable_source_retains_os_error_and_context(self, tmp_path: Path, *, delayed: bool) -> None:
         path = _file(tmp_path, b"id,gene,x\n1,A,2\n")
         schema = pa.schema({"gene": pa.string()})
-        construct = partial(read_csv_blocks, path, header=_HEADER, schema=schema, context=_CONTEXT)
+        construct = partial(read_csv_blocks, path, header=_HEADER, schema=schema, identity=_CONTEXT)
         read = construct().compute if delayed else construct
         path.unlink()
 
@@ -327,7 +333,7 @@ class TestReadCsvBlocks:
 
         assert caught.value.errno == errno.ENOENT
         assert caught.value.filename == str(path)
-        assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
+        assert any("transcripts" in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("method", ["seek", "read", "readline"])
     def test_delayed_io_error_preserves_context_and_closes_source(
@@ -336,7 +342,7 @@ class TestReadCsvBlocks:
         payload = b"id,gene,x\n" + b"1,A,2\n" * 8
         path = _file(tmp_path, payload)
         frame = read_csv_blocks(
-            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), context=_CONTEXT, block_bytes=16
+            path, header=_HEADER, schema=pa.schema({"gene": pa.string()}), identity=_CONTEXT, block_bytes=16
         )
         source = io.BytesIO(payload)
         failure = OSError(errno.EIO, "injected read failure", str(path))
@@ -347,5 +353,6 @@ class TestReadCsvBlocks:
             frame.get_partition(0).compute()
 
         assert caught.value is failure
-        assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=path)}."]
+        assert caught.value.filename == str(path)
+        assert any("transcripts" in note for note in caught.value.__notes__)
         assert source.closed

@@ -15,7 +15,7 @@ import pyarrow as pa
 from anndata import AnnData
 from spatialdata.models import TableModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers.macsima._schemas import CHANNEL_SCHEMA
 
@@ -41,5 +41,6 @@ def make_channel_table(names: Sequence[str], rows: Sequence[ChannelMetadata]) ->
     }
 
     var = pd.DataFrame(columns, index=pd.Index(names))
-    prepare_anndata_dataframe(var, context=ReaderErrorContext("macsima", "channel table"), allow_float_nulls=True)
+    with reading(SourceIdentity("macsima", "channel table")):
+        prepare_anndata_dataframe(var, allow_float_nulls=True)
     return TableModel.parse(AnnData(var=var))

@@ -12,7 +12,6 @@ import pytest
 
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
-from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, METRICS, MORAN
 from spatialdata_io.readers.curio._schemas import cluster_feature_types, metric_types, moran_types, validate_h5ad
 
 if TYPE_CHECKING:
@@ -62,21 +61,18 @@ class TestReportTypes:
 
     @pytest.mark.parametrize("columns", [("gene",), ("gene", ""), ("id", "I\0x"), ("i\0d", "I"), ("id", "zarr.json")])
     def test_missing_or_unstorable_statistics(self, tmp_path: Path, columns: tuple[str, ...]) -> None:
-        with pytest.raises(ReaderFormatError) as error:
+        with pytest.raises(ReaderFormatError):
             moran_types(columns, ArtifactFile(tmp_path / "stats"))
-        assert error.value.context == MORAN
 
     @pytest.mark.parametrize("name", ["", "_index", ".", "..", "p/q", "zarr.json"])
     def test_unstorable_report_headers(self, tmp_path: Path, name: str) -> None:
-        with pytest.raises(ReaderFormatError) as error:
+        with pytest.raises(ReaderFormatError):
             cluster_feature_types(("gene", "cluster", name), ArtifactFile(tmp_path / "report"))
-        assert error.value.context == CLUSTER_FEATURES
 
     def test_no_positional_metric_fallback(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "metrics")
         with pytest.raises(ReaderFormatError) as caught:
             metric_types(("Metric", "Description", "Category"), path)
-        assert caught.value.context == METRICS
-        assert caught.value.path == path
-        assert "Description" in caught.value.found
-        assert "Value" in caught.value.expected
+        assert any(str(path) in note for note in caught.value.__notes__)
+        assert "Description" in str(caught.value)
+        assert "Value" in str(caught.value)

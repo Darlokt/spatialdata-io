@@ -10,7 +10,6 @@ import pytest
 
 from spatialdata_io.readers._utils.counts import mtx
 from spatialdata_io.readers._utils.counts.mtx import MtxMember
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 if TYPE_CHECKING:
@@ -91,4 +90,4 @@ class TestMtxCounts:
         path = ArtifactFile(tmp_path / "matrix.mtx")
         path.write_text(f"%%MatrixMarket matrix coordinate integer general\n{dimensions}\n{records}\n")
         with pytest.raises(ValueError, match=reason):
-            mtx._mtx_counts(MtxMember(path, compressed=False), (1, 1), context=ReaderErrorContext("test", "counts"))
+            mtx._mtx_counts(MtxMember(path, compressed=False), (1, 1))

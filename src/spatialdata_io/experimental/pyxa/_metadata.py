@@ -34,7 +34,7 @@ import numpy as np
 from zarr.core.metadata import ArrayV3Metadata
 
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.image.units import NGFF_LENGTHS_UM, length_um
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.metadata.json import parse_json_object, read_json_object
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.experimental.pyxa._layout import MosaicSource
 
-MOSAIC_CONTEXT = ReaderErrorContext("pyxa", "mosaic")
+MOSAIC_CONTEXT = SourceIdentity("pyxa", "mosaic")
 _ARRAY_AXES = "tczyx"
 _ZARR_FORMAT = 3
 _MAX_JSON = 1024 * 1024
@@ -74,7 +74,10 @@ class _Level:
 
 def _invalid(path: Path, expected: str, found: str) -> ReaderFormatError:
     """Bind a mosaic metadata violation to its source store."""
-    return MOSAIC_CONTEXT.error(path, expected=expected, found=found)
+    message = f"Expected {expected}. Found {found}."
+    failure = ReaderFormatError(message)
+    add_source_note(failure, MOSAIC_CONTEXT, path)
+    return failure
 
 
 def _spatial_factors(axes: object, path: Path) -> tuple[tuple[Fraction, Fraction, Fraction], tuple[str, ...]]:
@@ -225,31 +228,32 @@ def _zip_grids(archive: ZipFile, selected: MosaicSource) -> MosaicGrids:
     if info.file_size > _MAX_JSON:
         raise _invalid(selected.path, "at most 1 MiB of group metadata", "oversized ZIP member")
 
-    levels, channels, assumed = _select(
-        parse_json_object(archive.read(root), context=MOSAIC_CONTEXT, path=selected.path), selected
-    )
-    wrapper = root.removesuffix("zarr.json")
-    keys = dict.fromkeys(level.key for level in levels.values())
+    with reading(MOSAIC_CONTEXT, selected.path):
+        levels, channels, assumed = _select(parse_json_object(archive.read(root)), selected)
+        wrapper = root.removesuffix("zarr.json")
+        keys = dict.fromkeys(level.key for level in levels.values())
 
-    # Range reads within a selected array require uncompressed, unencrypted
-    # ZIP members with unambiguous names, including its chunks and shards.
-    headers = {f"{wrapper}{key}/zarr.json" for key in keys}
-    pixels = f"{wrapper}{levels[selected.image_level].key}/" if selected.image_level is not None else None
-    seen: set[str] = set()
-    for member in archive.infolist():
-        if member.filename in headers or (pixels is not None and member.filename.startswith(pixels)):
-            if member.filename in seen or member.compress_type != ZIP_STORED or member.flag_bits & 1:
-                raise _invalid(selected.path, "unique, stored and unencrypted selected ZIP members", member.filename)
-            seen.add(member.filename)
+        # Range reads within a selected array require uncompressed, unencrypted
+        # ZIP members with unambiguous names, including its chunks and shards.
+        headers = {f"{wrapper}{key}/zarr.json" for key in keys}
+        pixels = f"{wrapper}{levels[selected.image_level].key}/" if selected.image_level is not None else None
+        seen: set[str] = set()
+        for member in archive.infolist():
+            if member.filename in headers or (pixels is not None and member.filename.startswith(pixels)):
+                if member.filename in seen or member.compress_type != ZIP_STORED or member.flag_bits & 1:
+                    raise _invalid(
+                        selected.path, "unique, stored and unencrypted selected ZIP members", member.filename
+                    )
+                seen.add(member.filename)
 
-    arrays: dict[str, ZarrArraySource] = {}
-    for key in keys:
-        internal = wrapper + key
-        leaf = f"{internal}/zarr.json"
-        if leaf not in seen or archive.getinfo(leaf).file_size > _MAX_JSON:
-            raise _invalid(selected.path, "a selected array with at most 1 MiB metadata", leaf)
-        header = parse_json_object(archive.read(leaf), context=MOSAIC_CONTEXT, path=selected.path)
-        arrays[key] = _array_source(selected, internal, header)
+        arrays: dict[str, ZarrArraySource] = {}
+        for key in keys:
+            internal = wrapper + key
+            leaf = f"{internal}/zarr.json"
+            if leaf not in seen or archive.getinfo(leaf).file_size > _MAX_JSON:
+                raise _invalid(selected.path, "a selected array with at most 1 MiB metadata", leaf)
+            header = parse_json_object(archive.read(leaf))
+            arrays[key] = _array_source(selected, internal, header)
 
     return _grids(selected, arrays, levels, channels, assumed)
 
@@ -259,8 +263,10 @@ def _directory_grids(selected: MosaicSource, root: DatasetRoot) -> MosaicGrids:
 
     def header_at(key: str) -> dict[str, object]:
         """Open and read one contained metadata file up to the inspection limit."""
-        file = root.file(key, context=MOSAIC_CONTEXT)
-        return read_json_object(file, context=MOSAIC_CONTEXT, max_bytes=_MAX_JSON)
+        with reading(MOSAIC_CONTEXT):
+            file = root.file(key)
+        with reading(MOSAIC_CONTEXT, file):
+            return read_json_object(file, max_bytes=_MAX_JSON)
 
     levels, channels, assumed = _select(header_at("zarr.json"), selected)
     arrays = {
@@ -354,7 +360,7 @@ def inspect_mosaic(selected: MosaicSource) -> MosaicGrids:
         except BadZipFile as error:
             raise _invalid(selected.path, "a readable mosaic ZIP", str(error)) from error
         except OSError as error:
-            add_reader_context(error, context=MOSAIC_CONTEXT, path=selected.path)
+            add_source_note(error, MOSAIC_CONTEXT, selected.path)
             raise
 
     if grids.assumed_um_axes:

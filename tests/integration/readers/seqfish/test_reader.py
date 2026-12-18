@@ -198,7 +198,7 @@ class TestSeqfish:
         with Callback(pretask=tasks), pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as caught:
             seqfish(root, elements=("transcripts",))
         tasks.assert_not_called()
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("encoding", [None, "WKB"])
     def test_exact_unsigned_ids_and_polygon_parts(self, tmp_path: Path, encoding: Literal["WKB"] | None) -> None:

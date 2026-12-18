@@ -9,13 +9,12 @@ without axis metadata. Both readings follow one contract:
   as a singleton, and any other extra axis fails;
 - a failure is malformed content when the file declared the axes
   (``ReaderFormatError`` chained from the normalization error) and a caller
-  error when ``data_axes`` named them (the ``ValueError`` itself, with a note
-  naming the reader context and file);
+  error when ``data_axes`` named them (the original ``ValueError``);
 - channel names follow ``channel_source``: ``r, g, b(, a)`` for declared RGB(A)
   samples, else OME names when the channel axis is the declared OME channel or
   samples axis, else ``None`` for positional names.
 
-Readers keep their file and series selection, contexts, pyramid validation,
+Readers keep their file and series selection, pyramid validation,
 transformations and element names.
 """
 
@@ -23,14 +22,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import channel_names
 
 if TYPE_CHECKING:
     import dask.array as da
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.raster import LazyRaster
     from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
 
@@ -38,13 +36,7 @@ _CYX = ("c", "y", "x")
 _EXPECTED_AXES = "Y and X axes with at most one channel or samples axis and only singleton other axes"
 
 
-def normalize_cyx_image(
-    raster: LazyRaster | TiffRaster,
-    data_axes: str | None,
-    /,
-    *,
-    context: ReaderErrorContext,
-) -> tuple[da.Array, list[str] | None]:
+def normalize_cyx_image(raster: LazyRaster | TiffRaster, data_axes: str | None, /) -> tuple[da.Array, list[str] | None]:
     """Return a raster as lazy ``c, y, x`` pixels and its channel coordinates.
 
     Parameters
@@ -55,8 +47,6 @@ def normalize_cyx_image(
         A caller's override of the stored axes, validated by
         ``validate_data_axes`` (any letter case), or ``None`` for the axes the
         file declares.
-    context
-        Owning reader and artifact, for both axis and OME channel errors.
 
     Returns
     -------
@@ -76,8 +66,7 @@ def normalize_cyx_image(
         the channel axis are corrupt (a count mismatch or repeated IDs).
     ValueError
         If ``data_axes`` does not fit the file (another rank, or a
-        non-singleton axis outside ``c, y, x``), with a note naming
-        ``context`` and the raster source path.
+        non-singleton axis outside ``c, y, x``).
 
     Notes
     -----
@@ -93,8 +82,8 @@ def normalize_cyx_image(
         )
     except ValueError as error:
         if data_axes is not None:
-            add_reader_context(error, context=context, path=raster.path)
             raise
-        raise context.error(raster.path, found=str(error), expected=_EXPECTED_AXES) from error
+        message = f"Expected {_EXPECTED_AXES}. Found {error!s}."
+        raise ReaderFormatError(message) from error
 
-    return data, channel_names(raster, source, count=int(data.shape[0]), context=context)
+    return data, channel_names(raster, source, count=int(data.shape[0]))

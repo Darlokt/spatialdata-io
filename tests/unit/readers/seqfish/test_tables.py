@@ -133,9 +133,8 @@ class TestReadTable:
 
     def test_records_must_fit_one_batch(self, tmp_path: Path, mocker: MockerFixture) -> None:
         mocker.patch.object(seqfish_tables, "_BATCH_BYTES", 1024)
-        with pytest.raises(ReaderFormatError, match="straddles two block boundaries") as caught:
+        with pytest.raises(ReaderFormatError, match="straddles two block boundaries"):
             _table(*_sources(tmp_path, ",A\n1," + "0" * 2048 + "\n"))
-        assert caught.value.context.artifact == "CellxGene"
 
     @pytest.mark.parametrize(("large", "dtype"), [(2**24, "float32"), (2**24 + 2, "float64"), (2**53, "float64")])
     def test_count_storage_boundaries_across_batches(
@@ -154,8 +153,7 @@ class TestReadTable:
     def test_completed_counts_reject_above_float64_integer_range(self, tmp_path: Path, value: int) -> None:
         with pytest.raises(ReaderFormatError, match=r"counts above 2\*\*53") as caught:
             _table(*_sources(tmp_path, f",A\n1,{value}\n2,0\n"))
-        assert caught.value.path == tmp_path / "counts.csv"
-        assert caught.value.context.artifact == "CellxGene"
+        assert any(str(tmp_path / "counts.csv") in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("counts", "found"),
@@ -170,9 +168,8 @@ class TestReadTable:
     def test_invalid_counts(self, tmp_path: Path, counts: str, found: str) -> None:
         with pytest.raises(ReaderFormatError) as caught:
             _table(*_sources(tmp_path, counts))
-        assert found in caught.value.found
-        assert caught.value.context.artifact == "CellxGene"
-        assert caught.value.path == tmp_path / "counts.csv"
+        assert found in str(caught.value)
+        assert any(str(tmp_path / "counts.csv") in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("cells", "found"),
@@ -190,9 +187,8 @@ class TestReadTable:
     def test_invalid_metadata(self, tmp_path: Path, cells: str, found: str) -> None:
         with pytest.raises(ReaderFormatError) as caught:
             _table(*_sources(tmp_path, cells=cells))
-        assert found in caught.value.found
-        assert caught.value.context.artifact == "CellCoordinates"
-        assert caught.value.path == tmp_path / "cells.csv"
+        assert found in str(caught.value)
+        assert any(str(tmp_path / "cells.csv") in note for note in caught.value.__notes__)
 
     def test_quoted_fields_and_multiline_annotations(self, tmp_path: Path) -> None:
         """Quoted names and numbers parse like unquoted ones; an ignored annotation may span lines."""

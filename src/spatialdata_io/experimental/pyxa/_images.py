@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 def read_image(grid: MosaicGrid, *, raster: RasterOptions) -> DataArray | DataTree:
     """Build the CZYX image with native samples and registration."""
     return Image3DModel.parse(
-        read_zarr(grid.array, context=MOSAIC_CONTEXT)[0],
+        read_zarr(grid.array, identity=MOSAIC_CONTEXT)[0],
         dims=("c", "z", "y", "x"),
         c_coords=list(grid.channels),
         transformations={"global": grid.transformation()},

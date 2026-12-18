@@ -27,12 +27,10 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.streams import csv_errors
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 _ARROW_BLOCK_BYTES = 1024 * 1024
@@ -66,9 +64,7 @@ def _paired_quotes(block: bytes | bytearray) -> bool:
     return quotes % 2 == 0
 
 
-def _csv_data_buffer(
-    block: bytes | bytearray, /, *, context: ReaderErrorContext, path: ArtifactFile
-) -> bytes | bytearray:
+def _csv_data_buffer(block: bytes | bytearray, /) -> bytes | bytearray:
     """Prepare headerless physical CSV records for Arrow without changing field values.
 
     A partition owner calls this on a complete record block before Arrow
@@ -76,7 +72,8 @@ def _csv_data_buffer(
     The input buffer is reused unless a literal initial U+FEFF needs protection.
     """
     if b"\r" in block and re.search(rb"\r(?!\n)", block):
-        raise context.error(path, found="a bare carriage return in CSV records", expected="LF or CRLF line endings")
+        message = "Expected LF or CRLF line endings. Found a bare carriage return in CSV records."
+        raise ReaderFormatError(message)
     if not _paired_quotes(block):
         start = 0
         while start < len(block):
@@ -84,11 +81,11 @@ def _csv_data_buffer(
             end = len(block) if end < 0 else end
             if block.count(b'"', start, end) % 2:
                 preview = block[start : min(end, start + 80)].decode(errors="replace")
-                raise context.error(
-                    path,
-                    found=f"a line with an odd number of double quotes ({preview!r})",
-                    expected="one record per line with paired quotes; quoted fields cannot span lines",
+                message = (
+                    f"Expected one record per line with paired quotes; quoted fields cannot span lines. "
+                    f"Found a line with an odd number of double quotes ({preview!r})."
                 )
+                raise ReaderFormatError(message)
             start = end + 1
 
     # Arrow treats the start of each input as a possible file BOM. A blank
@@ -116,27 +113,24 @@ def parse_csv_records(
     *,
     header: Sequence[str],
     schema: pa.Schema,
-    context: ReaderErrorContext,
-    path: ArtifactFile,
 ) -> pd.DataFrame:
     """Parse a headerless block of complete physical CSV records for a lazy points partition.
 
     The owner supplies the source header and projected Arrow schema. Empty text
-    stays literal, and malformed records fail with their source context. The
+    stays literal, and malformed records raise ``ReaderFormatError``. The
     returned columns are Arrow-backed, including for an empty partition.
     """
     if not block:
         return _empty_frame(schema)
-    records = _csv_data_buffer(block, context=context, path=path)
+    records = _csv_data_buffer(block)
     size = _parser_block_size(records)
     try:
         options = pacsv.ReadOptions(column_names=list(header), block_size=size, use_threads=False)
     except OverflowError as error:
-        raise context.error(
-            path, found=f"a {size}-byte CSV record", expected="a record fitting an Arrow parser block"
-        ) from error
+        message = f"Expected a record fitting an Arrow parser block. Found a {size}-byte CSV record."
+        raise ReaderFormatError(message) from error
 
-    with pa.BufferReader(records) as source, csv_errors(context=context, path=path):
+    with pa.BufferReader(records) as source, csv_errors():
         table = pacsv.read_csv(
             source,
             read_options=options,

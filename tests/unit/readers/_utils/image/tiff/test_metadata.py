@@ -12,7 +12,7 @@ import tifffile
 from ome_types import OME
 from ome_types.model import Image, Pixels
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
+from spatialdata_io.readers._utils.errors import RasterFormatError
 from spatialdata_io.readers._utils.image.tiff.metadata import (
     _directory,
     _level_metadata,
@@ -31,9 +31,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.raster import SampleColor
 
 
-_RASTER_CONTEXT = ReaderErrorContext("test", "raster")
-
-
 class TestInspectTiff:
     """Reject invalid sources before opening tifffile metadata structures."""
 
@@ -42,10 +39,8 @@ class TestInspectTiff:
         path = tmp_path / "image.tif"
         path.write_bytes(signature)
 
-        with pytest.raises(RasterFormatError, match="signature") as caught:
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
-
-        assert caught.value.__notes__ == [f"While handling {_RASTER_CONTEXT.describe(path=path)}."]
+        with pytest.raises(RasterFormatError, match="signature"):
+            inspect_tiff(ArtifactFile(path))
 
 
 class TestInspectTiffIfRecognized:
@@ -56,28 +51,26 @@ class TestInspectTiffIfRecognized:
     ) -> None:
         path = ArtifactFile(tmp_path / "unlabelled")
         tifffile.imwrite(path, np.zeros((3, 4), dtype=np.uint16), byteorder=byteorder, bigtiff=bigtiff)
-        metadata = inspect_tiff_if_recognized(path, context=_RASTER_CONTEXT)
+        metadata = inspect_tiff_if_recognized(path)
         assert metadata is not None
         assert metadata.series[0].levels[0].shape == (3, 4)
 
     def test_other_signature(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "other")
         path.write_bytes(b"other")
-        assert inspect_tiff_if_recognized(path, context=_RASTER_CONTEXT) is None
+        assert inspect_tiff_if_recognized(path) is None
 
     def test_truncated_tiff_has_reader_context(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "short.tif")
         path.write_bytes(b"II*\x00")
-        with pytest.raises(struct.error) as error:
-            inspect_tiff_if_recognized(path, context=_RASTER_CONTEXT)
-        assert _RASTER_CONTEXT.describe(path=path) in error.value.__notes__[0]
+        with pytest.raises(struct.error):
+            inspect_tiff_if_recognized(path)
 
     def test_damaged_recognized_file(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "truncated")
         path.write_bytes(b"II+\0invalid")
-        with pytest.raises(tifffile.TiffFileError) as error:
-            inspect_tiff_if_recognized(path, context=_RASTER_CONTEXT)
-        assert str(path) in error.value.__notes__[0]
+        with pytest.raises(tifffile.TiffFileError):
+            inspect_tiff_if_recognized(path)
 
 
 class TestLevelMetadata:
@@ -155,7 +148,7 @@ class TestSampleColor:
             compression=compression,
         )
 
-        level = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT).series[0].levels[0]
+        level = inspect_tiff(ArtifactFile(path)).series[0].levels[0]
 
         assert level.axes == (("Y", "X") if count == 1 else ("Y", "X", "S"))
         assert level.color == color
@@ -167,7 +160,7 @@ class TestSampleColor:
             writer.write(planes, photometric="rgb", planarconfig="separate", tile=(16, 16), subifds=1)
             writer.write(planes[:, ::2, ::2], photometric="rgb", planarconfig="separate", tile=(16, 16), subfiletype=1)
 
-        levels = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT).series[0].levels
+        levels = inspect_tiff(ArtifactFile(path)).series[0].levels
 
         assert [(level.axes, level.color) for level in levels] == [(("S", "Y", "X"), "rgb")] * 2
 
@@ -182,7 +175,7 @@ class TestSampleColor:
             compression="jpeg",
         )
 
-        level = inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT).series[0].levels[0]
+        level = inspect_tiff(ArtifactFile(path)).series[0].levels[0]
 
         assert level.axes == ("S", "Y", "X")
         assert level.color is None
@@ -204,10 +197,8 @@ class TestParseOmeXml:
         )
         tifffile.imwrite(path, np.zeros((2, 3), dtype=np.uint8), description=description, metadata=None)
 
-        with pytest.raises(RasterFormatError, match="Cannot parse OME metadata") as caught:
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
-
-        assert caught.value.__notes__ == [f"While handling {_RASTER_CONTEXT.describe(path=path)}."]
+        with pytest.raises(RasterFormatError, match="Cannot parse OME metadata"):
+            inspect_tiff(ArtifactFile(path))
 
 
 class TestValidateOmeImages:
@@ -219,7 +210,7 @@ class TestValidateOmeImages:
         mocker.patch("spatialdata_io.readers._utils.image.tiff.metadata.parse_ome_xml", return_value=ome)
 
         with pytest.raises(RasterFormatError, match="declares 2 images, but tifffile discovered 1 image series"):
-            inspect_tiff(ArtifactFile(path), context=_RASTER_CONTEXT)
+            inspect_tiff(ArtifactFile(path))
 
 
 def test_virtual_plane_uses_the_shared_directory(tmp_path: Path) -> None:

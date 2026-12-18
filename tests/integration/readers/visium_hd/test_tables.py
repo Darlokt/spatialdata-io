@@ -14,7 +14,7 @@ from spatialdata.models import get_table_keys
 from xarray import DataArray
 
 from spatialdata_io import visium_hd
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests._assertions import json_object, numeric_array
 from tests.integration._tables import assert_table_roundtrip
 from tests.integration.readers.visium_hd._fixtures import (
@@ -136,8 +136,7 @@ class TestCountMatrices:
         with pytest.raises(ReaderFormatError, match=r"repeated \(barcode, feature\)") as caught:
             visium_hd(bundle.root, elements=("bins",) if kind == "filtered" else ("nucleus_table",))
 
-        assert caught.value.path == path
-        assert caught.value.context.reader == "visium_hd"
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(("kind", "reason"), [("raw", "off-tissue"), ("probe", "probe identifiers")])
     def test_wrong_filtered_matrix(self, tmp_path: Path, kind: str, reason: str) -> None:
@@ -148,7 +147,7 @@ class TestCountMatrices:
         shutil.copyfile(source, filtered)
         with pytest.raises(ReaderFormatError, match=reason) as error:
             visium_hd(tmp_path, elements=("bins",))
-        assert error.value.path == filtered
+        assert any(str(filtered) in note for note in error.value.__notes__)
 
     def test_raw_bin_order_and_selection(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, segmented=False)
@@ -173,8 +172,7 @@ class TestProbeCounts:
         with pytest.raises(ReaderFormatError, match=r"/matrix/features/id.*embedded NUL") as error:
             visium_hd(tmp_path, elements=("bins",), bin_sizes=(2,), bin_counts="raw_probe")
 
-        assert error.value.path == path
-        assert error.value.context == ReaderErrorContext("visium_hd", "raw probe count matrix", "3.0.0")
+        assert any(str(path) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("values", [[b"p", b"q"], [True, False]], ids=["text", "boolean"])
     def test_extra_tag_cannot_supply_probe_ids(self, tmp_path: Path, values: list[bytes] | list[bool]) -> None:
@@ -188,8 +186,7 @@ class TestProbeCounts:
         with pytest.raises(ReaderFormatError, match="'probe_ids' conflicts") as error:
             visium_hd(tmp_path, elements=("bins",), bin_sizes=(2,), bin_counts="raw_probe")
 
-        assert error.value.path == path
-        assert error.value.context == ReaderErrorContext("visium_hd", "raw probe count matrix", "3.0.0")
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_native_probe_points(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, sizes=(2,), segmented=False)
@@ -297,5 +294,4 @@ class TestProbeCounts:
         with pytest.raises(ReaderFormatError, match="conflicts with the stored probe names") as error:
             visium_hd(bundle.root, bin_sizes=(2,), bin_counts="raw_probe")
 
-        assert error.value.path == path
-        assert error.value.context == ReaderErrorContext("visium_hd", "raw probe count matrix", "3.0.0")
+        assert any(str(path) in note for note in error.value.__notes__)

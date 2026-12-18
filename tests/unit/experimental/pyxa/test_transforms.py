@@ -11,7 +11,7 @@ from numpy.testing import assert_array_equal
 
 from spatialdata_io.experimental.pyxa._schemas import BoundarySource
 from spatialdata_io.experimental.pyxa._transforms import MosaicGrid, SegmentationCalibration, calibrate, sampling_grid
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 class TestCalibrate:
-    def test_signed_anisotropic_scales_and_unobserved_axis(self, tmp_path: Path) -> None:
+    def test_signed_anisotropic_scales_and_unobserved_axis(self) -> None:
         frame = pd.DataFrame(
             {
                 "X_pixels": [-2.0, 4.0],
@@ -31,9 +31,9 @@ class TestCalibrate:
                 "Z_um": [0.0, 0.0],
             }
         )
-        assert calibrate(frame, ArtifactFile(tmp_path / "cells")) == SegmentationCalibration(0.25, 2.0, None)
+        assert calibrate(frame) == SegmentationCalibration(0.25, 2.0, None)
         frame["Z_pixels"], frame["Z_um"] = 2.0, 3.0
-        assert calibrate(frame, ArtifactFile(tmp_path / "cells")).z is None
+        assert calibrate(frame).z is None
 
     @pytest.mark.parametrize(
         ("px", "um"),
@@ -46,23 +46,19 @@ class TestCalibrate:
             ([1e-310, 2e-310], [2.0, 4.0]),
         ],
     )
-    def test_rejects_offset_or_unphysical_scale(self, tmp_path: Path, px: list[float], um: list[float]) -> None:
+    def test_rejects_offset_or_unphysical_scale(self, px: list[float], um: list[float]) -> None:
         data = pd.DataFrame({"X_pixels": px, "X_um": um})
         with pytest.raises(ReaderFormatError, match="positive through-origin X"):
-            calibrate(data, ArtifactFile(tmp_path / "cells"))
+            calibrate(data)
 
-    def test_checks_a_late_centroid(self, tmp_path: Path) -> None:
+    def test_checks_a_late_centroid(self) -> None:
         pixels = np.arange(65_540, dtype=np.float64)
         observed = pixels * 0.1
         observed[-2] += 1e-8
-        with pytest.raises(ReaderFormatError, match="inconsistent paired") as error:
+        with pytest.raises(ReaderFormatError, match="inconsistent paired"):
             calibrate(
                 pd.DataFrame({"X_pixels": pixels, "X_um": observed}),
-                ArtifactFile(tmp_path / "cells"),
-                context=ReaderErrorContext("pyxa", "cell metadata", "v12"),
             )
-        assert error.value.context.artifact == "cell metadata"
-        assert error.value.context.detected_version == "v12"
 
 
 class TestSamplingGrid:
@@ -121,4 +117,4 @@ class TestSamplingGrid:
         with pytest.raises(ReaderFormatError, match="outside the native coordinate range") as caught:
             sampling_grid(mosaic, calibration, BoundarySource(path))
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)

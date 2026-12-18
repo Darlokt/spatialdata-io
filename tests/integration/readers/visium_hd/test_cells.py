@@ -111,7 +111,7 @@ class TestAggregateNuclei:
         mapping.write_bytes(b"not parquet")
         with pytest.raises(ReaderFormatError, match="barcode mappings") as error:
             _aggregate(raw, mapping, population)
-        assert error.value.path == mapping
+        assert any(str(mapping) in note for note in error.value.__notes__)
         assert isinstance(error.value.__cause__, pa.ArrowInvalid)
 
     @pytest.mark.parametrize("fail", [False, True])
@@ -238,5 +238,4 @@ class TestAggregateNuclei:
         mocker.patch("spatialdata_io.readers.visium_hd._cells._BATCH_SIZE", 2)
         with pytest.raises(ReaderFormatError, match=message) as error:
             _aggregate(raw, mapping, population)
-        assert str(mapping) in str(error.value)
-        assert VERSION in str(error.value)
+        assert any(VERSION in note and str(mapping) in note for note in error.value.__notes__)

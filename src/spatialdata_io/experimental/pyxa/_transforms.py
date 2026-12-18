@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from spatialdata.transformations import Identity, Scale, Sequence, Translation
 
-from spatialdata_io.experimental.pyxa._schemas import METADATA_CONTEXT
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -35,9 +35,7 @@ if TYPE_CHECKING:
     from spatialdata.transformations import BaseTransformation
 
     from spatialdata_io.experimental.pyxa._schemas import BoundarySource
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 
 _CALIBRATION_ROWS = 65_536
@@ -79,9 +77,7 @@ class SegmentationCalibration:
         return {"global": Scale([self.x, self.y], axes=("x", "y"))}
 
 
-def calibrate(
-    metadata: pd.DataFrame, path: ArtifactFile, *, context: ReaderErrorContext = METADATA_CONTEXT
-) -> SegmentationCalibration:
+def calibrate(metadata: pd.DataFrame) -> SegmentationCalibration:
     """Check all paired centroids against one positive through-origin scale on each axis.
 
     Check every coordinate pair, including constant axes where a scale
@@ -106,11 +102,11 @@ def calibrate(
                 predicted = scale * pixels[start:stop]
                 tolerance = 8 * np.finfo(np.float64).eps * np.maximum(1, np.maximum(np.abs(actual), np.abs(predicted)))
                 if not valid or not np.isfinite(predicted).all() or np.any(np.abs(predicted - actual) > tolerance):
-                    raise context.error(
-                        path,
-                        expected=f"a positive through-origin {axis} pixel to micrometre scale",
-                        found="inconsistent paired centroid coordinates",
+                    message = (
+                        f"Expected a positive through-origin {axis} pixel to micrometre scale. "
+                        f"Found inconsistent paired centroid coordinates."
                     )
+                    raise ReaderFormatError(message)
 
         return None if pixels[low] == pixels[high] else float(scale)
 
@@ -141,21 +137,22 @@ class SamplingGrid:
 
 def sampling_grid(grid: MosaicGrid, calibration: SegmentationCalibration, source: BoundarySource) -> SamplingGrid:
     """Require three calibrated axes, finite XY and Z slab indices within the int64 range."""
-    if calibration.z is None or calibration.y is None or calibration.x is None:
-        raise source.context.error(
-            source.path,
-            found="incomplete centroid calibration",
-            expected="verified positive segmentation scales along X, Y, and Z",
-        )
+    with reading(source.context, source.path):
+        if calibration.z is None or calibration.y is None or calibration.x is None:
+            message = (
+                "Expected verified positive segmentation scales along X, Y, and Z. "
+                "Found incomplete centroid calibration."
+            )
+            raise ReaderFormatError(message)
 
-    result = SamplingGrid(grid.shape, grid.spacing, grid.origin, (calibration.z, calibration.y, calibration.x))
-    with np.errstate(over="ignore", invalid="ignore"):
-        z, y, x = (result.extent(axis) for axis in range(3))
+        result = SamplingGrid(grid.shape, grid.spacing, grid.origin, (calibration.z, calibration.y, calibration.x))
+        with np.errstate(over="ignore", invalid="ignore"):
+            z, y, x = (result.extent(axis) for axis in range(3))
 
-    if any(not np.isfinite(axis).all() for axis in (z, y, x)) or z[0] < -(2**63) or z[-1] >= 2**63:
-        raise source.context.error(
-            source.path,
-            found="mosaic centres outside the native coordinate range",
-            expected="finite segmentation XY and signed int64 source slabs",
-        )
+        if any(not np.isfinite(axis).all() for axis in (z, y, x)) or z[0] < -(2**63) or z[-1] >= 2**63:
+            message = (
+                "Expected finite segmentation XY and signed int64 source slabs. "
+                "Found mosaic centres outside the native coordinate range."
+            )
+            raise ReaderFormatError(message)
     return result

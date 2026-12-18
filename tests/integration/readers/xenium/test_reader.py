@@ -188,7 +188,7 @@ class TestXenium:
         ):
             xenium(tmp_path, elements=("transcripts",))
         assert not tasks
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_legacy_gzip_transcripts(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_1_0, fx.Options(transcripts="csv"))
@@ -364,8 +364,8 @@ class TestXenium:
         with pytest.raises(ReaderFormatError, match=r"missing columns \['cell_area'\]") as caught:
             xenium(bundle.root)
 
-        assert caught.value.context.artifact == "cells table"
-        assert caught.value.context.detected_version == "6.0.0"
+        assert any("cells table" in note for note in caught.value.__notes__)
+        assert any("6.0.0" in note for note in caught.value.__notes__)
 
 
 class TestXeniumPathPolicy:

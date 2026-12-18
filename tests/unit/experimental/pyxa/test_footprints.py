@@ -140,7 +140,7 @@ class TestFootprints:
                 footprints=True,
                 policy="drop",
             )
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
         assert not list(footprint_workdir.iterdir())
 
     def test_disk_footprints_cleans_up_after_structural_error(self, tmp_path: Path, footprint_workdir: Path) -> None:

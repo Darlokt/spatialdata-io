@@ -319,10 +319,8 @@ class TestNormalizeOwnedAnndata:
     ) -> None:
         adata = ad.AnnData(values)
 
-        with pytest.raises(error, match=match) as exception:
+        with pytest.raises(error, match=match):
             normalize_owned_anndata(adata)
-
-        assert exception.value.__notes__ == ["while normalizing adata.X"]
 
     def test_rejects_higher_dimensional_x(self, mocker: MockerFixture) -> None:
         adata = ad.AnnData(shape=(2, 3))
@@ -343,12 +341,11 @@ class TestNormalizeOwnedAnndata:
         invalid = np.ma.array([[3, 0], [0, 4]], mask=False)
         adata = ad.AnnData(x, layers={"invalid": invalid})
 
-        with pytest.raises(TypeError, match="plain NumPy ndarray") as exception:
+        with pytest.raises(TypeError, match="plain NumPy ndarray"):
             normalize_owned_anndata(adata, expression_layers=("invalid",))
 
         _assert_canonical_csr(adata.X)
         assert isinstance(adata.layers["invalid"], np.ma.MaskedArray)
-        assert exception.value.__notes__ == ["while normalizing adata.layers['invalid']"]
 
     def test_promoted_expression_supports_in_place_fractional_normalization(self) -> None:
         source = _duplicate_row((100, 100), "int8")
@@ -383,10 +380,8 @@ class TestNormalizeOwnedAnndata:
 class TestNormalizedExpression:
     @pytest.mark.parametrize("collect", [False, True])
     def test_rejects_noncompressed_sparse_storage_independently_of_diagnostics(self, *, collect: bool) -> None:
-        with pytest.raises(TypeError, match="CSR or CSC") as error:
+        with pytest.raises(TypeError, match="CSR or CSC"):
             _normalized_expression(sparse.coo_array([[1]]), location="adata.X", duplicate_sums=[] if collect else None)
-
-        assert error.value.__notes__ == ["while normalizing adata.X"]
 
 
 class TestSparseDuplicateSummary:

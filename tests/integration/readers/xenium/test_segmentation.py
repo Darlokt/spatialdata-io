@@ -77,7 +77,7 @@ class TestSegmentation:
                 table_target=None,
                 invalid_geometries="drop",
             )
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_missing_ring_only_invalidates_a_boundary_link(self, tmp_path: Path) -> None:
         fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
@@ -131,7 +131,7 @@ class TestSegmentation:
         pq.write_table(cells.set_column(index, "nucleus_count", pa.array([999, 1, 2, 0])), path)
         with pytest.raises(ReaderFormatError, match="nucleus_count differing") as error:
             xenium(tmp_path, invalid_geometries="drop")
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
         pq.write_table(cells.set_column(index, "nucleus_count", pa.array([None, 1, 2, 0])), path)
         result = xenium(tmp_path, elements=("table",), table_target=None)
         assert pd.isna(result.tables["table"].obs["nucleus_count"].iloc[0])
@@ -280,7 +280,7 @@ class TestImportedSegmentation:
     def test_cells_only_import(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind="cells_only"))
 
-        with pytest.raises(ReaderFormatError, match="omit nucleus_boundaries from elements; found no polygons"):
+        with pytest.raises(ReaderFormatError, match="omit nucleus_boundaries from elements"):
             xenium(bundle.root)
         result = xenium(
             bundle.root,
@@ -300,9 +300,7 @@ class TestImportedSegmentation:
             pq.read_table(normal.root / "nucleus_boundaries.parquet"), imported.root / "nucleus_boundaries.parquet"
         )
 
-        with pytest.raises(ReaderFormatError, match="owned by other cells") as error:
+        with pytest.raises(ReaderFormatError, match="owned by other cells"):
             xenium(imported.root)
         with pytest.raises(ReaderFormatError, match="owned by other cells"):
             xenium(imported.root, elements="all")
-        assert error.value.context.reader == "xenium"
-        assert error.value.context.artifact == "nucleus boundaries"

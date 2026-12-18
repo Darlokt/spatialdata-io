@@ -14,7 +14,7 @@ from dask.callbacks import Callback
 from spatialdata.transformations import Affine, get_transformation
 from xarray import DataArray, DataTree
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.options import ImageOptions, make_image_options, make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._images import (
@@ -43,9 +43,6 @@ if TYPE_CHECKING:
     from typing import Literal
 
 
-_CONTEXT = ReaderErrorContext("visium_hd", "test image", VERSION)
-
-
 def _options(*, data_axes: str | None = None, tiff_series: int | None = None) -> ImageOptions:
     return make_image_options(data_axes=data_axes, tiff_series=tiff_series, scale_factors=(), chunks=(1, 16, 16))
 
@@ -65,12 +62,12 @@ def _bundle(root: Path) -> tuple[ImageLayout, SlideFrame, ScaleFactors, CytAssis
     assert layout.images is not None
     assert layout.feature_slice is not None
     assert layout.images.cytassist is not None
-    registration = read_source_metadata(layout.feature_slice, version=VERSION).cytassist
+    registration = read_source_metadata(layout.feature_slice).cytassist
     assert registration is not None
     return (
         layout.images,
         fit_slide_frame(layout.base_positions, (17, 17), version=VERSION)[0],
-        read_bin_scale_factors(layout.base_scale_factors, 2, version=VERSION),
+        read_bin_scale_factors(layout.base_scale_factors, 2),
         CytAssistImage(layout.images.cytassist, registration),
     )
 
@@ -111,11 +108,10 @@ class TestReadFullres:
         with tifffile.TiffWriter(path) as writer:
             writer.write(np.ones((8, 9), np.uint16))
             writer.write(np.ones((5, 6), np.uint16))
-        with pytest.raises(ReaderFormatError, match="found 2 TIFF series") as error:
+        with pytest.raises(ReaderFormatError, match="2 TIFF series") as error:
             _read_fullres(_source(path), _options(), version=VERSION)
-        assert error.value.context == ReaderErrorContext("visium_hd", "full-resolution image", VERSION)
-        assert error.value.path == path
-        assert error.value.expected == "one TIFF series or an explicit tiff_series selection"
+        assert any(str(path) in note for note in error.value.__notes__)
+        assert "one TIFF series or an explicit tiff_series selection" in str(error.value)
         assert _read_fullres(_source(path), _options(tiff_series=1), version=VERSION).pixels.shape == (1, 5, 6)
 
     def test_out_of_range_series_has_context(self, tmp_path: Path) -> None:
@@ -141,7 +137,7 @@ class TestReadFullres:
         path.write_bytes(b"unknown")
         with pytest.raises(ReaderFormatError, match=r"no TIFF signature and suffix '\.xyz'") as error:
             _read_fullres(_source(path), _options(), version=VERSION)
-        assert error.value.context.detected_version == VERSION
+        assert any(VERSION in note for note in error.value.__notes__)
 
     def test_unreadable_content_has_context(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "missing.tif")
@@ -162,8 +158,7 @@ class TestReadFullres:
         tifffile.imwrite(path, np.ones((2, 5, 7), np.uint16), photometric="minisblack", metadata={"axes": "ZYX"})
         with pytest.raises(ReaderFormatError, match="Axis 'z' has length 2") as error:
             _read_fullres(_source(path), _options(), version=VERSION)
-        assert error.value.context == ReaderErrorContext("visium_hd", "full-resolution image", VERSION)
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
         assert type(error.value.__cause__) is ValueError
 
     def test_unmappable_data_axes_are_a_caller_error_with_context(self, tmp_path: Path) -> None:
@@ -172,8 +167,8 @@ class TestReadFullres:
         with pytest.raises(ValueError, match="rank") as error:
             _read_fullres(_source(path), _options(data_axes="yx"), version=VERSION)
         assert type(error.value) is ValueError
-        context = ReaderErrorContext("visium_hd", "full-resolution image", VERSION)
-        assert error.value.__notes__ == [f"While handling {context.describe(path=path)}."]
+
+        assert any(str(path) in note for note in error.value.__notes__)
 
 
 class TestChannelNames:
@@ -318,7 +313,7 @@ class TestReadImages:
         selected = replace(layout, hires=layout.hires if has_hires else None)
         with pytest.raises(ReaderFormatError, match="full-resolution") as error:
             read_images(selected, frame, scales, source, _options(), version=VERSION)
-        assert error.value.path == (layout.hires if has_hires else layout.lowres)
+        assert any(str(layout.hires if has_hires else layout.lowres) in note for note in error.value.__notes__)
 
     def test_preview_must_fit_in_global_coordinates(self, tmp_path: Path) -> None:
         path = ArtifactFile(tmp_path / "lowres.png")
@@ -331,8 +326,7 @@ class TestReadImages:
         frame = replace(_identity_frame(), image_pixels_to_global=matrix)
         with pytest.raises(ReaderFormatError, match="finite global") as error:
             read_images(layout, frame, scales, None, _options(), version=VERSION)
-        assert error.value.context == ReaderErrorContext("visium_hd", "lowres image", VERSION)
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_preview_padding(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)
@@ -364,9 +358,8 @@ class TestReadImages:
         with tifffile.TiffWriter(source.path) as writer:
             writer.write(np.ones((8, 9), np.uint8))
             writer.write(np.ones((5, 6), np.uint8))
-        with pytest.raises(ReaderFormatError, match="expected one TIFF series; found 2 TIFF series") as error:
+        with pytest.raises(ReaderFormatError, match="2 TIFF series"):
             read_images(layout, frame, scales, source, _options(), version=VERSION)
-        assert error.value.context == ReaderErrorContext("visium_hd", "CytAssist image", VERSION)
 
     def test_cytassist_warp_failure_identifies_the_selected_image(self, tmp_path: Path) -> None:
         layout, frame, scales, source = _bundle(tmp_path)

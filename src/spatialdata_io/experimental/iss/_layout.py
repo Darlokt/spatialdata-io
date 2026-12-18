@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 
 if TYPE_CHECKING:
@@ -80,20 +80,24 @@ def discover_layout(  # noqa: PLR0913, RUF100
     can stand alone, but an expression table needs a separate mask file.
     """
     _validate_overrides(elements, fullres_image_file, cell_labels_file, table_file)
-    context = ReaderErrorContext("iss", "dataset layout")
-    root = DatasetRoot.open(path, context=context, path_policy=path_policy)
+    context = SourceIdentity("iss", "dataset layout")
+    with reading(context):
+        root = DatasetRoot.open(path, path_policy=path_policy)
 
     def source(role: Element, override: str | Path | None, default: str) -> ArtifactFile | None:
         """Resolve a caller override against the field root or require the published filename."""
-        artifact = ReaderErrorContext("iss", role)
+        artifact = SourceIdentity("iss", role)
         if elements != "all" and role not in elements:
             return None
         if override is not None:
-            return root.caller_file(override, context=artifact)
+            with reading(artifact):
+                return root.caller_file(override)
 
         if elements == "all":
-            return root.optional_file(default, context=artifact)
-        return root.file(default, context=artifact)
+            with reading(artifact):
+                return root.optional_file(default)
+        with reading(artifact):
+            return root.file(default)
 
     image = source("fullres_image", fullres_image_file, "raw.ome.tif")
     labels = source(LABELS, cell_labels_file, "label.ome.tif")
@@ -101,14 +105,21 @@ def discover_layout(  # noqa: PLR0913, RUF100
 
     if labels is None:
         if table is not None:
-            raise context.error(table, found="table without a mask", expected="cell_labels")
+            message = "Expected cell_labels. Found table without a mask."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, table)
+            raise failure
         if image is None:
-            raise context.error(root.path, found="no available elements", expected="an image or mask")
+            message = "Expected an image or mask. Found no available elements."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, root.path)
+            raise failure
         return ImageOnly(image)
 
     if image is not None and labels.samefile(image):
-        raise context.error(
-            labels, found=f"the same file as fullres_image {image}", expected="distinct image and cell label files"
-        )
+        message = f"Expected distinct image and cell label files. Found the same file as fullres_image {image}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, labels)
+        raise failure
 
     return SegmentedField(labels, image, table)

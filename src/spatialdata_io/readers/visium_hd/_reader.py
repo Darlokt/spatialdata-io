@@ -35,7 +35,7 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_image_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
@@ -164,22 +164,30 @@ def _selection(  # noqa: PLR0913 - Public product choices.
 def _metadata(layout: VisiumHDLayout) -> tuple[SourceMetadata | None, ScaleFactors, CytAssistImage | None]:
     """Check selected calibrations and registration prerequisites before a grid scan."""
     version = layout.identity.spaceranger_version
-    metadata = None if layout.feature_slice is None else read_source_metadata(layout.feature_slice, version=version)
+    metadata = None
+    if layout.feature_slice is not None:
+        with reading(SourceIdentity("visium_hd", "feature slice metadata", version), layout.feature_slice):
+            metadata = read_source_metadata(layout.feature_slice)
     cytassist = None
     if layout.images is not None and layout.images.cytassist is not None:
         if metadata is None or metadata.cytassist is None:
-            raise ReaderErrorContext("visium_hd", "CytAssist registration", version).error(
-                layout.feature_slice,
-                found="null CytAssist transform matrices",
-                expected="a non-null CytAssist matrix pair for requested image placement",
+            message = (
+                "Expected a non-null CytAssist matrix pair for requested image placement. "
+                "Found null CytAssist transform matrices."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(
+                failure, SourceIdentity("visium_hd", "CytAssist registration", version), layout.feature_slice
+            )
+            raise failure
         cytassist = CytAssistImage(layout.images.cytassist, metadata.cytassist)
 
-    scales = read_bin_scale_factors(layout.base_scale_factors, SPOT_PITCH_UM, version=version)
+    calibration = SourceIdentity("visium_hd", "scale factors", version)
+    with reading(calibration, layout.base_scale_factors):
+        scales = read_bin_scale_factors(layout.base_scale_factors, SPOT_PITCH_UM)
     for source in layout.coarse:
-        read_bin_scale_factors(
-            source.scale_factors, source.size_um, version=version, reference_pixel_size=scales.microns_per_pixel
-        )
+        with reading(calibration, source.scale_factors):
+            read_bin_scale_factors(source.scale_factors, source.size_um, reference_pixel_size=scales.microns_per_pixel)
 
     return metadata, scales, cytassist
 
@@ -193,7 +201,8 @@ def _raw_for_nuclei(layout: VisiumHDLayout, native: AlignedBin | None, shape: tu
         return native.counts
     version = layout.identity.spaceranger_version
     raw = read_counts(nuclei.raw, role="raw", version=version)
-    validate_bin_barcodes(raw.obs.index, SPOT_PITCH_UM, shape, raw.path, version=version)
+    with reading(SourceIdentity("visium_hd", "matrix barcodes", version), raw.path):
+        validate_bin_barcodes(raw.obs.index, SPOT_PITCH_UM, shape)
     return raw
 
 
@@ -202,7 +211,11 @@ def _native_reference(
 ) -> tuple[SlideFrame, tuple[int, int], AlignedBin | None]:
     """Fit the native grid, collecting rows only when a native matrix was selected."""
     version = layout.identity.spaceranger_version
-    shape = metadata.shape if metadata is not None else read_grid_shape(layout.base_positions, version=version)
+    if metadata is None:
+        with reading(SourceIdentity("visium_hd", "tissue positions", version), layout.base_positions):
+            shape = read_grid_shape(layout.base_positions)
+    else:
+        shape = metadata.shape
     source = layout.native
     counts = read_counts(source.path, role=source.role, version=version) if source else None
     frame, positions = fit_slide_frame(
@@ -235,15 +248,17 @@ def _deposit_reference(
     reference = layout.bins[0]
     version = layout.identity.spaceranger_version
     size = reference.size_um
-    shape = read_grid_shape(reference.positions, version=version)
+    with reading(SourceIdentity("visium_hd", "tissue positions", version), reference.positions):
+        shape = read_grid_shape(reference.positions)
 
     # Four points can determine a homography without testing its predictions.
     can_verify = min(shape) > 1 and shape[0] * shape[1] >= _MIN_VERIFIABLE_SITES
     if geometry == "source_points" or not can_verify:
         if geometry in ("labels", "squares"):
-            raise ReaderErrorContext("visium_hd", "coarse registration", version).error(
-                reference.positions, found=f"grid {shape}", expected="a two-dimensional grid with more than four sites"
-            )
+            message = f"Expected a two-dimensional grid with more than four sites. Found grid {shape}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, SourceIdentity("visium_hd", "coarse registration", version), reference.positions)
+            raise failure
         attrs.update(
             bin_geometry="source_points",
             registration_source="unregistered",

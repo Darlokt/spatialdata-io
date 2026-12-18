@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS, read_10x_h5
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names
 from spatialdata_io.readers.visium_hd._schemas import NUCLEUS_FEATURE_COLUMNS, validate_features
 
@@ -53,19 +53,20 @@ def read_counts(path: ArtifactFile, *, version: str | None, role: BinCounts | Li
     aggregation requires a genome, but its inputs can also be returned as tables.
     """
     probe_counts = role == "raw_probe"
-    context = ReaderErrorContext("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
-    counts, obs, var = read_10x_h5(path, context=context)
-    if not len(obs) or not len(var):
-        raise context.error(
-            path, found=f"matrix dimensions {counts.shape}", expected="positive observation and feature dimensions"
-        )
-    # Strict bytewise order proves uniqueness on raw grids without a Python
-    # string hash table. Unordered populations still get exact duplicate checks.
-    names = obs.index
-    if not (names[1:] > names[:-1]).all() and not names.is_unique:
-        raise context.error(path, found="duplicate barcodes", expected="unique barcodes")
+    context = SourceIdentity("visium_hd", "raw probe count matrix" if probe_counts else "count matrix", version)
+    with reading(context, path):
+        counts, obs, var = read_10x_h5(path)
+        if not len(obs) or not len(var):
+            message = f"Expected positive observation and feature dimensions. Found matrix dimensions {counts.shape}."
+            raise ReaderFormatError(message)
+        # Strict bytewise order proves uniqueness on raw grids without a Python
+        # string hash table. Unordered populations still get exact duplicate checks.
+        names = obs.index
+        if not (names[1:] > names[:-1]).all() and not names.is_unique:
+            message = "Expected unique barcodes. Found duplicate barcodes."
+            raise ReaderFormatError(message)
 
-    validate_features(obs, var, path, context=context, probes=probe_counts)
+        validate_features(obs, var, probes=probe_counts)
     reserved: tuple[str, ...] = FEATURE_ID_COLUMNS
     if probe_counts:
         var["probe_name"] = var.index
@@ -83,26 +84,30 @@ def validate_population(positions: pd.DataFrame, source: BinMatrix, path: Artifa
     if source.role == "filtered":
         outside = positions["in_tissue"] == 0
         if outside.any():
-            raise ReaderErrorContext("visium_hd", "filtered bin counts", version).error(
-                source.path,
-                found=f"off-tissue barcodes {positions.index[outside][:5].tolist()} in {path}",
-                expected="in_tissue=1 for every filtered feature barcode",
+            message = (
+                f"Expected in_tissue=1 for every filtered feature barcode. "
+                f"Found off-tissue barcodes {positions.index[outside][:5].tolist()} in {path}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, SourceIdentity("visium_hd", "filtered bin counts", version), source.path)
+            raise failure
 
 
 def validate_nucleus_features(population: Counts, raw: Counts, *, version: str | None) -> None:
     """Compare ordered feature identities before geometry selection or table annotation."""
-    context = ReaderErrorContext("visium_hd", "nucleus aggregation", version)
+    context = SourceIdentity("visium_hd", "nucleus aggregation", version)
     # All count matrices already have gene IDs and feature types. Only aggregation needs a genome.
     for source in (population, raw):
         if "genome" not in source.var:
-            raise context.error(
-                source.path, found="missing feature columns ('genome',)", expected=repr(NUCLEUS_FEATURE_COLUMNS)
-            )
+            message = f"Expected {NUCLEUS_FEATURE_COLUMNS!r}. Found missing feature columns ('genome',)."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, source.path)
+            raise failure
     if any(
         not np.array_equal(raw.var[name].to_numpy(), population.var[name].to_numpy())
         for name in NUCLEUS_FEATURE_COLUMNS
     ):
-        raise context.error(
-            raw.path, found="different feature IDs/order", expected="the same features in raw bins and cell counts"
-        )
+        message = "Expected the same features in raw bins and cell counts. Found different feature IDs/order."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, raw.path)
+        raise failure

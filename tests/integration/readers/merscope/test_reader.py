@@ -762,7 +762,7 @@ def test_vpt_fallback_rejects_reserved_instrument_feature(tmp_path: Path, mocker
     tasks = mocker.Mock()
     with Callback(pretask=tasks), pytest.raises(ReaderFormatError, match="__UNKNOWN_CATEGORIES__") as error:
         merscope(root, elements=("table", "transcripts"), vpt_directory="vpt")
-    assert error.value.path == counts
+    assert any(str(counts) in note for note in error.value.__notes__)
     tasks.assert_not_called()
 
 

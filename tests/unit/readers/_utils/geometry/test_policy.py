@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 import shapely
 from shapely.geometry import LineString, MultiPolygon, Polygon
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.geometry.policy import (
     invalid_geometry_mask,
     raise_invalid_geometries,
@@ -23,7 +21,6 @@ BOWTIE = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
 SELF_TOUCH = Polygon([(0, 0), (4, 0), (4, 4), (2, 0), (0, 4)])
 # A hole outside its shell.
 HOLE_OUTSIDE = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)], holes=[[(5, 5), (6, 5), (6, 6), (5, 6)]])
-CONTEXT = ReaderErrorContext("synthetic", "boundaries")
 
 
 class TestValidateInvalidGeometryPolicy:
@@ -71,26 +68,23 @@ class TestInvalidGeometryMask:
 
 class TestRaiseInvalidGeometries:
     def test_valid_input_returns(self) -> None:
-        raise_invalid_geometries(np.array([False, False]), ["a", "b"], context=CONTEXT)
+        raise_invalid_geometries(np.array([False, False]), ["a", "b"])
 
-    def test_reports_count_examples_context_and_path(self) -> None:
+    def test_reports_count_and_first_ten_examples(self) -> None:
         mask = np.zeros(25, dtype=bool)
         mask[3:15] = True
         identifiers = [f"cell-{index}" for index in range(25)]
-        path = Path("bundle/cells.parquet")
 
         with pytest.raises(ReaderFormatError) as caught:
-            raise_invalid_geometries(mask, identifiers, context=CONTEXT, path=path)
+            raise_invalid_geometries(mask, identifiers)
 
         error = caught.value
-        assert error.context == CONTEXT
-        assert error.path == path
-        assert error.found == (
+        assert (
             "12 invalid geometries (not shapely.is_valid), e.g. "
             "['cell-3', 'cell-4', 'cell-5', 'cell-6', 'cell-7', 'cell-8', 'cell-9', 'cell-10', 'cell-11', 'cell-12']"
-        )
-        assert error.expected == "valid geometries; invalid_geometries='keep' preserves them and 'drop' removes them"
+        ) in str(error)
+        assert "cell-13" not in str(error)
 
     def test_requires_aligned_identifiers(self) -> None:
         with pytest.raises(ValueError, match="equal lengths"):
-            raise_invalid_geometries(np.array([True]), ["a", "b"], context=CONTEXT)
+            raise_invalid_geometries(np.array([True]), ["a", "b"])

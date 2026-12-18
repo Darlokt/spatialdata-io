@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anndata as ad
@@ -14,7 +13,7 @@ from numpy.testing import assert_array_equal
 from scipy.sparse import csr_array
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers._utils.table import linkage
 from spatialdata_io.readers.stereoseq import _schemas, _tables
@@ -22,10 +21,9 @@ from spatialdata_io.readers.stereoseq._tables import finalize_positions, link_ta
 from tests.integration.readers.stereoseq._fixtures import write_square_gef
 
 if TYPE_CHECKING:
-    from pytest_mock import MockerFixture
+    from pathlib import Path
 
-CONTEXT = ReaderErrorContext("stereoseq", "cell counts")
-PATH = Path("sample.cellbin.gef")
+    from pytest_mock import MockerFixture
 
 
 class TestSelectCells:
@@ -34,7 +32,7 @@ class TestSelectCells:
     def test_all_retained_returns_the_same_table(self) -> None:
         table = ad.AnnData(csr_array(np.array([[1, 0], [0, 2]], dtype=np.float32)), obs=pd.DataFrame(index=["7", "3"]))
 
-        assert select_cells(table, pd.Index([7, 3], dtype=np.uint64), context=CONTEXT, path=PATH) is table
+        assert select_cells(table, pd.Index([7, 3], dtype=np.uint64)) is table
 
     def test_drops_rows_and_layers_and_narrows_exact_counts(self) -> None:
         large = float(2**24 + 1)
@@ -45,8 +43,8 @@ class TestSelectCells:
         assert table.X.dtype == np.float64
 
         with pytest.raises(ReaderFormatError, match="order"):
-            select_cells(table, pd.Index([5, 7]), context=CONTEXT, path=PATH)
-        selected = select_cells(table, pd.Index([7, 5], dtype=np.uint64), context=CONTEXT, path=PATH)
+            select_cells(table, pd.Index([5, 7]))
+        selected = select_cells(table, pd.Index([7, 5], dtype=np.uint64))
 
         assert selected is not table
         assert selected.obs_names.tolist() == ["7", "5"]
@@ -68,7 +66,10 @@ class TestFinalizePositions:
         expression, counts, raw = table.X, table.layers["counts"], table.raw
 
         finalize_positions(
-            table, 500, "vendor_cell_center", calibration="Known 500 nm grid", context=CONTEXT, path=PATH
+            table,
+            500,
+            "vendor_cell_center",
+            calibration="Known 500 nm grid",
         )
 
         assert table.X is expression
@@ -110,13 +111,14 @@ class TestFinalizePositions:
         else:
             table.uns[destination] = {"unrelated": "preserved"}
 
-        with pytest.raises(ReaderFormatError, match="reserved") as caught:
+        with pytest.raises(ReaderFormatError, match="reserved"):
             finalize_positions(
-                table, 500, "vendor_cell_center", calibration="Known 500 nm grid", context=CONTEXT, path=PATH
+                table,
+                500,
+                "vendor_cell_center",
+                calibration="Known 500 nm grid",
             )
         assert table.obsm["spatial"] is native
-        assert caught.value.path == PATH
-        assert caught.value.context == CONTEXT
 
 
 class TestLinkTable:
@@ -126,7 +128,7 @@ class TestLinkTable:
         table = ad.AnnData(csr_array([[1, 0], [0, 2]]), obs=pd.DataFrame(index=["a", "b"]))
         target = pd.Index([200, 100], dtype=np.uint64)
         parse = mocker.spy(linkage.TableModel, "parse")
-        result = link_table(table, "cell_centroids", target, context=CONTEXT, path=PATH)
+        result = link_table(table, "cell_centroids", target)
 
         assert result is table
         assert result.obs["instance_id"].tolist() == [200, 100]
@@ -134,28 +136,17 @@ class TestLinkTable:
         assert result.obs["region"].cat.categories.tolist() == ["cell_centroids"]
         parse.assert_called_once()
 
-    def test_passes_context_and_path_to_linkage(self, mocker: MockerFixture) -> None:
-        table = ad.AnnData(csr_array([[1]]), obs=pd.DataFrame(index=["a"]))
-        parse = mocker.patch("spatialdata_io.readers.stereoseq._tables.parse_linked_table", return_value=table)
-
-        link_table(table, "cell_centroids", pd.Index([1]), context=CONTEXT, path=PATH)
-
-        parse.assert_called_once()
-        assert parse.call_args.kwargs["context"] == CONTEXT
-        assert parse.call_args.kwargs["path"] == PATH
-
     @pytest.mark.parametrize("column", ["region", "instance_id"])
     def test_conflicting_reserved_annotations(self, column: str) -> None:
         table = ad.AnnData(csr_array([[1]]), obs=pd.DataFrame({column: ["wrong"]}, index=["a"]))
 
-        with pytest.raises(ReaderFormatError, match="reserved") as caught:
-            link_table(table, "cell_centroids", pd.Index([1]), context=CONTEXT, path=PATH)
-        assert caught.value.path == PATH
+        with pytest.raises(ReaderFormatError, match="reserved"):
+            link_table(table, "cell_centroids", pd.Index([1]))
 
     def test_matching_reserved_annotations(self) -> None:
         table = ad.AnnData(csr_array([[1]]), obs=pd.DataFrame({"region": ["cells"], "instance_id": [1]}, index=["a"]))
 
-        assert link_table(table, "cells", pd.Index([1]), context=CONTEXT, path=PATH) is table
+        assert link_table(table, "cells", pd.Index([1])) is table
 
 
 class TestFeatureAnnotations:
@@ -168,10 +159,10 @@ class TestFeatureAnnotations:
             dataset = handle["geneExp/bin1/gene"]
             records = dataset[:]
             records["gene"][1] = identity
-            schema = _schemas.feature_schema(dataset, path, kind="square")
+            schema = _schemas.feature_schema(dataset, kind="square")
 
             with pytest.raises(ReaderFormatError, match="unique"):
-                _tables.feature_annotations(records, schema, path)
+                _tables.feature_annotations(records, schema)
 
     def test_duplicate_display_names_preserve_unique_ids(self, tmp_path: Path) -> None:
         path = ArtifactFile(write_square_gef(tmp_path / "s.gef", profile="id_and_name", bins=(1,)))
@@ -179,7 +170,7 @@ class TestFeatureAnnotations:
             dataset = handle["geneExp/bin1/gene"]
             records = dataset[:]
             records["geneName"] = b"same"
-            result = _tables.feature_annotations(records, _schemas.feature_schema(dataset, path, kind="square"), path)
+            result = _tables.feature_annotations(records, _schemas.feature_schema(dataset, kind="square"))
 
         assert result.index.tolist() == ["g_z", "g_a"]
         assert result["geneName"].tolist() == ["same", "same"]

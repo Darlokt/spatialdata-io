@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import shapely
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 _MIN_RING_VERTICES = 4
 _SPATIAL_DIMENSIONS = 2
@@ -33,37 +33,32 @@ def _ring_violation(ring: object) -> str | None:
     return None
 
 
-def _polygon_parts(
-    geometry: object, position: int, *, context: ReaderErrorContext, path: Path
-) -> tuple[bool, list[object]]:
+def _polygon_parts(geometry: object, position: int) -> tuple[bool, list[object]]:
     """Expose the parts of either GeoJSON polygon type at the same nesting depth.
 
     Remember the declared type because a MultiPolygon containing just one
     part must remain a MultiPolygon in the result.
     """
     if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
-        raise context.error(
-            path,
-            found=f"a missing or nonpolygon geometry {position}",
-            expected="GeoJSON Polygon or MultiPolygon geometries",
+        message = (
+            f"Expected GeoJSON Polygon or MultiPolygon geometries. Found a missing or nonpolygon geometry {position}."
         )
+        raise ReaderFormatError(message)
 
     coordinates = geometry.get("coordinates")
     if not isinstance(coordinates, list) or not coordinates:
-        raise context.error(
-            path,
-            found=f"empty or malformed coordinates in geometry {position}",
-            expected="nonempty Polygon or MultiPolygon coordinates",
+        message = (
+            f"Expected nonempty Polygon or MultiPolygon coordinates. "
+            f"Found empty or malformed coordinates in geometry {position}."
         )
+        raise ReaderFormatError(message)
 
     if geometry["type"] == "Polygon":
         return True, [coordinates]
     return False, coordinates
 
 
-def geojson_polygons(
-    geometries: Sequence[object], /, *, context: ReaderErrorContext, path: Path
-) -> NDArray[np.object_]:
+def geojson_polygons(geometries: Sequence[object], /) -> NDArray[np.object_]:
     """Return Shapely geometries for decoded GeoJSON geometry objects.
 
     Parameters
@@ -72,10 +67,6 @@ def geojson_polygons(
         Borrowed GeoJSON geometry objects decoded by the strict JSON reader
         (``read_json_object``), whose numbers are finite and within the float
         range. Each object supplies one output row and remains unchanged.
-    context
-        Reader and artifact identity for structural errors.
-    path
-        Source artifact for structural errors.
 
     Returns
     -------
@@ -104,23 +95,23 @@ def geojson_polygons(
     is_polygon = np.empty(len(geometries), dtype=np.bool_)
 
     for position, geometry in enumerate(geometries):
-        is_polygon[position], parts = _polygon_parts(geometry, position, context=context, path=path)
+        is_polygon[position], parts = _polygon_parts(geometry, position)
         for polygon in parts:
             if not isinstance(polygon, list) or not polygon:
-                raise context.error(
-                    path,
-                    found=f"missing polygon rings in geometry {position}",
-                    expected="a shell ring followed by optional hole rings",
+                message = (
+                    f"Expected a shell ring followed by optional hole rings. "
+                    f"Found missing polygon rings in geometry {position}."
                 )
+                raise ReaderFormatError(message)
 
             for ring in polygon:
                 violation = _ring_violation(ring)
                 if violation is not None:
-                    raise context.error(
-                        path,
-                        found=f"{violation} in geometry {position}",
-                        expected="closed 2D rings of at least four numeric vertices",
+                    message = (
+                        f"Expected closed 2D rings of at least four numeric vertices. "
+                        f"Found {violation} in geometry {position}."
                     )
+                    raise ReaderFormatError(message)
                 rings.append(np.array(ring, dtype=np.float64))
 
             part_rings.append(len(rings))

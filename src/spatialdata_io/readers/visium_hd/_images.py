@@ -37,7 +37,7 @@ import numpy as np
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Affine
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.png import read_png
@@ -46,7 +46,6 @@ from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff, insp
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 from spatialdata_io.readers.visium_hd._cytassist import warp_cytassist
-from spatialdata_io.readers.visium_hd._transforms import registration_source
 
 if TYPE_CHECKING:
     import dask.array as da
@@ -81,11 +80,14 @@ class _Image:
 
 def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version: str | None) -> _Image:
     """Build the lazy microscope original, preferring the TIFF signature over the file suffix."""
-    context = ReaderErrorContext("visium_hd", "full-resolution image", version)
+    context = SourceIdentity("visium_hd", "full-resolution image", version)
     path = source.path
-    if (metadata := inspect_tiff_if_recognized(path, context=context)) is not None:
-        selection = select_level(metadata, options.tiff_series, 0, context=context, option="tiff_series")
-        raster = read_tiff(selection, context=context)
+    with reading(context, path):
+        metadata = inspect_tiff_if_recognized(path)
+    if metadata is not None:
+        with reading(context, metadata.path):
+            selection = select_level(metadata, options.tiff_series, 0, option="tiff_series")
+        raster = read_tiff(selection, identity=context)
     else:
         if options.data_axes is not None or options.tiff_series is not None:
             message = "data_axes and tiff_series apply only to TIFF-family full-resolution images."
@@ -93,17 +95,20 @@ def _read_fullres(source: FullresImageSource, options: ImageOptions, *, version:
 
         suffix = source.suffix
         if suffix == ".png":
-            raster = read_png(path, context=context)
+            raster = read_png(path, identity=context)
         elif suffix in {".jpg", ".jpeg"}:
-            raster = read_jpeg(path, context=context)
+            raster = read_jpeg(path, identity=context)
         else:
-            raise context.error(
-                path,
-                found=f"no TIFF signature and suffix {suffix!r}",
-                expected="TIFF-family content, or a .png, .jpg or .jpeg file",
+            message = (
+                f"Expected TIFF-family content, or a .png, .jpg or .jpeg file. "
+                f"Found no TIFF signature and suffix {suffix!r}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, path)
+            raise failure
 
-    pixels, channels = normalize_cyx_image(raster, options.data_axes, context=context)
+    with reading(context, raster.path):
+        pixels, channels = normalize_cyx_image(raster, options.data_axes)
     factors = options.raster.image_scale_factors(pixels, element="the full-resolution image")
     return _Image(pixels, channels, factors)
 
@@ -152,11 +157,13 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
     ):
         if path is None:
             continue
-        context = ReaderErrorContext("visium_hd", f"{name} image", version)
-        image = _Image(*normalize_cyx_image(read_png(path, context=context), None, context=context))
+        context = SourceIdentity("visium_hd", f"{name} image", version)
+        with reading(context):
+            image = _Image(*normalize_cyx_image(read_png(path, identity=context), None))
         height, width = (int(size) for size in image.pixels.shape[1:])
         shape = (width, height)
-        validate_preview_grid(shape, scale, reference=reference, context=context, path=path)
+        with reading(context, path):
+            validate_preview_grid(shape, scale, reference=reference)
         if reference is None:
             reference = PreviewReference(shape, f"{name} image", scale)
 
@@ -166,9 +173,10 @@ def read_images(  # noqa: PLR0913, RUF100 - Explicit layout, registration, calib
             matrix = frame.image_pixels_to_global @ np.diag([1 / scale, 1 / scale, 1.0])
             coordinates = corners @ matrix.T
         if not np.isfinite(coordinates).all():
-            raise context.error(
-                path, found=f"{shape} at scale {scale}", expected="finite global coordinates at every preview corner"
-            )
+            message = f"Expected finite global coordinates at every preview corner. Found {shape} at scale {scale}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, path)
+            raise failure
         images[f"{name}_image"] = _parse(image, matrix, options.raster)
 
     if fullres is not None:
@@ -192,16 +200,19 @@ def _cytassist_image(
     source: CytAssistImage, frame: SlideFrame, options: RasterOptions, *, version: str | None
 ) -> DataArray | DataTree:
     """Register native CytAssist pixels in the slide frame by lazy bilinear resampling."""
-    registration = ReaderErrorContext("visium_hd", "CytAssist registration", version)
+    registration = SourceIdentity("visium_hd", "CytAssist registration", version)
     path = source.path
-    context = ReaderErrorContext("visium_hd", "CytAssist image", version)
-    metadata = inspect_tiff(path, context=context)
-    selection = select_level(metadata, None, 0, context=context)
-    raster = read_tiff(selection, context=context)
-    pixels, channels = normalize_cyx_image(raster, None, context=context)
+    context = SourceIdentity("visium_hd", "CytAssist image", version)
+    with reading(context, path):
+        metadata = inspect_tiff(path)
+    with reading(context, metadata.path):
+        selection = select_level(metadata, None, 0)
+    raster = read_tiff(selection, identity=context)
+    with reading(context, raster.path):
+        pixels, channels = normalize_cyx_image(raster, None)
 
-    with registration_source(path):
-        warped, matrix = warp_cytassist(pixels, frame, source.spot_to_image, options, context=registration)
+    with reading(registration, path):
+        warped, matrix = warp_cytassist(pixels, frame, source.spot_to_image, options)
     parsed = _parse(_Image(warped, channels), matrix, options)
     parsed.attrs["interpolation"] = "bilinear"
     return parsed

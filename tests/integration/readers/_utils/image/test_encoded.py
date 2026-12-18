@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import spatialdata_io.readers._utils.image._encoded as encoded
-from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderErrorContext
+from spatialdata_io.readers._utils.errors import RasterFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
 from spatialdata_io.readers._utils.image.png import read_png
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
         def closed(self) -> bool: ...
 
 
-_RASTER_CONTEXT = ReaderErrorContext("test", "raster")
+_RASTER_CONTEXT = SourceIdentity("test", "raster")
 
 
 def _write_encoded(path: Path, codec: str) -> None:
@@ -64,7 +64,7 @@ class TestEncodedResult:
         _write_encoded(path, codec)
         spy = mocker.spy(encoded.imagecodecs, decoder_name)
 
-        result = reader(ArtifactFile(path), context=_RASTER_CONTEXT)
+        result = reader(ArtifactFile(path), identity=_RASTER_CONTEXT)
 
         assert spy.call_count == 0
         cloudpickle.dumps(result.data)
@@ -87,7 +87,7 @@ class TestEncodedResult:
             return np.zeros((1, 1), dtype=np.uint8)
 
         mocker.patch.object(encoded.imagecodecs, "png_decode", side_effect=wrong_shape)
-        result = read_png(ArtifactFile(path), context=_RASTER_CONTEXT)
+        result = read_png(ArtifactFile(path), identity=_RASTER_CONTEXT)
 
         with pytest.raises(RasterFormatError, match="does not match"):
             result.data.compute(scheduler="synchronous")
@@ -109,7 +109,7 @@ class TestEncodedResult:
             raise RuntimeError(message)
 
         mocker.patch.object(encoded.imagecodecs, "jpeg8_decode", side_effect=fail)
-        result = read_jpeg(ArtifactFile(path), context=_RASTER_CONTEXT)
+        result = read_jpeg(ArtifactFile(path), identity=_RASTER_CONTEXT)
 
         with pytest.raises(RuntimeError, match="decoder failed") as caught:
             result.data.compute(scheduler="synchronous")

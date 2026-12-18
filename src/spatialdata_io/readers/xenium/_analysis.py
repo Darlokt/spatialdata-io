@@ -37,7 +37,7 @@ import re
 import tarfile
 import zlib
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from io import RawIOBase
 from pathlib import PurePosixPath
 
@@ -55,6 +55,7 @@ import pyarrow.csv as pacsv
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import csv_errors
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
 from spatialdata_io.readers.xenium._layout import AnalysisDirectory
 from spatialdata_io.readers.xenium._schemas import BARCODE, CLUSTER, analysis_schema, id_index, validate_report
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
     import pyarrow as pa
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers.xenium._layout import AnalysisSource
     from spatialdata_io.readers.xenium._schemas import AnalysisKind
 
@@ -130,7 +131,8 @@ class _AnalysisMember(tarfile.TarInfo):
 
 
 def _identity(
-    name: str, seen: set[tuple[AnalysisKind, str]], path: Path, context: ReaderErrorContext
+    name: str,
+    seen: set[tuple[AnalysisKind, str]],
 ) -> tuple[AnalysisKind, str] | None:
     """Identify a supported CSV and reject repeated kind and method pairs, ignoring case."""
     match = _MEMBER.fullmatch(name)
@@ -142,23 +144,24 @@ def _identity(
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", match["method"]) or match["method"] in {".", ".."}:
         if kind != "diffexp":
             return None
-        raise context.error(
-            path, found=name, expected="an analysis method containing letters, digits, underscores, hyphens or periods"
+        message = (
+            f"Expected an analysis method containing letters, digits, underscores, hyphens or periods. Found {name}."
         )
+        raise ReaderFormatError(message)
     identity = kind, match["method"]
     folded = kind, match["method"].lower()
     if folded in seen:
-        raise context.error(
-            path,
-            found=f"repeated analysis identity {identity!r}",
-            expected="one CSV per kind and method, ignoring letter case",
+        message = (
+            f"Expected one CSV per kind and method, ignoring letter case. "
+            f"Found repeated analysis identity {identity!r}."
         )
+        raise ReaderFormatError(message)
     seen.add(folded)
     return identity
 
 
 def _members(
-    source: AnalysisSource, context: ReaderErrorContext
+    source: AnalysisSource,
 ) -> Generator[tuple[int, AnalysisKind, str, IO[bytes], Path]]:
     """Yield one borrowed CSV stream at a time with its alphabetical path order.
 
@@ -169,7 +172,7 @@ def _members(
     if isinstance(source, AnalysisDirectory):
         files: list[tuple[AnalysisKind, str, Path]] = []
         for relative, path in source.files:
-            identity = _identity(relative, seen, path, context)
+            identity = _identity(relative, seen)
             if identity is not None:
                 files.append((*identity, path))
         for order, (kind, method, path) in enumerate(files):
@@ -181,7 +184,7 @@ def _members(
             members: list[tuple[int, AnalysisKind, str, tarfile.TarInfo]] = []
             ordered = sorted((member for member in archive if member.isfile()), key=lambda member: member.name)
             for order, member in enumerate(ordered):
-                identity = _identity(str(PurePosixPath(member.name)), seen, source.file, context)
+                identity = _identity(str(PurePosixPath(member.name)), seen)
                 if identity is not None:
                     members.append((order, *identity, member))
 
@@ -190,22 +193,22 @@ def _members(
             for order, kind, method, member in sorted(members, key=lambda item: item[3].offset):
                 member_handle = archive.extractfile(member)
                 if member_handle is None:  # pragma: no cover - isfile() members always have a payload
-                    raise context.error(source.file, found=f"{member.name} without payload", expected="a regular CSV")
+                    message = f"Expected a regular CSV. Found {member.name} without payload."
+                    raise ReaderFormatError(message)
                 with member_handle:
                     yield order, kind, method, member_handle, source.file
     except (tarfile.TarError, gzip.BadGzipFile, EOFError, zlib.error) as error:
-        raise context.error(
-            source.file, found=f"malformed analysis archive ({error})", expected="a gzip tar archive"
-        ) from error
+        message = f"Expected a gzip tar archive. Found malformed analysis archive ({error})."
+        raise ReaderFormatError(message) from error
 
 
-def _table(handle: IO[bytes], kind: AnalysisKind, path: Path, context: ReaderErrorContext) -> pa.Table:
+def _table(handle: IO[bytes], kind: AnalysisKind) -> pa.Table:
     """Parse a borrowed CSV stream with text barcodes and typed values."""
-    header = csv_header(path, context=context, source=handle)
-    schema = analysis_schema(header, kind, path=path, context=context)
+    header = csv_header(handle)
+    schema = analysis_schema(header, kind)
     # Keep Arrow's header-only, record numbering and first-record BOM semantics
     # without seeking backwards in a compressed archive.
-    with _AnalysisCSV(header, handle) as stream, csv_errors(context=context, path=path):
+    with _AnalysisCSV(header, handle) as stream, csv_errors():
         return pacsv.read_csv(
             stream,
             read_options=pacsv.ReadOptions(use_threads=False),
@@ -218,40 +221,43 @@ def _table(handle: IO[bytes], kind: AnalysisKind, path: Path, context: ReaderErr
         )
 
 
-def _rows(table: pa.Table, barcodes: pd.Index, path: Path, context: ReaderErrorContext) -> NDArray[np.intp]:
+def _rows(table: pa.Table, barcodes: pd.Index) -> NDArray[np.intp]:
     """Return the cell row of every record; barcodes must be unique and known."""
     rows = barcodes.get_indexer(id_index(table[BARCODE]))
     if (rows < 0).any() or not pd.Index(rows).is_unique:
-        raise context.error(path, found="unknown or repeated barcodes", expected="unique barcodes of known cells")
+        message = "Expected unique barcodes of known cells. Found unknown or repeated barcodes."
+        raise ReaderFormatError(message)
     return rows
 
 
-def _clusters(table: pa.Table, barcodes: pd.Index, path: Path, context: ReaderErrorContext) -> pd.Categorical:
+def _clusters(table: pa.Table, barcodes: pd.Index) -> pd.Categorical:
     """Align positive cluster labels to matrix barcodes and mark absent analysis rows as missing."""
     values = table[CLUSTER].to_numpy()
     if (values == 0).any():
-        raise context.error(path, found="nonpositive clusters", expected="positive integer clusters")
+        message = "Expected positive integer clusters. Found nonpositive clusters."
+        raise ReaderFormatError(message)
 
     categories = np.unique(values)
     codes = np.full(len(barcodes), -1, dtype=np.int64)
-    codes[_rows(table, barcodes, path, context)] = np.searchsorted(categories, values)
+    codes[_rows(table, barcodes)] = np.searchsorted(categories, values)
     return pd.Categorical.from_codes(codes, categories=pd.Index(categories.astype(np.str_), dtype="str"))
 
 
-def _projection(table: pa.Table, barcodes: pd.Index, path: Path, context: ReaderErrorContext) -> NDArray[np.float64]:
+def _projection(table: pa.Table, barcodes: pd.Index) -> NDArray[np.float64]:
     """Align finite component vectors to matrix barcodes, filling absent rows with NaN."""
     # AnnData stores the projection as one NumPy obsm array.
     values = np.column_stack([column.to_numpy() for column in table.columns[1:]])
     if not np.isfinite(values).all():
-        raise context.error(path, found="nonfinite projections", expected="finite projections")
+        message = "Expected finite projections. Found nonfinite projections."
+        raise ReaderFormatError(message)
 
     matrix = np.full((len(barcodes), values.shape[1]), np.nan)
-    matrix[_rows(table, barcodes, path, context)] = values
+    matrix[_rows(table, barcodes)] = values
     return matrix
 
 
 def read_analysis(
-    source: AnalysisSource, barcodes: pd.Index, feature_ids: pd.Index, *, context: ReaderErrorContext
+    source: AnalysisSource, barcodes: pd.Index, feature_ids: pd.Index, *, context: SourceIdentity
 ) -> Analysis:
     """Align cell annotations to barcodes and retain supplied differential-expression reports.
 
@@ -265,19 +271,24 @@ def read_analysis(
     clusters: dict[int, tuple[str, pd.Categorical]] = {}
     projections: dict[int, tuple[str, NDArray[np.float64]]] = {}
     reports: dict[int, tuple[str, pd.DataFrame]] = {}
-    with closing(_members(source, context)) as members:
+    archive = None if isinstance(source, AnalysisDirectory) else source.file
+    with reading(context, archive), closing(_members(source)) as members:
         for order, kind, method, handle, path in members:
-            member_context = replace(context, artifact=f"analysis {kind}/{method}/{_FILES[kind]}.csv")
-            table = _table(handle, kind, path, member_context)
-            if kind == "diffexp":
-                validate_report(table, feature_ids, path=path, context=member_context)
-                report = table.to_pandas(types_mapper=pd.ArrowDtype).set_index("Feature ID")
-                prepare_anndata_dataframe(report, context=member_context)
-                reports[order] = (method, report)
-            elif kind == "clustering":
-                clusters[order] = (method, _clusters(table, barcodes, path, context))
-            else:
-                projections[order] = (f"{kind}_{method}", _projection(table, barcodes, path, context))
+            member = f"{kind}/{method}/{_FILES[kind]}.csv"
+            try:
+                table = _table(handle, kind)
+                if kind == "diffexp":
+                    validate_report(table, feature_ids)
+                    report = table.to_pandas(types_mapper=pd.ArrowDtype).set_index("Feature ID")
+                    prepare_anndata_dataframe(report)
+                    reports[order] = (method, report)
+                elif kind == "clustering":
+                    clusters[order] = (method, _clusters(table, barcodes))
+                else:
+                    projections[order] = (f"{kind}_{method}", _projection(table, barcodes))
+            except Exception as error:
+                error.add_note(f"Reading analysis member {member if archive is not None else path}")
+                raise
     return Analysis(
         dict(clusters[order] for order in sorted(clusters)),
         dict(projections[order] for order in sorted(projections)),

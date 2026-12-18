@@ -14,7 +14,7 @@ from xarray import DataArray, DataTree
 
 import spatialdata_io.readers._utils.image.tiff.read as tiff_dask
 from spatialdata_io import steinbock
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.steinbock._rasters import _read_raster
 from tests._assertions import json_object
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-_CONTEXT = ReaderErrorContext("steinbock", "OME image")
+_CONTEXT = SourceIdentity("steinbock", "OME image")
 
 
 class TestReadRaster:
@@ -45,7 +45,7 @@ class TestReadRaster:
             writer.write(np.zeros((8, 10), dtype=np.uint16))
             writer.write(np.ones((6, 7), dtype=np.uint16))
 
-        with pytest.raises(ReaderFormatError, match=r"expected one TIFF series; found 2 TIFF series"):
+        with pytest.raises(ReaderFormatError, match=r"2 TIFF series"):
             _read_raster(ArtifactFile(path), target_axes=("c", "y", "x"), context=_CONTEXT)
 
     @pytest.mark.parametrize("axes", ["QYX", "ZYX"])

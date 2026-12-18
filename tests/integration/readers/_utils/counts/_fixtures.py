@@ -5,9 +5,6 @@ from __future__ import annotations
 import numpy as np
 from scipy import sparse
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
-
-CONTEXT = ReaderErrorContext(reader="integration", artifact="10x counts", detected_version="synthetic")
 BARCODES = ("barcode-b", "barcode-a", "barcode-c", "barcode-empty")
 FEATURE_IDS = ("gene-id-a", "protein-id", "gene-id-b", "gene-id-empty")
 FEATURE_NAMES = ("duplicate", "protein", "duplicate", "empty-gene")

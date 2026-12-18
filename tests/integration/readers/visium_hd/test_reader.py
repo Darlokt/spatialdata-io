@@ -26,7 +26,7 @@ from spatialdata.transformations import BaseTransformation, get_transformation
 from xarray import DataArray
 
 from spatialdata_io import visium_hd
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.visium_hd import _metadata, _reader
 from tests._assertions import json_object, numeric_array
 from tests._fixtures.positions import assert_position_roundtrip
@@ -159,7 +159,7 @@ class TestSourcePoints:
     def test_auto_preserves_required_products(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(16,), segmented=False)
 
-        with pytest.raises(FileNotFoundError, match=r"bin layout.*native 2 µm grid") as missing:
+        with pytest.raises(FileNotFoundError, match=r"native 2 µm grid") as missing:
             visium_hd(tmp_path, elements=("bins", "hires_image"))
         assert missing.value.errno == errno.ENOENT
         assert missing.value.filename == str(tmp_path / "binned_outputs/square_002um")
@@ -491,7 +491,7 @@ class TestNucleusCounts:
         ):
             visium_hd(tmp_path, elements=("cell_table", "nucleus_table"))
 
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_nucleus_aggregation_compares_only_the_source_genome(self, tmp_path: Path) -> None:
         """Changing an extra tag must neither block a match nor hide a genuine mismatch."""
@@ -523,7 +523,7 @@ class TestNucleusCounts:
             pytest.raises(ReaderFormatError, match="different feature IDs/order") as error,
         ):
             visium_hd(tmp_path, elements=("cell_table", "nucleus_table"))
-        assert error.value.path == raw
+        assert any(str(raw) in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("field", ["id", "genome", "feature_type"])
     def test_feature_mismatch_before_geometry_drops(self, tmp_path: Path, field: str) -> None:
@@ -534,7 +534,7 @@ class TestNucleusCounts:
         invalidate_polygons(tmp_path, "cell", (1, 2, 3))
         with pytest.raises(ReaderFormatError, match="feature IDs") as error:
             visium_hd(tmp_path, elements=("cell_table", "nucleus_table"), invalid_geometries="drop")
-        assert error.value.path == raw
+        assert any(str(raw) in note for note in error.value.__notes__)
 
     def test_outside_grid_despite_matching_mapping(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2,))
@@ -549,7 +549,7 @@ class TestNucleusCounts:
         pq.write_table(table.set_column(0, table.field(0), pa.array(names)), mapping)
         with pytest.raises(ReaderFormatError, match="within grid") as error:
             visium_hd(tmp_path, elements=("nucleus_table",))
-        assert error.value.path == raw
+        assert any(str(raw) in note for note in error.value.__notes__)
 
 
 class TestSegmentation:
@@ -630,7 +630,7 @@ class TestSegmentation:
         invalidate_polygons(tmp_path, "nucleus", (999,))
         with pytest.raises(ReaderFormatError, match=r"nucleus owner.*999") as error:
             visium_hd(tmp_path, elements=("cell_table", "nucleus_boundaries"), invalid_geometries="drop")
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_drop_cell_propagates_to_both_tables_and_nucleus(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path)
@@ -675,7 +675,9 @@ class TestSegmentation:
         invalidate_polygons(tmp_path, "nucleus", (2,))
         with pytest.raises(ReaderFormatError, match="empty selected population") as error:
             visium_hd(tmp_path, elements=("cell_table", "nucleus_table"), invalid_geometries="drop")
-        assert error.value.path == tmp_path / "segmented_outputs/nucleus_segmentations.geojson"
+        assert any(
+            str(tmp_path / "segmented_outputs/nucleus_segmentations.geojson") in note for note in error.value.__notes__
+        )
 
     def test_default_keep_and_raise(self, tmp_path: Path) -> None:
         write_bundle(tmp_path)
@@ -741,8 +743,7 @@ class TestRegistration:
 
         with pytest.raises(ReaderFormatError, match="same microns_per_pixel") as error:
             visium_hd(tmp_path, bin_sizes=(8, 16), bin_geometry=geometry)
-        assert error.value.path == path
-        assert error.value.context == ReaderErrorContext("visium_hd", "scale factors", "4.1.0")
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_unselected_grid_can_disagree_with_native_scale(self, tmp_path: Path) -> None:
         write_bundle(tmp_path, sizes=(2, 8, 16), segmented=False)
@@ -799,8 +800,7 @@ class TestRegistration:
 
         with pytest.raises(ReaderFormatError, match="cross-bin registration residual") as error:
             visium_hd(tmp_path, bin_sizes=(size,), bin_counts=kind)
-        assert error.value.context == ReaderErrorContext("visium_hd", f"{size} micrometre positions", version)
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
 
     def test_bins_without_feature_slice(self, tmp_path: Path) -> None:
         bundle = write_bundle(tmp_path, segmented=False)
@@ -843,7 +843,7 @@ class TestRegistration:
         fit = mocker.patch.object(_reader, "fit_slide_frame", side_effect=AssertionError("calibration before fitting"))
         with pytest.raises(ReaderFormatError, match="bin_size_um") as error:
             visium_hd(tmp_path, bin_sizes=(8,))
-        assert str(path) in str(error.value)
+        assert any(str(path) in note for note in error.value.__notes__)
         fit.assert_not_called()
 
     def test_coarse_bin_cannot_reuse_native_calibration(self, tmp_path: Path) -> None:
@@ -854,7 +854,7 @@ class TestRegistration:
         coarse.symlink_to(native)
         with pytest.raises(ReaderFormatError, match="bin_size_um=8") as error:
             visium_hd(tmp_path, bin_sizes=(8,))
-        assert str(native) in str(error.value)
+        assert any(str(native) in note for note in error.value.__notes__)
 
     def test_null_cytassist_transform(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path, sizes=(2,), images=True, null_pair="cytassist")
@@ -864,8 +864,7 @@ class TestRegistration:
         with pytest.raises(ReaderFormatError, match="null CytAssist") as error:
             visium_hd(tmp_path, elements=("cytassist_image",))
         reads.assert_not_called()
-        assert error.value.context == ReaderErrorContext("visium_hd", "CytAssist registration", "4.1.0")
-        assert error.value.path == tmp_path / "feature_slice.h5"
+        assert any(str(tmp_path / "feature_slice.h5") in note for note in error.value.__notes__)
 
 
 class TestImagesAndLabels:
@@ -877,7 +876,7 @@ class TestImagesAndLabels:
 
         with pytest.raises(ReaderFormatError, match="finite preview extent") as error:
             visium_hd(tmp_path, elements=("hires_image",))
-        assert error.value.path == spatial / "tissue_hires_image.png"
+        assert any(str(spatial / "tissue_hires_image.png") in note for note in error.value.__notes__)
 
     @pytest.mark.parametrize("bins", ["canonical", "flat", "wrapped"])
     def test_extracted_downloads(self, tmp_path: Path, bins: str) -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,7 +9,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium._schemas import (
     CELL_FLOATS,
     CELL_OPTIONAL_COUNTS,
@@ -41,10 +40,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.xenium._schemas import AnalysisKind
     from spatialdata_io.readers.xenium._version import Family
 
-PATH = Path("bundle/cells.parquet")
-CONTEXT = ReaderErrorContext("xenium", "cells table", "5.0.0")
-ANALYSIS = ReaderErrorContext("xenium", "analysis", "5.0.0")
-
 
 def _chunked(values: list[object], kind: pa.DataType) -> pa.ChunkedArray:
     return pa.chunked_array([pa.array(values, type=kind)])
@@ -54,7 +49,7 @@ class TestValidateHeader:
     """Named headers accept any order and extra columns but never miss or repeat names."""
 
     def test_any_order_and_extra_columns(self) -> None:
-        validate_header(["b", "extra", "a"], ("a", "b"), path=PATH, context=CONTEXT)
+        validate_header(["b", "extra", "a"], ("a", "b"))
 
     @pytest.mark.parametrize(
         ("names", "match"),
@@ -66,7 +61,7 @@ class TestValidateHeader:
     )
     def test_rejects(self, names: list[str], match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
-            validate_header(names, ("a", "b"), path=PATH, context=CONTEXT)
+            validate_header(names, ("a", "b"))
 
 
 @pytest.mark.parametrize("extra", ["extra", "Cluster 2 Mean Counts", "Cluster 0 Mean Counts", "Cluster 1 Mean Counts"])
@@ -79,7 +74,7 @@ def test_diffexp_columns(extra: str) -> None:
         "Cluster 1 Adjusted p value",
     ]
     with pytest.raises(ReaderFormatError):
-        analysis_schema([*header, extra], "diffexp", path=PATH, context=ANALYSIS)
+        analysis_schema([*header, extra], "diffexp")
 
 
 class TestAnalysisSchema:
@@ -94,7 +89,7 @@ class TestAnalysisSchema:
         ],
     )
     def test_typed_fields(self, kind: AnalysisKind, columns: list[str], dtype: pa.DataType) -> None:
-        result = analysis_schema(["Barcode", *columns], kind, path=PATH, context=ANALYSIS)
+        result = analysis_schema(["Barcode", *columns], kind)
         assert result == pa.schema([("Barcode", pa.string()), *((name, dtype) for name in columns)])
 
     @pytest.mark.parametrize(
@@ -112,9 +107,7 @@ class TestAnalysisSchema:
     )
     def test_rejects_malformed_headers(self, kind: AnalysisKind, names: list[str]) -> None:
         with pytest.raises(ReaderFormatError, match="header") as error:
-            analysis_schema(names, kind, path=PATH, context=ANALYSIS)
-        assert error.value.path == PATH
-        assert error.value.context == ANALYSIS
+            analysis_schema(names, kind)
         assert f"header {names!r}" in str(error.value)
 
 
@@ -131,12 +124,12 @@ class TestValidateParquetTypes:
                 ("extra", pa.struct([("label", pa.string())])),
             ]
         )
-        validate_parquet_types(source, cell_types("hex_ids"), path=PATH, context=CONTEXT)
+        validate_parquet_types(source, cell_types("hex_ids"))
 
     @pytest.mark.parametrize(("name", "kind"), [("cell_id", pa.float64()), ("total_counts", pa.bool_())])
     def test_rejects_incompatible_projected_field(self, name: str, kind: pa.DataType) -> None:
         with pytest.raises(ReaderFormatError, match=f"{name} of type"):
-            validate_parquet_types(pa.schema([(name, kind)]), cell_types("integer_ids"), path=PATH, context=CONTEXT)
+            validate_parquet_types(pa.schema([(name, kind)]), cell_types("integer_ids"))
 
 
 class TestCellTypes:
@@ -194,7 +187,7 @@ class TestCastColumn:
     """Column casts are lossless or raise."""
 
     def test_lossless_casts(self) -> None:
-        result = cast_column(_chunked([1, 2], pa.int32()), pa.int64(), "count", path=PATH, context=CONTEXT)
+        result = cast_column(_chunked([1, 2], pa.int32()), pa.int64(), "count")
 
         assert result.type == pa.int64()
         assert result.to_pylist() == [1, 2]
@@ -202,7 +195,7 @@ class TestCastColumn:
     def test_identity_returns_the_column(self) -> None:
         column = _chunked([1.5], pa.float32())
 
-        assert cast_column(column, pa.float32(), "x", path=PATH, context=CONTEXT) is column
+        assert cast_column(column, pa.float32(), "x") is column
 
     @pytest.mark.parametrize(
         ("values", "source", "target"),
@@ -211,7 +204,7 @@ class TestCastColumn:
     )
     def test_lossy_casts_raise(self, values: list[object], source: pa.DataType, target: pa.DataType) -> None:
         with pytest.raises(ReaderFormatError, match=f"x as {target}"):
-            cast_column(_chunked(values, source), target, "x", path=PATH, context=CONTEXT)
+            cast_column(_chunked(values, source), target, "x")
 
 
 class TestNormalizeText:
@@ -228,20 +221,20 @@ class TestNormalizeText:
             kind,
         )
 
-        result = normalize_text(column, "cell_id", path=PATH, context=CONTEXT)
+        result = normalize_text(column, "cell_id")
 
         assert result.type == pa.string()
         assert result.to_pylist() == values
 
     def test_invalid_utf8(self) -> None:
         with pytest.raises(ReaderFormatError, match="not UTF-8"):
-            normalize_text(_chunked([b"\xff"], pa.binary()), "feature_name", path=PATH, context=CONTEXT)
+            normalize_text(_chunked([b"\xff"], pa.binary()), "feature_name")
 
     def test_rejects_numbers_and_nulls(self) -> None:
         with pytest.raises(ReaderFormatError, match="feature_name of type int64"):
-            normalize_text(_chunked([1], pa.int64()), "feature_name", path=PATH, context=CONTEXT)
+            normalize_text(_chunked([1], pa.int64()), "feature_name")
         with pytest.raises(ReaderFormatError, match="missing feature_name"):
-            normalize_text(_chunked(["a", None], pa.string()), "feature_name", path=PATH, context=CONTEXT)
+            normalize_text(_chunked(["a", None], pa.string()), "feature_name")
 
 
 class TestNormalizeIds:
@@ -249,10 +242,10 @@ class TestNormalizeIds:
 
     def test_empty_text_identifier(self) -> None:
         with pytest.raises(ReaderFormatError, match="empty cell_id"):
-            normalize_ids(_chunked([""], pa.string()), pa.string(), path=PATH, context=CONTEXT)
+            normalize_ids(_chunked([""], pa.string()), pa.string())
 
     def test_integer_family(self) -> None:
-        result = normalize_ids(_chunked([1, -1], pa.int32()), pa.int64(), path=PATH, context=CONTEXT)
+        result = normalize_ids(_chunked([1, -1], pa.int32()), pa.int64())
 
         assert result.type == pa.int64()
         assert result.to_pylist() == [1, -1]
@@ -262,11 +255,11 @@ class TestNormalizeIds:
         kind = pa.decimal128(21, 0) if value == 2**64 else pa.int64()
         column = _chunked([value], kind)
         with pytest.raises(ReaderFormatError):
-            normalize_ids(column, pa.uint64(), path=PATH, context=CONTEXT)
+            normalize_ids(column, pa.uint64())
 
     def test_unsigned_cell_ids_preserve_the_full_range(self) -> None:
         values: list[object] = [1, 2**63 + 1, 2**64 - 1]
-        result = normalize_ids(_chunked(values, pa.uint64()), pa.uint64(), path=PATH, context=CONTEXT)
+        result = normalize_ids(_chunked(values, pa.uint64()), pa.uint64())
         assert result.to_pylist() == values
 
     @pytest.mark.parametrize(
@@ -276,10 +269,10 @@ class TestNormalizeIds:
     )
     def test_integer_family_rejects(self, column: pa.ChunkedArray) -> None:
         with pytest.raises(ReaderFormatError, match="non-null integer identifiers"):
-            normalize_ids(column, pa.int64(), path=PATH, context=CONTEXT)
+            normalize_ids(column, pa.int64())
 
     def test_text_families(self) -> None:
-        result = normalize_ids(_chunked([b"aaaaaaab-1"], pa.binary()), pa.string(), path=PATH, context=CONTEXT)
+        result = normalize_ids(_chunked([b"aaaaaaab-1"], pa.binary()), pa.string())
 
         assert result.to_pylist() == ["aaaaaaab-1"]
 
@@ -290,11 +283,11 @@ class TestDecimalIds:
     def test_decimal_digits_and_unassigned(self) -> None:
         values = _chunked(["-1", "007", "9223372036854775807"], pa.string())
 
-        result = decimal_ids(values, pa.int64(), path=PATH, context=CONTEXT)
+        result = decimal_ids(values, pa.int64())
 
         assert result.type == pa.int64()
         assert result.to_pylist() == [-1, 7, 2**63 - 1]
-        assert decimal_ids(_chunked([], pa.string()), pa.int64(), path=PATH, context=CONTEXT).to_pylist() == []
+        assert decimal_ids(_chunked([], pa.string()), pa.int64()).to_pylist() == []
 
     @pytest.mark.parametrize(
         ("value", "match"),
@@ -309,10 +302,8 @@ class TestDecimalIds:
         ],
     )
     def test_rejects(self, value: str, match: str) -> None:
-        with pytest.raises(ReaderFormatError, match=match) as caught:
-            decimal_ids(_chunked(["1", value], pa.string()), pa.int64(), path=PATH, context=CONTEXT)
-
-        assert caught.value.context == CONTEXT
+        with pytest.raises(ReaderFormatError, match=match):
+            decimal_ids(_chunked(["1", value], pa.string()), pa.int64())
 
 
 class TestIdIndex:
@@ -332,7 +323,7 @@ class TestIntegerIds:
     """Integer barcodes round-trip as canonical decimals."""
 
     def test_canonical_decimal(self) -> None:
-        result = integer_ids(pd.Index(["1", "20", str(2**64 - 1)], dtype="str"), path=PATH, context=CONTEXT)
+        result = integer_ids(pd.Index(["1", "20", str(2**64 - 1)], dtype="str"))
 
         assert result.dtype == pd.ArrowDtype(pa.uint64())
         assert result.tolist() == [1, 20, 2**64 - 1]
@@ -350,7 +341,7 @@ class TestIntegerIds:
     )
     def test_rejects(self, values: list[str], match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
-            integer_ids(pd.Index(values, dtype="str"), path=PATH, context=CONTEXT)
+            integer_ids(pd.Index(values, dtype="str"))
 
 
 class TestValidateMembership:
@@ -361,7 +352,7 @@ class TestValidateMembership:
         values = id_index(pa.array(ids, pa.int64()))
         vocabulary = id_index(pa.array([2**63 - 1, 2**63 - 2, 2**64 - 1], pa.uint64()))
 
-        validate_membership(values, vocabulary, "cell_id", path=PATH, context=CONTEXT)
+        validate_membership(values, vocabulary, "cell_id")
 
     def test_unknown_values_raise_with_examples(self) -> None:
         with pytest.raises(ReaderFormatError, match=r"unknown cell_id values \['unknown'\]"):
@@ -369,8 +360,6 @@ class TestValidateMembership:
                 id_index(pa.array(["known", "unknown"])),
                 pd.Index(["known"]),
                 "cell_id",
-                path=PATH,
-                context=CONTEXT,
             )
 
 
@@ -378,22 +367,22 @@ class TestRequireFinite:
     """Nonfinite values raise except documented NaN columns."""
 
     def test_nan_only_where_documented(self) -> None:
-        require_finite(np.array([1.0, np.nan]), "nucleus_area", path=PATH, context=CONTEXT, allow_nan=True)
+        require_finite(np.array([1.0, np.nan]), "nucleus_area", allow_nan=True)
 
         with pytest.raises(ReaderFormatError, match="nonfinite nucleus_area"):
-            require_finite(np.array([np.inf]), "nucleus_area", path=PATH, context=CONTEXT, allow_nan=True)
+            require_finite(np.array([np.inf]), "nucleus_area", allow_nan=True)
         with pytest.raises(ReaderFormatError, match="nonfinite x"):
-            require_finite(np.array([np.nan]), "x", path=PATH, context=CONTEXT)
+            require_finite(np.array([np.nan]), "x")
 
 
 class TestRequireNoNulls:
     """Nulls raise and name their columns."""
 
     def test_reports_columns(self) -> None:
-        require_no_nulls(pa.table({"a": [1]}), path=PATH, context=CONTEXT)
+        require_no_nulls(pa.table({"a": [1]}))
 
         with pytest.raises(ReaderFormatError, match=r"missing values in \['b'\]"):
-            require_no_nulls(pa.table({"a": [1], "b": [None]}), path=PATH, context=CONTEXT)
+            require_no_nulls(pa.table({"a": [1], "b": [None]}))
 
 
 class TestSummaryColumns:
@@ -402,7 +391,7 @@ class TestSummaryColumns:
     @pytest.mark.parametrize("dtype", ["float64", ">f8"])
     def test_reordered_named_columns_and_extras(self, dtype: str) -> None:
         names = ["nucleus_count", "extra", "nucleus_centroid_y", "nucleus_centroid_x"]
-        assert summary_columns((3, 4), np.dtype(dtype), names, 3, path=PATH, context=CONTEXT) == tuple(names)
+        assert summary_columns((3, 4), np.dtype(dtype), names, 3) == tuple(names)
 
     @pytest.mark.parametrize(
         ("shape", "columns", "match"),
@@ -418,7 +407,7 @@ class TestSummaryColumns:
     )
     def test_rejects_metadata(self, shape: tuple[int, ...], columns: JSON, match: str) -> None:
         with pytest.raises(ReaderFormatError, match=match):
-            summary_columns(shape, np.dtype("float64"), columns, 3, path=PATH, context=CONTEXT)
+            summary_columns(shape, np.dtype("float64"), columns, 3)
 
     @pytest.mark.parametrize("dtype", ["uint64", "float32"])
     def test_rejects_unsupported_storage(self, dtype: str) -> None:
@@ -428,6 +417,4 @@ class TestSummaryColumns:
                 np.dtype(dtype),
                 ["nucleus_centroid_x", "nucleus_centroid_y"],
                 3,
-                path=PATH,
-                context=CONTEXT,
             )

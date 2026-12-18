@@ -38,7 +38,6 @@ References
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -47,12 +46,8 @@ import numpy as np
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 SPOT_PITCH_UM = 2
 _PROJECTIVE_COEFFICIENTS = 8
@@ -73,22 +68,7 @@ class SlideFrame:
     rms_residual_um: float
 
 
-@contextmanager
-def registration_source(path: ArtifactFile) -> Generator[None]:
-    """Name the source of a registration failure in a path-independent transform."""
-    try:
-        yield
-    except ReaderFormatError as error:
-        error.add_note(f"While registering {path}")
-        raise
-
-
-def check_footprint(
-    matrix: NDArray[np.float64],
-    corners: NDArray[np.float64],
-    *,
-    context: ReaderErrorContext,
-) -> None:
+def check_footprint(matrix: NDArray[np.float64], corners: NDArray[np.float64]) -> None:
     """Reject horizons between sampled sites, including the outer half-pitch.
 
     The homogeneous denominator is affine. Its extrema on a rectangle
@@ -97,30 +77,31 @@ def check_footprint(
     with np.errstate(over="ignore", invalid="ignore"):
         values = corners @ matrix[2, :2] + matrix[2, 2]
     if not np.isfinite(values).all() or values.min() <= 0 <= values.max():
-        raise context.error(
-            found="projective horizon intersects the image or slide",
-            expected="a finite continuous registration over the entire footprint",
+        message = (
+            "Expected a finite continuous registration over the entire footprint. "
+            "Found projective horizon intersects the image or slide."
         )
+        raise ReaderFormatError(message)
 
 
-def apply_projective(
-    matrix: NDArray[np.float64], xy: NDArray[np.float64], *, context: ReaderErrorContext
-) -> NDArray[np.float64]:
+def apply_projective(matrix: NDArray[np.float64], xy: NDArray[np.float64]) -> NDArray[np.float64]:
     """Evaluate a validated homogeneous map on an N-by-2 coordinate array.
 
     ``context`` names the artifact whose coordinates are transformed.
     """
     denominator = xy @ matrix[2, :2] + matrix[2, 2]
     if np.any(denominator == 0) or not np.all(np.isfinite(denominator)):
-        raise context.error(
-            found="zero or nonfinite projective denominator",
-            expected="finite coordinates away from the projective horizon",
+        message = (
+            "Expected finite coordinates away from the projective horizon. "
+            "Found zero or nonfinite projective denominator."
         )
+        raise ReaderFormatError(message)
 
     with np.errstate(over="ignore", invalid="ignore"):
         result = (xy @ matrix[:2, :2].T + matrix[:2, 2]) / denominator[:, None]
     if not np.isfinite(result).all():
-        raise context.error(found="nonfinite transformed coordinates", expected="finite projective coordinates")
+        message = "Expected finite projective coordinates. Found nonfinite transformed coordinates."
+        raise ReaderFormatError(message)
     return result
 
 
@@ -129,16 +110,17 @@ def grid_to_global(frame: SlideFrame, xy: NDArray[np.float64]) -> NDArray[np.flo
     return xy @ frame.grid_um_to_global[:2, :2].T + frame.grid_um_to_global[:2, 2]
 
 
-def image_to_global(frame: SlideFrame, xy: NDArray[np.float64], *, context: ReaderErrorContext) -> NDArray[np.float64]:
+def image_to_global(frame: SlideFrame, xy: NDArray[np.float64]) -> NDArray[np.float64]:
     """Exactly reproject full-resolution image coordinates into global micrometres."""
     # Finite external vertices and centroids can still overflow during reprojection.
     with np.errstate(over="ignore", invalid="ignore"):
-        spots = apply_projective(np.linalg.inv(frame.spot_to_image), xy, context=context)
+        spots = apply_projective(np.linalg.inv(frame.spot_to_image), xy)
         transformed = grid_to_global(frame, SPOT_PITCH_UM * (spots + 0.5))
     if not np.isfinite(transformed).all():
-        raise context.error(
-            found="nonfinite transformed coordinates", expected="finite global coordinates representable in float64"
+        message = (
+            "Expected finite global coordinates representable in float64. Found nonfinite transformed coordinates."
         )
+        raise ReaderFormatError(message)
     return transformed
 
 
@@ -153,9 +135,7 @@ def bin_centers(
     return grid_to_global(frame, pitch * (grid + 0.5))
 
 
-def fit_homography(
-    source: NDArray[np.float64], target: NDArray[np.float64], *, context: ReaderErrorContext
-) -> NDArray[np.float64]:
+def fit_homography(source: NDArray[np.float64], target: NDArray[np.float64]) -> NDArray[np.float64]:
     """Fit a normalized projective map from well-spread validated correspondences.
 
     Pair reference grid (column, row) sites with full-resolution image (x, y)
@@ -165,9 +145,8 @@ def fit_homography(
     source_mean, target_mean = source.mean(axis=0), target.mean(axis=0)
     source_scale, target_scale = source.std(axis=0), target.std(axis=0)
     if np.any(source_scale == 0) or np.any(target_scale == 0):
-        raise context.error(
-            found="degenerate coordinate extent", expected="a two-dimensional grid and invertible registration"
-        )
+        message = "Expected a two-dimensional grid and invertible registration. Found degenerate coordinate extent."
+        raise ReaderFormatError(message)
 
     normalized_source = (source - source_mean) / source_scale
     normalized_target = (target - target_mean) / target_scale
@@ -181,7 +160,8 @@ def fit_homography(
 
     solution, _, rank, _ = np.linalg.lstsq(design, normalized_target.ravel(), rcond=None)
     if rank != _PROJECTIVE_COEFFICIENTS:
-        raise context.error(found=f"projective fit rank {rank}", expected="eight independent projective coefficients")
+        message = f"Expected eight independent projective coefficients. Found projective fit rank {rank}."
+        raise ReaderFormatError(message)
 
     normalized_matrix = np.append(solution, 1).reshape(3, 3)
     source_normalizer = np.eye(3)
@@ -191,7 +171,8 @@ def fit_homography(
     target_denormalizer[:2, :2] = np.diag(target_scale)
     target_denormalizer[:2, 2] = target_mean
     if np.linalg.matrix_rank(normalized_matrix) != normalized_matrix.shape[0]:
-        raise context.error(found="singular fitted homography", expected="an invertible two-dimensional registration")
+        message = "Expected an invertible two-dimensional registration. Found singular fitted homography."
+        raise ReaderFormatError(message)
 
     matrix = target_denormalizer @ normalized_matrix @ source_normalizer
     matrix = matrix / matrix[2, 2]
@@ -199,7 +180,7 @@ def fit_homography(
     return matrix
 
 
-def native_map(coarse: NDArray[np.float64], factor: int, context: ReaderErrorContext) -> NDArray[np.float64]:
+def native_map(coarse: NDArray[np.float64], factor: int) -> NDArray[np.float64]:
     """Recover the native homography from the producer's fixed coarse-bin offset.
 
     For C(u) = H(k u) + d, the offset d cancels in
@@ -209,7 +190,7 @@ def native_map(coarse: NDArray[np.float64], factor: int, context: ReaderErrorCon
     if factor == 1:
         return coarse
     t = (factor - 1) / factor
-    corners = apply_projective(coarse, np.array([[0, 0], [t, t]]), context=context)
+    corners = apply_projective(coarse, np.array([[0, 0], [t, t]]))
 
     translation = np.eye(3)
     translation[:2, 2] = (corners[0] - corners[1]) / 2

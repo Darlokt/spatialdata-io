@@ -30,6 +30,7 @@ from spatialdata.models import Labels2DModel
 from spatialdata.transformations import Affine
 
 from spatialdata_io.readers._akoya._transforms import Placement, validate_xy_affine
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_yx_plane
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -39,7 +40,7 @@ from spatialdata_io.readers._utils.image.tiff.selection import select_level
 if TYPE_CHECKING:
     from xarray import DataArray, DataTree
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.options import RasterOptions
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -60,7 +61,7 @@ class MaskSource:
 
 
 def read_mask(
-    source: MaskSource, grid: Placement, *, options: RasterOptions, context: ReaderErrorContext
+    source: MaskSource, grid: Placement, *, options: RasterOptions, context: SourceIdentity
 ) -> DataArray | DataTree:
     """Place a lazy integer YX mask in its associated image frame.
 
@@ -69,25 +70,32 @@ def read_mask(
     image-to-frame before comparing any OME spacing in micrometres. A mask
     can be rotated, so spacing is the length of each transformed basis vector.
     """
-    metadata = inspect_tiff(source.path, context=context, include_pages=True)
-    selection = select_level(metadata, None, 0, context=context)
-    raster = read_tiff(selection, context=context)
-    pixels = normalize_yx_plane(raster, context=context)
+    with reading(context, source.path):
+        metadata = inspect_tiff(source.path, include_pages=True)
+    with reading(context, metadata.path):
+        selection = select_level(metadata, None, 0)
+    raster = read_tiff(selection, identity=context)
+    with reading(context, raster.path):
+        pixels = normalize_yx_plane(raster)
 
     orientations = {page.orientation for page in metadata.pages or () if page.orientation is not None}
     if pixels.dtype.kind not in "iu" or orientations - {1}:
-        raise context.error(
-            source.path,
-            found=f"dtype {pixels.dtype}, declared TIFF orientations {sorted(orientations)}",
-            expected="a top-left oriented integer instance mask",
+        message = (
+            f"Expected a top-left oriented integer instance mask. "
+            f"Found dtype {pixels.dtype}, declared TIFF orientations {sorted(orientations)}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, source.path)
+        raise failure
 
     if source.to_image is None and pixels.shape != grid.shape:
-        raise context.error(
-            source.path,
-            found=f"mask shape {pixels.shape} for image YX {grid.shape}",
-            expected="equal extents on a caller-associated grid, or an explicit labels_to_image registration",
+        message = (
+            f"Expected equal extents on a caller-associated grid, or an explicit labels_to_image registration. "
+            f"Found mask shape {pixels.shape} for image YX {grid.shape}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, source.path)
+        raise failure
 
     composed = grid.transform
     if source.to_image is not None:
@@ -96,17 +104,16 @@ def read_mask(
         composed = Affine(matrix, input_axes=_XY, output_axes=_XY)
         validate_xy_affine(composed, option="composed mask registration")
 
-    declared = ome_pixel_sizes_um(metadata, series=selection.series, axes=_XY, context=context)
+    with reading(context, metadata.path):
+        declared = ome_pixel_sizes_um(metadata, series=selection.series, axes=_XY)
     if grid.unit == "micrometer":
         linear = composed.to_affine_matrix(_XY, _XY)[:2, :2]
-        require_matching_pixel_sizes(
-            declared,
-            np.hypot(linear[0], linear[1]).tolist(),
-            axes="xy",
-            context=context,
-            path=source.path,
-            expected="mask OME physical sizes consistent with its registration",
-        )
+        with reading(context, source.path):
+            require_matching_pixel_sizes(
+                declared,
+                np.hypot(linear[0], linear[1]).tolist(),
+                axes="xy",
+            )
 
     scale_factors = options.label_scale_factors(pixels, element=f"mask {source.path.name!r}")
     return Labels2DModel.parse(

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope import _counts
 from spatialdata_io.readers.merscope._counts import read_count_schema, read_counts
@@ -39,9 +39,8 @@ class TestReadFeatureNames:
     @pytest.mark.parametrize("header", ["cell,A,A\n", '"unterminated\n'])
     def test_bad_header(self, tmp_path: Path, header: str) -> None:
         counts = _source(tmp_path, header)
-        with pytest.raises(ReaderFormatError) as caught:
+        with pytest.raises(ReaderFormatError):
             read_count_schema(counts)
-        assert caught.value.context == ReaderErrorContext("merscope", "count matrix")
 
 
 class TestReadCounts:
@@ -83,14 +82,13 @@ class TestReadCounts:
     ) -> None:
         with pytest.raises(ReaderFormatError, match=r"counts above 2\*\*53") as caught:
             _expression(_source(tmp_path, f"cell,{feature}\na,1\nb,{value}\n"))
-        assert caught.value.path == tmp_path / "counts.csv"
-        assert caught.value.context == ReaderErrorContext("merscope", "count matrix")
+        assert any(str(tmp_path / "counts.csv") in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("counts", ["cell,A\n", "cell,A\na,1\na,2\n", "cell,A\na,2.0\n", "cell,A\n\x00,1\n"])
     def test_bad_counts(self, tmp_path: Path, counts: str) -> None:
         with pytest.raises(ReaderFormatError) as caught:
             _expression(_source(tmp_path, counts))
-        assert caught.value.path == tmp_path / "counts.csv"
+        assert any(str(tmp_path / "counts.csv") in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("failure", [False, True])
     def test_streaming_reader_closes(self, tmp_path: Path, mocker: MockerFixture, *, failure: bool) -> None:
@@ -109,4 +107,4 @@ def test_malformed_late_batch_is_contextual(tmp_path: Path, mocker: MockerFixtur
     path = _source(tmp_path, "cell,A\n" + "".join(f"{row},1\n" for row in range(50)) + "51,bad\n")
     with pytest.raises(ReaderFormatError, match="count matrix") as caught:
         _expression(path)
-    assert caught.value.path == path
+    assert any(str(path) in note for note in caught.value.__notes__)

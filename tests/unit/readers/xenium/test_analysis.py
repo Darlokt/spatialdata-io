@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers.xenium import _analysis
 from spatialdata_io.readers.xenium._analysis import read_analysis
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 BARCODES = pd.Index(["a-1", "b-1", "c-1"], dtype="str")
-CONTEXT = ReaderErrorContext("xenium", "analysis", "5.0.0")
+CONTEXT = SourceIdentity("xenium", "analysis", "5.0.0")
 CLUSTERS = "clustering/graphclust/clusters.csv"
 PCA = "pca/gene_expression_2_components/projection.csv"
 
@@ -38,7 +38,7 @@ def _directory(root: Path, members: dict[str, str]) -> AnalysisDirectory:
 
 
 def _directory_source(root: Path) -> AnalysisDirectory:
-    source = _discover_analysis(DatasetRoot.open(root, context=CONTEXT, path_policy="strict"), CONTEXT)
+    source = _discover_analysis(DatasetRoot.open(root, path_policy="strict"))
     assert isinstance(source, AnalysisDirectory)
     return source
 
@@ -70,7 +70,7 @@ class TestReports:
         source = _directory(tmp_path, {REPORT: HEADER + body})
         with pytest.raises(ReaderFormatError, match=error) as exc:
             read_analysis(source, BARCODES, pd.Index(["001"]), context=CONTEXT)
-        assert "protein_expression_graphclust" in str(exc.value)
+        assert any("protein_expression_graphclust" in note for note in exc.value.__notes__)
 
     def test_report_identities(self, tmp_path: Path) -> None:
         source = _directory(tmp_path, {REPORT: HEADER, REPORT.replace("graphclust", "GraphClust"): HEADER})
@@ -244,8 +244,7 @@ class TestReadAnalysis:
         with pytest.raises(ReaderFormatError, match="malformed analysis archive") as caught:
             read_analysis(AnalysisArchive(ArtifactFile(path)), BARCODES, FEATURE_IDS, context=CONTEXT)
 
-        assert caught.value.context == CONTEXT
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("problem", ["checksum", "truncated-header"])
     def test_damaged_second_member_rejects_whole_archive(
@@ -288,10 +287,8 @@ class TestReadAnalysis:
             },
         )
 
-        with pytest.raises(ReaderFormatError, match=r"repeated analysis identity \('pca', 'method'\)") as caught:
+        with pytest.raises(ReaderFormatError, match=r"repeated analysis identity \('pca', 'method'\)"):
             read_analysis(source, BARCODES, FEATURE_IDS, context=CONTEXT)
-
-        assert caught.value.context == CONTEXT
 
     def test_extracted_csv_streams_directly_into_arrow(self, tmp_path: Path, mocker: MockerFixture) -> None:
         source = _directory(tmp_path, {CLUSTERS: "Barcode,Cluster\na-1,1\n"})

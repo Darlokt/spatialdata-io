@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.metadata.hdf5 import decode_hdf5_text
 
-_CONTEXT = ReaderErrorContext("test_reader", "count metadata", "2.0")
-_PATH = Path("counts.h5")
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _decode(value: object) -> str:
-    return decode_hdf5_text(value, attribute="software_version", context=_CONTEXT, path=_PATH)
+    return decode_hdf5_text(value, attribute="software_version")
 
 
 class TestDecodeHdf5Text:
@@ -56,8 +56,6 @@ class TestDecodeHdf5Text:
         with pytest.raises(ReaderFormatError, match="non-UTF-8 bytes in attribute 'software_version'") as caught:
             _decode(value)
 
-        assert caught.value.context is _CONTEXT
-        assert caught.value.path == _PATH
         assert isinstance(caught.value.__cause__, UnicodeError)
 
     def test_rejects_a_surrogate_that_surrogateescape_cannot_produce(self) -> None:
@@ -90,11 +88,8 @@ class TestDecodeHdf5Text:
         ids=["int", "numpy-int", "none", "1d-array", "0d-int", "list"],
     )
     def test_rejects_non_text_values(self, value: object, kind: str) -> None:
-        with pytest.raises(ReaderFormatError, match=f"attribute 'software_version' with value type {kind}") as caught:
+        with pytest.raises(ReaderFormatError, match=f"attribute 'software_version' with value type {kind}"):
             _decode(value)
-
-        assert caught.value.context is _CONTEXT
-        assert caught.value.path == _PATH
 
     @pytest.mark.parametrize("value", [b"", "", np.bytes_(b""), np.asarray(b"")], ids=["bytes", "str", "numpy", "0d"])
     def test_rejects_empty_text(self, value: object) -> None:

@@ -42,6 +42,7 @@ from zarr.errors import GroupNotFoundError
 from zarr.storage import ZipStore
 
 from spatialdata_io.readers._explorer.transforms import mask_spacing
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers.xenium._cell_ids import decode_cell_ids
 from spatialdata_io.readers.xenium._schemas import cast_column, summary_columns
@@ -52,7 +53,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._version import Family
 
@@ -101,49 +102,49 @@ class Segmentation:
 
 @dataclass(frozen=True, slots=True)
 class _Store:
-    """Typed access to one open zarr group with contextual failures."""
+    """Typed access to one open zarr group and its file."""
 
     group: zarr.Group
     path: ArtifactFile
-    context: ReaderErrorContext
-
-    def error(self, *, found: str, expected: str) -> ReaderFormatError:
-        """Construct an error tied to this native cell store."""
-        return self.context.error(self.path, found=found, expected=expected)
 
     def validate_family(self, family: Family) -> None:
         """Cross-check the native identity layout with experiment.xenium."""
         markers = ("seg_mask_value" in self.group, "polygon_sets" in self.group)
         if markers != (family == "hex_ids", family == "polygon_sets"):
-            raise self.error(
-                found=f"seg_mask_value/polygon_sets presence {markers}",
-                expected=f"the {family} layout of experiment.xenium",
+            message = (
+                f"Expected the {family} layout of experiment.xenium. "
+                f"Found seg_mask_value/polygon_sets presence {markers}."
             )
+            raise ReaderFormatError(message)
 
     def array(self, key: str) -> zarr.Array[ArrayMetadata]:
         """Require a Zarr array at the given store key."""
         node = self.group.get(key)
         if not isinstance(node, zarr.Array):
-            raise self.error(found=f"no array {key!r}", expected=f"a {key!r} array")
+            message = f"Expected a {key!r} array. Found no array {key!r}."
+            raise ReaderFormatError(message)
         return node
 
     def integers(self, key: str, *, length: int | None = None) -> np.ndarray:
         """Check the integer vector's declared size before reading its payload."""
         array = self.array(key)
         if array.ndim != 1 or np.dtype(array.dtype).kind not in "ui":
-            raise self.error(
-                found=f"{key!r} with shape {array.shape} and dtype {array.dtype}",
-                expected=f"a 1-D {key!r} array of integers",
+            message = (
+                f"Expected a 1-D {key!r} array of integers. "
+                f"Found {key!r} with shape {array.shape} and dtype {array.dtype}."
             )
+            raise ReaderFormatError(message)
         if length is not None and array.shape != (length,):
-            raise self.error(found=f"{array.size} {key} entries", expected=f"{length} {key} entries")
+            message = f"Expected {length} {key} entries. Found {array.size} {key} entries."
+            raise ReaderFormatError(message)
         return np.asarray(array[:])
 
 
-def _labels(store: _Store, values: np.ndarray, name: str) -> NDArray[np.uint32]:
+def _labels(values: np.ndarray, name: str) -> NDArray[np.uint32]:
     """Require unique positive uint32 mask labels."""
     if len(np.unique(values)) != len(values) or (values <= 0).any() or values.max(initial=0) > np.iinfo(np.uint32).max:
-        raise store.error(found=f"duplicate, zero or out-of-range {name}", expected=f"unique positive uint32 {name}")
+        message = f"Expected unique positive uint32 {name}. Found duplicate, zero or out-of-range {name}."
+        raise ReaderFormatError(message)
     return values.astype(np.uint32, copy=False)
 
 
@@ -151,13 +152,14 @@ def _hex_ids(store: _Store) -> pd.Index:
     """Decode the native unsigned prefix and suffix pairs into unique cell IDs."""
     pairs = store.array("cell_id")
     if pairs.ndim != _MATRIX_RANK or pairs.shape[1] != _ID_WIDTH or np.dtype(pairs.dtype) != np.uint32:
-        raise store.error(
-            found=f"cell_id of shape {pairs.shape} and dtype {pairs.dtype}",
-            expected="(N, 2) uint32 prefix/suffix pairs",
+        message = (
+            f"Expected (N, 2) uint32 prefix/suffix pairs. Found cell_id of shape {pairs.shape} and dtype {pairs.dtype}."
         )
+        raise ReaderFormatError(message)
     ids = pd.Index(decode_cell_ids(np.asarray(pairs[:])), dtype="str")
     if not ids.is_unique:
-        raise store.error(found="repeated decoded cell IDs", expected="unique cell IDs")
+        message = "Expected unique cell IDs. Found repeated decoded cell IDs."
+        raise ReaderFormatError(message)
     return ids
 
 
@@ -173,11 +175,13 @@ def _polygon_set_roles(store: _Store) -> dict[MaskRole, int]:
         or len(set(names)) != len(names)
         or not set(names) <= set(_SET_NAMES)
     ):
-        raise store.error(
-            found=f"polygon_set_names {names!r}", expected="distinct names from ('nucleus', 'cell') including 'cell'"
+        message = (
+            f"Expected distinct names from ('nucleus', 'cell') including 'cell'. Found polygon_set_names {names!r}."
         )
+        raise ReaderFormatError(message)
     if stored != [str(i) for i in range(len(names))]:
-        raise store.error(found=f"polygon sets {stored} named {names!r}", expected="one stored polygon set per name")
+        message = f"Expected one stored polygon set per name. Found polygon sets {stored} named {names!r}."
+        raise ReaderFormatError(message)
     return {role: names.index(role) for role in _SET_NAMES if role in names}
 
 
@@ -192,10 +196,10 @@ def _methods(store: _Store, cell_set: str, cell_index: NDArray[np.int64]) -> NDA
         or (method_index < 0).any()
         or (method_index >= len(methods)).any()
     ):
-        raise store.error(
-            found="cell methods outside segmentation_methods",
-            expected="indexes into the segmentation_methods attribute",
+        message = (
+            "Expected indexes into the segmentation_methods attribute. Found cell methods outside segmentation_methods."
         )
+        raise ReaderFormatError(message)
 
     cell_methods = np.empty(n_cells, dtype=object)
     cell_methods[cell_index] = np.asarray(methods, dtype=object)[method_index.astype(np.int64)]
@@ -214,7 +218,8 @@ def _polygon_sets(
     cell_set = f"polygon_sets/{roles['cell']}"
     cell_index = store.integers(f"{cell_set}/cell_index", length=n_cells)
     if not np.array_equal(np.sort(cell_index), np.arange(n_cells)):
-        raise store.error(found="cell polygons not one per cell", expected="one cell polygon per cell")
+        message = "Expected one cell polygon per cell. Found cell polygons not one per cell."
+        raise ReaderFormatError(message)
 
     cell_index = cell_index.astype(np.int64)
     # Label p + 1 belongs to cell cell_index[p].
@@ -225,7 +230,8 @@ def _polygon_sets(
     if "nucleus" in roles:
         owners = store.integers(f"polygon_sets/{roles['nucleus']}/cell_index")
         if (owners < 0).any() or (owners >= n_cells).any():
-            raise store.error(found="nuclei owned by unknown cells", expected="nucleus cell_index values below N")
+            message = "Expected nucleus cell_index values below N. Found nuclei owned by unknown cells."
+            raise ReaderFormatError(message)
         nucleus_cells = owners.astype(np.int64)
 
     return cell_labels, nucleus_cells, _methods(store, cell_set, cell_index) if table else None
@@ -241,8 +247,6 @@ def _summary(
         np.dtype(summary.dtype),
         summary.attrs.get("column_names"),
         n_cells,
-        path=store.path,
-        context=store.context,
     )
 
     def column(name: str) -> NDArray[np.float64]:
@@ -251,17 +255,21 @@ def _summary(
 
     centroids = np.column_stack([column("nucleus_centroid_x"), column("nucleus_centroid_y")])
     if np.isinf(centroids).any():
-        raise store.error(found="infinite nucleus centroids", expected="finite nucleus centroids or NaN")
+        message = "Expected finite nucleus centroids or NaN. Found infinite nucleus centroids."
+        raise ReaderFormatError(message)
     levels = column("z_level") if "z_level" in columns else None
     if levels is not None and not np.isfinite(levels).all():
-        raise store.error(found="nonfinite z_level", expected="finite cell Z levels")
+        message = "Expected finite cell Z levels. Found nonfinite z_level."
+        raise ReaderFormatError(message)
     if "nucleus_count" not in columns:
         return centroids, None, levels
 
     counts = column("nucleus_count")
     # The checked cast rejects nonfinite, fractional, negative and overflowing counts.
     counts_column = cast_column(
-        pa.chunked_array([counts]), pa.uint64(), "nucleus_count", path=store.path, context=store.context
+        pa.chunked_array([counts]),
+        pa.uint64(),
+        "nucleus_count",
     )
     return centroids, counts_column.to_numpy(), levels
 
@@ -280,7 +288,8 @@ def _masks(store: _Store, pixel_size: float | None) -> MaskGrid | None:
             continue
         # Every XOA version writes uint32 masks; this also keeps label pyramids exact.
         if not isinstance(node, zarr.Array) or node.ndim != _MATRIX_RANK or np.dtype(node.dtype) != np.uint32:
-            raise store.error(found=f"{key} {node!r}", expected="a 2-D uint32 label mask")
+            message = f"Expected a 2-D uint32 label mask. Found {key} {node!r}."
+            raise ReaderFormatError(message)
         masks[role] = ZarrArraySource(
             store=store.path,
             key=node.path,
@@ -293,15 +302,15 @@ def _masks(store: _Store, pixel_size: float | None) -> MaskGrid | None:
     if not masks:
         return None
     if len({mask.shape for mask in masks.values()}) != 1:
-        raise store.error(
-            found=f"mask shapes {[m.shape for m in masks.values()]}", expected="equal nucleus and cell masks"
-        )
+        message = f"Expected equal nucleus and cell masks. Found mask shapes {[m.shape for m in masks.values()]}."
+        raise ReaderFormatError(message)
 
     matrix = store.array("masks/homogeneous_transform")
     if matrix.shape != _TRANSFORM_SHAPE or np.dtype(matrix.dtype).kind != "f":
-        raise store.error(found=f"transform {matrix!r}", expected="a floating 4x4 masks/homogeneous_transform")
+        message = f"Expected a floating 4x4 masks/homogeneous_transform. Found transform {matrix!r}."
+        raise ReaderFormatError(message)
     transform = np.asarray(matrix[:], dtype=np.float64)
-    spacing_xy = mask_spacing(transform, pixel_size=pixel_size, context=store.context, path=store.path)
+    spacing_xy = mask_spacing(transform, pixel_size=pixel_size)
     return MaskGrid(masks, spacing_xy)
 
 
@@ -314,12 +323,12 @@ def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, ta
     """
     methods = owners = centroids = counts = levels = None
     if family == "integer_ids":
-        labels = _labels(store, store.integers("cell_id"), "integer cell IDs")
+        labels = _labels(store.integers("cell_id"), "integer cell IDs")
         ids = pd.Index(labels)
     else:
         ids = _hex_ids(store)
         if family == "hex_ids":
-            labels = _labels(store, store.integers("seg_mask_value", length=len(ids)), "seg_mask_value labels")
+            labels = _labels(store.integers("seg_mask_value", length=len(ids)), "seg_mask_value labels")
         else:
             labels, owners, methods = _polygon_sets(store, roles, len(ids), table=table)
 
@@ -330,10 +339,11 @@ def _identities(store: _Store, family: Family, roles: dict[MaskRole, int], *, ta
             and counts is not None
             and not np.array_equal(np.bincount(owners, minlength=len(ids)).astype(np.uint64), counts)
         ):
-            raise store.error(
-                found="nucleus_count differing from nucleus owners",
-                expected="one count per cell matching the native nucleus set",
+            message = (
+                "Expected one count per cell matching the native nucleus set. "
+                "Found nucleus_count differing from nucleus owners."
             )
+            raise ReaderFormatError(message)
     return CellStore(ids, labels, owners, methods, centroids, counts, levels)
 
 
@@ -342,7 +352,7 @@ def read_cells_store(
     family: Family,
     *,
     pixel_size: float | None,
-    context: ReaderErrorContext,
+    context: SourceIdentity,
     mode: Literal["masks", "identities", "table"] = "table",
 ) -> Segmentation:
     """Read the requested cell metadata and return lazy mask descriptors after closing the store.
@@ -351,16 +361,18 @@ def read_cells_store(
     the label mapping but no summary or method columns. Single-set transcript assignment
     imports have no usable masks even if placeholder arrays are present.
     """
-    try:
-        with ZipStore(path, read_only=True) as zip_store:
-            store = _Store(zarr.open_group(store=zip_store, mode="r", zarr_format=2), path, context)
-            store.validate_family(family)
-            roles = _polygon_set_roles(store) if family == "polygon_sets" else {}
-            masks = _masks(store, pixel_size)
-            if roles and "nucleus" not in roles:
-                masks = None
+    with reading(context, path):
+        try:
+            with ZipStore(path, read_only=True) as zip_store:
+                store = _Store(zarr.open_group(store=zip_store, mode="r", zarr_format=2), path)
+                store.validate_family(family)
+                roles = _polygon_set_roles(store) if family == "polygon_sets" else {}
+                masks = _masks(store, pixel_size)
+                if roles and "nucleus" not in roles:
+                    masks = None
 
-            cells = None if mode == "masks" else _identities(store, family, roles, table=mode == "table")
-            return Segmentation(masks, cells)
-    except (BadZipFile, GroupNotFoundError) as error:
-        raise context.error(path, found=str(error), expected="a readable cells.zarr.zip group") from error
+                cells = None if mode == "masks" else _identities(store, family, roles, table=mode == "table")
+                return Segmentation(masks, cells)
+        except (BadZipFile, GroupNotFoundError) as error:
+            message = f"Expected a readable cells.zarr.zip group. Found {error!s}."
+            raise ReaderFormatError(message) from error

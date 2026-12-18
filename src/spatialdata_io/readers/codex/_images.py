@@ -54,7 +54,7 @@ from anndata.utils import make_index_unique
 from spatialdata.models import Image2DModel
 
 from spatialdata_io.readers._akoya._images import QpiScan, inspect_scan, read_scan
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
@@ -71,8 +71,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 _IMAGE_AXES = ("c", "y", "x")
-_IMAGE_CONTEXT = ReaderErrorContext("codex", "stitched image")
-_CHANNEL_CONTEXT = ReaderErrorContext("codex", "montage channel names")
+_IMAGE_CONTEXT = SourceIdentity("codex", "stitched image")
+_CHANNEL_CONTEXT = SourceIdentity("codex", "montage channel names")
 _MAX_CHANNEL_NAMES_BYTES = 1024 * 1024
 
 
@@ -82,22 +82,30 @@ def _montage_names(path: ArtifactFile, count: int) -> list[str]:
         with path.open("rb") as handle:
             data = handle.read(_MAX_CHANNEL_NAMES_BYTES + 1)
     except OSError as error:
-        add_reader_context(error, context=_CHANNEL_CONTEXT, path=path)
+        add_source_note(error, _CHANNEL_CONTEXT, path)
         raise
     if len(data) > _MAX_CHANNEL_NAMES_BYTES:
-        raise _CHANNEL_CONTEXT.error(path, found="more than 1 MiB", expected="a channel-name file of at most 1 MiB")
+        message = "Expected a channel-name file of at most 1 MiB. Found more than 1 MiB."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CHANNEL_CONTEXT, path)
+        raise failure
 
     encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
     try:
         names = [name.strip() for name in data.decode(encoding).splitlines()]
     except UnicodeDecodeError as error:
-        raise _CHANNEL_CONTEXT.error(path, found=str(error), expected="UTF-8 or BOM-marked UTF-16 text") from error
+        message = f"Expected UTF-8 or BOM-marked UTF-16 text. Found {error!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CHANNEL_CONTEXT, path)
+        raise failure from error
     if len(names) != count or any(not name or "\x00" in name for name in names):
-        raise _CHANNEL_CONTEXT.error(
-            path,
-            found=f"{len(names)} entries, possibly blank or containing NUL",
-            expected=f"{count} nonblank channel names in acquisition order",
+        message = (
+            f"Expected {count} nonblank channel names in acquisition order. "
+            f"Found {len(names)} entries, possibly blank or containing NUL."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CHANNEL_CONTEXT, path)
+        raise failure
     return names
 
 
@@ -107,7 +115,8 @@ def _pixel_sizes(selection: TiffLevelSelection, override: str | None) -> tuple[f
     # An override moving Y or X changes the association of metadata to axes.
     if override is not None and any(source[override.lower().index(axis)].lower() != axis for axis in ("x", "y")):
         return None, None
-    return ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"), context=_IMAGE_CONTEXT)
+    with reading(_IMAGE_CONTEXT, selection.metadata.path):
+        return ome_pixel_sizes_um(selection.metadata, series=selection.series, axes=("x", "y"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +151,10 @@ def inspect_cim(path: ArtifactFile, *, grid_only: bool) -> QpiScan:
     """Restrict the shared QPI decoder to CODEX Instrument Manager."""
     scan = inspect_scan(path, context=_IMAGE_CONTEXT, grid_only=grid_only)
     if scan.generation != "cim_qptiff":
-        raise _IMAGE_CONTEXT.error(path, found=scan.generation, expected="a CODEX Instrument Manager scan")
+        message = f"Expected a CODEX Instrument Manager scan. Found {scan.generation}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, path)
+        raise failure
     return scan
 
 
@@ -165,15 +177,13 @@ def _grid(level: TiffLevelSelection, override: str | None, *, montage: bool) -> 
     if reason is not None:
         if override is not None:
             error = ValueError(reason)
-            add_reader_context(error, context=_IMAGE_CONTEXT, path=level.path)
+            add_source_note(error, _IMAGE_CONTEXT, level.path)
             raise error
-        raise _IMAGE_CONTEXT.error(
-            level.path,
-            found=reason,
-            expected="an Uploader montage with declared cycle and channel axes"
-            if montage
-            else "axes convertible to CYX",
-        )
+        expected = "an Uploader montage with declared cycle and channel axes" if montage else "axes convertible to CYX"
+        message = f"Expected {expected}. Found {reason}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, level.path)
+        raise failure
     return dict(zip(axes, shape, strict=True))
 
 
@@ -187,11 +197,13 @@ def _check_orientation(level: TiffLevelSelection) -> None:
         if page.dtype == level.storage.dtype and all(dims.get(a) == axes.get(a) for a in ("Y", "X")):
             possible.append(page.orientation)
     if not possible or any(o not in (1, None) for o in possible):
-        raise _IMAGE_CONTEXT.error(
-            level.path,
-            found=f"conflicting or ambiguous TIFF orientation for series {level.series}",
-            expected="a top-left reference grid for masks, supply a single-series export if ambiguous",
+        message = (
+            f"Expected a top-left reference grid for masks, supply a single-series export if ambiguous. "
+            f"Found conflicting or ambiguous TIFF orientation for series {level.series}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, level.path)
+        raise failure
 
 
 def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from reference and emission requirements.
@@ -215,10 +227,10 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
     first_shape: tuple[int, int] | None = None
     grid: dict[str, int] = {}
     for path in files:
-        metadata = inspect_tiff(
-            path, context=_IMAGE_CONTEXT, include_imagej_labels=montage and emit, include_pages=masked
-        )
-        level = select_level(metadata, tiff_series, 0, context=_IMAGE_CONTEXT, option="tiff_series")
+        with reading(_IMAGE_CONTEXT, path):
+            metadata = inspect_tiff(path, include_imagej_labels=montage and emit, include_pages=masked)
+        with reading(_IMAGE_CONTEXT, metadata.path):
+            level = select_level(metadata, tiff_series, 0, option="tiff_series")
         grid = _grid(level, data_axes, montage=montage)
         if masked:
             _check_orientation(level)
@@ -228,24 +240,24 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
             grid.get("c", 1) != 1
             or (levels and (shape != first_shape or level.storage.dtype != levels[0].storage.dtype))
         ):
-            raise _IMAGE_CONTEXT.error(
-                path,
-                found=f"marker grid {grid} and dtype {level.storage.dtype}",
-                expected="one plane per marker, all sharing the same YX shape and dtype",
+            message = (
+                f"Expected one plane per marker, all sharing the same YX shape and dtype. "
+                f"Found marker grid {grid} and dtype {level.storage.dtype}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _IMAGE_CONTEXT, path)
+            raise failure
         if not levels:
             first_shape = shape
 
         declared = _pixel_sizes(level, data_axes)
         if markers:
-            require_matching_pixel_sizes(
-                declared,
-                sizes,
-                axes="xy",
-                context=_IMAGE_CONTEXT,
-                path=path,
-                expected="identical declared pixel sizes for all marker planes",
-            )
+            with reading(_IMAGE_CONTEXT, path):
+                require_matching_pixel_sizes(
+                    declared,
+                    sizes,
+                    axes="xy",
+                )
         sizes = tuple(a if a is not None else b for a, b in zip(sizes, declared, strict=True))
         levels.append(level)
 
@@ -264,7 +276,7 @@ def inspect_image(  # noqa: PLR0913 - Separate TIFF interpretation from referenc
 
 def _read_montage(source: Montage, sidecar: ArtifactFile | None) -> tuple[da.Array, list[str]]:
     """Move source-plane names with pixels and generate missing names in output order."""
-    raster = read_tiff(source.level, context=_IMAGE_CONTEXT)
+    raster = read_tiff(source.level, identity=_IMAGE_CONTEXT)
     stack = normalize_raster_axes(raster.data, source.axes, target_axes=("t", "c", "y", "x"), add_missing=("t", "c"))
     cycles, channels = source.cycles, source.channels
     count = cycles * channels
@@ -296,15 +308,18 @@ def read_image(
     elif isinstance(source, MarkerSet):
         planes = []
         for level, _ in source.planes:
-            plane = read_tiff(level, context=_IMAGE_CONTEXT)
-            cyx, _ = normalize_cyx_image(plane, image.data_axes, context=_IMAGE_CONTEXT)
+            plane = read_tiff(level, identity=_IMAGE_CONTEXT)
+            with reading(_IMAGE_CONTEXT, plane.path):
+                cyx, _ = normalize_cyx_image(plane, image.data_axes)
             planes.append(cyx[0])  # Inspection guarantees one channel per marker file.
         pixels = da.stack(planes)
         names = make_index_unique(pd.Index([name for _, (_, _, name) in source.planes])).tolist()
     else:
-        pixels, names = normalize_cyx_image(
-            read_tiff(source, context=_IMAGE_CONTEXT), image.data_axes, context=_IMAGE_CONTEXT
-        )
+        with reading(_IMAGE_CONTEXT):
+            pixels, names = normalize_cyx_image(
+                read_tiff(source, identity=_IMAGE_CONTEXT),
+                image.data_axes,
+            )
 
     return Image2DModel.parse(
         pixels,

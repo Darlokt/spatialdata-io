@@ -10,7 +10,7 @@ import pytest
 from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.header import csv_header
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx import _counts
 from spatialdata_io.readers.cosmx._counts import Counts, read_counts
@@ -32,8 +32,8 @@ def _write(tmp_path: Path, name: str, text: str, *, compressed: bool = False) ->
 
 
 def _matrix(source: CsvFile) -> Counts:
-    header = csv_header(source.path, context=ReaderErrorContext("cosmx", "count matrix"), compressed=source.compressed)
-    return read_counts(source, count_features(header, source.path), expression=True)
+    header = csv_header(source.path, compressed=source.compressed)
+    return read_counts(source, count_features(header), expression=True)
 
 
 class TestReadCounts:
@@ -68,8 +68,7 @@ class TestReadCounts:
     def test_rejects_counts_above_float64_integer_range(self, tmp_path: Path, value: int) -> None:
         with pytest.raises(ReaderFormatError, match=r"counts above 2\*\*53") as caught:
             _matrix(_write(tmp_path, "c.csv", f"fov,cell_ID,A\n1,1,{value}\n"))
-        assert caught.value.path == tmp_path / "c.csv"
-        assert caught.value.context == ReaderErrorContext("cosmx", "count matrix")
+        assert any(str(tmp_path / "c.csv") in note for note in caught.value.__notes__)
 
     def test_native_batches_preserve_exact_counts(self, tmp_path: Path, mocker: MockerFixture) -> None:
         # Only the last row needs float64, so every earlier block is float32 on its own.
@@ -107,8 +106,7 @@ class TestReadCounts:
         path = _write(tmp_path, "c.csv", "fov,cell_ID,A\n1,0,-1\n", compressed=compressed)
         with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
             _matrix(path)
-        assert caught.value.context == ReaderErrorContext("cosmx", "count matrix")
-        assert caught.value.path == path.path
+        assert any(str(path.path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("count", [2**24 + 2, 2**53])
     def test_maximum_unsigned_identifiers_remain_exact(self, tmp_path: Path, count: int) -> None:
@@ -131,9 +129,8 @@ class TestReadCounts:
     ) -> None:
         path = _write(tmp_path, "c.csv", "fov,cell_ID,A\n1,1,1\n1,2\n", compressed=compressed)
         sources = mocker.spy(type(path.path), "open")
-        with pytest.raises(ReaderFormatError, match=r"malformed CSV \(") as caught:
+        with pytest.raises(ReaderFormatError, match=r"malformed CSV \("):
             _matrix(path)
-        assert caught.value.context == ReaderErrorContext("cosmx", "count matrix")
         assert sources.spy_return_list
         assert all(source.closed for source in sources.spy_return_list)
 

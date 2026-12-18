@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, require_unique_path
 
@@ -26,11 +26,11 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
-H5AD = ReaderErrorContext("curio", "primary H5AD")
-CLUSTERS = ReaderErrorContext("curio", "cluster assignments")
-METRICS = ReaderErrorContext("curio", "metrics")
-CLUSTER_FEATURES = ReaderErrorContext("curio", "cluster features")
-MORAN = ReaderErrorContext("curio", "Moran features")
+H5AD = SourceIdentity("curio", "primary H5AD")
+CLUSTERS = SourceIdentity("curio", "cluster assignments")
+METRICS = SourceIdentity("curio", "metrics")
+CLUSTER_FEATURES = SourceIdentity("curio", "cluster features")
+MORAN = SourceIdentity("curio", "Moran features")
 _SUFFIX = "_anndata.h5ad"
 
 
@@ -61,26 +61,31 @@ def discover_layout(path: str | Path, *, analysis: bool, path_policy: PathPolicy
     enabled, all four reports must share that prefix even when their
     symlinks point to differently named targets.
     """
-    context = ReaderErrorContext("curio", "dataset layout")
-    root = DatasetRoot.open(path, context=context, path_policy=path_policy)
-    entries = list_directory(root.path, context=context)
+    context = SourceIdentity("curio", "dataset layout")
+    with reading(context):
+        root = DatasetRoot.open(path, path_policy=path_policy)
+        entries = list_directory(root.path)
 
-    primary = require_unique_path(
-        (entry for entry in entries if entry.name.endswith(_SUFFIX)),
-        context=ReaderErrorContext("curio", f"primary H5AD (*{_SUFFIX})"),
-        search_path=root.path,
-    )
+    with reading(SourceIdentity("curio", f"primary H5AD (*{_SUFFIX})")):
+        primary = require_unique_path(
+            (entry for entry in entries if entry.name.endswith(_SUFFIX)),
+            search_path=root.path,
+        )
     sample_id = primary.name.removesuffix(_SUFFIX)
     if not sample_id:
-        raise context.error(primary, found=primary.name, expected="a nonempty sample prefix")
-    h5ad = root.file(primary, context=H5AD)
+        message = f"Expected a nonempty sample prefix. Found {primary.name}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, primary)
+        raise failure
+    with reading(H5AD):
+        h5ad = root.file(primary)
 
     reports = None
     if analysis:
         reports = AnalysisFiles(
-            clusters=root.file(f"{sample_id}_cluster_assignment.txt", context=CLUSTERS),
-            metrics=root.file(f"{sample_id}_Metrics.csv", context=METRICS),
-            cluster_features=root.file(f"{sample_id}_variable_features_clusters.txt", context=CLUSTER_FEATURES),
-            moran=root.file(f"{sample_id}_variable_features_spatial_moransi.txt", context=MORAN),
+            clusters=root.file(f"{sample_id}_cluster_assignment.txt"),
+            metrics=root.file(f"{sample_id}_Metrics.csv"),
+            cluster_features=root.file(f"{sample_id}_variable_features_clusters.txt"),
+            moran=root.file(f"{sample_id}_variable_features_spatial_moransi.txt"),
         )
     return CurioLayout(root, sample_id, h5ad, reports)

@@ -94,8 +94,7 @@ class TestGeojson:
         with pytest.raises(ReaderFormatError, match=found) as caught:
             geojson(path, coordinate_system="source", use_feature_ids=True, invalid_geometries="drop")
 
-        assert caught.value.context.artifact == "GeoJSON shapes"
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_requires_a_top_level_id(self, tmp_path: Path) -> None:
         path = tmp_path / "shapes.geojson"
@@ -110,7 +109,7 @@ class TestGeojson:
     def test_feature_ids_require_a_feature_collection(self, tmp_path: Path) -> None:
         path = write_geojson(tmp_path / "shapes.geojson", [Polygon([(0, 0), (1, 0), (0, 1)])], collection=True)
 
-        with pytest.raises(ReaderFormatError, match="expected a FeatureCollection with Feature IDs"):
+        with pytest.raises(ReaderFormatError, match="a FeatureCollection with Feature IDs"):
             geojson(path, coordinate_system="source", use_feature_ids=True)
 
     def test_topology_error_reports_the_feature_id(self, tmp_path: Path) -> None:
@@ -193,9 +192,9 @@ class TestGeojson:
         directory = tmp_path / "shapes.geojson"
         directory.mkdir()
 
-        with pytest.raises(FileNotFoundError, match=r"reader 'generic', artifact 'GeoJSON shapes'") as caught:
+        with pytest.raises(FileNotFoundError, match=r"generic GeoJSON shapes") as caught:
             geojson(missing, coordinate_system="source")
-        with pytest.raises(IsADirectoryError, match="expected an existing regular file; found a directory"):
+        with pytest.raises(IsADirectoryError, match="existing regular file"):
             geojson(directory, coordinate_system="source")
 
         assert caught.value.filename == str(missing)
@@ -237,9 +236,7 @@ class TestGeojson:
         with pytest.raises(ReaderFormatError, match=found) as caught:
             geojson(path, coordinate_system="source")
 
-        assert caught.value.context.reader == "generic"
-        assert caught.value.context.artifact == "GeoJSON shapes"
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     # The shared GeoJSON boundary owns the complete structural permutations.
     @pytest.mark.parametrize(

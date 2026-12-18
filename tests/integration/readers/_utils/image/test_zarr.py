@@ -12,7 +12,7 @@ from dask.callbacks import Callback
 from zarr.abc.store import RangeByteRequest, SuffixByteRequest
 from zarr.storage import LocalStore, ZipStore
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource, read_zarr
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactDirectory, ArtifactFile, DatasetRoot
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-CONTEXT = ReaderErrorContext("test reader", "selection", detected_version="v1")
+CONTEXT = SourceIdentity("test reader", "selection", version="v1")
 
 
 class TestReadZarr:
@@ -76,7 +76,7 @@ class TestReadZarr:
         closed = mocker.spy(type(output), "close")
         tasks: list[object] = []
         with Callback(posttask=lambda *args: tasks.append(args)):
-            data = read_zarr(source, context=CONTEXT)
+            data = read_zarr(source, identity=CONTEXT)
         assert tasks == []
         opened.assert_not_called()
         read.assert_not_called()
@@ -102,7 +102,7 @@ class TestReadZarr:
             )
         source = ZarrArraySource(path, "level", 3, values.shape, chunks, values.dtype)
         requests = mocker.spy(ZipStore, "_get")
-        data = read_zarr(source, context=CONTEXT)
+        data = read_zarr(source, identity=CONTEXT)
 
         window = (0, slice(130, 132), slice(193, 196))
         np.testing.assert_array_equal(data[window].compute(scheduler="synchronous"), values[window])
@@ -134,13 +134,13 @@ class TestReadZarr:
         strict = ZarrArraySource(DatasetRoot(path, "strict"), "level", 3, values.shape, chunks, values.dtype)
         relaxed = ZarrArraySource(DatasetRoot(path, "relaxed"), "level", 3, values.shape, chunks, values.dtype)
 
-        data = read_zarr(strict, context=CONTEXT)
+        data = read_zarr(strict, identity=CONTEXT)
         if linked_member == "level/c/0/1":
             np.testing.assert_array_equal(data[:, :1].compute(scheduler="synchronous"), values[:, :1])
-        with pytest.raises(ReaderFormatError, match="Zarr member resolving outside the store"):
+        with pytest.raises(ReaderFormatError, match="resolving outside the store"):
             data[:, 4:5].compute(scheduler="synchronous")
 
-        observed = read_zarr(relaxed, context=CONTEXT)[:, 4:5].compute(scheduler="synchronous")
+        observed = read_zarr(relaxed, identity=CONTEXT)[:, 4:5].compute(scheduler="synchronous")
         np.testing.assert_array_equal(observed, values[:, 4:5])
 
     def test_absent_directory_chunk_keeps_fill(self, tmp_path: Path) -> None:
@@ -153,7 +153,7 @@ class TestReadZarr:
                 "level", shape=shape, chunks=chunks, dtype=dtype, fill_value=17
             )
         source = ZarrArraySource(DatasetRoot(path, "strict"), "level", 3, shape, chunks, dtype)
-        observed = read_zarr(source, context=CONTEXT).compute(scheduler="synchronous")
+        observed = read_zarr(source, identity=CONTEXT).compute(scheduler="synchronous")
         np.testing.assert_array_equal(observed, np.full(shape, 17, dtype=dtype))
 
     @pytest.mark.parametrize("policy", ["strict", "relaxed"])
@@ -180,9 +180,8 @@ class TestReadZarr:
                 member.symlink_to("missing")
 
         source = ZarrArraySource(DatasetRoot(path, policy), "level", version, values.shape, (2, 2), values.dtype)
-        data = read_zarr(source, context=CONTEXT)
+        data = read_zarr(source, identity=CONTEXT)
         if damage != "parent":
             np.testing.assert_array_equal(data[:, :2].compute(scheduler="synchronous"), values[:, :2])
-        with pytest.raises(ReaderFormatError, match="Zarr member") as caught:
+        with pytest.raises(ReaderFormatError, match="Zarr member"):
             data[:, 2:].compute(scheduler="synchronous")
-        assert caught.value.context == CONTEXT

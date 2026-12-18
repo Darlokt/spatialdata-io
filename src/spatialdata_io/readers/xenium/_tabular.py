@@ -25,37 +25,31 @@ import pyarrow.parquet as pq
 
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.xenium._schemas import header_types, validate_header, validate_parquet_types
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.xenium._layout import TabularSource
 
 
 @contextmanager
-def open_parquet(path: ArtifactFile, *, context: ReaderErrorContext) -> Generator[pq.ParquetFile]:
-    """Keep footer and payload reads under one source owner and attach artifact context."""
+def open_parquet(path: ArtifactFile) -> Generator[pq.ParquetFile]:
+    """Keep footer and payload reads under one source owner."""
     try:
         with pq.ParquetFile(path) as source:
             yield source
     except pa.ArrowInvalid as error:
-        raise context.error(
-            path, found=f"malformed Parquet ({error})", expected="a readable Parquet artifact"
-        ) from error
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
+        message = f"Expected a readable Parquet artifact. Found malformed Parquet ({error})."
+        raise ReaderFormatError(message) from error
 
 
 def read_records(
     source: TabularSource,
     required: Sequence[str],
     *,
-    context: ReaderErrorContext,
     null_values: list[str],
     keep_extra: bool = False,
 ) -> pa.Table:
@@ -63,19 +57,19 @@ def read_records(
     path, types = source.file, source.types
 
     def columns(names: Sequence[str]) -> dict[str, pa.DataType]:
-        validate_header(names, required, path=path, context=context)
+        validate_header(names, required)
         return header_types(names, types, keep_extra=keep_extra)
 
     if source.kind == "parquet":
-        with open_parquet(path, context=context) as parquet:
+        with open_parquet(path) as parquet:
             schema = parquet.schema_arrow
             selected = columns(schema.names)
-            validate_parquet_types(schema, types, path=path, context=context)
+            validate_parquet_types(schema, types)
             return parquet.read(columns=None if keep_extra else list(selected))
 
     compressed = source.kind == "csv_gz"
-    selected = columns(csv_header(path, context=context, compressed=compressed))
-    with open_csv_stream(path, context=context, compressed=compressed) as stream:
+    selected = columns(csv_header(path, compressed=compressed))
+    with open_csv_stream(path, compressed=compressed) as stream:
         return pacsv.read_csv(
             stream,
             convert_options=pacsv.ConvertOptions(

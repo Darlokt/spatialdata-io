@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import tifffile
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
 from spatialdata_io.readers._utils.image.channels import channel_source, raster_channel_names
 from spatialdata_io.readers._utils.image.ome import ome_channel_names
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -20,7 +19,6 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.channels import ChannelSource
     from spatialdata_io.readers._utils.image.raster import SampleColor
 
-_CONTEXT = ReaderErrorContext("test", "raster channels")
 
 # Every (declared, source) pair a 2D reader can accept after axis normalization:
 # inspection keeps only non-singleton C, S, Z and T axes, and a CYX target keeps
@@ -120,10 +118,10 @@ class TestRasterChannelNames:
             planarconfig="contig",
             metadata={"axes": "YXS", "Channel": {"Name": ["H&E"]}},
         )
-        metadata = inspect_tiff(ArtifactFile(path), context=_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
         level = metadata.series[0].levels[0]
 
-        ome = ome_channel_names(metadata, series=0, count=3, samples=True, context=_CONTEXT)
+        ome = ome_channel_names(metadata, series=0, count=3, samples=True)
 
         assert level.axes == ("Y", "X", "S")
         assert ome == ["H&E:sample:0", "H&E:sample:1", "H&E:sample:2"]

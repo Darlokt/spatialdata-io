@@ -173,6 +173,6 @@ class TestDiscoverLayout:
         with pytest.raises(ReaderFormatError, match="pitch") as caught:
             _discover(tmp_path, "bins", "cells")
         assert f.square.name in str(caught.value)
-        assert f.cells.name in str(caught.value)
+        assert any(f.cells.name in note for note in caught.value.__notes__)
         with pytest.raises(ReaderFormatError, match="pitch"):
             _discover(tmp_path, "registered_images")

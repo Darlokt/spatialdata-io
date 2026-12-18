@@ -10,7 +10,7 @@ from dask.callbacks import Callback
 from spatialdata.transformations import Scale, get_transformation
 from xarray import DataArray, DataTree
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.image.zarr import ZarrArraySource
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 SPACING_XY = (0.25, 0.125)
-CONTEXT = ReaderErrorContext("xenium", "cell labels")
+CONTEXT = SourceIdentity("xenium", "cell labels")
 
 
 def _source(tmp_path: Path) -> tuple[ZarrArraySource, fx.XeniumFixture]:

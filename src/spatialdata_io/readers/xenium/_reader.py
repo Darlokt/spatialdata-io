@@ -21,9 +21,11 @@ from spatialdata import SpatialData
 
 from spatialdata_io._raster_defaults import DEFAULT_CHUNKS, DEFAULT_SCALE_FACTORS
 from spatialdata_io.readers._utils.elements import select_elements
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.geometry.policy import validate_invalid_geometry_policy
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.provenance import set_reader_provenance
+from spatialdata_io.readers.xenium._analysis import read_analysis
 from spatialdata_io.readers.xenium._cells import Segmentation, read_cells_store
 from spatialdata_io.readers.xenium._counts import read_counts, read_feature_index
 from spatialdata_io.readers.xenium._explorer_transcripts import read_explorer_transcripts
@@ -145,16 +147,16 @@ def _resolve_elements(layout: XeniumLayout, native: Segmentation, target: TableT
     masks = native.masks.sources if native.masks is not None else {}
     requested = requested.difference(f"{role}_labels" for role in ("cell", "nucleus") if role not in masks)
     if "table" in requested and target is not None and target not in requested:
-        raise layout.experiment.context("table target").error(
-            layout.root.path,
-            found=f"no usable {target}",
-            expected="the selected table target or table_target=None",
-        )
+        message = f"Expected the selected table target or table_target=None. Found no usable {target}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, layout.experiment.context("table target"), layout.root.path)
+        raise failure
 
     if not requested and not layout.aligned:
-        raise layout.experiment.context("elements").error(
-            layout.root.path, found="no available elements", expected="at least one supported Xenium product"
-        )
+        message = "Expected at least one supported Xenium product. Found no available elements."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, layout.experiment.context("elements"), layout.root.path)
+        raise failure
     return requested
 
 
@@ -398,14 +400,16 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
     attrs, genes, proteins = read_metadata(layout, features)
     labels = build_labels(layout, native.masks, requested, raster)
 
-    spacing = native.masks.spacing_xy if native.masks else None
-    images, pixel_size, image_attrs = build_images(layout, raster, labels, spacing)
+    images, pixel_size, image_attrs = build_images(
+        layout, raster, labels, native.masks.spacing_xy if native.masks else None
+    )
     attrs.update(image_attrs)
 
     source = layout.expression
     table_data = cells = axes = None
     if isinstance(source, TableSource):
-        cells = read_cells(source.cells, context=context("cells table"))
+        with reading(context("cells table"), source.cells.file):
+            cells = read_cells(source.cells)
         counts = read_counts(
             source.matrix, features, proteins, context=context("cell-feature matrix"), gene_panel=genes
         )
@@ -414,11 +418,14 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
         if counts.protein is not None:
             attrs["protein"] = counts.protein
     elif isinstance(source, PointsSource):
-        axes = read_feature_index(source.matrix, context=context("cell-feature matrix"))
+        with reading(context("cell-feature matrix")):
+            axes = read_feature_index(source.matrix)
     if layout.circle_cells is not None:
-        cells = read_cells(layout.circle_cells, context=context("cells table"), circles_only=True)
+        with reading(context("cells table"), layout.circle_cells.file):
+            cells = read_cells(layout.circle_cells, circles_only=True)
 
-    population = reconcile_cells(cells, axes, native.cells, experiment=experiment)
+    with reading(context("cell population")):
+        population = reconcile_cells(cells, axes, native.cells, family=experiment.family)
     shapes, keep = read_shapes(layout, native.cells, population, cells, pixel_size=pixel_size, policy=policy)
 
     # Transcripts keep their original assignments, including cells removed by the geometry policy.
@@ -440,7 +447,18 @@ def xenium(  # noqa: PLR0913, RUF100 - Explicit supported products and format op
 
     tables = {}
     if table_data is not None:
-        tables["table"] = table_data.assemble(experiment, native.cells, keep, target=table_target, shapes=shapes)
+        extra = (
+            read_analysis(
+                table_data.analysis,
+                table_data.counts.axes.barcodes,
+                table_data.counts.feature_ids,
+                context=context("analysis"),
+            )
+            if table_data.analysis is not None
+            else None
+        )
+        with reading(context("cells table"), table_data.cells.path):
+            tables["table"] = table_data.assemble(extra, native.cells, keep, target=table_target, shapes=shapes)
 
     result = SpatialData(images=images, labels=labels, points=points, shapes=shapes, tables=tables)
     result.attrs["xenium"] = attrs

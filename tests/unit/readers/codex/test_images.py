@@ -60,7 +60,7 @@ class TestReadImage:
             assert isinstance(transform, BaseTransformation)
             np.testing.assert_array_equal(transform.to_affine_matrix(("x", "y"), ("x", "y")), np.diag([0.5, 0.75, 1]))
         tifffile.imwrite(second, pixels, ome=True, metadata={"PhysicalSizeX": 0.5, "PhysicalSizeY": 1.0})
-        with pytest.raises(ReaderFormatError, match="identical declared pixel sizes"):
+        with pytest.raises(ReaderFormatError, match="pixel size"):
             codex(tmp_path, elements=("cell_labels",), label_files={"reg001": "mask.tif"})
 
     @pytest.mark.parametrize("labels", [None, ["A", "", "C", "D", "E", "F"]])

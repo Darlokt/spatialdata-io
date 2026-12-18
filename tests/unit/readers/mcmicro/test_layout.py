@@ -52,7 +52,6 @@ class TestWsiDiscovery:
         (root / directory).symlink_to(external, target_is_directory=True)
         with pytest.raises(ReaderFormatError) as caught:
             discover_layout(root)
-        assert caught.value.context.reader == "mcmicro"
         assert "contain" in str(caught.value)
 
     @pytest.mark.parametrize("directory", ["segmentation", "quantification"])
@@ -96,7 +95,6 @@ class TestWsiDiscovery:
         selected.symlink_to(external)
         with pytest.raises(ReaderFormatError) as caught:
             discover_layout(root)
-        assert caught.value.context.reader == "mcmicro"
         assert "contain" in str(caught.value)
 
     @pytest.mark.parametrize("name", ["slide.ome.tiff", "slide.tif", "slide.btf"])

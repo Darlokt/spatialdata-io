@@ -50,7 +50,7 @@ from spatialdata.transformations import Identity, Scale
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.records import parse_csv_records
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.cosmx._schemas import (
     CELL,
@@ -58,7 +58,6 @@ from spatialdata_io.readers.cosmx._schemas import (
     COUNTS,
     FOV,
     TRANSCRIPTS,
-    schema_error,
     validate_events,
 )
 from spatialdata_io.readers.cosmx._transforms import fov_frame, global_frame
@@ -76,7 +75,7 @@ if TYPE_CHECKING:
 
 _GZIP_RANGE_BYTES = 8 * 1024 * 1024
 _READ_BYTES = 1024 * 1024
-_CONTEXT = ReaderErrorContext("cosmx", TRANSCRIPTS)
+_CONTEXT = SourceIdentity("cosmx", TRANSCRIPTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,44 +101,41 @@ def _events(frame: pd.DataFrame, *, owners: Assignments, path: ArtifactFile) -> 
     for unassigned events. Global pixels become XY coordinates and local
     pixels remain annotations.
     """
-    validate_events(frame, path)
-    assigned = frame[CELL_ID].ne(0)
-    pairs = pd.MultiIndex.from_arrays([frame.loc[assigned, FOV].array, frame.loc[assigned, CELL_ID].array])
-    indexer = owners.keys.get_indexer(pairs)
-    if (indexer < 0).any():
-        pair = pairs[int(np.argmax(indexer < 0))]
-        raise schema_error(
-            path,
-            TRANSCRIPTS,
-            found=f"unknown owner {pair}",
-            expected="a metadata (fov, cell_ID) pair or cell_ID zero",
+    with reading(_CONTEXT, path):
+        validate_events(frame)
+        assigned = frame[CELL_ID].ne(0)
+        pairs = pd.MultiIndex.from_arrays([frame.loc[assigned, FOV].array, frame.loc[assigned, CELL_ID].array])
+        indexer = owners.keys.get_indexer(pairs)
+        if (indexer < 0).any():
+            pair = pairs[int(np.argmax(indexer < 0))]
+            message = f"Expected a metadata (fov, cell_ID) pair or cell_ID zero. Found unknown owner {pair}."
+            raise ReaderFormatError(message)
+
+        if owners.vendor_ids is not None and CELL in frame:
+            actual = pd.Index(frame.loc[assigned, CELL].array)
+            mismatch = actual != owners.vendor_ids.take(indexer)
+            if mismatch.any():
+                pair = pairs[int(np.argmax(mismatch))]
+                message = f"Expected the literal vendor cell from metadata. Found conflicting cell for {pair}."
+                raise ReaderFormatError(message)
+
+        frame["target"] = categorize_features(frame["target"], owners.features)
+
+        # PointsModel needs native NumPy XY. Keep local positions as Arrow annotations.
+        for name in ("x_global_px", "y_global_px"):
+            frame[name] = frame[name].to_numpy(dtype=np.float64)
+        return frame.rename(
+            columns={
+                "x_global_px": "x",
+                "y_global_px": "y",
+                "x_local_px": "x_local",
+                "y_local_px": "y_local",
+                "z": "z_raw",
+            }
         )
 
-    if owners.vendor_ids is not None and CELL in frame:
-        actual = pd.Index(frame.loc[assigned, CELL].array)
-        mismatch = actual != owners.vendor_ids.take(indexer)
-        if mismatch.any():
-            pair = pairs[int(np.argmax(mismatch))]
-            raise schema_error(
-                path,
-                TRANSCRIPTS,
-                found=f"conflicting cell for {pair}",
-                expected="the literal vendor cell from metadata",
-            )
 
-    frame["target"] = categorize_features(frame["target"], owners.features, context=_CONTEXT, path=path)
-
-    # PointsModel needs native NumPy XY. Keep local positions as Arrow annotations.
-    for name in ("x_global_px", "y_global_px"):
-        frame[name] = frame[name].to_numpy(dtype=np.float64)
-    return frame.rename(
-        columns={"x_global_px": "x", "y_global_px": "y", "x_local_px": "x_local", "y_local_px": "y_local", "z": "z_raw"}
-    )
-
-
-def _decode_member(
-    handle: BinaryIO, offset: int, path: ArtifactFile, payload: bytearray, pending: bytes
-) -> tuple[int, bytes]:
+def _decode_member(handle: BinaryIO, offset: int, payload: bytearray, pending: bytes) -> tuple[int, bytes]:
     """Verify one complete gzip member and retain read-ahead bytes for the next member.
 
     Start at the verified compressed offset. The handle can already be
@@ -154,25 +150,19 @@ def _decode_member(
     while not decoder.eof:
         chunk = pending or handle.read(_READ_BYTES)
         if not chunk:
-            raise schema_error(
-                path, TRANSCRIPTS, found=f"corrupt gzip member at byte {offset}", expected="complete members"
-            )
+            message = f"Expected complete members. Found corrupt gzip member at byte {offset}."
+            raise ReaderFormatError(message)
         try:
             decoded = decoder.decompress(chunk, _READ_BYTES)
         except zlib.error as error:
-            raise schema_error(
-                path, TRANSCRIPTS, found=f"corrupt gzip member at byte {offset}: {error}", expected="complete members"
-            ) from error
+            message = f"Expected complete members. Found corrupt gzip member at byte {offset}: {error}."
+            raise ReaderFormatError(message) from error
         payload.extend(decoded)
         pending = decoder.unconsumed_tail
 
     if len(payload) == member_start or not payload.endswith(b"\n"):
-        raise schema_error(
-            path,
-            TRANSCRIPTS,
-            found=f"gzip member at byte {offset} ending inside a record",
-            expected="record-aligned members",
-        )
+        message = f"Expected record-aligned members. Found gzip member at byte {offset} ending inside a record."
+        raise ReaderFormatError(message)
 
     return handle.tell() - len(decoder.unused_data), decoder.unused_data
 
@@ -190,18 +180,15 @@ def _gzip_range(
     payload = bytearray()
     pending = b""
     path = projection.path
-    try:
-        with path.open("rb") as handle:
-            while offset < stop:
-                offset, pending = _decode_member(handle, offset, path, payload, pending)
-    except OSError as error:
-        add_reader_context(error, context=_CONTEXT, path=path)
-        raise
+    with reading(_CONTEXT, path), path.open("rb") as handle:
+        while offset < stop:
+            offset, pending = _decode_member(handle, offset, payload, pending)
 
     if cursor[0] == 0:
         del payload[: payload.find(b"\n") + 1]
 
-    block = parse_csv_records(payload, header=projection.names, schema=projection.types, context=_CONTEXT, path=path)
+    with reading(_CONTEXT, path):
+        block = parse_csv_records(payload, header=projection.names, schema=projection.types)
     next_row = first_row + len(block)
     block.index = pd.RangeIndex(first_row, next_row)
     return (offset, next_row), block
@@ -211,11 +198,11 @@ def _frame(projection: ProjectedCsv, meta: pd.DataFrame) -> dd.DataFrame:
     """Return one partition per plain-CSV block or compressed member range."""
     path = projection.path
     if not projection.compressed:
-        return read_csv_blocks(path, header=projection.names, schema=projection.types, context=_CONTEXT)
+        return read_csv_blocks(path, header=projection.names, schema=projection.types, identity=_CONTEXT)
     try:
         size = path.stat().st_size
     except OSError as error:
-        add_reader_context(error, context=_CONTEXT, path=path)
+        add_source_note(error, _CONTEXT, path)
         raise
     cursor: tuple[int, int] | Delayed = (0, 0)
     partitions: list[Delayed] = []
@@ -250,11 +237,10 @@ def read_transcripts(
         )
     }
     transformations.update({fov_frame(fov): placement.global_to_local() for fov, placement in placements.items()})
-    return parse_transcript_points(
-        frame,
-        axes="xy",
-        feature_key="target",
-        transformations=transformations,
-        context=ReaderErrorContext("cosmx", COUNTS),
-        path=count_path,
-    )
+    with reading(SourceIdentity("cosmx", COUNTS), count_path):
+        return parse_transcript_points(
+            frame,
+            axes="xy",
+            feature_key="target",
+            transformations=transformations,
+        )

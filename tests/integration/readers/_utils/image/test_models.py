@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 from dask.callbacks import Callback
 from spatialdata.models import Image2DModel, Labels2DModel
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from tests.integration.readers._utils.image.conftest import TiffFactory
 
 
-_RASTER_CONTEXT = ReaderErrorContext("test", "raster")
+_RASTER_CONTEXT = SourceIdentity("test", "raster")
 
 
 class TestModelComposition:
@@ -35,8 +35,8 @@ class TestModelComposition:
             TiffOptions(compression="deflate", tile=(16, 16)),
         )
         image_result = read_tiff(
-            select_level(inspect_tiff(image_path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(image_path), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
         image = normalize_raster_axes(
             image_result.data,
@@ -48,8 +48,8 @@ class TestModelComposition:
             TiffOptions(name="labels.tif", rowsperstrip=5, axes="YX"),
         )
         labels_result = read_tiff(
-            select_level(inspect_tiff(labels_path, context=_RASTER_CONTEXT), 0, 0, context=_RASTER_CONTEXT),
-            context=_RASTER_CONTEXT,
+            select_level(inspect_tiff(labels_path), 0, 0),
+            identity=_RASTER_CONTEXT,
         )
         labels = normalize_raster_axes(
             labels_result.data,

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, get_args
 
 from spatialdata_io.readers._utils.elements import select_elements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.names import colliding_element_names, sanitize_element_name
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
@@ -33,9 +33,9 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import PathPolicy
 
 Element = Literal["fullres_image", "cell_labels", "table"]
-_LAYOUT = ReaderErrorContext("steinbock", "project")
-_IMAGES = ReaderErrorContext("steinbock", "OME images")
-_MASKS = ReaderErrorContext("steinbock", "masks")
+_LAYOUT = SourceIdentity("steinbock", "project")
+_IMAGES = SourceIdentity("steinbock", "OME images")
+_MASKS = SourceIdentity("steinbock", "masks")
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,16 +121,21 @@ def _files(
         (_IMAGES, ".ome.tiff", "ome") if product == "fullres_image" else (_MASKS, ".tiff", "masks")
     )
     if override is None:
-        folder = root.directory(default, context=context)
+        with reading(context):
+            folder = root.directory(default)
     else:
-        root, folder = root.caller_directory(override, context=context)
+        with reading(context):
+            root, folder = root.caller_directory(override)
     files = {
-        entry.name.removesuffix(suffix) + ".tiff": root.file(entry, context=context)
-        for entry in list_directory(folder, context=context)
+        entry.name.removesuffix(suffix) + ".tiff": root.file(entry)
+        for entry in list_directory(folder)
         if not entry.name.startswith(".") and entry.name.endswith(suffix)
     }
     if not files:
-        raise context.error(folder, found="no matching files", expected=f"at least one <stem>{suffix}")
+        message = f"Expected at least one <stem>{suffix}. Found no matching files."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, folder)
+        raise failure
     return files
 
 
@@ -138,7 +143,7 @@ def _available(
     root: DatasetRoot, mask_directory: str | Path | None, table_file: str | Path | None
 ) -> frozenset[Element]:
     """Resolve complete families and enforce paired segmentation overrides."""
-    names = {p.name for p in list_directory(root.path, context=_LAYOUT)}
+    names = {p.name for p in list_directory(root.path)}
     products: set[Element] = set()
     if "ome" in names:
         products.add("fullres_image")
@@ -150,7 +155,10 @@ def _available(
             raise ValueError(message)
         products.update(("table", "cell_labels"))
     if not products:
-        raise _LAYOUT.error(root.path, found="no available elements", expected="images or masks")
+        message = "Expected images or masks. Found no available elements."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT, root.path)
+        raise failure
     return frozenset(products)
 
 
@@ -168,19 +176,22 @@ def discover_layout(
     Assign output keys in filename order and check for collisions before
     opening any TIFFs or the optional H5AD.
     """
-    root = DatasetRoot.open(path, context=_LAYOUT, path_policy=path_policy)
+    with reading(_LAYOUT):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     if selected == "all":
         selected = _available(root, mask_directory, table_file)
     images = _files(root, "fullres_image") if "fullres_image" in selected else {}
     directory = Path(mask_directory).expanduser() if mask_directory is not None else None
     masks = _files(root, "cell_labels", directory) if "cell_labels" in selected else {}
     if images and masks and images.keys() != masks.keys():
-        raise _LAYOUT.error(
-            root.path,
-            found=f"images without masks {sorted(images.keys() - masks.keys())[:5]}, "
-            f"masks without images {sorted(masks.keys() - images.keys())[:5]} in {directory or 'masks'}",
-            expected="one image and mask per acquisition",
+        message = (
+            f"Expected one image and mask per acquisition. "
+            f"Found images without masks {sorted(images.keys() - masks.keys())[:5]}, masks without images "
+            f"{sorted(masks.keys() - images.keys())[:5]} in {directory or 'masks'}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT, root.path)
+        raise failure
 
     files = masks or images
     image_sources: list[ImageSource] = []
@@ -197,22 +208,19 @@ def discover_layout(
     # Every family and frame role uses a distinct prefix and the same token.
     collisions = colliding_element_names(source.key for source in mask_sources or image_sources)
     if collisions:
-        raise _LAYOUT.error(
-            root.path,
-            found=f"colliding keys {collisions[:5]}",
-            expected="distinct names ignoring case after sanitization",
-        )
+        message = f"Expected distinct names ignoring case after sanitization. Found colliding keys {collisions[:5]}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT, root.path)
+        raise failure
 
-    metadata = root.optional_file("images.csv", context=IMAGE_METADATA_CONTEXT)
+    with reading(IMAGE_METADATA_CONTEXT):
+        metadata = root.optional_file("images.csv")
     if not masks:
         return ImageLayout(tuple(image_sources), metadata)
     table = None
     if "table" in selected:
-        table = (
-            root.file("cells.h5ad", context=CELL_TABLE)
-            if table_file is None
-            else root.caller_file(table_file, context=CELL_TABLE)
-        )
+        with reading(CELL_TABLE):
+            table = root.file("cells.h5ad") if table_file is None else root.caller_file(table_file)
     return MaskLayout(
         tuple(mask_sources), metadata, table, (directory.name or root.path.name) if directory is not None else "masks"
     )

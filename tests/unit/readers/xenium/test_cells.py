@@ -10,7 +10,7 @@ import pytest
 import zarr
 from zarr.storage import LocalStore
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _cells
 from spatialdata_io.readers.xenium._cells import read_cells_store
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 type Mutation = Callable[[zarr.Group], object]
 
-CONTEXT = ReaderErrorContext("xenium", "cells.zarr.zip")
+CONTEXT = SourceIdentity("xenium", "cells.zarr.zip")
 
 
 def _assign(key: str, index: int | tuple[int, int], value: float | list[int]) -> Mutation:
@@ -106,7 +106,7 @@ STORE_DEFECTS: dict[str, tuple[fx.Profile, Mutation, str]] = {
     "label-count": (
         fx.XOA_1_9,
         lambda g: _replace(g, "seg_mask_value", np.arange(1, 4, dtype=np.uint32)),
-        "4 seg_mask_value entries; found 3 seg_mask_value entries",
+        "4 seg_mask_value entries.*3 seg_mask_value entries",
     ),
     "summary-column": (
         fx.XOA_2_0,
@@ -407,7 +407,7 @@ class TestReadCellsStore:
         path.write_bytes(b"broken")
         with pytest.raises(ReaderFormatError, match=r"readable cells\.zarr\.zip") as error:
             read_cells_store(path, "hex_ids", pixel_size=fx.PIXEL_SIZE, context=CONTEXT)
-        assert error.value.path == path
+        assert any(str(path) in note for note in error.value.__notes__)
         assert isinstance(error.value.__cause__, zipfile.BadZipFile)
 
     def test_polygon_projection_skips_table_payloads(self, tmp_path: Path) -> None:

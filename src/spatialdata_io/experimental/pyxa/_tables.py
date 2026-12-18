@@ -40,7 +40,7 @@ from spatialdata_io.experimental.pyxa._schemas import (
     cell_annotations,
 )
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
@@ -58,8 +58,7 @@ _MAX_LABEL_ID = np.iinfo(np.uint32).max
 
 def _read_annotations(source: TabularSource) -> pd.DataFrame:
     """Read primary metadata or Studio with the selected schema."""
-    context = source.context
-    with open_csv_stream(source.path, context=context) as handle:
+    with open_csv_stream(source.path) as handle:
         table = pacsv.read_csv(
             handle,
             read_options=pacsv.ReadOptions(column_names=list(source.header), skip_rows=1),
@@ -71,14 +70,15 @@ def _read_annotations(source: TabularSource) -> pd.DataFrame:
                 strings_can_be_null=False,
             ),
         )
-    return cell_annotations(table, source.path, context)
+    return cell_annotations(table)
 
 
 def read_metadata(source: TabularSource) -> pd.DataFrame:
     """Read indexed, typed cell metadata in its own record order."""
     metadata = _read_annotations(source)
     if metadata.index.empty:
-        raise source.context.error(source.path, found="no cell metadata rows", expected="at least one cell")
+        message = "Expected at least one cell. Found no cell metadata rows."
+        raise ReaderFormatError(message)
     return metadata
 
 
@@ -87,11 +87,11 @@ def read_studio(source: TabularSource, cell_ids: pd.Index) -> tuple[pd.Categoric
     studio = _read_annotations(source)
     foreign = studio.index.difference(cell_ids, sort=False)
     if len(foreign):
-        raise source.context.error(
-            source.path,
-            found=f"Studio cell IDs absent from counts {foreign[:5].tolist()!r}",
-            expected="a subset of the counted cells",
+        message = (
+            f"Expected a subset of the counted cells. "
+            f"Found Studio cell IDs absent from counts {foreign[:5].tolist()!r}."
         )
+        raise ReaderFormatError(message)
     # AnnData persists pandas ArrowStringArray categories, while generic Arrow
     # categories are unsupported. Take categories in Studio source order.
     categories = pd.Index(studio["Cluster"].unique(), dtype=pd.StringDtype(storage="pyarrow"))
@@ -102,28 +102,22 @@ def read_studio(source: TabularSource, cell_ids: pd.Index) -> tuple[pd.Categoric
     )
 
 
-def label_ranks(metadata_ids: pd.Index, source: TabularSource) -> NDArray[np.uint32]:
+def label_ranks(metadata_ids: pd.Index) -> NDArray[np.uint32]:
     """Return one-based ranks of sorted cell IDs in the original metadata row order."""
     if len(metadata_ids) > _MAX_LABEL_ID:
-        raise source.context.error(
-            source.path,
-            found=f"{len(metadata_ids)} cells",
-            expected="at most 2**32 - 1 cells for positive uint32 labels",
-        )
+        message = f"Expected at most 2**32 - 1 cells for positive uint32 labels. Found {len(metadata_ids)} cells."
+        raise ReaderFormatError(message)
     return metadata_ids.sort_values().get_indexer(metadata_ids).astype(np.uint32) + np.uint32(1)
 
 
-def align_cells(metadata_ids: pd.Index, cell_ids: pd.Index, metadata: TabularSource) -> NDArray[np.intp] | None:
+def align_cells(metadata_ids: pd.Index, cell_ids: pd.Index) -> NDArray[np.intp] | None:
     """Return metadata row positions in count order, or ``None`` if already aligned."""
     if metadata_ids.equals(cell_ids):
         return None
     order = metadata_ids.get_indexer(cell_ids)
     if len(metadata_ids) != len(cell_ids) or (order < 0).any():
-        raise metadata.context.error(
-            metadata.path,
-            found="different count and metadata cell populations",
-            expected="the same cell IDs in both artifacts",
-        )
+        message = "Expected the same cell IDs in both artifacts. Found different count and metadata cell populations."
+        raise ReaderFormatError(message)
 
     return order
 
@@ -132,7 +126,6 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
     expression: sparse.csr_array,
     features: tuple[str, ...],
     source_metadata: pd.DataFrame,
-    metadata: TabularSource,
     *,
     order: NDArray[np.intp] | None,
     studio: tuple[pd.Categorical, NDArray[np.float64]] | None,
@@ -166,11 +159,10 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
     if studio is not None:
         observations["Cluster"], obsm["X_umap"] = studio
 
-    table_context = ReaderErrorContext("pyxa", "cell table", metadata.context.detected_version)
     table = AnnData(
         X=expression,
-        obs=prepare_anndata_dataframe(observations, context=table_context),
-        var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(features)), context=table_context),
+        obs=prepare_anndata_dataframe(observations),
+        var=prepare_anndata_dataframe(pd.DataFrame(index=pd.Index(features))),
     )
     for name, coordinates in obsm.items():
         table.obsm[name] = coordinates
@@ -188,7 +180,5 @@ def build_cells(  # noqa: PLR0913 - expression, aligned annotations and the inde
         table,
         TableLinkage((CENTROIDS,), "region", CELL_ID),
         expected_instance_ids={CENTROIDS: metadata_ids},
-        context=table_context,
-        path=metadata.path,
     )
     return linked, centroids

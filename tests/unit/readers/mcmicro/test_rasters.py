@@ -192,8 +192,7 @@ class TestReadLabels:
         path = _write_ome(tmp_path / "labels.ome.tif", np.ones((4, 5), dtype=np.uint8), "YX", **labels)
         with pytest.raises(ReaderFormatError, match="calibration") as caught:
             read_labels(inspect_labels(path, _grid(sizes=image)), _DEFAULT)
-        assert caught.value.context.artifact == "OME calibration"
-        assert caught.value.path == path
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_labels_cannot_complete_a_partial_image_calibration(self, tmp_path: Path) -> None:
         path = _write_ome(

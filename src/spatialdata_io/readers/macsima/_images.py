@@ -25,7 +25,7 @@ from ome_types.model import UnitsLength
 from spatialdata.models import Image2DModel
 from spatialdata.transformations import Scale
 
-from spatialdata_io.readers._utils.errors import warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.ome import ome_pixel_sizes_um, require_matching_pixel_sizes
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
@@ -52,18 +52,26 @@ def _grid(source: Header) -> tuple[float, tuple[int, int] | None]:
     """
     metadata = source.level.metadata
     if metadata.ome is None:
-        raise source.context.error(source.path, found="missing OME", expected="a calibrated plane")
+        message = "Expected a calibrated plane. Found missing OME."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, source.context, source.path)
+        raise failure
 
     pixels = metadata.ome.images[0].pixels
-    x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"), context=source.context)
+    with reading(source.context, metadata.path):
+        x, y = ome_pixel_sizes_um(metadata, series=0, axes=("x", "y"))
     units = (pixels.physical_size_x_unit, pixels.physical_size_y_unit)
     if x is None or y is None or not set(units) <= {UnitsLength.MICROMETER, UnitsLength.NANOMETER}:
-        raise source.context.error(
-            source.path, found=f"physical sizes {(x, y)} units {units}", expected="physical pixel sizes in µm or nm"
+        message = f"Expected physical pixel sizes in µm or nm. Found physical sizes {(x, y)} units {units}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, source.context, source.path)
+        raise failure
+    with reading(source.context, source.path):
+        require_matching_pixel_sizes(
+            (y,),
+            (x,),
+            axes="y",
         )
-    require_matching_pixel_sizes(
-        (y,), (x,), axes="y", context=source.context, path=source.path, expected="square pixels"
-    )
 
     if not pixels.planes:
         return x, None
@@ -79,11 +87,13 @@ def _grid(source: Header) -> tuple[float, tuple[int, int] | None]:
         or not py.is_integer()
         or (plane.position_x_unit, plane.position_y_unit) != (UnitsLength.PIXEL,) * 2
     ):
-        raise source.context.error(
-            source.path,
-            found=f"position {(px, py)}",
-            expected="integral PositionX and PositionY in pixel units with magnitude below 2**53",
+        message = (
+            f"Expected integral PositionX and PositionY in pixel units with magnitude below 2**53. "
+            f"Found position {(px, py)}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, source.context, source.path)
+        raise failure
     return x, (int(py), int(px))
 
 
@@ -96,19 +106,18 @@ def _alignment(region: Region, indices: Sequence[int]) -> tuple[float, dict[int,
         source = region.channels[i].source
         size, positions[i] = _grid(source)
         if source.level.storage.dtype != first.level.storage.dtype:
-            raise source.context.error(
-                source.path,
-                found=f"dtype {source.level.storage.dtype}",
-                expected=f"dtype {first.level.storage.dtype} of {first.path}",
+            message = (
+                f"Expected dtype {first.level.storage.dtype} of {first.path}. Found dtype {source.level.storage.dtype}."
             )
-        require_matching_pixel_sizes(
-            (size,),
-            (scale,),
-            axes="x",
-            context=source.context,
-            path=source.path,
-            expected=f"pixel size of {first.path}",
-        )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, source.context, source.path)
+            raise failure
+        with reading(source.context, source.path):
+            require_matching_pixel_sizes(
+                (size,),
+                (scale,),
+                axes="x",
+            )
 
     if len({pos is None for pos in positions.values()}) > 1:
         warn_user(f"macsima: assuming (0, 0) for missing plane positions in {region.directory}.")
@@ -141,16 +150,15 @@ def _validate_extent(first: Header, scale: float, shape: tuple[int, int]) -> Non
         extent = scale * length
         last = scale * (length - 0.5)
         if not (isfinite(extent) and 0 < scale * 0.5 <= last < extent and last > scale * (length - 1.5)):
-            raise first.context.error(
-                first.path,
-                found=f"spacing {scale} over {length} pixels",
-                expected="finite extent with distinct pixel centres",
-            )
+            message = f"Expected finite extent with distinct pixel centres. Found spacing {scale} over {length} pixels."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, first.context, first.path)
+            raise failure
 
 
 def _plane(channel: Channel, padding: Padding | None) -> da.Array:
     """Place one lazy YX plane on the selected grid."""
-    raster = read_tiff(channel.source.level, context=channel.source.context)
+    raster = read_tiff(channel.source.level, identity=channel.source.context)
     data = normalize_raster_axes(raster.data, raster.axes, target_axes=("y", "x"))
     return da.pad(data, padding, mode="constant", constant_values=0) if padding else data
 

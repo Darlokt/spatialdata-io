@@ -40,7 +40,7 @@ class TestInspectMosaic:
         path.write_bytes(data + b" ")
         with pytest.raises(ReaderFormatError, match="oversized") as raised:
             inspect_mosaic(source)
-        assert raised.value.path == path
+        assert any(str(path) in note for note in raised.value.__notes__)
 
     def test_selects_the_stored_grid_including_independent_origins(self, store: Path) -> None:
         with pytest.warns(UserWarning, match="pyxa.*z, y, x.*Assuming micrometres"):

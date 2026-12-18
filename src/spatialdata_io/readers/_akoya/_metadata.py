@@ -44,13 +44,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 _XML_DECLARATION = re.compile(r"^\s*<\?xml\b[^>]*\?>")
 _XML_DTD = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
@@ -144,30 +143,32 @@ def _integers(value: str | None, *, maximum: int | None = None) -> tuple[int, ..
 
 
 def parse_description(
-    description: str, *, page_index: int, context: ReaderErrorContext, path: Path
+    description: str,
+    *,
+    page_index: int,
 ) -> tuple[ET.Element, str]:
     """Parse one bounded description from a physical QPI page."""
     if _XML_DTD.search(description) is not None:
-        raise context.error(
-            path,
-            found=f"an XML document type in IFD {page_index}",
-            expected="QPI ImageDescription XML without DTDs or entity declarations",
+        message = (
+            f"Expected QPI ImageDescription XML without DTDs or entity declarations. "
+            f"Found an XML document type in IFD {page_index}."
         )
+        raise ReaderFormatError(message)
     try:
         # Some Akoya tags declare UTF-16 even though TIFF stores the XML as ASCII.
         root = ET.fromstring(_XML_DECLARATION.sub("", description, count=1))  # noqa: S314 - DTDs are rejected above.
     except ET.ParseError as error:
-        raise context.error(
-            path,
-            found=f"malformed ImageDescription XML in IFD {page_index}",
-            expected=f"an XML document with the {_XML_ROOT} root",
-        ) from error
-    if root.tag != _XML_ROOT or (image_type := text(root, "ImageType")) is None or image_type not in _IMAGE_TYPES:
-        raise context.error(
-            path,
-            found=f"an unrecognized QPI ImageDescription root or ImageType in IFD {page_index}",
-            expected=f"a {_XML_ROOT} root and a supported ImageType",
+        message = (
+            f"Expected an XML document with the {_XML_ROOT} root. "
+            f"Found malformed ImageDescription XML in IFD {page_index}."
         )
+        raise ReaderFormatError(message) from error
+    if root.tag != _XML_ROOT or (image_type := text(root, "ImageType")) is None or image_type not in _IMAGE_TYPES:
+        message = (
+            f"Expected a {_XML_ROOT} root and a supported ImageType. "
+            f"Found an unrecognized QPI ImageDescription root or ImageType in IFD {page_index}."
+        )
+        raise ReaderFormatError(message)
     return root, image_type
 
 
@@ -260,26 +261,25 @@ def fusion_protocol(experiment: dict[str, object]) -> FusionProtocol:
     return FusionProtocol(version if type(version) is int and version >= 0 else None, len(wells), tuple(channels))
 
 
-def declared_index(
-    root: ET.Element, field: str, *, context: ReaderErrorContext, path: Path, minimum: int = 0
-) -> int | None:
+def declared_index(root: ET.Element, field: str, *, minimum: int = 0) -> int | None:
     """Distinguish a missing XML integer from an invalid declaration."""
     if root.find(field) is None:
         return None
     number = _nonnegative_integer(text(root, field))
     if number is None or number < minimum or len(root.findall(field)) != 1:
-        raise context.error(path, found=f"invalid or repeated {field}", expected=f"a single integer >= {minimum}")
+        message = f"Expected a single integer >= {minimum}. Found invalid or repeated {field}."
+        raise ReaderFormatError(message)
     return number
 
 
-def profile_channels(root: ET.Element, *, context: ReaderErrorContext, path: Path) -> tuple[ProfileChannel, ...]:
+def profile_channels(root: ET.Element) -> tuple[ProfileChannel, ...]:
     """Extract the supported Fusion or CIM metadata from the first full-resolution page."""
     if (experiment := root.find("ScanProfile/ExperimentV4")) is not None:
         return tuple(
             ProfileChannel(
                 marker,
-                declared_index(cycle, "Index", context=context, path=path, minimum=1),
-                declared_index(channel, "Index", context=context, path=path, minimum=1),
+                declared_index(cycle, "Index", minimum=1),
+                declared_index(channel, "Index", minimum=1),
                 _number(text(channel, "ExposureTime_ms")),
                 _positive(text(channel, "Wavelength_nm")),
                 dye=_reagent_text(text(channel, "DyeName")),
@@ -294,7 +294,7 @@ def profile_channels(root: ET.Element, *, context: ReaderErrorContext, path: Pat
     content = text(root, "ScanProfile")
     if content is None or not content.startswith("{"):
         return ()
-    profile = parse_json_object(content, context=context, path=path)
+    profile = parse_json_object(content)
     return fusion_protocol(_object(profile.get("experimentDescription"))).channels
 
 

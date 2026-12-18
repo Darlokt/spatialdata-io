@@ -11,7 +11,7 @@ import pytest
 from dask import delayed
 from dask.callbacks import Callback
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes, normalize_yx_plane, validate_data_axes
 from spatialdata_io.readers._utils.image.raster import LazyRaster
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -134,7 +134,7 @@ class TestNormalizeYxPlane:
         raster = LazyRaster(da.from_array(pixels, chunks=(1, 3, 1, 1)), tuple("TXyC"), ArtifactFile(Path("plane.tif")))
         tasks: list[object] = []
         with Callback(pretask=lambda key, *_: tasks.append(key)):
-            plane = normalize_yx_plane(raster, context=ReaderErrorContext("test", "channel"))
+            plane = normalize_yx_plane(raster)
 
         assert not tasks
         assert plane.chunks == ((1,), (3, 3, 1))
@@ -143,10 +143,8 @@ class TestNormalizeYxPlane:
     @pytest.mark.parametrize("axes", ["ZYX", "YXS", "CYX", "TYC"])
     def test_incompatible_declared_axes(self, axes: str) -> None:
         raster = LazyRaster(da.zeros((2, 3, 4)), tuple(axes), ArtifactFile(Path("mask.tif")))
-        context = ReaderErrorContext("test", "labels", "1.0")
+
         with pytest.raises(ReaderFormatError, match="one YX plane") as error:
-            normalize_yx_plane(raster, context=context)
-        assert error.value.context == context
-        assert error.value.path == raster.path
+            normalize_yx_plane(raster)
         assert isinstance(error.value.__cause__, ValueError)
-        assert error.value.found == str(error.value.__cause__)
+        assert str(error.value.__cause__) in str(error.value)

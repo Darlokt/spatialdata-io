@@ -42,6 +42,7 @@ from spatialdata.transformations import Identity
 
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
 from spatialdata_io.readers._utils.csv.header import csv_header
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.points import categorize_features, parse_transcript_points
 from spatialdata_io.readers.seqfish._schemas import (
     COUNTS_CONTEXT,
@@ -64,23 +65,25 @@ def normalize_transcript_partition(
     ``y`` become NumPy float64, as :class:`~spatialdata.models.PointsModel`
     requires; ``cell`` keeps its Arrow type and ``z`` becomes ``z_raw``.
     """
-    frame["name"] = categorize_features(frame["name"], features, context=TRANSCRIPTS_CONTEXT, path=path)
+    with reading(TRANSCRIPTS_CONTEXT, path):
+        frame["name"] = categorize_features(frame["name"], features)
 
-    for axis in ("x", "y"):
-        values = frame[axis].to_numpy(dtype=np.float64)
-        if not np.isfinite(values).all():
-            raise TRANSCRIPTS_CONTEXT.error(path, found=f"nonfinite {axis!r} values", expected="finite coordinates")
-        frame[axis] = values
+        for axis in ("x", "y"):
+            values = frame[axis].to_numpy(dtype=np.float64)
+            if not np.isfinite(values).all():
+                message = f"Expected finite coordinates. Found nonfinite {axis!r} values."
+                raise ReaderFormatError(message)
+            frame[axis] = values
 
-    if owners is not None:
-        cells = frame["cell"]
-        unknown = (cells != 0) & (owners.get_indexer(pd.Index(cells)) < 0)
-        if unknown.any():
-            raise TRANSCRIPTS_CONTEXT.error(
-                path,
-                found=f"unknown transcript cell {cells[unknown].iloc[0]}",
-                expected="zero or an original CellxGene ID in this ROI",
-            )
+        if owners is not None:
+            cells = frame["cell"]
+            unknown = (cells != 0) & (owners.get_indexer(pd.Index(cells)) < 0)
+            if unknown.any():
+                message = (
+                    f"Expected zero or an original CellxGene ID in this ROI. "
+                    f"Found unknown transcript cell {cells[unknown].iloc[0]}."
+                )
+                raise ReaderFormatError(message)
     if "z" in frame:
         # Vendor z is a nonnegative image-plane index, not physical distance.
         frame["z_raw"] = frame.pop("z")
@@ -98,8 +101,10 @@ class TranscriptSource:
 
 def inspect_transcripts(path: ArtifactFile) -> TranscriptSource:
     """Validate the event header without reading any partitions."""
-    header = csv_header(path, context=TRANSCRIPTS_CONTEXT)
-    return TranscriptSource(path, header, pa.schema(transcript_types(header, path)))
+    with reading(TRANSCRIPTS_CONTEXT, path):
+        header = csv_header(path)
+    with reading(TRANSCRIPTS_CONTEXT, path):
+        return TranscriptSource(path, header, pa.schema(transcript_types(header)))
 
 
 def read_transcripts(
@@ -113,7 +118,7 @@ def read_transcripts(
     """
     path = source.path
     schema = source.schema
-    blocks = read_csv_blocks(path, header=source.header, schema=schema, context=TRANSCRIPTS_CONTEXT)
+    blocks = read_csv_blocks(path, header=source.header, schema=schema, identity=TRANSCRIPTS_CONTEXT)
 
     vocabulary = pd.Index(features)
     # Detach the index object from mutable table/shape indexes. Arrow buffers are immutable.
@@ -124,12 +129,11 @@ def read_transcripts(
     points = blocks.map_partitions(
         normalize_transcript_partition, features=vocabulary, path=path, owners=owners, meta=meta
     )
-    return parse_transcript_points(
-        points,
-        axes="xy",
-        feature_key="name",
-        instance_key="cell" if "cell" in schema.names else None,
-        transformations={frame: Identity()},
-        context=COUNTS_CONTEXT,
-        path=counts,
-    )
+    with reading(COUNTS_CONTEXT, counts):
+        return parse_transcript_points(
+            points,
+            axes="xy",
+            feature_key="name",
+            instance_key="cell" if "cell" in schema.names else None,
+            transformations={frame: Identity()},
+        )

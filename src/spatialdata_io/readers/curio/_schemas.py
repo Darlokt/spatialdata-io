@@ -19,13 +19,13 @@ import pyarrow.compute as pc
 from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers.curio._layout import CLUSTER_FEATURES, CLUSTERS, H5AD, METRICS, MORAN
 
 if TYPE_CHECKING:
     import anndata as ad
     import pandas as pd
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
 CLUSTER_TYPES = pa.schema([("bead_id", pa.string()), ("cluster", pa.string())])
@@ -38,22 +38,28 @@ LINK_METADATA = (POSITIONS_KEY, TableModel.ATTRS_KEY)
 
 def validate_h5ad(table: ad.AnnData, path: ArtifactFile) -> None:
     """Require nonempty expression, unique string IDs and keys distinct from Zarr metadata."""
-    if table.X is None or not table.n_obs or not table.n_vars:
-        raise H5AD.error(
-            path, found=f"shape {table.shape}, X present: {table.X is not None}", expected="nonempty bead-by-feature X"
-        )
-    for slot, frame in (("obs", table.obs), ("var", table.var)):
-        ids = frame.index
-        if ids.inferred_type != "string" or not ids.is_unique or ids.hasnans or "" in ids:
-            raise H5AD.error(path, found=f"invalid {slot} index", expected="unique nonempty string IDs")
-        if not frame.columns.is_unique or frame.columns.hasnans:
-            raise H5AD.error(path, found=f"invalid {slot} columns", expected="unique non-null annotation names")
-        if ids.name == "zarr.json" or "zarr.json" in frame.columns:
-            raise H5AD.error(path, found=f"zarr.json in {slot}", expected="names distinct from Zarr group metadata")
+    with reading(H5AD, path):
+        if table.X is None or not table.n_obs or not table.n_vars:
+            message = (
+                f"Expected nonempty bead-by-feature X. Found shape {table.shape}, X present: {table.X is not None}."
+            )
+            raise ReaderFormatError(message)
+        for slot, frame in (("obs", table.obs), ("var", table.var)):
+            ids = frame.index
+            if ids.inferred_type != "string" or not ids.is_unique or ids.hasnans or "" in ids:
+                message = f"Expected unique nonempty string IDs. Found invalid {slot} index."
+                raise ReaderFormatError(message)
+            if not frame.columns.is_unique or frame.columns.hasnans:
+                message = f"Expected unique non-null annotation names. Found invalid {slot} columns."
+                raise ReaderFormatError(message)
+            if ids.name == "zarr.json" or "zarr.json" in frame.columns:
+                message = f"Expected names distinct from Zarr group metadata. Found zarr.json in {slot}."
+                raise ReaderFormatError(message)
 
-    for slot in ("uns", "obsm", "varm", "obsp", "varp", "layers"):
-        if "zarr.json" in getattr(table, slot):
-            raise H5AD.error(path, found=f"zarr.json in {slot}", expected="keys distinct from Zarr group metadata")
+        for slot in ("uns", "obsm", "varm", "obsp", "varp", "layers"):
+            if "zarr.json" in getattr(table, slot):
+                message = f"Expected keys distinct from Zarr group metadata. Found zarr.json in {slot}."
+                raise ReaderFormatError(message)
 
 
 def validate_destinations(
@@ -70,75 +76,89 @@ def validate_destinations(
         conflicts.add(table.obs_names.name)
 
     if conflicts:
-        raise H5AD.error(path, found=f"occupied destinations {sorted(conflicts)}", expected="free reader-owned fields")
+        message = f"Expected free reader-owned fields. Found occupied destinations {sorted(conflicts)}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, H5AD, path)
+        raise failure
 
 
 def validate_index_name(frame: pd.DataFrame, names: list[str], slot: str, path: ArtifactFile) -> None:
     """Prevent a repaired annotation from taking the H5AD index's storage key."""
     if frame.index.name in names and frame.index.name not in frame.columns:
-        raise H5AD.error(
-            path, found=f"{slot} name repaired to {frame.index.name!r}", expected="a column distinct from the index"
-        )
+        message = f"Expected a column distinct from the index. Found {slot} name repaired to {frame.index.name!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, H5AD, path)
+        raise failure
 
 
-def _check_header(columns: tuple[str, ...], context: ReaderErrorContext, path: ArtifactFile) -> None:
+def _check_header(columns: tuple[str, ...]) -> None:
     """Reject empty names and NUL characters in named report columns."""
     if not columns or not all(columns) or any("\x00" in name for name in columns):
-        raise context.error(path, found=f"invalid header {columns!r}", expected="nonempty named fields without NUL")
+        message = f"Expected nonempty named fields without NUL. Found invalid header {columns!r}."
+        raise ReaderFormatError(message)
 
 
 def metric_types(columns: tuple[str, ...], path: ArtifactFile) -> pa.Schema:
     """Read every field as text, even when only three will be stored."""
-    _check_header(columns, METRICS, path)
-    if not set(METRIC_COLUMNS).issubset(columns):
-        raise METRICS.error(path, found=f"columns {columns!r}", expected=f"named columns {METRIC_COLUMNS!r}")
+    with reading(METRICS, path):
+        _check_header(columns)
+        if not set(METRIC_COLUMNS).issubset(columns):
+            message = f"Expected named columns {METRIC_COLUMNS!r}. Found columns {columns!r}."
+            raise ReaderFormatError(message)
     return pa.schema([(name, pa.string()) for name in columns])
 
 
 def cluster_feature_types(columns: tuple[str, ...], path: ArtifactFile) -> pa.Schema:
     """Retain the complete text report with its original storage keys."""
-    _check_header(columns, CLUSTER_FEATURES, path)
-    for name in columns:
-        if name in {"_index", ".", "..", "zarr.json"} or "/" in name:
-            raise CLUSTER_FEATURES.error(
-                path, found=f"unsafe column {name!r}", expected="storable AnnData report headers"
-            )
+    with reading(CLUSTER_FEATURES, path):
+        _check_header(columns)
+        for name in columns:
+            if name in {"_index", ".", "..", "zarr.json"} or "/" in name:
+                message = f"Expected storable AnnData report headers. Found unsafe column {name!r}."
+                raise ReaderFormatError(message)
     return pa.schema([(name, pa.string()) for name in columns])
 
 
 def moran_types(columns: tuple[str, ...], path: ArtifactFile) -> pa.Schema:
     """Treat the first field as feature IDs even when unnamed."""
-    _check_header(columns[1:], MORAN, path)
-    if "\x00" in columns[0]:
-        raise MORAN.error(path, found="NUL in feature ID header", expected="text without NUL characters")
-    if "zarr.json" in columns[1:]:
-        raise MORAN.error(path, found="zarr.json", expected="statistics distinct from Zarr group metadata")
+    with reading(MORAN, path):
+        _check_header(columns[1:])
+        if "\x00" in columns[0]:
+            message = "Expected text without NUL characters. Found NUL in feature ID header."
+            raise ReaderFormatError(message)
+        if "zarr.json" in columns[1:]:
+            message = "Expected statistics distinct from Zarr group metadata. Found zarr.json."
+            raise ReaderFormatError(message)
     return pa.schema([(columns[0], pa.string()), *((name, pa.float64()) for name in columns[1:])])
 
 
-def validate_fields(data: pa.Table, context: ReaderErrorContext, path: ArtifactFile) -> None:
+def validate_fields(data: pa.Table) -> None:
     """Validate all supplied text and numeric values before projection or alignment."""
     for name, column in zip(data.column_names, data.columns, strict=True):
         if pa.types.is_string(column.type):
             matches = pc.call_function("match_substring", [column], options=pc.MatchSubstringOptions("\x00"))
             if pc.call_function("any", [matches]).as_py():
-                raise context.error(path, found=f"NUL in {name!r}", expected="text without NUL characters")
+                message = f"Expected text without NUL characters. Found NUL in {name!r}."
+                raise ReaderFormatError(message)
         elif column.null_count or pc.call_function("all", [pc.call_function("is_finite", [column])]).as_py() is False:
-            raise context.error(path, found=f"nonfinite statistic {name!r}", expected="finite float64 Moran statistics")
+            message = f"Expected finite float64 Moran statistics. Found nonfinite statistic {name!r}."
+            raise ReaderFormatError(message)
 
 
 def validate_clusters(ids: pd.Index, labels: pd.Series, path: ArtifactFile) -> None:
     """Check headerless assignment fields before looking up the H5AD population."""
     if not ids.is_unique or "" in ids or labels.eq("").any():
-        raise CLUSTERS.error(
-            path, found="empty field or duplicate bead ID", expected="unique bead IDs and nonempty cluster labels"
-        )
+        message = "Expected unique bead IDs and nonempty cluster labels. Found empty field or duplicate bead ID."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, CLUSTERS, path)
+        raise failure
 
 
 def validate_metrics(frame: pd.DataFrame, path: ArtifactFile) -> None:
     """Require one value per category and metric, permitting an empty value."""
     keys = ["Category", "Metric"]
     if frame.empty or frame[keys].isin([""]).any(axis=None) or frame.duplicated(keys).any():
-        raise METRICS.error(
-            path, found="missing or repeated metric keys", expected="at least one nonempty unique category/metric pair"
-        )
+        message = "Expected at least one nonempty unique category/metric pair. Found missing or repeated metric keys."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, METRICS, path)
+        raise failure

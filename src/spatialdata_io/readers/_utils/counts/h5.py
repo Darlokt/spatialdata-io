@@ -18,12 +18,11 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from scipy.sparse import csr_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from pathlib import Path
 
     from pandas.api.extensions import ExtensionArray
 
@@ -108,8 +107,8 @@ def _matrix_group(handle: h5py.File) -> tuple[h5py.Group, bool]:
 
 
 @contextmanager
-def _matrix(path: ArtifactFile, context: ReaderErrorContext) -> Generator[tuple[h5py.Group, bool]]:
-    """Own the HDF5 handle through parsing and attach context to malformed input."""
+def _matrix(path: ArtifactFile) -> Generator[tuple[h5py.Group, bool]]:
+    """Own the HDF5 handle through parsing and report malformed input."""
     try:
         # A sequential pass does not reuse HDF5 chunks between vectors.
         with h5py.File(path, "r", rdcc_nbytes=0) as handle:
@@ -117,12 +116,8 @@ def _matrix(path: ArtifactFile, context: ReaderErrorContext) -> Generator[tuple[
     except ReaderFormatError:
         raise
     except (KeyError, TypeError, ValueError) as error:
-        raise context.error(
-            path, found=str(error), expected="a well-formed 10x count matrix and aligned annotations"
-        ) from error
-    except OSError as error:
-        add_reader_context(error, context=context, path=path)
-        raise
+        message = f"Expected a well-formed 10x count matrix and aligned annotations. Found {error!s}."
+        raise ReaderFormatError(message) from error
 
 
 def _feature_group(matrix: h5py.Group) -> h5py.Group:
@@ -138,9 +133,9 @@ def _string_index(group: h5py.Group, key: str, *, length: int | None = None) -> 
     return pd.Index(_text(_vector(_local_item(group, key), length=length)))
 
 
-def read_10x_h5_axes(path: ArtifactFile, /, *, context: ReaderErrorContext) -> tuple[pd.Index[str], pd.Index[str]]:
+def read_10x_h5_axes(path: ArtifactFile, /) -> tuple[pd.Index[str], pd.Index[str]]:
     """Read the ordered feature names and barcodes without opening the expression datasets."""
-    with _matrix(path, context) as (matrix, modern):
+    with _matrix(path) as (matrix, modern):
         names = _string_index(_feature_group(matrix), "name") if modern else _string_index(matrix, "gene_names")
         return names, _string_index(matrix, "barcodes")
 
@@ -193,26 +188,25 @@ def _features(matrix: h5py.Group, *, modern: bool, length: int) -> pd.DataFrame:
     return pd.DataFrame(fields, index=names, copy=False)
 
 
-def _h5_counts(source: csr_array, path: Path, context: ReaderErrorContext) -> csr_array:
+def _h5_counts(source: csr_array) -> csr_array:
     """Sort owned, structurally validated CSR and reject repeated HDF5 entries."""
     source.sort_indices()
     if not source.has_canonical_format:
-        raise context.error(
-            path,
-            found="repeated (barcode, feature) entries",
-            expected="at most one stored count per barcode and feature",
+        message = (
+            "Expected at most one stored count per barcode and feature. Found repeated (barcode, feature) entries."
         )
-    return finalize_count_arrays((source,), context=context, path=path)[0]
+        raise ReaderFormatError(message)
+    return finalize_count_arrays((source,))[0]
 
 
-def read_10x_h5(path: ArtifactFile, /, *, context: ReaderErrorContext) -> tuple[csr_array, pd.DataFrame, pd.DataFrame]:
+def read_10x_h5(path: ArtifactFile, /) -> tuple[csr_array, pd.DataFrame, pd.DataFrame]:
     """Read a modern feature/probe or single-genome legacy matrix.
 
     Return owned observation-by-feature CSR counts, barcode annotations and
     feature annotations in matrix order. Counts retain source integer precision
     and the source closes before return.
     """
-    with _matrix(path, context) as (matrix, modern):
+    with _matrix(path) as (matrix, modern):
         shape = _vector(_local_item(matrix, "shape"))
         if shape.shape != (2,) or shape.dtype.kind not in "iu":
             message = "10x matrix shape must contain integer feature and barcode counts"
@@ -258,4 +252,4 @@ def read_10x_h5(path: ArtifactFile, /, *, context: ReaderErrorContext) -> tuple[
         # byte order during the read, including for big-endian source values.
         values = data.astype(data.dtype.newbyteorder("="))[:]
         expression = csr_array((values, feature_indices, indptr), shape=(len(obs), len(var)))
-        return _h5_counts(expression, path, context), obs, var
+        return _h5_counts(expression), obs, var

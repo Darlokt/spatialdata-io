@@ -275,20 +275,28 @@ def region_affines(
     return registrations or None
 
 
+def _same_file_error(error: Exception, cause: BaseException) -> bool:
+    """Distinguish a missing component from a second report of the requested path."""
+    return (
+        isinstance(error, OSError)
+        and isinstance(cause, OSError)
+        and type(error) is type(cause)
+        and error.errno is not None
+        and error.filename is not None
+        and (error.errno, error.filename, error.filename2) == (cause.errno, cause.filename, cause.filename2)
+    )
+
+
 def error_details(error: Exception) -> str:
-    """Include artifact notes and explicit causes when displaying a failure without its traceback."""
-    details: list[str] = []
-    for failure in (error, error.__cause__):
-        if failure is None:
-            continue
+    """Show source notes and any distinct direct cause without a traceback."""
+    from spatialdata_io.readers._utils.errors import ReaderFormatError  # noqa: PLC0415
 
-        message = str(failure)
-        if isinstance(failure, OSError) and failure.filename is not None and failure.filename2 is None:
-            # OSError appends the filename even when the reader already included it in its context.
-            path = repr(failure.filename)
-            if failure.strerror and (path in failure.strerror or any(path in line for line in details)):
-                message = failure.strerror
-
-        details.append(message)
-        details.extend(getattr(failure, "__notes__", ()))
-    return "\n".join(dict.fromkeys(details))
+    details = [str(error), *getattr(error, "__notes__", ())]
+    cause = error.__cause__
+    # Reader errors already explain the parser failure. Raster errors leave
+    # decoder detail to the cause. Let OSError render both native filenames.
+    if cause is not None and not isinstance(error, ReaderFormatError):
+        if not _same_file_error(error, cause):
+            details.append(str(cause))
+        details.extend(note for note in getattr(cause, "__notes__", ()) if note not in details)
+    return "\n".join(details)

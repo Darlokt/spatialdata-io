@@ -17,8 +17,8 @@ import shapely
 from shapely.geometry import Polygon
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
-from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.merscope._geometry import read_boundaries
 from spatialdata_io.readers.stereoseq._geometry import make_polygons
@@ -49,10 +49,8 @@ class TestMerscopeConsumer:
 
         assert np.flatnonzero(mask).tolist() == list(invalid)
         if invalid:
-            with pytest.raises(ReaderFormatError, match="invalid"):
-                read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy="raise")
             with pytest.raises(ReaderFormatError, match=r"2 invalid geometries.*cell-1.*cell-2"):
-                raise_invalid_geometries(mask, ids, context=ReaderErrorContext("merscope", "cell boundaries"))
+                read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy="raise")
         else:
             footprints = read_boundaries(path, include_footprints=True, boundary_z_layers=(), policy="raise").footprints
             assert footprints is not None

@@ -30,14 +30,14 @@ from spatialdata_io.readers._explorer._schemas import ALIGNMENT_TYPES, KEYPOINT_
 from spatialdata_io.readers._explorer.transforms import fit_keypoints, invertible_xy, physical_transform
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderFormatError, warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading, warn_user
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
     from spatialdata.transformations import Affine, BaseTransformation
 
     from spatialdata_io.readers._explorer.transforms import RecoveredPitch
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -82,7 +82,7 @@ class AlignedImage:
         return f"{self.kind}_image"
 
 
-def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArray[np.float64]:
+def read_alignment(path: ArtifactFile) -> NDArray[np.float64]:
     """Read an invertible, finite 3 x 3 transform from image to DAPI pixels.
 
     The headerless CSV must end with the row ``0,0,1``. Each record must
@@ -93,7 +93,7 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
     rows = 0
 
     with (
-        open_csv_stream(path, context=context) as source,
+        open_csv_stream(path) as source,
         pacsv.open_csv(
             source,
             read_options=pacsv.ReadOptions(
@@ -110,25 +110,26 @@ def read_alignment(path: ArtifactFile, *, context: ReaderErrorContext) -> NDArra
         for batch in batches:
             end = rows + batch.num_rows
             if end > len(matrix):
-                raise context.error(path, found="more than three matrix rows", expected=expected)
+                message = f"Expected {expected}. Found more than three matrix rows."
+                raise ReaderFormatError(message)
 
             matrix[rows:end] = np.column_stack([column.to_numpy() for column in batch.columns])
             rows = end
 
     if rows != len(matrix):
-        raise context.error(path, found=f"{rows} matrix rows", expected=expected)
+        message = f"Expected {expected}. Found {rows} matrix rows."
+        raise ReaderFormatError(message)
     if not np.isfinite(matrix).all() or not np.array_equal(matrix[2], [0.0, 0.0, 1.0]) or not invertible_xy(matrix):
-        raise context.error(path, found=f"matrix {matrix.tolist()}", expected=expected)
+        message = f"Expected {expected}. Found matrix {matrix.tolist()}."
+        raise ReaderFormatError(message)
     return matrix
 
 
-def _read_keypoints(
-    path: ArtifactFile, *, context: ReaderErrorContext
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+def _read_keypoints(path: ArtifactFile) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Read finite XY pairs in fixed morphology and moving image pixel coordinates."""
-    with open_csv_stream(path, context=context) as source:
-        names = csv_header(path, context=context, source=source)
-        validate_keypoint_header(names, path=path, context=context)
+    with open_csv_stream(path) as source:
+        names = csv_header(source)
+        validate_keypoint_header(names)
         source.seek(0)
         table = pacsv.read_csv(
             source,
@@ -143,29 +144,26 @@ def _read_keypoints(
 
     xy = np.column_stack([column.to_numpy() for column in table.columns])
     if len(xy) < _MIN_KEYPOINTS or not np.isfinite(xy).all():
-        raise context.error(
-            path, found="too few or nonfinite keypoints", expected="at least three finite keypoint pairs"
-        )
+        message = "Expected at least three finite keypoint pairs. Found too few or nonfinite keypoints."
+        raise ReaderFormatError(message)
     return xy[:, :2], xy[:, 2:]
 
 
-def read_keypoint_alignment(
-    path: ArtifactFile, *, context: ReaderErrorContext, model: Literal["similarity", "affine"]
-) -> NDArray[np.float64]:
+def read_keypoint_alignment(path: ArtifactFile, *, model: Literal["similarity", "affine"]) -> NDArray[np.float64]:
     """Fit a least-squares similarity or general affine from image to morphology pixels.
 
     At least three finite, noncollinear pairs must constrain an invertible fit.
     Both models allow reflection. Invalid data raise ReaderFormatError.
     """
-    fixed, moving = _read_keypoints(path, context=context)
+    fixed, moving = _read_keypoints(path)
     try:
         return fit_keypoints(fixed, moving, model=model)
     except np.linalg.LinAlgError as error:
-        raise context.error(
-            path,
-            found=str(error),
-            expected=f"at least three finite noncollinear keypoint pairs constraining an invertible {model} transform",
-        ) from error
+        message = (
+            f"Expected at least three finite noncollinear keypoint pairs constraining an invertible {model} "
+            f"transform. Found {error!s}."
+        )
+        raise ReaderFormatError(message) from error
 
 
 class ImageRegistration(TypedDict):
@@ -189,14 +187,15 @@ def image_metadata(value: dict[str, ImageRegistration] | RecoveredPitch) -> dict
 
 
 def _check_alignment(
-    pair: AlignmentPair, matrix: NDArray[np.float64], *, pixel_size: float, context: ReaderErrorContext
+    pair: AlignmentPair, matrix: NDArray[np.float64], *, pixel_size: float, context: SourceIdentity
 ) -> ImageRegistration:
     """Check the supplied matrix in morphology pixels without refitting it."""
     facts = ImageRegistration(
         source="matrix", coordinate_system="global", units="micrometres", landmark_check="unavailable"
     )
     try:
-        fixed, moving = _read_keypoints(pair.keypoints, context=context)
+        with reading(context):
+            fixed, moving = _read_keypoints(pair.keypoints)
     except (ReaderFormatError, OSError) as error:
         warn_user(f"{context.reader}: could not check H&E alignment using {pair.keypoints.name!r}. {error}")
         return facts
@@ -231,13 +230,14 @@ def read_global_transformation(
     alignment: ImageAlignment,
     *,
     pixel_size: float,
-    context: ReaderErrorContext,
+    context: SourceIdentity,
 ) -> tuple[Affine, ImageRegistration]:
     """Map image pixels to morphology micrometres and check paired landmarks when supplied."""
     if isinstance(alignment, AlignmentKeypoints):
         path = alignment.file
         context = replace(context, artifact="image alignment keypoints")
-        matrix = read_keypoint_alignment(path, context=context, model=alignment.model)
+        with reading(context, path):
+            matrix = read_keypoint_alignment(path, model=alignment.model)
         facts = ImageRegistration(
             coordinate_system="global",
             units="micrometres",
@@ -248,7 +248,8 @@ def read_global_transformation(
     else:
         path = alignment.matrix if isinstance(alignment, AlignmentPair) else alignment
         context = replace(context, artifact="image alignment")
-        matrix = read_alignment(path, context=context)
+        with reading(context, path):
+            matrix = read_alignment(path)
         if isinstance(alignment, AlignmentPair):
             facts = _check_alignment(
                 alignment, matrix, pixel_size=pixel_size, context=replace(context, artifact="image alignment keypoints")
@@ -260,13 +261,14 @@ def read_global_transformation(
     try:
         return physical_transform(matrix, pixel_size=pixel_size), facts
     except np.linalg.LinAlgError as error:
-        raise context.error(
-            path, found=str(error), expected="a finite, invertible image-to-micrometre transform"
-        ) from error
+        message = f"Expected a finite, invertible image-to-micrometre transform. Found {error!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context, path)
+        raise failure from error
 
 
 def image_registration(
-    alignment: ImageAlignment | None, *, pixel_size: float | None, pixel_frame: str, context: ReaderErrorContext
+    alignment: ImageAlignment | None, *, pixel_size: float | None, pixel_frame: str, context: SourceIdentity
 ) -> tuple[dict[str, BaseTransformation], ImageRegistration]:
     """Pair a stain's transform and public registration facts from the same read."""
     if alignment is None:
@@ -279,10 +281,13 @@ def image_registration(
         )
 
     if pixel_size is None:
-        raise context.error(
-            found="alignment without pixel_size",
-            expected="manifest pixel_size or a calibrated morphology or mask selected for the same acquisition",
+        message = (
+            "Expected manifest pixel_size or a calibrated morphology or mask selected for the same acquisition. "
+            "Found alignment without pixel_size."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, context)
+        raise failure
 
     transform, facts = read_global_transformation(alignment, pixel_size=pixel_size, context=context)
     if isinstance(alignment, AlignmentKeypoints) and alignment.automatic:

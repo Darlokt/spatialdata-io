@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 import pytest
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers.merscope._layout import (
     Element,
     MerscopeLayout,
@@ -124,7 +124,7 @@ class TestDiscoverLayout:
         elements: frozenset[Element] = frozenset({"table"})
         with pytest.raises(ReaderFormatError, match="outside the dataset root") as error:
             discover_layout(tmp_path, elements=elements, vpt_directory="vpt")
-        assert error.value.path == counts
+        assert any(str(counts) in note for note in error.value.__notes__)
         result = discover_layout(tmp_path, elements=elements, vpt_directory="vpt", path_policy="relaxed")
         assert result.tables is not None
         assert result.tables.counts == counts
@@ -152,7 +152,8 @@ class TestDiscoverLayout:
         path.mkdir()
         with pytest.raises(IsADirectoryError) as caught:
             discover_layout(tmp_path, elements=_ALL)
-        assert f"reader 'merscope', artifact {name!r}" in str(caught.value)
+        assert caught.value.filename == str(path)
+        assert any(name in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         "artifact", ["cell_by_gene.csv", "cell_metadata.csv", "cell_boundaries.parquet", "detected_transcripts.csv"]
@@ -245,18 +246,15 @@ class TestDiscoverLayout:
             "cellpose_micron_space.parquet",
             "cellpose2_micron_space.parquet",
         )
-        with pytest.raises(ReaderFormatError, match="2 candidates") as caught:
+        with pytest.raises(ReaderFormatError, match="2 candidates"):
             discover_layout(tmp_path, elements=_ALL, vpt_directory="vpt")
-        assert caught.value.context == ReaderErrorContext("merscope", "cell boundaries")
 
     def test_mosaic_listing_failure_propagates(self, tmp_path: Path, mocker: MockerFixture) -> None:
         _files(tmp_path, "images/mosaic_DAPI_z0.tif")
         mocker.patch.object(Path, "iterdir", side_effect=PermissionError("injected"))
         with pytest.raises(PermissionError, match="injected") as caught:
             discover_layout(tmp_path, elements=_MOSAICS)
-        assert caught.value.__notes__ == [
-            f"While handling reader 'merscope', artifact 'mosaic image grid', path '{tmp_path / 'images'}'."
-        ]
+        assert any("mosaic image grid" in note and str(tmp_path / "images") in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("escape", ["relative_vpt", "artifact"])
     def test_containment(self, tmp_path: Path, escape: str) -> None:

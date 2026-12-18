@@ -11,7 +11,7 @@ import pytest
 import tifffile
 from dask import delayed
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.raster import LazyRaster
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.image.raster import SampleColor
     from spatialdata_io.readers._utils.image.tiff.selection import TiffRaster
 
-_CONTEXT = ReaderErrorContext("test", "image", "1.0")
+_CONTEXT = SourceIdentity("test", "image", "1.0")
 _PATH = Path("image.tif")
 _EXPECTED = "Y and X axes with at most one channel or samples axis and only singleton other axes"
 
@@ -43,8 +43,8 @@ def _tiff(
 ) -> TiffRaster:
     """Write an OME-TIFF and return its lazy base raster with the inspected metadata and series."""
     tifffile.imwrite(path, data, ome=True, photometric=photometric, planarconfig=planarconfig, metadata=metadata)
-    inspected = inspect_tiff(ArtifactFile(path), context=_CONTEXT)
-    return read_tiff(select_level(inspected, 0, 0, context=_CONTEXT), context=_CONTEXT)
+    inspected = inspect_tiff(ArtifactFile(path))
+    return read_tiff(select_level(inspected, 0, 0), identity=_CONTEXT)
 
 
 class TestNormalizeCyxImage:
@@ -71,7 +71,7 @@ class TestNormalizeCyxImage:
         raster = _raster(shape, axes)
         expected = raster.data.compute().transpose(order)
 
-        data, channels = normalize_cyx_image(raster, data_axes, context=_CONTEXT)
+        data, channels = normalize_cyx_image(raster, data_axes)
 
         np.testing.assert_array_equal(data.compute(), expected[None] if added else expected)
         assert data.dtype == np.uint16
@@ -81,7 +81,7 @@ class TestNormalizeCyxImage:
     def test_drops_named_singletons(self, shape: tuple[int, ...], axes: str) -> None:
         raster = _raster(shape, axes)
 
-        data, _ = normalize_cyx_image(raster, None, context=_CONTEXT)
+        data, _ = normalize_cyx_image(raster, None)
 
         np.testing.assert_array_equal(data.compute(), raster.data.compute().reshape(data.shape))
         assert data.ndim == 3
@@ -89,7 +89,7 @@ class TestNormalizeCyxImage:
     def test_accepts_validated_axes_in_any_letter_case(self) -> None:
         raster = _raster((4, 5, 3), "YXQ")
 
-        data, _ = normalize_cyx_image(raster, "YXc", context=_CONTEXT)
+        data, _ = normalize_cyx_image(raster, "YXc")
 
         assert data.shape == (3, 4, 5)
 
@@ -103,7 +103,7 @@ class TestNormalizeCyxImage:
             da.from_delayed(fail(), shape=(4, 5, 3), dtype=np.uint8), ("Y", "X", "S"), ArtifactFile(_PATH), "rgb"
         )
 
-        data, channels = normalize_cyx_image(raster, None, context=_CONTEXT)
+        data, channels = normalize_cyx_image(raster, None)
 
         assert data.shape == (3, 4, 5)
         assert channels == ["r", "g", "b"]
@@ -125,7 +125,7 @@ class TestNormalizeCyxImage:
         samples = 4 if color == "rgba" else 3
         raster = _raster((4, 5, samples), "YXS", color)
 
-        _, channels = normalize_cyx_image(raster, data_axes, context=_CONTEXT)
+        _, channels = normalize_cyx_image(raster, data_axes)
 
         assert channels == expected
 
@@ -162,7 +162,7 @@ class TestNormalizeCyxImage:
     ) -> None:
         raster = _tiff(tmp_path / "image.ome.tif", data, photometric="minisblack", metadata=metadata)
 
-        _, channels = normalize_cyx_image(raster, data_axes, context=_CONTEXT)
+        _, channels = normalize_cyx_image(raster, data_axes)
 
         assert channels == expected
 
@@ -181,17 +181,17 @@ class TestNormalizeCyxImage:
             metadata={"axes": "YXS", "Channel": {"Name": ["H&E"]}},
         )
 
-        _, channels = normalize_cyx_image(raster, None, context=_CONTEXT)
+        _, channels = normalize_cyx_image(raster, None)
 
         assert channels == expected
 
     def test_non_ome_tiff_channels_are_positional(self, tmp_path: Path) -> None:
         path = tmp_path / "image.tif"
         tifffile.imwrite(path, np.zeros((2, 4, 5), np.uint16), photometric="minisblack", metadata={"axes": "CYX"})
-        metadata = inspect_tiff(ArtifactFile(path), context=_CONTEXT)
-        raster = read_tiff(select_level(metadata, 0, 0, context=_CONTEXT), context=_CONTEXT)
+        metadata = inspect_tiff(ArtifactFile(path))
+        raster = read_tiff(select_level(metadata, 0, 0), identity=_CONTEXT)
 
-        assert normalize_cyx_image(raster, None, context=_CONTEXT)[1] is None
+        assert normalize_cyx_image(raster, None)[1] is None
 
     def test_corrupt_corresponding_ome_records_fail(self, tmp_path: Path) -> None:
         raster = _tiff(
@@ -205,10 +205,8 @@ class TestNormalizeCyxImage:
         assert metadata.ome is not None
         metadata.ome.images[0].pixels.channels.pop()
 
-        with pytest.raises(ReaderFormatError, match="1 OME channels for 2 raster channels") as caught:
-            normalize_cyx_image(raster, None, context=_CONTEXT)
-
-        assert caught.value.context == _CONTEXT
+        with pytest.raises(ReaderFormatError, match="1 OME channels for 2 raster channels"):
+            normalize_cyx_image(raster, None)
 
     @pytest.mark.parametrize(
         ("shape", "axes", "found"),
@@ -222,12 +220,10 @@ class TestNormalizeCyxImage:
         self, shape: tuple[int, ...], axes: str, found: str
     ) -> None:
         with pytest.raises(ReaderFormatError) as caught:
-            normalize_cyx_image(_raster(shape, axes), None, context=_CONTEXT)
+            normalize_cyx_image(_raster(shape, axes), None)
 
-        assert caught.value.context == _CONTEXT
-        assert caught.value.path == _PATH
-        assert caught.value.found.startswith(found)
-        assert caught.value.expected == _EXPECTED
+        assert found in str(caught.value)
+        assert _EXPECTED in str(caught.value)
         assert type(caught.value.__cause__) is ValueError
 
     @pytest.mark.parametrize(
@@ -236,7 +232,6 @@ class TestNormalizeCyxImage:
     )
     def test_caller_axes_that_do_not_fit_are_a_caller_error_with_context(self, data_axes: str, match: str) -> None:
         with pytest.raises(ValueError, match=match) as caught:
-            normalize_cyx_image(_raster((2, 4, 5), "CYX"), data_axes, context=_CONTEXT)
+            normalize_cyx_image(_raster((2, 4, 5), "CYX"), data_axes)
 
         assert type(caught.value) is ValueError
-        assert caught.value.__notes__ == [f"While handling {_CONTEXT.describe(path=_PATH)}."]

@@ -408,13 +408,11 @@ class TestAggregateCounts:
             ([2**64 - 4096, 2048], "u8", "uint64"),
         ],
     )
-    def test_exact_sums_and_source_ownership(
-        self, tmp_path: Path, values: list[int], source_dtype: str, result_dtype: str
-    ) -> None:
+    def test_exact_sums_and_source_ownership(self, values: list[int], source_dtype: str, result_dtype: str) -> None:
         source = np.array(values, dtype=source_dtype)
         rows = np.zeros(len(source), dtype=np.int64)
         indptr = np.array([0, len(source)], dtype=np.int64)
-        result = _square._aggregate_counts(source, rows, indptr, 1, ArtifactFile(tmp_path / "s.gef"))
+        result = _square._aggregate_counts(source, rows, indptr, 1)
         assert result.dtype == np.dtype(result_dtype)
         assert result.has_canonical_format
         assert result.shape == (1, 1)
@@ -424,23 +422,21 @@ class TestAggregateCounts:
         assert_array_equal(indptr, [0, len(source)])
 
     @pytest.mark.parametrize("values", [[2**64 - 1, 1], [2**64 - 1, 2**64 - 1]])
-    def test_rejects_duplicate_sums_outside_uint64_arithmetic_bound(self, tmp_path: Path, values: list[int]) -> None:
+    def test_rejects_duplicate_sums_outside_uint64_arithmetic_bound(self, values: list[int]) -> None:
         source = np.array(values, dtype=np.uint64)
         rows = np.zeros(2, dtype=np.int64)
         indptr = np.array([0, 2], dtype=np.int64)
-        path = ArtifactFile(tmp_path / "s.gef")
 
-        with pytest.raises(ReaderFormatError, match="uint64 arithmetic") as caught:
-            _square._aggregate_counts(source, rows, indptr, 1, path)
+        with pytest.raises(ReaderFormatError, match="uint64 arithmetic"):
+            _square._aggregate_counts(source, rows, indptr, 1)
 
-        assert caught.value.path == path
         assert_array_equal(source, np.array(values, dtype=np.uint64))
 
-    def test_unrelated_feature_records_do_not_force_float64(self, tmp_path: Path) -> None:
+    def test_unrelated_feature_records_do_not_force_float64(self) -> None:
         source = np.full(50, 1_000_000, dtype=np.uint32)
         rows = np.zeros(50, dtype=np.int64)
         indptr = np.arange(0, 51, 2, dtype=np.int64)
-        result = _square._aggregate_counts(source, rows, indptr, 1, ArtifactFile(tmp_path / "s.gef"))
+        result = _square._aggregate_counts(source, rows, indptr, 1)
         assert result.dtype == np.dtype(np.float32)
         assert result.shape == (1, 25)
         assert_array_equal(result.data, np.full(25, 2_000_000, dtype=np.float32))

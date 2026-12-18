@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, cast
 
+import anndata as ad
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -25,10 +26,10 @@ from spatialdata.models import TableModel
 
 from spatialdata_io._positions import POSITIONS_KEY, FixedFrame, RowFrames, set_position_metadata
 from spatialdata_io.readers._utils.centroids import scale_regionprops_centroids
-from spatialdata_io.readers._utils.errors import warn_user
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading, warn_user
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import prepare_anndata_dataframe
-from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes, read_owned_h5ad
+from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -49,7 +50,6 @@ from spatialdata_io.readers.steinbock._schemas import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    import anndata as ad
     from numpy.typing import NDArray
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -64,33 +64,34 @@ def read_table(path: ArtifactFile, rasters: Mapping[str, Rasters]) -> ad.AnnData
     Prepare the imported annotations and positions in place, deferring final
     linkage until every raster target exists.
     """
-    table = read_owned_h5ad(path, context=CELL_TABLE)
-    obs, var = validate_table(table, path)
-    # pandas-stubs also covers non-string group keys and non-DataFrame groupers.
-    groups = cast("dict[str, NDArray[np.intp]]", obs.groupby("Image", observed=True, sort=False).indices)
-    maxima, regions = _reconcile_acquisitions(obs, var, groups, rasters, path)
-    ids = instance_identifiers(obs, maxima, path)
-    native = centroid_xy(obs, path)
-    calibrated = all(item.grid.calibration is not None for item in rasters.values())
+    with reading(CELL_TABLE, path):
+        table = ad.read_h5ad(path)
+        obs, var = validate_table(table)
+        # pandas-stubs also covers non-string group keys and non-DataFrame groupers.
+        groups = cast("dict[str, NDArray[np.intp]]", obs.groupby("Image", observed=True, sort=False).indices)
+        maxima, regions = _reconcile_acquisitions(obs, var, groups, rasters, path)
+        ids = instance_identifiers(obs, maxima)
+        native = centroid_xy(obs)
+        calibrated = all(item.grid.calibration is not None for item in rasters.values())
 
-    generated = ["cell_id", "region"]
-    if native is not None and len(groups) > 1:
-        generated.append("spatial_pixel_frame")
-        if calibrated:
-            generated.append("spatial_frame")
-    palettes = _prepare_names(table, obs, var, path, generated)
+        generated = ["cell_id", "region"]
+        if native is not None and len(groups) > 1:
+            generated.append("spatial_pixel_frame")
+            if calibrated:
+                generated.append("spatial_frame")
+        palettes = _prepare_names(table, obs, var, path, generated)
 
-    if native is not None:
-        _positions(table, native, groups, rasters, path, calibrated=calibrated)
-    # Use one unsigned dtype that can represent labels from every selected mask.
-    largest = max(maxima.values())
-    dtype = next(t for t in (pa.uint16(), pa.uint32(), pa.uint64()) if largest < 1 << t.bit_width)
-    obs["cell_id"] = pd.Series(ids, index=obs.index, dtype=pd.ArrowDtype(dtype))
-    obs["region"] = pd.Categorical(obs["Image"].map(regions))
+        if native is not None:
+            _positions(table, native, groups, rasters, path, calibrated=calibrated)
+        # Use one unsigned dtype that can represent labels from every selected mask.
+        largest = max(maxima.values())
+        dtype = next(t for t in (pa.uint16(), pa.uint32(), pa.uint64()) if largest < 1 << t.bit_width)
+        obs["cell_id"] = pd.Series(ids, index=obs.index, dtype=pd.ArrowDtype(dtype))
+        obs["region"] = pd.Categorical(obs["Image"].map(regions))
 
-    palettes.validate(table, context=CELL_TABLE, path=path)
-    prepare_anndata_dataframe(obs, context=CELL_TABLE)
-    prepare_anndata_dataframe(var, context=CELL_TABLE)
+        palettes.validate(table)
+        prepare_anndata_dataframe(obs)
+        prepare_anndata_dataframe(var)
     return table
 
 
@@ -102,33 +103,39 @@ def _reconcile_acquisitions(
     path: ArtifactFile,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Match owners, grids and channels before deriving label limits and region names."""
-    if groups.keys() != rasters.keys():
-        raise CELL_TABLE.error(
-            path,
-            found=f"missing {sorted(rasters.keys() - groups.keys())[:5]}, "
-            f"unexpected {sorted(groups.keys() - rasters.keys())[:5]}",
-            expected="at least one observation for each selected mask and no other owners",
-        )
-
-    metadata = embedded_metadata(obs, groups, path)
-    panel = measured_channels(var, path)
-    maxima = {}
-    regions = {}
-    for name, item in rasters.items():
-        if name in metadata:
-            item.grid.add_metadata(metadata[name], source="H5AD", path=path)
-        image = item.image
-        if panel is not None and image is not None and image.named and (missing := panel.difference(image.channels)):
-            raise CELL_TABLE.error(
-                path,
-                found=f"{name} missing {sorted(missing)[:5]} in {image.source.file}",
-                expected="every measured channel_name in the named OME image",
+    with reading(CELL_TABLE, path):
+        if groups.keys() != rasters.keys():
+            message = (
+                f"Expected at least one observation for each selected mask and no other owners. "
+                f"Found missing {sorted(rasters.keys() - groups.keys())[:5]}, unexpected "
+                f"{sorted(groups.keys() - rasters.keys())[:5]}."
             )
-        if item.labels is None:
-            message = "A linked table requires mask targets."
-            raise RuntimeError(message)
-        maxima[name] = np.iinfo(item.labels.dtype).max
-        regions[name] = item.grid.acquisition.key
+            raise ReaderFormatError(message)
+
+        metadata = embedded_metadata(obs, groups)
+        panel = measured_channels(var)
+        maxima = {}
+        regions = {}
+        for name, item in rasters.items():
+            if name in metadata:
+                item.grid.add_metadata(metadata[name], source="H5AD", path=path)
+            image = item.image
+            if (
+                panel is not None
+                and image is not None
+                and image.named
+                and (missing := panel.difference(image.channels))
+            ):
+                message = (
+                    f"Expected every measured channel_name in the named OME image. "
+                    f"Found {name} missing {sorted(missing)[:5]} in {image.source.file}."
+                )
+                raise ReaderFormatError(message)
+            if item.labels is None:
+                message = "A linked table requires mask targets."
+                raise RuntimeError(message)
+            maxima[name] = np.iinfo(item.labels.dtype).max
+            regions[name] = item.grid.acquisition.key
     return maxima, regions
 
 
@@ -141,31 +148,30 @@ def _prepare_names(
     imported spatial embedding separately from the computed centroids.
     """
     occupied = set(generated).intersection(obs.columns)
-    if occupied:
-        raise CELL_TABLE.error(
-            path, found=f"occupied obs columns {sorted(occupied)}", expected="free generated observation columns"
-        )
+    with reading(CELL_TABLE, path):
+        if occupied:
+            message = f"Expected free generated observation columns. Found occupied obs columns {sorted(occupied)}."
+            raise ReaderFormatError(message)
 
-    columns = [name for name in obs.columns if name != "image"]
-    obs_names = sanitize_column_names(
-        columns,
-        source="Steinbock obs",
-        reserved=["Image", *CENTROIDS, *EMBEDDED_DIMENSIONS, *EMBEDDED_EXTENTS, *generated],
-    )
-    features = list(var.columns)
-    var_names = sanitize_column_names(features, source="Steinbock var", reserved=PANEL)
-    for axis, frame, original, final in (("obs", obs, columns, obs_names), ("var", var, features, var_names)):
-        index = frame.index.name
-        if index in final and index not in original:
-            raise CELL_TABLE.error(
-                path,
-                found=f"{axis} column {original[final.index(index)]!r} becomes index name {index!r}",
-                expected="distinct index and sanitized names",
-            )
-    if obs.index.name in generated:
-        raise CELL_TABLE.error(
-            path, found=f"obs index {obs.index.name!r} matches a generated column", expected="a distinct index name"
+        columns = [name for name in obs.columns if name != "image"]
+        obs_names = sanitize_column_names(
+            columns,
+            source="Steinbock obs",
+            reserved=["Image", *CENTROIDS, *EMBEDDED_DIMENSIONS, *EMBEDDED_EXTENTS, *generated],
         )
+        features = list(var.columns)
+        var_names = sanitize_column_names(features, source="Steinbock var", reserved=PANEL)
+        for axis, frame, original, final in (("obs", obs, columns, obs_names), ("var", var, features, var_names)):
+            index = frame.index.name
+            if index in final and index not in original:
+                message = (
+                    f"Expected distinct index and sanitized names. "
+                    f"Found {axis} column {original[final.index(index)]!r} becomes index name {index!r}."
+                )
+                raise ReaderFormatError(message)
+        if obs.index.name in generated:
+            message = f"Expected a distinct index name. Found obs index {obs.index.name!r} matches a generated column."
+            raise ReaderFormatError(message)
 
     if "image" in obs:
         del obs["image"]
@@ -201,16 +207,18 @@ def _positions(  # noqa: PLR0913, RUF100 - Explicit source coordinates, row grou
         grid = rasters[name].grid
         xy = native[rows]
         if (xy < 0).any() or (xy[:, 0] > grid.shape[1] - 1).any() or (xy[:, 1] > grid.shape[0] - 1).any():
-            raise CELL_TABLE.error(
-                path, found=f"centroids outside {name!r}", expected=f"zero-based pixel centres within YX {grid.shape}"
-            )
+            message = f"Expected zero-based pixel centres within YX {grid.shape}. Found centroids outside {name!r}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, CELL_TABLE, path)
+            raise failure
         pixels[name] = f"regionprops_{grid.acquisition.token}"
         if physical is not None and grid.calibration is not None:
             calibration = grid.calibration
             frames[name] = grid.frame
             evidence[grid.frame] = f"{calibration.source} XY {calibration.spacing} micrometer/pixel"
             # Scaling this indexed copy leaves the native pixel coordinates intact.
-            scale_regionprops_centroids(xy, calibration.spacing, frame=grid.frame, path=path, context=POSITIONS_CONTEXT)
+            with reading(POSITIONS_CONTEXT, path):
+                scale_regionprops_centroids(xy, calibration.spacing, frame=grid.frame)
             physical[rows] = xy
 
     table.obsm["spatial_pixels"] = native
@@ -250,20 +258,17 @@ def _describe_frames(
 def link_table(table: ad.AnnData, path: ArtifactFile) -> ad.AnnData:
     """Canonicalize owned expression and link final identifiers to the emitted targets."""
     duplicates: list[SparseDuplicateSummary] = []
-    normalize_owned_anndata(
-        table,
-        context=CELL_TABLE,
-        path=path,
-        duplicate_sums=duplicates,
-        expression_layers=("counts",) if "counts" in table.layers else (),
-    )
+    with reading(CELL_TABLE, path):
+        normalize_owned_anndata(
+            table,
+            duplicate_sums=duplicates,
+            expression_layers=("counts",) if "counts" in table.layers else (),
+        )
 
-    result = parse_linked_table(
-        table,
-        TableLinkage(tuple(table.obs["region"].unique()), "region", "cell_id"),
-        context=CELL_TABLE,
-        path=path,
-    )
+        result = parse_linked_table(
+            table,
+            TableLinkage(tuple(table.obs["region"].unique()), "region", "cell_id"),
+        )
     if duplicates:
         warn_user(f"steinbock {path.name}: " + "; ".join(map(str, duplicates)))
     return result

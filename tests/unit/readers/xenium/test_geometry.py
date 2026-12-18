@@ -13,7 +13,7 @@ import pytest
 import shapely
 from spatialdata.transformations import Identity, Translation, get_transformation
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.xenium import _geometry
 from spatialdata_io.readers.xenium._cells import read_cells_store
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 type Change = Callable[[list[object]], list[object]]
 
-CONTEXT = ReaderErrorContext("xenium", "boundaries", "5.0.0")
+CONTEXT = SourceIdentity("xenium", "boundaries", "5.0.0")
 
 # Each change of one column breaks a structural rule that no invalid-geometry
 # policy may repair. Every polygon of the fixture has five vertex rows.
@@ -59,7 +59,7 @@ def _store(bundle: fx.XeniumFixture) -> CellStore:
         ArtifactFile(bundle.root / "cells.zarr.zip"),
         bundle.profile.family,
         pixel_size=fx.PIXEL_SIZE,
-        context=ReaderErrorContext("xenium", "cells.zarr.zip"),
+        context=SourceIdentity("xenium", "cells.zarr.zip"),
     ).cells
     assert store is not None
     return store
@@ -194,8 +194,7 @@ class TestReadPolygons:
         with pytest.raises(ReaderFormatError, match="owned by other cells") as caught:
             read_polygons(source, "polygon_sets", "nucleus", _store(imported), context=CONTEXT)
 
-        assert caught.value.context == CONTEXT
-        assert caught.value.path == source.file
+        assert any(str(source.file) in note for note in caught.value.__notes__)
 
     def test_empty_boundaries_agree_with_empty_nucleus_owners(self, tmp_path: Path) -> None:
         imported = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0, fx.Options(import_kind="cells_only"))
@@ -268,7 +267,7 @@ class TestApplyPolicy:
         assert polygons.degenerate.tolist() == [True, False, False, False]
         assert polygons.geometries[0] is None
         with pytest.raises(
-            ReaderFormatError, match=r"'drop' removes them.*found 1 rings with fewer than four coordinates, e.g. \[1\]"
+            ReaderFormatError, match=r"'drop' removes them.*1 rings with fewer than four coordinates, e.g. \[1\]"
         ):
             apply_policy(polygons, "keep")
         np.testing.assert_array_equal(apply_policy(polygons, "drop"), [False, True, True, True])
@@ -314,17 +313,15 @@ class TestElements:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_1_9)
         cells = read_polygons(_source(bundle, "cell"), "hex_ids", "cell", None, context=CONTEXT)
 
-        with pytest.raises(ReaderFormatError, match="seg_mask_value labels") as caught:
+        with pytest.raises(ReaderFormatError, match="seg_mask_value labels"):
             read_polygons(_source(bundle, "nucleus"), "hex_ids", "nucleus", None, context=CONTEXT)
-        assert caught.value.context == CONTEXT
-        with pytest.raises(ReaderFormatError, match="omit cell_boundaries from elements; found no polygons to return"):
+        with pytest.raises(ReaderFormatError, match="omit cell_boundaries from elements"):
             make_polygons(cells, np.zeros(4, dtype=bool), fx.PIXEL_SIZE)
 
     def test_circles_have_the_exact_mask_area(self, tmp_path: Path) -> None:
         bundle = fx.write_xenium_bundle(tmp_path, fx.XOA_3_0)
         cells = read_cells(
             TabularSource(ArtifactFile(bundle.root / "cells.parquet"), "parquet", cell_types("polygon_sets")),
-            context=CONTEXT,
         )
 
         circles = make_circles(cells, np.array([True, True, False, True]))

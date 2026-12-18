@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import sys
 from functools import partial
 from typing import TYPE_CHECKING, Literal
@@ -14,6 +15,7 @@ from spatialdata_io._cli import cli
 from spatialdata_io._cli._common import (
     chunks_option,
     dataset_io_options,
+    error_details,
     path_policy_option,
     raster_compressor_option,
     scale_factors_option,
@@ -242,3 +244,17 @@ class TestRepeatedSelections:
         )
         assert result.exit_code == 2
         assert "--bin-sizes" in result.stderr
+
+
+def test_file_diagnostics_distinguish_the_operands() -> None:
+    error = FileNotFoundError(errno.ENOENT, "missing input", "data")
+    error.__cause__ = FileNotFoundError(errno.ENOENT, "underlying OS message", "data")
+    assert error_details(error) == str(error)
+
+    rename = OSError(errno.EIO, "rename failed", "data", None, "out")
+    rename.__cause__ = OSError(errno.EIO, "copy failed", "data", None, "temporary")
+    assert "temporary" in error_details(rename)
+
+    unknown = OSError("read failed")
+    unknown.__cause__ = OSError("decompression failed")
+    assert "decompression failed" in error_details(unknown)

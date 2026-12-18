@@ -24,7 +24,7 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr
 from spatialdata_io.readers.cosmx._schemas import CELL_ID, COUNTS, FOV, cell_keys, count_types, require_positive
 
@@ -59,7 +59,7 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
     With expression disabled, only the two key columns are decoded.
     """
     path = source.path
-    context = ReaderErrorContext("cosmx", COUNTS)
+    context = SourceIdentity("cosmx", COUNTS)
     types = count_types(features if expression else ())
 
     blocks: list[sparse.csr_array] = []
@@ -67,7 +67,8 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
     cell_ids: list[pa.Array] = []
 
     with (
-        open_csv_stream(path, context=context, compressed=source.compressed) as stream,
+        reading(context, path),
+        open_csv_stream(path, compressed=source.compressed) as stream,
         pacsv.open_csv(
             stream,
             read_options=pacsv.ReadOptions(block_size=_BATCH_BYTES, use_threads=False),
@@ -78,17 +79,16 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
         ) as reader,
     ):
         for batch in reader:
-            require_positive(batch.column(FOV), path, COUNTS, FOV)
+            require_positive(batch.column(FOV), FOV)
             # Typed ingestion validates every background count before filtering.
             keep = pc.call_function("not_equal", [batch.column(CELL_ID), pa.scalar(0, pa.uint64())])
             retained = batch if pc.call_function("all", [keep]).as_py() else batch.filter(keep)
             if not retained.num_rows:
                 continue
-
             # Each row is complete: finalize now and retain only sparse float
             # storage. Stacking promotes blocks exactly if any needs float64.
             if expression:
-                blocks.append(count_batch_to_csr(retained.select(features), context=context, path=path))
+                blocks.append(count_batch_to_csr(retained.select(features)))
             fovs.append(retained.column(FOV))
             cell_ids.append(retained.column(CELL_ID))
 
@@ -100,4 +100,5 @@ def read_counts(source: CsvFile, features: tuple[str, ...], *, expression: bool)
 
     all_fovs = pd.Index(pd.arrays.ArrowExtensionArray(pa.chunked_array(fovs, pa.uint64())))
     all_cells = pd.Index(pd.arrays.ArrowExtensionArray(pa.chunked_array(cell_ids, pa.uint64())))
-    return Counts(path, matrix, cell_keys(all_fovs, all_cells, path, COUNTS), features)
+    with reading(context, path):
+        return Counts(path, matrix, cell_keys(all_fovs, all_cells), features)

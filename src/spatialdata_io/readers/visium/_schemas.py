@@ -46,12 +46,11 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from spatialdata_io.readers._utils.counts.h5 import FEATURE_ID_COLUMNS
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 type PositionFormat = Literal["headered", "headerless"]
 
@@ -72,7 +71,7 @@ REGION_KEY = "region"
 INSTANCE_KEY = "spot_id"
 
 
-def classify_position_row(columns: Sequence[str], *, path: Path, context: ReaderErrorContext) -> PositionFormat:
+def classify_position_row(columns: Sequence[str]) -> PositionFormat:
     """Classify the first logical record without mistaking a literal barcode for a header.
 
     At width six, a recognized name only in the first field can be the
@@ -84,15 +83,16 @@ def classify_position_row(columns: Sequence[str], *, path: Path, context: Reader
     header_candidates = columns[1:] if positional_width else columns
     if any(column in POSITION_COLUMNS for column in header_candidates):
         if any(not column for column in columns) or len(set(columns)) != len(columns):
-            raise context.error(path, found="empty or duplicate column names", expected="nonempty unique column names")
+            message = "Expected nonempty unique column names. Found empty or duplicate column names."
+            raise ReaderFormatError(message)
         if not set(POSITION_COLUMNS).issubset(columns):
-            raise context.error(
-                path, found=f"columns {tuple(columns)!r}", expected=f"required columns {POSITION_COLUMNS!r}"
-            )
+            message = f"Expected required columns {POSITION_COLUMNS!r}. Found columns {tuple(columns)!r}."
+            raise ReaderFormatError(message)
         return "headered"
 
     if not positional_width:
-        raise context.error(path, found=f"{len(columns)} fields", expected="exactly six positional fields")
+        message = f"Expected exactly six positional fields. Found {len(columns)} fields."
+        raise ReaderFormatError(message)
 
     return "headerless"
 
@@ -104,7 +104,7 @@ def _invalid_identifiers(values: pd.Index, *, check_nul: bool) -> bool:
     return check_nul and bool(values.str.contains("\0", regex=False).any())
 
 
-def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderErrorContext) -> pd.DataFrame:
+def normalize_positions(frame: pd.DataFrame) -> pd.DataFrame:
     """Normalize owned projected source fields and preserve barcode and row order.
 
     Source fields have their declared Arrow types and no nulls. Barcodes must
@@ -112,45 +112,47 @@ def normalize_positions(frame: pd.DataFrame, *, path: Path, context: ReaderError
     No source rows are filtered.
     """
     if frame.empty:
-        raise context.error(path, found="zero rows", expected="at least one spot row")
+        message = "Expected at least one spot row. Found zero rows."
+        raise ReaderFormatError(message)
 
     frame = frame.set_index("barcode")
     barcodes = frame.index
     if _invalid_identifiers(barcodes, check_nul=True):
-        raise context.error(
-            path, found="empty or NUL-containing barcodes", expected="nonempty barcode strings without NUL"
-        )
+        message = "Expected nonempty barcode strings without NUL. Found empty or NUL-containing barcodes."
+        raise ReaderFormatError(message)
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
-        raise context.error(path, found=f"duplicate barcodes {duplicates!r}", expected="unique barcode strings")
+        message = f"Expected unique barcode strings. Found duplicate barcodes {duplicates!r}."
+        raise ReaderFormatError(message)
 
     if not frame["in_tissue"].isin([0, 1]).all():
-        raise context.error(path, found="in_tissue values outside {0, 1}", expected="binary in_tissue values")
+        message = "Expected binary in_tissue values. Found in_tissue values outside {0, 1}."
+        raise ReaderFormatError(message)
 
     repeated = frame.duplicated(["array_row", "array_col"], keep=False)
     if repeated.any():
-        raise context.error(
-            path,
-            found=f"duplicate array sites for barcodes {barcodes[repeated][:6].tolist()!r}",
-            expected="one barcode per (array_row, array_col)",
+        message = (
+            f"Expected one barcode per (array_row, array_col). "
+            f"Found duplicate array sites for barcodes {barcodes[repeated][:6].tolist()!r}."
         )
+        raise ReaderFormatError(message)
 
     for column in XY_COLUMNS:
         values = pa.array(frame[column])
         if not pc.call_function("all", [pc.call_function("is_finite", [values])]).as_py():
-            raise context.error(path, found=f"nonfinite values in {column!r}", expected="finite numeric values")
+            message = f"Expected finite numeric values. Found nonfinite values in {column!r}."
+            raise ReaderFormatError(message)
     return frame
 
 
-def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorContext, check_nul: bool) -> None:
+def validate_features(var: pd.DataFrame, *, check_nul: bool) -> None:
     """Check names and declared identifiers before any repair. Multiple probes may target one gene."""
 
     def check(field: str, values: pd.Index) -> None:
         """Report the original field name before reading the next identifier column."""
         if _invalid_identifiers(values, check_nul=check_nul):
-            raise context.error(
-                path, found=f"empty or NUL-containing {field}", expected=f"nonempty {field} without NUL"
-            )
+            message = f"Expected nonempty {field} without NUL. Found empty or NUL-containing {field}."
+            raise ReaderFormatError(message)
 
     check("feature names", var.index)
     for field in FEATURE_ID_COLUMNS:
@@ -158,12 +160,12 @@ def validate_features(var: pd.DataFrame, path: Path, *, context: ReaderErrorCont
             check(field, pd.Index(var[field]))
 
 
-def validate_barcodes(barcodes: pd.Index, path: Path, *, context: ReaderErrorContext, check_nul: bool) -> None:
+def validate_barcodes(barcodes: pd.Index, *, check_nul: bool) -> None:
     """Require one distinct barcode per count row, even on an all-zero matrix."""
     if _invalid_identifiers(barcodes, check_nul=check_nul):
-        raise context.error(path, found="empty or NUL-containing barcodes", expected="nonempty barcodes without NUL")
+        message = "Expected nonempty barcodes without NUL. Found empty or NUL-containing barcodes."
+        raise ReaderFormatError(message)
     if not barcodes.is_unique:
         duplicates = tuple(barcodes[barcodes.duplicated()].unique()[:5])
-        raise context.error(
-            path, found=f"duplicate observation barcodes {duplicates!r}", expected="unique count-matrix barcodes"
-        )
+        message = f"Expected unique count-matrix barcodes. Found duplicate observation barcodes {duplicates!r}."
+        raise ReaderFormatError(message)

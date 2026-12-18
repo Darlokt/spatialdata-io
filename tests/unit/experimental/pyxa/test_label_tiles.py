@@ -31,7 +31,7 @@ def _add_records(builder: LabelTileBuilder, path: ArtifactFile) -> None:
     """Send the reader's validated Arrow batches to the tile builder."""
     with _geometry.open_boundary_batches(BoundarySource(path), include_annotations=False) as (_, records):
         for record in records:
-            batch = _geometry.decode_boundary_batch(record, _CELLS, BoundarySource(path), classify_topology=False)
+            batch = _geometry.decode_boundary_batch(record, _CELLS, classify_topology=False)
             builder.add(batch.codes, batch.planes, batch.geometry, record.column("geometry"), np.zeros(2, dtype=bool))
 
 

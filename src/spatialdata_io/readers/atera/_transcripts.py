@@ -46,7 +46,7 @@ import pandas as pd
 import pyarrow as pa
 from spatialdata.transformations import Identity
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.points import parse_transcript_points
 from spatialdata_io.readers.atera._archive import array, group_at, open_group
 from spatialdata_io.readers.atera._schemas import (
@@ -83,12 +83,6 @@ class _Archive:
 
     path: ArtifactFile
     version: str
-
-    def error(self, name: str, *, expected: str, value: object) -> ReaderFormatError:
-        """Build a schema error naming the member, the native format and the archive."""
-        return ReaderErrorContext("atera", "transcripts", self.version).error(
-            self.path, expected=f"{name} to contain {expected}", found=repr(value)[:180]
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,33 +126,42 @@ class _TileSlice:
         return sum(stop - start for start, stop in self.ranges)
 
 
-def _strings(archive: _Archive, name: str, values: JSON) -> tuple[str, ...]:
+def _invalid_field(name: str, expected: str, value: object) -> str:
+    """Limit the preview of a malformed transcript field."""
+    return f"Expected {name} to contain {expected}. Found {repr(value)[:180]}."
+
+
+def _strings(name: str, values: JSON) -> tuple[str, ...]:
     """Validate an ordered JSON list of nonempty text values."""
     if not isinstance(values, list):
-        raise archive.error(name, expected="a list of nonempty strings", value=type(values).__name__)
+        message = _invalid_field(name, "a list of nonempty strings", type(values).__name__)
+        raise ReaderFormatError(message)
     checked: list[str] = []
     for item in values:
         if not isinstance(item, str) or not item:
-            raise archive.error(name, expected="nonempty strings", value=item)
+            message = _invalid_field(name, "nonempty strings", item)
+            raise ReaderFormatError(message)
         checked.append(item)
     return tuple(checked)
 
 
-def _unsigned(archive: _Archive, name: str, value: JSON, maximum: int) -> int:
+def _unsigned(name: str, value: JSON, maximum: int) -> int:
     """Read a JSON integer within the given nonnegative range."""
     if type(value) is not int or not 0 <= value <= maximum:
-        raise archive.error(name, expected=f"an integer from 0 to {maximum}", value=value)
+        message = _invalid_field(name, f"an integer from 0 to {maximum}", value)
+        raise ReaderFormatError(message)
     return value
 
 
-def _integers(archive: _Archive, name: str, values: JSON, length: int, maximum: int) -> tuple[int, ...]:
+def _integers(name: str, values: JSON, length: int, maximum: int) -> tuple[int, ...]:
     """Validate a fixed-length JSON sequence of bounded nonnegative integers."""
     if not isinstance(values, list) or len(values) != length:
-        raise archive.error(name, expected=f"a list of {length} nonnegative integers", value=values)
-    return tuple(_unsigned(archive, name, value, maximum) for value in values)
+        message = _invalid_field(name, f"a list of {length} nonnegative integers", values)
+        raise ReaderFormatError(message)
+    return tuple(_unsigned(name, value, maximum) for value in values)
 
 
-def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, ...] | None) -> _Vocabulary:
+def _read_vocabulary(root: zarr.Group, features: tuple[str, ...] | None) -> _Vocabulary:
     """Validate the molecule coordinate frame and map codewords to source feature categories.
 
     Multiple source indices may have the same display name, but an
@@ -173,22 +176,21 @@ def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, .
     ):
         found = attrs.get(name)
         if found != value:
-            raise archive.error(name, expected=repr(value), value=found)
+            message = _invalid_field(name, repr(value), found)
+            raise ReaderFormatError(message)
 
-    names = _strings(archive, "gene_names", attrs.get("gene_names"))
-    if _unsigned(archive, "number_genes", attrs.get("number_genes"), _MAX_WORD) != len(names):
-        raise archive.error(
-            name="number_genes", expected=f"the gene_names length {len(names)}", value=attrs.get("number_genes")
-        )
-    words = _unsigned(archive, "codeword_count", attrs.get("codeword_count"), _MAX_WORD)
-    mapping = _integers(archive, "codeword_gene_mapping", attrs.get("codeword_gene_mapping"), words, len(names) - 1)
+    names = _strings("gene_names", attrs.get("gene_names"))
+    if _unsigned("number_genes", attrs.get("number_genes"), _MAX_WORD) != len(names):
+        message = _invalid_field("number_genes", f"the gene_names length {len(names)}", attrs.get("number_genes"))
+        raise ReaderFormatError(message)
+    words = _unsigned("codeword_count", attrs.get("codeword_count"), _MAX_WORD)
+    mapping = _integers("codeword_gene_mapping", attrs.get("codeword_gene_mapping"), words, len(names) - 1)
 
     if "codeword_gene_names" in attrs:
-        declared = _strings(archive, "codeword_gene_names", attrs["codeword_gene_names"])
+        declared = _strings("codeword_gene_names", attrs["codeword_gene_names"])
         if declared != tuple(names[index] for index in mapping):
-            raise archive.error(
-                name="codeword_gene_names", expected="names matching codeword_gene_mapping", value=declared
-            )
+            message = _invalid_field("codeword_gene_names", "names matching codeword_gene_mapping", declared)
+            raise ReaderFormatError(message)
 
     selected: tuple[int, ...] | None = None
     if features is not None:
@@ -196,11 +198,12 @@ def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, .
         missing = [feature for feature in features if feature not in counts]
         ambiguous = [feature for feature in features if counts[feature] > 1]
         if missing or ambiguous:
-            raise archive.error(
-                name="transcript_feature_names",
-                expected="unique known source feature names",
-                value=f"unknown {missing}, ambiguous {ambiguous}",
+            message = _invalid_field(
+                "transcript_feature_names",
+                "unique known source feature names",
+                f"unknown {missing}, ambiguous {ambiguous}",
             )
+            raise ReaderFormatError(message)
         requested = frozenset(features)
         selected = tuple(index for index, name in enumerate(names) if name in requested)
 
@@ -209,71 +212,66 @@ def _read_vocabulary(root: zarr.Group, archive: _Archive, features: tuple[str, .
     return _Vocabulary(tuple(categories), tuple(categories[name] for name in names), mapping, selected)
 
 
-def _tile_directory(root: zarr.Group, grid: zarr.Group, archive: _Archive) -> tuple[tuple[str, int], ...]:
+def _tile_directory(root: zarr.Group, grid: zarr.Group) -> tuple[tuple[str, int], ...]:
     """Read the tile directory in source order and reconcile its sizes with the total molecule count."""
-    keys = _strings(archive, "grid_keys", grid.attrs.get("grid_keys"))
+    keys = _strings("grid_keys", grid.attrs.get("grid_keys"))
     if len(set(keys)) != len(keys) or any(_TILE_KEY.fullmatch(key) is None for key in keys):
-        raise archive.error(name="grid_keys", expected="unique signed 'x,y' keys", value=keys)
-    sizes = _integers(archive, "grid_number_objects", grid.attrs.get("grid_number_objects"), len(keys), _MAX_WORD)
-    expected = _unsigned(archive, "number_rnas", root.attrs.get("number_rnas"), _MAX_ORDINAL)
+        message = _invalid_field("grid_keys", "unique signed 'x,y' keys", keys)
+        raise ReaderFormatError(message)
+    sizes = _integers("grid_number_objects", grid.attrs.get("grid_number_objects"), len(keys), _MAX_WORD)
+    expected = _unsigned("number_rnas", root.attrs.get("number_rnas"), _MAX_ORDINAL)
     total = sum(sizes)
     if total != expected:
-        raise archive.error(
-            name="grid_number_objects", expected=f"tile sizes summing to number_rnas={expected}", value=total
-        )
+        message = _invalid_field("grid_number_objects", f"tile sizes summing to number_rnas={expected}", total)
+        raise ReaderFormatError(message)
     return tuple(zip(keys, sizes, strict=True))
 
 
-def _feature_totals(grid: zarr.Group, archive: _Archive, vocabulary: _Vocabulary, total: int) -> tuple[int, ...] | None:
+def _feature_totals(grid: zarr.Group, vocabulary: _Vocabulary, total: int) -> tuple[int, ...] | None:
     """Compare optional counts in the archive's raw molecule domain using wide sums."""
     size = len(vocabulary.feature_categories)
     totals = None
     if "codeword_counts" in grid.attrs:
-        words = _integers(
-            archive, "codeword_counts", grid.attrs["codeword_counts"], len(vocabulary.codeword_features), total
-        )
+        words = _integers("codeword_counts", grid.attrs["codeword_counts"], len(vocabulary.codeword_features), total)
         if sum(words) != total:
-            raise archive.error(name="codeword_counts", expected=f"counts summing to {total}", value=sum(words))
+            message = _invalid_field("codeword_counts", f"counts summing to {total}", sum(words))
+            raise ReaderFormatError(message)
         aggregated = [0] * size
         for index, count in zip(vocabulary.codeword_features, words, strict=True):
             aggregated[index] += count
         totals = tuple(aggregated)
     if "gene_counts" in grid.attrs:
-        genes = _integers(archive, "gene_counts", grid.attrs["gene_counts"], size, total)
+        genes = _integers("gene_counts", grid.attrs["gene_counts"], size, total)
         if sum(genes) != total or (totals is not None and genes != totals):
-            raise archive.error(
-                name="gene_counts", expected=f"counts consistent with codeword_counts and total {total}", value=genes
-            )
+            message = _invalid_field("gene_counts", f"counts consistent with codeword_counts and total {total}", genes)
+            raise ReaderFormatError(message)
         totals = genes
     return totals
 
 
-def _check_array(
-    source: zarr.Array[ArrayMetadata], archive: _Archive, shape: tuple[int, int], dtype: np.dtype[np.generic]
-) -> None:
+def _check_array(source: zarr.Array[ArrayMetadata], shape: tuple[int, int], dtype: np.dtype[np.generic]) -> None:
     """Check one array header against its expected native shape and dtype."""
     if source.shape != shape or source.dtype != dtype:
-        raise archive.error(
-            source.path, expected=f"shape {shape} and dtype {dtype}", value=(source.shape, source.dtype)
-        )
+        message = _invalid_field(source.path, f"shape {shape} and dtype {dtype}", (source.shape, source.dtype))
+        raise ReaderFormatError(message)
 
 
-def _tile_arrays(tile: zarr.Group, rows: int, archive: _Archive) -> dict[str, zarr.Array[ArrayMetadata]]:
+def _tile_arrays(tile: zarr.Group, rows: int) -> dict[str, zarr.Array[ArrayMetadata]]:
     """Open the projected arrays and check that they follow the tile's row count."""
     result: dict[str, zarr.Array[ArrayMetadata]] = {}
     for name, dtype, width in TRANSCRIPT_ARRAYS:
         source = array(tile, name)
-        _check_array(source, archive, (rows, width), dtype)
+        _check_array(source, (rows, width), dtype)
         result[name] = source
     return result
 
 
 def _selected_ranges(
-    tile: zarr.Group, rows: int, widths: NDArray[np.int64], selected: tuple[int, ...], archive: _Archive
+    tile: zarr.Group, rows: int, widths: NDArray[np.int64], selected: tuple[int, ...]
 ) -> Iterator[tuple[int, int, int]]:
     """Yield nonempty feature intervals after validating the tile's full row offset index."""
     source = array(tile, "gene_offset")
-    _check_array(source, archive, (len(widths), 2), np.dtype(np.uint32))
+    _check_array(source, (len(widths), 2), np.dtype(np.uint32))
 
     offsets = np.asarray(source[:], dtype=np.uint32)
     starts, stops = offsets.T
@@ -283,7 +281,8 @@ def _selected_ranges(
         or (starts > stops).any()
         or not np.array_equal(stops[:-1], starts[1:])
     ):
-        raise archive.error(source.path, expected=f"contiguous half-open intervals covering {rows} rows", value=offsets)
+        message = _invalid_field(source.path, f"contiguous half-open intervals covering {rows} rows", offsets)
+        raise ReaderFormatError(message)
 
     # Each partial sum is bounded by the validated signed archive total.
     widths += stops - starts
@@ -360,17 +359,17 @@ def _batches(
 
 
 def _tile_slices(
-    grid: zarr.Group, directory: tuple[tuple[str, int], ...], vocabulary: _Vocabulary, archive: _Archive
+    grid: zarr.Group, directory: tuple[tuple[str, int], ...], vocabulary: _Vocabulary
 ) -> Iterator[tuple[_TileSlice, int]]:
     """Yield row selections and decoded chunk costs while preserving archive-wide molecule offsets."""
-    totals = _feature_totals(grid, archive, vocabulary, sum(rows for _, rows in directory))
+    totals = _feature_totals(grid, vocabulary, sum(rows for _, rows in directory))
     widths = np.zeros(len(vocabulary.feature_categories), dtype=np.int64)
     offset = 0
     for key, rows in directory:
         if rows == 0:
             continue
         tile = group_at(grid, key)
-        sources = _tile_arrays(tile, rows, archive)
+        sources = _tile_arrays(tile, rows)
 
         if vocabulary.selected is None:
             native = sources["location"].chunks[0]
@@ -379,22 +378,23 @@ def _tile_slices(
                 yield _TileSlice(key, rows, offset, ((first, min(rows, first + size)),), ()), 0
         else:
             chunks = _chunk_layout(sources)
-            intervals = _selected_ranges(tile, rows, widths, vocabulary.selected, archive)
+            intervals = _selected_ranges(tile, rows, widths, vocabulary.selected)
             for batch, expected in _batches(intervals, rows, chunks):
                 yield _TileSlice(key, rows, offset, batch, expected), _decoded_bytes(batch, chunks)
         offset += rows
     if vocabulary.selected is not None and totals is not None and not np.array_equal(widths, totals):
-        raise archive.error(name="gene_offset", expected="widths matching declared feature counts", value=widths)
+        message = _invalid_field("gene_offset", "widths matching declared feature counts", widths)
+        raise ReaderFormatError(message)
 
 
 def _plan(
-    grid: zarr.Group, directory: tuple[tuple[str, int], ...], vocabulary: _Vocabulary, archive: _Archive
+    grid: zarr.Group, directory: tuple[tuple[str, int], ...], vocabulary: _Vocabulary
 ) -> list[tuple[_TileSlice, ...]]:
     """Group projected tile ranges by row count and estimated decoded bytes."""
     partitions: list[tuple[_TileSlice, ...]] = []
     pending: list[_TileSlice] = []
     decoded_total = row_total = 0
-    for selection, decoded in _tile_slices(grid, directory, vocabulary, archive):
+    for selection, decoded in _tile_slices(grid, directory, vocabulary):
         if vocabulary.selected is None:
             partitions.append((selection,))
             continue
@@ -463,24 +463,23 @@ def _empty(vocabulary: _Vocabulary) -> pd.DataFrame:
 
 
 def _read_rows[T: np.generic](
-    source: zarr.Array[ArrayMetadata], rows: slice | NDArray[np.intp], length: int, archive: _Archive, dtype: type[T]
+    source: zarr.Array[ArrayMetadata], rows: slice | NDArray[np.intp], length: int, dtype: type[T]
 ) -> NDArray[T]:
     """Read contiguous or indexed tile rows and verify the decoded buffer metadata."""
     values = np.asarray(
         source[rows, :] if isinstance(rows, slice) else source.get_orthogonal_selection((rows, slice(None)))
     )
     if values.shape != (length, source.shape[1]) or values.dtype != dtype:
-        raise archive.error(
-            source.path,
-            expected=f"{length} selected rows of dtype {np.dtype(dtype)}",
-            value=(values.shape, values.dtype),
+        message = _invalid_field(
+            source.path, f"{length} selected rows of dtype {np.dtype(dtype)}", (values.shape, values.dtype)
         )
+        raise ReaderFormatError(message)
     # The decoded dtype check establishes T, which Zarr does not carry in its array type.
     return cast("NDArray[T]", values)
 
 
 def _read_tile(
-    archive: _Archive, tile: zarr.Group, partition: _TileSlice, vocabulary: _Vocabulary, cell_ids: pd.Index | None
+    tile: zarr.Group, partition: _TileSlice, vocabulary: _Vocabulary, cell_ids: pd.Index | None
 ) -> pd.DataFrame:
     """Decode and validate selected molecules, retaining their original row ordinals.
 
@@ -502,39 +501,39 @@ def _read_tile(
         rows = np.fromiter(positions, dtype=np.intp, count=length)
         index = pd.Index(rows.astype(np.int64, copy=False) + partition.offset)
 
-    sources = _tile_arrays(tile, partition.tile_rows, archive)
-    coordinates = _read_rows(sources["location"], rows, length, archive, np.float32)
-    qv = np.asarray(_read_rows(sources["quality_score"], rows, length, archive, np.float16)[:, 0], dtype=np.float32)
-    codewords = _read_rows(sources["codeword_identity"], rows, length, archive, np.uint32)[:, 0]
-    cells = _read_rows(sources[_CELL_ID], rows, length, archive, np.uint32)
-    overlaps = _read_rows(sources["overlaps_nucleus"], rows, length, archive, np.uint8)[:, 0]
+    sources = _tile_arrays(tile, partition.tile_rows)
+    coordinates = _read_rows(sources["location"], rows, length, np.float32)
+    qv = np.asarray(_read_rows(sources["quality_score"], rows, length, np.float16)[:, 0], dtype=np.float32)
+    codewords = _read_rows(sources["codeword_identity"], rows, length, np.uint32)[:, 0]
+    cells = _read_rows(sources[_CELL_ID], rows, length, np.uint32)
+    overlaps = _read_rows(sources["overlaps_nucleus"], rows, length, np.uint8)[:, 0]
 
     for name, values in (("location", coordinates), ("quality_score", qv)):
         if not np.isfinite(values).all():
-            raise archive.error(
-                name=f"grid/{partition.tile}/{name}", expected="finite values", value="a nonfinite value"
-            )
+            message = _invalid_field(f"grid/{partition.tile}/{name}", "finite values", "a nonfinite value")
+            raise ReaderFormatError(message)
     if (overlaps > 1).any():
-        raise archive.error(
-            name=f"grid/{partition.tile}/overlaps_nucleus", expected="flags 0 or 1", value="a flag outside that domain"
+        message = _invalid_field(
+            f"grid/{partition.tile}/overlaps_nucleus", "flags 0 or 1", "a flag outside that domain"
         )
+        raise ReaderFormatError(message)
 
     if (codewords >= len(vocabulary.codeword_features)).any():
-        raise archive.error(
-            name=f"grid/{partition.tile}/codeword_identity",
-            expected="known codes",
-            value="a code outside the vocabulary",
+        message = _invalid_field(
+            f"grid/{partition.tile}/codeword_identity", "known codes", "a code outside the vocabulary"
         )
+        raise ReaderFormatError(message)
 
     features = np.asarray(vocabulary.codeword_features, dtype=np.uint32)[codewords]
     first = 0
     for width, feature in partition.expected:
         if (features[first : first + width] != feature).any():
-            raise archive.error(
-                name=f"grid/{partition.tile}/gene_offset",
-                expected=f"feature index {feature} in its interval",
-                value="inconsistent codeword",
+            message = _invalid_field(
+                f"grid/{partition.tile}/gene_offset",
+                f"feature index {feature} in its interval",
+                "inconsistent codeword",
             )
+            raise ReaderFormatError(message)
         first += width
 
     packed = pack_ids(cells)
@@ -543,11 +542,10 @@ def _read_tile(
         assigned = packed[~unassigned]
         unknown = cell_ids.get_indexer(assigned) < 0
         if unknown.any():
-            raise archive.error(
-                name=f"grid/{partition.tile}/cell_id",
-                expected="assigned cells in the complete population",
-                value=assigned[unknown][:5],
+            message = _invalid_field(
+                f"grid/{partition.tile}/cell_id", "assigned cells in the complete population", assigned[unknown][:5]
             )
+            raise ReaderFormatError(message)
 
     return _frame(vocabulary, coordinates, qv, codewords, features, packed, unassigned, overlaps != 0, index)
 
@@ -559,9 +557,9 @@ def _read_partition(
     if len(slices) == 1:
         selection = slices[0]
         with open_group(archive.path, version=archive.version, path=f"grid/{selection.tile}") as (tile, _):
-            return _read_tile(archive, tile, selection, vocabulary, cell_ids)
+            return _read_tile(tile, selection, vocabulary, cell_ids)
     with open_group(archive.path, version=archive.version, path="grid") as (grid, _):
-        frames = [_read_tile(archive, group_at(grid, part.tile), part, vocabulary, cell_ids) for part in slices]
+        frames = [_read_tile(group_at(grid, part.tile), part, vocabulary, cell_ids) for part in slices]
     return pd.concat(frames)
 
 
@@ -598,9 +596,9 @@ def read_transcripts(
     """
     with open_group(artifact) as (root, version):
         archive = _Archive(artifact, version)
-        vocabulary = _read_vocabulary(root, archive, features)
+        vocabulary = _read_vocabulary(root, features)
         grid = group_at(root, "grid")
-        partitions = _plan(grid, _tile_directory(root, grid, archive), vocabulary, archive)
+        partitions = _plan(grid, _tile_directory(root, grid), vocabulary)
 
     meta = _empty(vocabulary)
     if partitions:
@@ -612,15 +610,14 @@ def read_transcripts(
     else:
         frame = dd.from_pandas(meta, npartitions=1)
 
-    return parse_transcript_points(
-        frame,
-        axes="xyz",
-        feature_key=_FEATURE_NAME,
-        instance_key=_CELL_ID,
-        transformations={"global": Identity()},
-        context=ReaderErrorContext("atera", "transcripts", version),
-        path=artifact,
-    )
+    with reading(SourceIdentity("atera", "transcripts", version), artifact):
+        return parse_transcript_points(
+            frame,
+            axes="xyz",
+            feature_key=_FEATURE_NAME,
+            instance_key=_CELL_ID,
+            transformations={"global": Identity()},
+        )
 
 
 def transcript_batches(artifact: ArtifactFile) -> Generator[tuple[str, pd.DataFrame]]:
@@ -629,18 +626,17 @@ def transcript_batches(artifact: ArtifactFile) -> Generator[tuple[str, pd.DataFr
     Native bundles can omit molecule IDs. Use archive-wide ordinals unless
     every populated tile declares the optional uint64 ID array.
     """
-    with open_group(artifact) as (root, version):
-        archive = _Archive(artifact, version)
-        vocabulary = _read_vocabulary(root, archive, None)
+    with open_group(artifact) as (root, _):
+        vocabulary = _read_vocabulary(root, None)
         grid = group_at(root, "grid")
-        directory = _tile_directory(root, grid, archive)
+        directory = _tile_directory(root, grid)
         stored_ids = all("id" in group_at(grid, key) for key, size in directory if size)
-        for part, _ in _tile_slices(grid, directory, vocabulary, archive):
+        for part, _ in _tile_slices(grid, directory, vocabulary):
             tile = group_at(grid, part.tile)
-            frame = _read_tile(archive, tile, part, vocabulary, None)
+            frame = _read_tile(tile, part, vocabulary, None)
             if stored_ids:
                 ids = array(tile, "id")
-                _check_array(ids, archive, (part.tile_rows, 1), np.dtype(np.uint64))
+                _check_array(ids, (part.tile_rows, 1), np.dtype(np.uint64))
                 start, stop = part.ranges[0]
-                frame.index = pd.Index(_read_rows(ids, slice(start, stop), part.length, archive, np.uint64)[:, 0])
+                frame.index = pd.Index(_read_rows(ids, slice(start, stop), part.length, np.uint64)[:, 0])
             yield part.tile, frame

@@ -15,7 +15,12 @@ from spatialdata.transformations import Identity, get_transformation
 from spatialdata_io._positions import POSITIONS_KEY
 from spatialdata_io.experimental.pyxa import _tables as tables
 from spatialdata_io.experimental.pyxa._counts import read_counts
-from spatialdata_io.experimental.pyxa._schemas import bind_counts, bind_metadata, bind_studio
+from spatialdata_io.experimental.pyxa._schemas import (
+    METADATA_TYPES,
+    STUDIO_TYPES,
+    bind_counts,
+    bind_projected,
+)
 from spatialdata_io.experimental.pyxa._tables import align_cells, build_cells, label_ranks, read_metadata
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -45,7 +50,7 @@ def paths(tmp_path: Path) -> tuple[ArtifactFile, ArtifactFile]:
 
 class TestReadCellMetadata:
     def test_keeps_the_owned_annotations_arrow_backed(self, paths: tuple[ArtifactFile, ArtifactFile]) -> None:
-        metadata = read_metadata(bind_metadata(paths[1]))
+        metadata = read_metadata(bind_projected(paths[1], METADATA_TYPES))
         assert metadata.index.tolist() == ["10", "007", "2"]
         assert str(metadata.index.dtype) == "string[pyarrow]"
         assert metadata["FOV"].tolist() == ["001", "002", "003"]
@@ -57,7 +62,7 @@ class TestReadCellMetadata:
 class TestReadCells:
     def test_linkage_keeps_count_order_and_source_centroids(self, paths: tuple[ArtifactFile, ArtifactFile]) -> None:
         counts, metadata = paths
-        source = bind_metadata(metadata)
+        source = bind_projected(metadata, METADATA_TYPES)
         frame = read_metadata(source)
         matrix, ids = read_counts(bind_counts(counts), expression=True)
         assert matrix is not None
@@ -65,10 +70,9 @@ class TestReadCells:
             matrix,
             ("GeneB", "Blank1", "GeneA"),
             frame,
-            source,
-            order=align_cells(frame.index, ids, source),
+            order=align_cells(frame.index, ids),
             studio=None,
-            ranks=label_ranks(frame.index, source),
+            ranks=label_ranks(frame.index),
         )
         assert_array_equal(table.obs["label_id"], [1, 3, 2])
         expression = table.X
@@ -99,10 +103,10 @@ class TestReadCells:
         assert all(dtype == np.dtype(np.float64) for dtype in points.dtypes)
 
     def test_label_capacity(self, paths: tuple[ArtifactFile, ArtifactFile], mocker: MockerFixture) -> None:
-        source = bind_metadata(paths[1])
+        source = bind_projected(paths[1], METADATA_TYPES)
         mocker.patch.object(tables, "_MAX_LABEL_ID", 2)
         with pytest.raises(ReaderFormatError, match="positive uint32 labels"):
-            label_ranks(read_metadata(source).index, source)
+            label_ranks(read_metadata(source).index)
 
     @pytest.mark.parametrize("records", [_METADATA_CELLS[:2], [*_METADATA_CELLS[:2], "3" + _METADATA_CELLS[2][1:]]])
     def test_rejects_distinct_source_populations(
@@ -110,9 +114,9 @@ class TestReadCells:
     ) -> None:
         counts, metadata = paths
         metadata.write_text(_METADATA_HEADER + "".join(records), encoding="utf-8")
-        source = bind_metadata(metadata)
+        source = bind_projected(metadata, METADATA_TYPES)
         with pytest.raises(ReaderFormatError, match="different count and metadata cell populations"):
-            align_cells(read_metadata(source).index, read_counts(bind_counts(counts), expression=False)[1], source)
+            align_cells(read_metadata(source).index, read_counts(bind_counts(counts), expression=False)[1])
 
     def test_aligns_studio_subset_and_preserves_lexical_clusters(self, tmp_path: Path) -> None:
         studio = ArtifactFile(tmp_path / "studio.csv")
@@ -120,7 +124,7 @@ class TestReadCells:
             "X_UMAP,Z_UMAP,Y_UMAP,Cluster,cell_id,X_pixels\n1,3,2,007,10,999\n4,6,5,7,007,999\n",
             encoding="utf-8",
         )
-        clusters, embedding = tables.read_studio(bind_studio(studio), pd.Index(["007", "2", "10"]))
+        clusters, embedding = tables.read_studio(bind_projected(studio, STUDIO_TYPES), pd.Index(["007", "2", "10"]))
         assert clusters.categories.tolist() == ["007", "7"]
         assert clusters[0] == "7"
         assert clusters.isna()[1]
@@ -140,4 +144,4 @@ class TestReadCells:
         studio = ArtifactFile(tmp_path / "studio.csv")
         studio.write_text("cell_id,Cluster,X_UMAP,Y_UMAP,Z_UMAP\n" + rows, encoding="utf-8")
         with pytest.raises(ReaderFormatError, match=message):
-            tables.read_studio(bind_studio(studio), pd.Index(["007", "2", "10"]))
+            tables.read_studio(bind_projected(studio, STUDIO_TYPES), pd.Index(["007", "2", "10"]))

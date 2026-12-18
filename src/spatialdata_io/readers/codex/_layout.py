@@ -37,6 +37,7 @@ References
 
 from __future__ import annotations
 
+import errno
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -46,7 +47,7 @@ from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._akoya._labels import MaskSource
 from spatialdata_io.readers._akoya._layout import ScanGroup, group_scans, is_qptiff
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory, optional_unique_path, require_unique_path
 from spatialdata_io.readers.codex._images import Montage, TiffImage, inspect_cim, inspect_image
@@ -71,10 +72,10 @@ _TABLE = re.compile(r"(?:^|_)(reg[0-9]+)_(?:un)?compensated\.(?:csv|fcs)$", re.I
 _MASK = re.compile(r"(?:^|[_-])(?:mask|labels)(?:\.ome|\.er)?\.(?:tiff?|btf|qptiff)$", re.IGNORECASE)
 _PROCESSING_RUN = re.compile(r"processed_.+", re.IGNORECASE)
 _SEGMENTATION_RUN = re.compile(r"segm-.+", re.IGNORECASE)
-_LAYOUT_CONTEXT = ReaderErrorContext("codex", "dataset layout")
-_IMAGE_CONTEXT = ReaderErrorContext("codex", "stitched image")
-_EXPERIMENT_CONTEXT = ReaderErrorContext("codex", "experiment calibration")
-_CHANNEL_CONTEXT = ReaderErrorContext("codex", "montage channel names")
+_LAYOUT_CONTEXT = SourceIdentity("codex", "dataset layout")
+_IMAGE_CONTEXT = SourceIdentity("codex", "stitched image")
+_EXPERIMENT_CONTEXT = SourceIdentity("codex", "experiment calibration")
+_CHANNEL_CONTEXT = SourceIdentity("codex", "montage channel names")
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +145,10 @@ def _regional_name(raw: str, path: Path) -> str:
     """Normalize a positive region number to a reg prefix and at least three decimal digits."""
     digits = raw[3:].lstrip("0")
     if not digits:
-        raise _LAYOUT_CONTEXT.error(path, found=raw, expected="a positive region number")
+        message = f"Expected a positive region number. Found {raw}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT_CONTEXT, path)
+        raise failure
     return "reg" + digits.zfill(3)
 
 
@@ -153,11 +157,13 @@ def _marker_id(path: Path, match: re.Match[str]) -> tuple[int, int, str]:
     cycle, channel = int(match[2]), int(match[3])
     marker = match[4]
     if cycle == 0 or channel == 0 or not marker.strip():
-        raise _IMAGE_CONTEXT.error(
-            path,
-            found=f"cycle {cycle}, channel {channel}, marker {marker!r}",
-            expected="positive cycle and channel numbers and a nonblank marker name",
+        message = (
+            f"Expected positive cycle and channel numbers and a nonblank marker name. "
+            f"Found cycle {cycle}, channel {channel}, marker {marker!r}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, path)
+        raise failure
     return cycle, channel, marker
 
 
@@ -205,12 +211,14 @@ def _table_entries(root: DatasetRoot, entries: tuple[Path, ...], signal: str | N
             if not pattern.fullmatch(path.name):
                 continue
             try:
-                root.directory(path, context=_LAYOUT_CONTEXT)
+                with reading(_LAYOUT_CONTEXT):
+                    root.directory(path)
             except FileNotFoundError:
                 if signal and path.name.lower() in {"compensated", "uncompensated"} and path.name.lower() != signal:
                     continue
                 raise
-            children.extend(list_directory(path, context=_LAYOUT_CONTEXT))
+            with reading(_LAYOUT_CONTEXT):
+                children.extend(list_directory(path))
         yield from children
         entries += tuple(children)
 
@@ -242,11 +250,13 @@ def _table(
     """Prefer one equivalent CSV after requiring the selected signal for this region."""
     matches = [p for p in paths if signal is None or _compensation(p) == signal]
     if not matches:
-        raise CELL_TABLE.error(
-            paths[0].parent,
-            found=f"table candidates {paths}",
-            expected=f"a table with the {signal!r} suffix for {region} in the selected export or {signal}/",
+        message = (
+            f"Expected a table with the {signal!r} suffix for {region} in the selected export or {signal}/. "
+            f"Found table candidates {paths}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, CELL_TABLE, paths[0].parent)
+        raise failure
 
     if len(matches) == 2:  # noqa: PLR2004 - Exactly one CSV/FCS pair.
         first, second = matches
@@ -257,13 +267,15 @@ def _table(
         ):
             matches = [p for p in matches if p.suffix.lower() == ".csv"]
 
-    logical = require_unique_path(matches, context=CELL_TABLE, search_path=root.path)
-    file = (
-        root.file(logical, context=CELL_TABLE) if override is None else root.caller_file(override, context=CELL_TABLE)
-    )
+    with reading(CELL_TABLE):
+        logical = require_unique_path(matches, search_path=root.path)
+        file = root.file(logical) if override is None else root.caller_file(override)
     kind = _CELL_FORMATS.get(logical.suffix.lower())
     if kind is None:
-        raise CELL_TABLE.error(logical, found=logical.suffix, expected="a .csv or .fcs cell table")
+        message = f"Expected a .csv or .fcs cell table. Found {logical.suffix}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, CELL_TABLE, logical)
+        raise failure
     native = region != "flat" or logical.parent.name.lower() in {"compensated", "uncompensated"}
     return CellTableSource(file, kind, _compensation(logical), region, native), logical
 
@@ -290,7 +302,10 @@ def _selected_tables(
         )
         result[name] = table, logical
     if len(runs) > 1:
-        raise CELL_TABLE.error(root.path, found=str(sorted(runs)), expected="one segmentation run")
+        message = f"Expected one segmentation run. Found {sorted(runs)!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, CELL_TABLE, root.path)
+        raise failure
     return result
 
 
@@ -312,7 +327,10 @@ def _scan_region(group: ScanGroup) -> str:
     stem = group.stem
     tokens = re.findall(r"(?<![a-z0-9])reg[0-9]+(?![a-z0-9])", stem, re.IGNORECASE)
     if len(tokens) > 1 or stem.lower() == "flat" or not _portable_name(stem):
-        raise _IMAGE_CONTEXT.error(group.parent, found=stem, expected="a portable unambiguous CIM stem")
+        message = f"Expected a portable unambiguous CIM stem. Found {stem}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, group.parent)
+        raise failure
     return _regional_name(tokens[0], group.parent / stem) if tokens else stem
 
 
@@ -325,7 +343,10 @@ def _explicit_image_entries(explicit: Path, entries: tuple[Path, ...]) -> tuple[
     elif explicit.suffix.lower() in _IMAGE_SUFFIXES and not _MASK.search(explicit.name):
         entries = (explicit,)
     else:
-        raise _IMAGE_CONTEXT.error(explicit, found=explicit.name, expected="a stitched TIFF or CIM QPTIFF")
+        message = f"Expected a stitched TIFF or CIM QPTIFF. Found {explicit.name}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, explicit)
+        raise failure
 
     return entries
 
@@ -339,8 +360,9 @@ def _image_entries(
         children = []
         for path in entries:
             if path.name.lower() == folder:
-                root.directory(path, context=_LAYOUT_CONTEXT)
-                children.extend(list_directory(path, context=_LAYOUT_CONTEXT))
+                with reading(_LAYOUT_CONTEXT):
+                    root.directory(path)
+                    children.extend(list_directory(path))
         yield from children
         entries += tuple(children)
     for path in entries:
@@ -350,17 +372,19 @@ def _image_entries(
         if selected is not None and name not in selected:
             images.setdefault(name, _Images())
             continue
-        root.directory(path, context=_LAYOUT_CONTEXT)
-        yield from list_directory(path, context=_LAYOUT_CONTEXT)
+        with reading(_LAYOUT_CONTEXT):
+            root.directory(path)
+            yield from list_directory(path)
 
 
 def _marker_region(path: Path, match: re.Match[str]) -> str:
     """Require the marker filename and any numbered parent directory to identify the same region."""
     region = _regional_name(match[1], path)
     if _REGION.fullmatch(path.parent.name) and _regional_name(path.parent.name, path) != region:
-        raise _IMAGE_CONTEXT.error(
-            path, found=region, expected=f"a marker belonging to the parent region {path.parent.name!r}"
-        )
+        message = f"Expected a marker belonging to the parent region {path.parent.name!r}. Found {region}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, path)
+        raise failure
     return region
 
 
@@ -421,17 +445,17 @@ def _rank_images(images: dict[str, _Images], scans: list[Path], explicit: Path |
 
 def _sidecar(root: DatasetRoot, path: Path, names: tuple[Path, ...] | None) -> ArtifactFile | None:
     """Look for the nearest channelNames.txt without crossing the dataset root."""
-    for folder in path.parents:
-        if not folder.is_relative_to(root.path):
-            break
-        entries = list_directory(folder, context=_CHANNEL_CONTEXT) if names is None else names
-        found = optional_unique_path(
-            (p for p in entries if p.parent == folder and p.name.lower() == "channelnames.txt"),
-            context=_CHANNEL_CONTEXT,
-            search_path=folder,
-        )
-        if found:
-            return root.file(found, context=_CHANNEL_CONTEXT)
+    with reading(_CHANNEL_CONTEXT):
+        for folder in path.parents:
+            if not folder.is_relative_to(root.path):
+                break
+            entries = list_directory(folder) if names is None else names
+            found = optional_unique_path(
+                (p for p in entries if p.parent == folder and p.name.lower() == "channelnames.txt"),
+                search_path=folder,
+            )
+            if found:
+                return root.file(found)
     return None
 
 
@@ -440,9 +464,10 @@ def _claim(path: ArtifactFile, used: set[tuple[int, int]]) -> None:
     stat = path.stat()
     key = (stat.st_dev, stat.st_ino)
     if key in used:
-        raise _LAYOUT_CONTEXT.error(
-            path, found="the same file in multiple roles or regions", expected="independent selected artifacts"
-        )
+        message = "Expected independent selected artifacts. Found the same file in multiple roles or regions."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT_CONTEXT, path)
+        raise failure
     used.add(key)
 
 
@@ -451,12 +476,16 @@ def _marker_planes(root: DatasetRoot, choices: _Images) -> tuple[list[Path], tup
     ordered = sorted((_marker_id(p, m), p) for p, m in choices.markers)
     paths = [p for _, p in ordered]
     if len({p.parent for p in paths}) != 1:
-        raise _IMAGE_CONTEXT.error(root.path, found=str(paths), expected="one directory of marker planes per region")
+        message = f"Expected one directory of marker planes per region. Found {paths!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, root.path)
+        raise failure
     for (prev, _), (cur, p) in pairwise(ordered):
         if prev[:2] == cur[:2]:
-            raise _IMAGE_CONTEXT.error(
-                p, found=f"duplicate cycle {cur[0]}, channel {cur[1]}", expected="unique marker planes"
-            )
+            message = f"Expected unique marker planes. Found duplicate cycle {cur[0]}, channel {cur[1]}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _IMAGE_CONTEXT, p)
+            raise failure
     markers = tuple(key for key, _ in ordered)
     return paths, markers
 
@@ -479,32 +508,28 @@ def _raster(  # noqa: PLR0913 - Bind independent reference, mask and TIFF select
     regions. A mask-only read still needs the reference grid. Look for an
     optional channel-name file only when returning a montage without labels.
     """
-    if bool(choices.markers) + bool(choices.files) + len(choices.scans) > 1:
-        raise _IMAGE_CONTEXT.error(
-            root.path, found=f"multiple image layouts for {region}", expected="one marker set, montage or scan"
-        )
+    with reading(_IMAGE_CONTEXT, root.path):
+        if bool(choices.markers) + bool(choices.files) + len(choices.scans) > 1:
+            message = f"Expected one marker set, montage or scan. Found multiple image layouts for {region}."
+            raise ReaderFormatError(message)
 
-    stem = None
-    markers: tuple[tuple[int, int, str], ...] = ()
-    sidecar = None
+        stem = None
+        markers: tuple[tuple[int, int, str], ...] = ()
+        sidecar = None
 
-    if choices.scans:
-        if data_axes is not None or tiff_series is not None:
-            msg = "data_axes and tiff_series cannot be used with a CIM QPTIFF."
-            raise ValueError(msg)
-        scan = choices.scans[0]
-        stem = scan.stem
-        paths = [scan.preferred(_IMAGE_CONTEXT)] if override is None else []
-    elif choices.markers:
-        paths, markers = _marker_planes(root, choices)
-    else:
-        paths = [require_unique_path(choices.files, context=_IMAGE_CONTEXT, search_path=root.path)]
+        if choices.scans:
+            if data_axes is not None or tiff_series is not None:
+                msg = "data_axes and tiff_series cannot be used with a CIM QPTIFF."
+                raise ValueError(msg)
+            scan = choices.scans[0]
+            stem = scan.stem
+            paths = [scan.preferred()] if override is None else []
+        elif choices.markers:
+            paths, markers = _marker_planes(root, choices)
+        else:
+            paths = [require_unique_path(choices.files, search_path=root.path)]
 
-    files = (
-        (root.caller_file(override, context=_IMAGE_CONTEXT),)
-        if override is not None
-        else tuple(root.file(p, context=_IMAGE_CONTEXT) for p in paths)
-    )
+        files = (root.caller_file(override),) if override is not None else tuple(root.file(p) for p in paths)
     for file in files:
         _claim(file, used)
 
@@ -548,11 +573,13 @@ def _bind(
     if not owners:
         return result
     if len(owners) > 1 or owners & own or ("flat" in other and not explicit):
-        raise _LAYOUT_CONTEXT.error(
-            root.path,
-            found=f"possible owners {sorted(owners)}",
-            expected="one selected region for unnamed exports, use a file override and one region",
+        message = (
+            f"Expected one selected region for unnamed exports, use a file override and one region. "
+            f"Found possible owners {sorted(owners)}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT_CONTEXT, root.path)
+        raise failure
     del result["flat"]
     result[next(iter(owners))] = "flat"
     return result
@@ -581,14 +608,13 @@ def _inputs(  # noqa: PLR0913 - Keep the two direct roles and their conflicts ex
                 raise ValueError(msg)
             fullres_image_file = supplied
         return (), cell_table_file, fullres_image_file
-    entries = list_directory(root.path, context=_LAYOUT_CONTEXT)
-    if (cells and cell_table_file is None) or (images and fullres_image_file is None):
-        run = optional_unique_path(
-            (p for p in entries if _PROCESSING_RUN.fullmatch(p.name)), context=_LAYOUT_CONTEXT, search_path=root.path
-        )
-        if run:
-            root.directory(run, context=_LAYOUT_CONTEXT)
-            entries += list_directory(run, context=_LAYOUT_CONTEXT)
+    with reading(_LAYOUT_CONTEXT):
+        entries = list_directory(root.path)
+        if (cells and cell_table_file is None) or (images and fullres_image_file is None):
+            run = optional_unique_path((p for p in entries if _PROCESSING_RUN.fullmatch(p.name)), search_path=root.path)
+            if run:
+                root.directory(run)
+                entries += list_directory(run)
     return entries, cell_table_file, fullres_image_file
 
 
@@ -601,25 +627,26 @@ def _order(
 ) -> tuple[str, ...]:
     """Require the requested population in caller order or use all declared regions."""
     order = regions or tuple(sorted(available))
-    if not order:
-        raise _LAYOUT_CONTEXT.missing(root.path, found="no matching regions", expected="a cell table or stitched image")
-    if set(order) - available:
-        raise _LAYOUT_CONTEXT.error(
-            root.path, found=f"requested regions {order}", expected=f"available regions {sorted(available)}"
-        )
+    with reading(_LAYOUT_CONTEXT, root.path):
+        if not order:
+            message = "Expected a cell table or stitched image. Found no matching regions."
+            failure = FileNotFoundError(errno.ENOENT, message, str(root.path))
+            raise failure
+        if set(order) - available:
+            message = f"Expected available regions {sorted(available)}. Found requested regions {order}."
+            raise ReaderFormatError(message)
     if scalar and len(order) != 1:
         msg = "File overrides require exactly one selected CODEX region."
         raise ValueError(msg)
     return order
 
 
-def _require_family(
-    order: tuple[str, ...], bindings: dict[str, str], root: DatasetRoot, context: ReaderErrorContext, role: str
-) -> None:
+def _require_family(order: tuple[str, ...], bindings: dict[str, str], role: str) -> None:
     """Require a source of the requested kind for every output region."""
     for name in order:
         if name not in bindings:
-            raise context.error(root.path, found=str(sorted(bindings)), expected=f"{role} for selected region {name!r}")
+            message = f"Expected {role} for selected region {name!r}. Found {sorted(bindings)!s}."
+            raise ReaderFormatError(message)
 
 
 def _association(
@@ -643,11 +670,12 @@ def _association(
             prefix = re.split(r"[_ .-]reg[0-9]+", logical.name, flags=re.IGNORECASE)
             scan_prefix = re.split(r"[_ .-]reg[0-9]+", raster.stem, flags=re.IGNORECASE)
             if len(prefix) > 1 and len(scan_prefix) > 1 and prefix[0] != scan_prefix[0]:
-                raise _LAYOUT_CONTEXT.error(
-                    logical,
-                    found=f"{logical.name} and {raster.stem}",
-                    expected="matching sample prefixes or an explicit source",
+                message = (
+                    f"Expected matching sample prefixes or an explicit source. Found {logical.name} and {raster.stem}."
                 )
+                failure = ReaderFormatError(message)
+                add_source_note(failure, _LAYOUT_CONTEXT, logical)
+                raise failure
     return None if name == "flat" else name
 
 
@@ -661,7 +689,8 @@ def _masks(
     masks: dict[str, MaskSource] = {}
     excluded: set[Path] = set()
     for name, value in (label_files or {}).items():
-        file = root.caller_file(value, context=ReaderErrorContext("codex", "segmentation mask"))
+        with reading(SourceIdentity("codex", "segmentation mask")):
+            file = root.caller_file(value)
         _claim(file, used)
         masks[name] = MaskSource.from_affine(file, (labels_to_image or {}).get(name))
         excluded.add(root.path / Path(value).expanduser())
@@ -681,11 +710,13 @@ def _check_references(
         msg = "label_files must identify selected reference images with matching regions."
         raise ValueError(msg)
     if len({images[name].prefix.casefold() for name in selected}) != len(selected):
-        raise _IMAGE_CONTEXT.error(
-            root.path,
-            found=f"competing image selectors {selected}",
-            expected="distinct output keys, select one reference with regions or fullres_image_file",
+        message = (
+            f"Expected distinct output keys, select one reference with regions or fullres_image_file. "
+            f"Found competing image selectors {selected}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE_CONTEXT, root.path)
+        raise failure
 
 
 def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretation choices.
@@ -712,7 +743,8 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
     """
     cells = elements is None or bool(elements & {"cell_circles", "table"})
     emit = elements is None or "fullres_image" in elements
-    root, supplied = DatasetRoot.open_input(path, context=_LAYOUT_CONTEXT, path_policy=path_policy)
+    with reading(_LAYOUT_CONTEXT):
+        root, supplied = DatasetRoot.open_input(path, path_policy=path_policy)
     entries, cell_table_file, fullres_image_file = _inputs(
         root,
         supplied,
@@ -742,9 +774,11 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
 
     _check_references(root, order, image_ids, images, masks)
     if cell_table_file is not None or (elements is not None and cells):
-        _require_family(order, table_ids, root, CELL_TABLE, "a cell table")
+        with reading(CELL_TABLE):
+            _require_family(order, table_ids, "a cell table")
     if fullres_image_file is not None or (elements is not None and emit):
-        _require_family(order, image_ids, root, _IMAGE_CONTEXT, "an image")
+        with reading(_IMAGE_CONTEXT):
+            _require_family(order, image_ids, "an image")
 
     target = table_target if elements is None or "table" in elements else None
     circles = elements is None or "cell_circles" in elements
@@ -777,7 +811,10 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
 
         if name not in selected_tables:
             if raster is None:
-                raise _LAYOUT_CONTEXT.error(root.path, found=name, expected="a table or image")
+                message = f"Expected a table or image. Found {name}."
+                failure = ReaderFormatError(message)
+                add_source_note(failure, _LAYOUT_CONTEXT, root.path)
+                raise failure
             sources.append(ImageRegion(name, raster))
             continue
 
@@ -791,5 +828,6 @@ def discover_layout(  # noqa: PLR0913 - Explicit source, product and interpretat
         )
         sources.append(CellRegion(name, table, expected, target, circles, raster))
 
-    experiment = None if experiment_file is None else root.caller_file(experiment_file, context=_EXPERIMENT_CONTEXT)
+    with reading(_EXPERIMENT_CONTEXT):
+        experiment = None if experiment_file is None else root.caller_file(experiment_file)
     return CodexLayout(root, tuple(sources), experiment)

@@ -31,6 +31,7 @@ import numpy as np
 from spatialdata.models import ShapesModel
 from spatialdata.transformations import Identity
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.geometry.geojson import geojson_polygons
 from spatialdata_io.readers._utils.geometry.policy import invalid_geometry_mask, raise_invalid_geometries
 from spatialdata_io.readers._utils.metadata.json import read_json_object
@@ -59,28 +60,27 @@ def read_boundaries(
     to check that the physical bounds are finite. Match IDs against any
     available cell population, reordering only for aligned coordinates.
     """
-    features, identifiers = boundary_features(read_json_object(path, context=BOUNDARIES_CONTEXT), path)
+    with reading(BOUNDARIES_CONTEXT, path):
+        features, identifiers = boundary_features(read_json_object(path))
 
-    geometries = geojson_polygons([feature["geometry"] for feature in features], context=BOUNDARIES_CONTEXT, path=path)
-    shapes = gpd.GeoDataFrame(
-        boundary_properties(features, path), geometry=geometries, index=identifiers.rename("instance_id")
-    )
-
-    with np.errstate(over="ignore"):
-        bounds = shapes.total_bounds.reshape(2, 2) * scale.to_scale_vector(("x", "y"))
-    if not np.isfinite(bounds).all():
-        raise BOUNDARIES_CONTEXT.error(
-            path, found="nonfinite transformed bounds", expected="finite boundary coordinates in micrometres"
+        geometries = geojson_polygons([feature["geometry"] for feature in features])
+        shapes = gpd.GeoDataFrame(
+            boundary_properties(features), geometry=geometries, index=identifiers.rename("instance_id")
         )
 
-    if instance_ids is not None and not shapes.index.equals(instance_ids):
-        positions = shapes.index.get_indexer(instance_ids)
-        if len(shapes) != len(instance_ids) or (positions < 0).any():
-            raise BOUNDARIES_CONTEXT.error(
-                path, found="boundary/cell ID disagreement", expected="identical cell populations"
-            )
-        if align:
-            return shapes.iloc[positions]
+        with np.errstate(over="ignore"):
+            bounds = shapes.total_bounds.reshape(2, 2) * scale.to_scale_vector(("x", "y"))
+        if not np.isfinite(bounds).all():
+            message = "Expected finite boundary coordinates in micrometres. Found nonfinite transformed bounds."
+            raise ReaderFormatError(message)
+
+        if instance_ids is not None and not shapes.index.equals(instance_ids):
+            positions = shapes.index.get_indexer(instance_ids)
+            if len(shapes) != len(instance_ids) or (positions < 0).any():
+                message = "Expected identical cell populations. Found boundary/cell ID disagreement."
+                raise ReaderFormatError(message)
+            if align:
+                return shapes.iloc[positions]
     return shapes
 
 
@@ -91,14 +91,14 @@ def retained_rows(
     if policy == "keep":
         return None
     invalid = invalid_geometry_mask(shapes.geometry.to_numpy())
-    if policy == "raise":
-        raise_invalid_geometries(invalid, shapes.index, context=BOUNDARIES_CONTEXT, path=path)
-    if invalid.all():
-        raise BOUNDARIES_CONTEXT.error(
-            path,
-            found="all boundaries dropped, leaving an empty element",
-            expected="at least one retained cell boundary",
-        )
+    with reading(BOUNDARIES_CONTEXT, path):
+        if policy == "raise":
+            raise_invalid_geometries(invalid, shapes.index)
+        if invalid.all():
+            message = (
+                "Expected at least one retained cell boundary. Found all boundaries dropped, leaving an empty element."
+            )
+            raise ReaderFormatError(message)
     return ~invalid if invalid.any() else None
 
 
@@ -106,9 +106,10 @@ def make_circles(cells: pd.DataFrame, xy: NDArray[np.float64], *, frame: str, pa
     """Use physical centroids and square-micrometre areas of surviving cells."""
     areas = cells["area"].to_numpy(dtype=np.float64)
     if not len(areas) or (areas <= 0).any():
-        raise CELLS_CONTEXT.error(
-            path, found="empty population or nonpositive cell area", expected="positive cell areas for centroid circles"
-        )
+        message = "Expected positive cell areas for centroid circles. Found empty population or nonpositive cell area."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, CELLS_CONTEXT, path)
+        raise failure
     # Keep even the smallest positive float64 area representable.
     radii = np.sqrt(areas / np.pi)
     tiny = areas < np.finfo(np.float64).tiny * np.pi

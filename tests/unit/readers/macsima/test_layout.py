@@ -95,7 +95,7 @@ def test_duplicate_sources(tmp_path: Path, kind: str) -> None:
     with pytest.raises(ReaderFormatError, match="duplicate UUID" if kind == "copy" else "alias") as error:
         macsima(tmp_path)
     assert "a.tif" in str(error.value)
-    assert "b.tif" in str(error.value)
+    assert any("b.tif" in note for note in error.value.__notes__)
 
 
 def test_logical_link_order_and_region_name(tmp_path: Path) -> None:

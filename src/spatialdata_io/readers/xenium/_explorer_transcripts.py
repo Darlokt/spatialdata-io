@@ -29,7 +29,7 @@ import zarr
 from spatialdata.transformations import Identity
 from zarr.storage import ZipStore
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.metadata.json import parse_json_object
 from spatialdata_io.readers._utils.points import parse_transcript_points
 from spatialdata_io.readers.xenium._schemas import explorer_arrays
@@ -37,7 +37,7 @@ from spatialdata_io.readers.xenium._schemas import explorer_arrays
 if TYPE_CHECKING:
     from zarr.core.metadata import ArrayMetadata
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.metadata.json import JsonValue
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -47,7 +47,7 @@ _TARGET_BYTES = 16 * 1024**2
 @dataclass(frozen=True, slots=True)
 class _Archive:
     path: ArtifactFile
-    context: ReaderErrorContext
+    context: SourceIdentity
     genes: pd.Index
     fovs: pa.Array
     mapping: pa.Array
@@ -74,7 +74,7 @@ def _names(value: object, field: str) -> tuple[str, ...]:
 
 
 def _declarations(
-    path: ArtifactFile, context: ReaderErrorContext, root: dict[str, object], features: pd.Index | None
+    path: ArtifactFile, context: SourceIdentity, root: dict[str, object], features: pd.Index | None
 ) -> tuple[_Archive, dict[str, JsonValue]]:
     """Validate the version, global micrometre frame and vocabularies, then select provenance fields."""
     for field in ("major_version", "minor_version", "number_genes", "codeword_count"):
@@ -278,56 +278,59 @@ def _partition(spec: _Archive, batch: tuple[_Slice, ...], offset: int) -> pd.Dat
             group = zarr.open_group(store=store, path="grids/0", mode="r", zarr_format=2, use_consolidated=False)
             frame = pd.concat([_events(group, part, spec) for part in batch], ignore_index=True)
     except (BadZipFile, KeyError, ValueError, OSError, TypeError, RuntimeError) as error:
-        raise spec.context.error(spec.path, found=str(error), expected="valid Explorer event arrays") from error
+        message = f"Expected valid Explorer event arrays. Found {error!s}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, spec.context, spec.path)
+        raise failure from error
 
     frame.index = pd.RangeIndex(offset, offset + len(frame))
     return frame
 
 
 def read_explorer_transcripts(
-    path: ArtifactFile, *, features: pd.Index | None, context: ReaderErrorContext
+    path: ArtifactFile, *, features: pd.Index | None, context: SourceIdentity
 ) -> tuple[dd.DataFrame, dict[str, JsonValue]]:
     """Validate the ZIP declarations and return lazy events with archive provenance."""
-    try:
-        with ZipFile(path) as archive:
-            root = parse_json_object(archive.read(".zattrs"), context=context, path=path)
-            grids = parse_json_object(archive.read("grids/.zattrs"), context=context, path=path)
-            spec, facts = _declarations(path, context, root, features)
-            tiles = _tiles(grids, root["number_rnas"])
-            batches = _inspect(spec, archive, tiles, grids, str(facts["archive_version"]))
-    except ReaderFormatError:
-        raise
-    except (BadZipFile, KeyError, ValueError, OSError, TypeError) as error:
-        raise context.error(path, found=str(error), expected="valid level-zero Explorer transcript archive") from error
+    with reading(context, path):
+        try:
+            with ZipFile(path) as archive:
+                root = parse_json_object(archive.read(".zattrs"))
+                grids = parse_json_object(archive.read("grids/.zattrs"))
+                spec, facts = _declarations(path, context, root, features)
+                tiles = _tiles(grids, root["number_rnas"])
+                batches = _inspect(spec, archive, tiles, grids, str(facts["archive_version"]))
+        except ReaderFormatError:
+            raise
+        except (BadZipFile, KeyError, ValueError, OSError, TypeError) as error:
+            message = f"Expected valid level-zero Explorer transcript archive. Found {error!s}."
+            raise ReaderFormatError(message) from error
 
-    meta = pd.DataFrame(
-        {
-            "x": np.empty(0, np.float32),
-            "y": np.empty(0, np.float32),
-            "z": np.empty(0, np.float32),
-            "feature_name": pd.Categorical([], categories=spec.genes),
-            "transcript_id": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.uint64())),
-            "fov_name": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.string())),
-            "codeword_index": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.uint32())),
-            "qv": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.float32())),
-        }
-    )
+        meta = pd.DataFrame(
+            {
+                "x": np.empty(0, np.float32),
+                "y": np.empty(0, np.float32),
+                "z": np.empty(0, np.float32),
+                "feature_name": pd.Categorical([], categories=spec.genes),
+                "transcript_id": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.uint64())),
+                "fov_name": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.string())),
+                "codeword_index": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.uint32())),
+                "qv": pd.arrays.ArrowExtensionArray(pa.array([], type=pa.float32())),
+            }
+        )
 
-    shared = dask.delayed(spec, pure=True)
-    parts = []
-    offsets = [0]
-    for batch in batches:
-        parts.append(dask.delayed(_partition)(shared, batch, offsets[-1]))
-        offsets.append(offsets[-1] + sum(s.stop - s.start for s in batch))
+        shared = dask.delayed(spec, pure=True)
+        parts = []
+        offsets = [0]
+        for batch in batches:
+            parts.append(dask.delayed(_partition)(shared, batch, offsets[-1]))
+            offsets.append(offsets[-1] + sum(s.stop - s.start for s in batch))
 
-    frame = dd.from_delayed(parts, meta=meta, divisions=(*offsets[:-1], offsets[-1] - 1))
-    points = parse_transcript_points(
-        frame,
-        axes="xyz",
-        feature_key="feature_name",
-        transformations={"global": Identity()},
-        sort=True,
-        context=context,
-        path=path,
-    )
+        frame = dd.from_delayed(parts, meta=meta, divisions=(*offsets[:-1], offsets[-1] - 1))
+        points = parse_transcript_points(
+            frame,
+            axes="xyz",
+            feature_key="feature_name",
+            transformations={"global": Identity()},
+            sort=True,
+        )
     return points, facts

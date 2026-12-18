@@ -170,7 +170,7 @@ def test_cluster_palette_only_conflicts_with_selected_analysis(tmp_path: Path) -
     table.uns["cluster_colors"] = ["red", "blue"]
     table.write_h5ad(path)
     assert "cluster" not in curio(tmp_path).tables["table"].obs
-    with pytest.raises(ReaderFormatError, match=r"sample_anndata.h5ad.*cluster_colors"):
+    with pytest.raises(ReaderFormatError, match=r"(?s)cluster_colors.*sample_anndata.h5ad"):
         curio(tmp_path, analysis=True)
 
 

@@ -13,7 +13,7 @@ import pyarrow.csv as pacsv
 from scipy import sparse
 
 from spatialdata_io.readers._utils.csv.streams import open_binary_stream, open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.table.counts import finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 
@@ -44,9 +44,7 @@ class MtxFiles:
     legacy: bool = False
 
 
-def read_10x_mtx_fields(
-    member: MtxMember, fields: Mapping[str, int], /, *, context: ReaderErrorContext
-) -> pd.DataFrame:
+def read_10x_mtx_fields(member: MtxMember, fields: Mapping[str, int], /) -> pd.DataFrame:
     """Read named projections of zero-based fields in a headerless MEX annotation TSV.
 
     UTF-8 fields retain their literal spelling and the returned Arrow-backed
@@ -55,7 +53,7 @@ def read_10x_mtx_fields(
     path = member.file
     types = {f"f{i}": pa.large_string() for i in fields.values()}
     try:
-        with open_csv_stream(path, context=context, compressed=member.compressed) as stream:
+        with open_csv_stream(path, compressed=member.compressed) as stream:
             if not stream.peek(1):
                 return (
                     pa.schema({name: pa.large_string() for name in fields})
@@ -72,7 +70,8 @@ def read_10x_mtx_fields(
                 ),
             )
     except pa.ArrowKeyError as error:
-        raise context.error(path, found=str(error), expected=f"MEX annotation fields {dict(fields)}") from error
+        message = f"Expected MEX annotation fields {dict(fields)}. Found {error!s}."
+        raise ReaderFormatError(message) from error
 
     return table.rename_columns(list(fields)).to_pandas(types_mapper=pd.ArrowDtype)
 
@@ -176,7 +175,7 @@ def _coordinates(
     )
 
 
-def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErrorContext) -> sparse.csr_array:
+def _mtx_counts(member: MtxMember, shape: tuple[int, int]) -> sparse.csr_array:
     """Read a feature-by-barcode Matrix Market file as barcode-by-feature CSR.
 
     Check one-based coordinates against the annotation lengths before
@@ -185,7 +184,7 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
     choosing the output floating-point dtype.
     """
     path = member.file
-    with open_binary_stream(path, context=context, compressed=member.compressed) as stream:
+    with open_binary_stream(path, compressed=member.compressed) as stream:
         banner = stream.readline(_BLOCK_BYTES)
         header = banner.lower().split()
         if (
@@ -193,11 +192,11 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
             or header[:-1] != [b"%%matrixmarket", b"matrix", b"coordinate", b"integer"]
             or header[-1:] not in ([b"general"], [b"symmetric"])
         ):
-            raise context.error(
-                path,
-                found=f"MatrixMarket header {banner[:128]!r}",
-                expected="an integer coordinate matrix with general or symmetric storage",
+            message = (
+                f"Expected an integer coordinate matrix with general or symmetric storage. "
+                f"Found MatrixMarket header {banner[:128]!r}."
             )
+            raise ReaderFormatError(message)
 
         features, barcodes, entries = _dimensions(stream)
         symmetric = header[-1] == b"symmetric"
@@ -231,12 +230,10 @@ def _mtx_counts(member: MtxMember, shape: tuple[int, int], *, context: ReaderErr
     # SciPy's native conversion sums duplicate coordinates in the input dtype.
     # Use it when even concentrating all contributions in one cell is safe.
     counts = source.tocsr() if int(data.max()) * entries <= np.iinfo(np.int64).max else as_csr_array(source)
-    return finalize_count_arrays((counts,), context=context, path=path)[0]
+    return finalize_count_arrays((counts,))[0]
 
 
-def read_10x_mtx(
-    files: MtxFiles, /, *, context: ReaderErrorContext
-) -> tuple[sparse.csr_array, pd.DataFrame, pd.DataFrame]:
+def read_10x_mtx(files: MtxFiles, /) -> tuple[sparse.csr_array, pd.DataFrame, pd.DataFrame]:
     """Read an explicit 10x MEX triplet as CSR counts, barcode and feature annotations.
 
     The first two legacy feature fields are the ID and symbol. Modern MEX
@@ -244,22 +241,24 @@ def read_10x_mtx(
     additive and feature symbols and barcodes are decoded literally in source
     order. All streams close before the owned result is returned.
     """
-    barcodes = read_10x_mtx_fields(files.barcodes, {"barcode": 0}, context=context)
+    with reading(SourceIdentity("10x", "MEX barcodes"), files.barcodes.file):
+        barcodes = read_10x_mtx_fields(files.barcodes, {"barcode": 0})
     fields = {"gene_ids": 0, "symbol": 1}
     if not files.legacy:
         fields["feature_types"] = 2
-    var = read_10x_mtx_fields(files.features, fields, context=context)
+    with reading(SourceIdentity("10x", "MEX features"), files.features.file):
+        var = read_10x_mtx_fields(files.features, fields)
 
-    try:
-        counts = _mtx_counts(files.matrix, (len(var), len(barcodes)), context=context)
-    except ReaderFormatError:
-        raise
-    except (ValueError, OverflowError) as error:
-        raise context.error(
-            files.matrix.file,
-            found=str(error),
-            expected="a well-formed 10x integer coordinate matrix aligned to the annotation TSVs",
-        ) from error
+    with reading(SourceIdentity("10x", "MEX matrix"), files.matrix.file):
+        try:
+            counts = _mtx_counts(files.matrix, (len(var), len(barcodes)))
+        except ReaderFormatError:
+            raise
+        except (ValueError, OverflowError) as error:
+            message = (
+                f"Expected a well-formed 10x integer coordinate matrix aligned to the annotation TSVs. Found {error!s}."
+            )
+            raise ReaderFormatError(message) from error
 
     # Use the same Arrow-backed string indexes as HDF5 for count axes and
     # transcript feature categories. Other annotation columns retain their Arrow types.

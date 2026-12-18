@@ -8,10 +8,10 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
+from spatialdata_io.readers._utils.errors import ReaderFormatError
+
 if TYPE_CHECKING:
     from pandas.api.extensions import ExtensionArray
-
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
 
 
 def constant_categorical(value: str, size: int) -> pd.Categorical[str]:
@@ -23,7 +23,6 @@ def prepare_anndata_dataframe(
     frame: pd.DataFrame,
     /,
     *,
-    context: ReaderErrorContext,
     allow_float_nulls: bool = False,
 ) -> pd.DataFrame:
     """Convert supported Arrow annotation storage in a reader-owned frame.
@@ -34,8 +33,6 @@ def prepare_anndata_dataframe(
         Owned eager annotation frame after final reader mutations. The caller
         must not pass a borrowed frame. Column order, labels, index names, and
         values are preserved; only general Arrow extension storage is replaced.
-    context
-        Reader and annotation artifact identity for unsupported representations.
     allow_float_nulls
         Whether the reader's semantic schema explicitly equates floating nulls
         with NaN. Defaults to rejecting Arrow floating columns containing nulls.
@@ -69,7 +66,6 @@ def prepare_anndata_dataframe(
             values = _convert_arrow_values(
                 frame.iloc[:, position],
                 dtype,
-                context=context,
                 location=f"column {frame.columns[position]!r}",
                 allow_float_nulls=allow_float_nulls,
             )
@@ -77,12 +73,12 @@ def prepare_anndata_dataframe(
 
     index = frame.index
     if isinstance(index, pd.MultiIndex):
-        levels = [_prepare_index(level, context=context, allow_float_nulls=allow_float_nulls) for level in index.levels]
+        levels = [_prepare_index(level, allow_float_nulls=allow_float_nulls) for level in index.levels]
         if any(new is not old for new, old in zip(levels, index.levels, strict=True)):
             # pandas accepts Index levels; pandas-stubs models them as nested sequences.
             frame.index = index.set_levels(levels)  # pyrefly: ignore[bad-argument-type]
     else:
-        prepared = _prepare_index(index, context=context, allow_float_nulls=allow_float_nulls)
+        prepared = _prepare_index(index, allow_float_nulls=allow_float_nulls)
         if prepared is not index:
             frame.index = prepared
 
@@ -92,7 +88,6 @@ def prepare_anndata_dataframe(
 def _prepare_index(
     index: pd.Index,
     *,
-    context: ReaderErrorContext,
     allow_float_nulls: bool,
 ) -> pd.Index:
     """Replace general Arrow index storage while retaining its name and order."""
@@ -103,7 +98,6 @@ def _prepare_index(
     values = _convert_arrow_values(
         index,
         dtype,
-        context=context,
         location=f"index {index.name!r}",
         allow_float_nulls=allow_float_nulls,
     )
@@ -114,7 +108,6 @@ def _convert_arrow_values(
     values: pd.Series | pd.Index,
     dtype: pd.ArrowDtype,
     *,
-    context: ReaderErrorContext,
     location: str,
     allow_float_nulls: bool,
 ) -> ExtensionArray | np.ndarray:
@@ -146,4 +139,5 @@ def _convert_arrow_values(
     else:
         expected = "Arrow integers, booleans, strings, or float32/64 with supported missingness semantics"
 
-    raise context.error(found=f"{location} with dtype {dtype}", expected=expected)
+    message = f"Expected {expected}. Found {location} with dtype {dtype}."
+    raise ReaderFormatError(message)

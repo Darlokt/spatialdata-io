@@ -37,11 +37,12 @@ import pandas as pd
 from anndata import AnnData
 
 from spatialdata_io._positions import FixedFrame, set_position_metadata
+from spatialdata_io.readers._utils.errors import ReaderFormatError, add_source_note, reading
 from spatialdata_io.readers._utils.names import colliding_element_names, contains_element_name, sanitize_column_names
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
-from spatialdata_io.readers.atera._archive import array, group_at, matrix_error
+from spatialdata_io.readers.atera._archive import array, group_at
 from spatialdata_io.readers.atera._counts import project_counts, read_column
 from spatialdata_io.readers.atera._metadata import analysis_descriptors
 from spatialdata_io.readers.atera._schemas import (
@@ -72,11 +73,13 @@ def match_cells(counts: Counts, cell_ids: pd.Index, path: ArtifactFile) -> NDArr
     if len(positions) != len(cell_ids) or (positions < 0).any():
         missing = counts.cells[positions < 0][:5].tolist()
         extra = cell_ids.difference(counts.cells, sort=False)[:5].tolist()
-        raise counts.context.error(
-            counts.csr.artifact,
-            expected=f"same complete cell_id population as {path}",
-            found=f"missing in segmentation {missing!r}, extra {extra!r}",
+        message = (
+            f"Expected same complete cell_id population as {path}. "
+            f"Found missing in segmentation {missing!r}, extra {extra!r}."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(failure, counts.context, counts.csr.artifact)
+        raise failure
     return positions
 
 
@@ -92,9 +95,8 @@ def _frame(axis: Axis, selected: NDArray[np.intp] | None) -> tuple[pd.DataFrame,
     if source.identifier == "barcode":
         conflicts = [name for name in TABLE_OBS_RESERVED if contains_element_name(source.columns, name)]
         if conflicts:
-            raise matrix_error(
-                source.artifact, found=f"reserved obs columns {conflicts!r}", expected="no reader-owned linkage columns"
-            )
+            message = f"Expected no reader-owned linkage columns. Found reserved obs columns {conflicts!r}."
+            raise ReaderFormatError(message)
 
     reserved = (*TABLE_OBS_REQUIRED, *TABLE_CENTROIDS) if source.identifier == "barcode" else TABLE_VAR_REQUIRED
     names = sanitize_column_names(source.columns, source=f"atera: {source.group.path} annotations", reserved=reserved)
@@ -122,18 +124,17 @@ def _colors(
                 or color.dtype.newbyteorder("=") not in {np.dtype(np.int32), np.dtype(np.uint32)}
                 or color.shape != (len(values.categories),)
             ):
-                raise matrix_error(
-                    source.artifact,
-                    found=f"invalid color array for {group.path}",
-                    expected="one packed 32-bit RGBA value per category",
+                message = (
+                    f"Expected one packed 32-bit RGBA value per category. Found invalid color array for {group.path}."
                 )
+                raise ReaderFormatError(message)
             packed = np.asarray(color[:], dtype=np.uint32)
             colors[f"{name}_colors"] = [f"#{value:08x}" for value in packed]
     return colors
 
 
 def _embeddings(
-    root: zarr.Group, artifact: ArtifactFile, name: str, axis_size: int, selected: NDArray[np.intp] | None = None
+    root: zarr.Group, name: str, axis_size: int, selected: NDArray[np.intp] | None = None
 ) -> dict[str, NDArray[np.generic]]:
     """Read optional numeric embedding matrices, projecting to the selected axis positions."""
     if name not in root:
@@ -141,12 +142,12 @@ def _embeddings(
     group = group_at(root, name)
     encoding = anndata_encoding(group)
     if encoding != MAPPING_ENCODING:
-        raise matrix_error(
-            artifact, found=f"{name} encoding {encoding!r}", expected=f"AnnData encoding {MAPPING_ENCODING!r}"
-        )
+        message = f"Expected AnnData encoding {MAPPING_ENCODING!r}. Found {name} encoding {encoding!r}."
+        raise ReaderFormatError(message)
     keys = sorted(group.keys())
     if name == "obsm" and contains_element_name(keys, "spatial"):
-        raise matrix_error(artifact, found="reserved obsm key spatial", expected="no reader-owned centroid slot")
+        message = "Expected no reader-owned centroid slot. Found reserved obsm key spatial."
+        raise ReaderFormatError(message)
 
     names = sanitize_column_names(keys, source=f"atera: {name} embedding keys", kind="uns")
     result: dict[str, NDArray[np.generic]] = {}
@@ -158,23 +159,24 @@ def _embeddings(
             or node.shape[0] != axis_size
             or node.dtype.kind not in "iuf"
         ):
-            raise matrix_error(
-                artifact, found=f"invalid embedding {node.path}", expected=f"a numeric 2D array with {axis_size} rows"
-            )
+            message = f"Expected a numeric 2D array with {axis_size} rows. Found invalid embedding {node.path}."
+            raise ReaderFormatError(message)
         result[output] = np.asarray(node[:] if selected is None else node.oindex[selected, :])
     return result
 
 
-def _centroids(obs: pd.DataFrame, artifact: ArtifactFile) -> NDArray[np.float64] | None:
+def _centroids(obs: pd.DataFrame) -> NDArray[np.float64] | None:
     """Read optional native centroids, requiring both columns and finite XY values."""
     if not any(name in obs for name in TABLE_CENTROIDS):
         return None
     if not all(name in obs and obs[name].dtype.kind in "iuf" for name in TABLE_CENTROIDS):
-        raise matrix_error(artifact, found="invalid obs centroids", expected=f"numeric columns {TABLE_CENTROIDS!r}")
+        message = f"Expected numeric columns {TABLE_CENTROIDS!r}. Found invalid obs centroids."
+        raise ReaderFormatError(message)
 
     coords = obs[list(TABLE_CENTROIDS)].to_numpy(dtype=np.float64)
     if not np.isfinite(coords).all():
-        raise matrix_error(artifact, found="nonfinite obs centroids", expected="finite physical XY coordinates")
+        message = "Expected finite physical XY coordinates. Found nonfinite obs centroids."
+        raise ReaderFormatError(message)
     return coords
 
 
@@ -234,9 +236,10 @@ def _table_rows(counts: Counts, cells: Cells | None) -> tuple[NDArray[np.intp] |
         expected = pd.Index(cells.cell_ids.get_indexer(requested) + 1)
 
     if expected.empty:
-        raise counts.context.error(
-            counts.csr.artifact, found=f"empty linked {target}", expected="at least one linked cell"
-        )
+        message = f"Expected at least one linked cell. Found empty linked {target}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, counts.context, counts.csr.artifact)
+        raise failure
     return rows, expected
 
 
@@ -253,37 +256,37 @@ def read_table(counts: Counts, cells: Cells | None) -> AnnData:
     obs, obs_colors = _frame(counts.obs, rows)
     var, var_colors = _frame(counts.var, counts.columns)
     if colliding_element_names((*obs_colors, *var_colors)):
-        raise matrix_error(csr, found="conflicting obs and var color keys", expected="unique table color keys")
+        message = "Expected unique table color keys. Found conflicting obs and var color keys."
+        raise ReaderFormatError(message)
 
-    coords = _centroids(obs, csr)
-    obsm = _embeddings(root, csr, "obsm", len(counts.cells), rows)
-    varm = _embeddings(root, csr, "varm", counts.csr.shape[1], counts.columns)
-    descriptors = analysis_descriptors(root, csr, counts.context)
+    coords = _centroids(obs)
+    obsm = _embeddings(root, "obsm", len(counts.cells), rows)
+    varm = _embeddings(root, "varm", counts.csr.shape[1], counts.columns)
+    with reading(counts.context, csr):
+        descriptors = analysis_descriptors(root, csr)
 
-    instance = "cell_id"
-    if target is not None:
-        if target == "cell_labels" and cells is not None and cells.positions is not None:
-            positions = cells.positions if rows is None else cells.positions[rows]
-            obs["label_id"] = (positions + 1).astype(np.uint32)
-            instance = "label_id"
-        obs["region"] = constant_categorical(target, len(obs))
+        instance = "cell_id"
+        if target is not None:
+            if target == "cell_labels" and cells is not None and cells.positions is not None:
+                positions = cells.positions if rows is None else cells.positions[rows]
+                obs["label_id"] = (positions + 1).astype(np.uint32)
+                instance = "label_id"
+            obs["region"] = constant_categorical(target, len(obs))
 
-    prepare_anndata_dataframe(obs, context=counts.context)
-    prepare_anndata_dataframe(var, context=counts.context)
-    table = AnnData(X=project_counts(counts, rows), obs=obs, var=var, uns={**obs_colors, **var_colors})
-    table.obsm.update(obsm)
-    table.varm.update(varm)
-    if descriptors:
-        table.uns["atera"] = descriptors
-    if coords is not None:
-        _add_centroids(table, coords)
+        prepare_anndata_dataframe(obs)
+        prepare_anndata_dataframe(var)
+        table = AnnData(X=project_counts(counts, rows), obs=obs, var=var, uns={**obs_colors, **var_colors})
+        table.obsm.update(obsm)
+        table.varm.update(varm)
+        if descriptors:
+            table.uns["atera"] = descriptors
+        if coords is not None:
+            _add_centroids(table, coords)
 
-    if target is None or expected is None:
-        return table
-    return parse_linked_table(
-        table,
-        TableLinkage((target,), "region", instance),
-        context=counts.context,
-        path=csr,
-        expected_instance_ids={target: expected},
-    )
+        if target is None or expected is None:
+            return table
+        return parse_linked_table(
+            table,
+            TableLinkage((target,), "region", instance),
+            expected_instance_ids={target: expected},
+        )

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pytest
 
 from spatialdata_io.readers._akoya._metadata import (
@@ -17,14 +15,10 @@ from spatialdata_io.readers._akoya._metadata import (
     profile_channels,
     scan_generation,
 )
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, FUSION_PROFILE
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
-_CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
 _ROOT = "PerkinElmer-QPI-ImageDescription"
 
 
@@ -42,26 +36,25 @@ class TestParseDescription:
             (f"<!DOCTYPE foo [<!ENTITY x 'ignored'>]>{_description('')}", "document type"),
         ],
     )
-    def test_bad_description_is_contextual(self, tmp_path: Path, text: str, message: str) -> None:
-        path = tmp_path / "bad.qptiff"
+    def test_bad_description_is_contextual(self, text: str, message: str) -> None:
+
         with pytest.raises(ReaderFormatError, match=message) as exc:
-            parse_description(text, path=path, page_index=1, context=_CONTEXT)
-        assert exc.value.path == path
+            parse_description(text, page_index=1)
         assert "IFD 1" in str(exc.value)
 
 
 class TestProfileChannels:
-    def test_cim_cycles_wavelengths_and_resolution(self, tmp_path: Path) -> None:
+    def test_cim_cycles_wavelengths_and_resolution(self) -> None:
         description = _description(f"<ScanProfile>{CIM_PROFILE}</ScanProfile>")
-        document, _ = parse_description(description, context=_CONTEXT, path=tmp_path, page_index=0)
+        document, _ = parse_description(description, page_index=0)
         assert scan_generation(document) == "cim_qptiff"
         assert nominal_pixel_size_um(document) == 0.5
-        assert profile_channels(document, context=_CONTEXT, path=tmp_path) == (
+        assert profile_channels(document) == (
             ProfileChannel("DAPI", 1, 1, 20.0, 458.0),
             ProfileChannel("CD3", 1, 2, 100.0, 520.0),
         )
 
-    def test_cim_dye_and_marker_class_from_named_fields(self, tmp_path: Path) -> None:
+    def test_cim_dye_and_marker_class_from_named_fields(self) -> None:
         profile = (
             "<ScanProfile><ExperimentV4><Cycles><Cycle><Index>2</Index><Channels>"
             "<Channel><Index>1</Index><MarkerName>DAPI-01</MarkerName><MarkerClass>Nuclear</MarkerClass>"
@@ -71,16 +64,16 @@ class TestProfileChannels:
             "<DyeName>CH2 Fluor FITC/CY7</DyeName></Channel>"
             "</Channels></Cycle></Cycles></ExperimentV4></ScanProfile>"
         )
-        document, _ = parse_description(_description(profile), context=_CONTEXT, path=tmp_path, page_index=0)
-        assert profile_channels(document, context=_CONTEXT, path=tmp_path) == (
+        document, _ = parse_description(_description(profile), page_index=0)
+        assert profile_channels(document) == (
             ProfileChannel("DAPI-01", 2, 1, None, dye="CH1 Fluor DAPI", marker_class="Nuclear"),
             ProfileChannel("CD20", 2, 3, None, dye="CH2 Fluor FITC/CY7", marker_class="Marker"),
         )
 
-    def test_fusion_preserves_one_based_order_after_excluding_blanks(self, tmp_path: Path) -> None:
+    def test_fusion_preserves_one_based_order_after_excluding_blanks(self) -> None:
         description = _description(f"<ScanProfile>{FUSION_PROFILE}</ScanProfile>")
-        document, _ = parse_description(description, context=_CONTEXT, path=tmp_path, page_index=0)
-        assert profile_channels(document, context=_CONTEXT, path=tmp_path) == (
+        document, _ = parse_description(description, page_index=0)
+        assert profile_channels(document) == (
             ProfileChannel("DAPI", 1, 1, 88.0),
             ProfileChannel("CD3", 2, 1, 120.0),
         )
@@ -172,11 +165,11 @@ class TestMatchProfile:
 
 
 class TestPageQuantities:
-    def test_limits_and_optional_values(self, tmp_path: Path) -> None:
+    def test_limits_and_optional_values(self) -> None:
         body = (
             "<Color>4,10,999</Color><SignalUnits>256</SignalUnits><ExposureTime>5.5</ExposureTime>"
             "<ScaleFactor>inf</ScaleFactor><NormalizedUnitsFactor>NULL</NormalizedUnitsFactor>"
             "<AutofluorescenceSubtracted>Unknown</AutofluorescenceSubtracted>"
         )
-        document, _ = parse_description(_description(body), context=_CONTEXT, path=tmp_path, page_index=0)
+        document, _ = parse_description(_description(body), page_index=0)
         assert page_quantities(document) == {}

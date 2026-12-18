@@ -12,7 +12,7 @@ from scipy import sparse
 from spatialdata.models import get_table_keys
 
 from spatialdata_io._positions import POSITIONS_KEY
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx._counts import Counts, read_counts
 from spatialdata_io.readers.cosmx._layout import CsvFile, ProjectedCsv, inspect_metadata
@@ -134,9 +134,8 @@ class TestReadMetadata:
     def test_truncated_gzip_stream_fails(self, tmp_path: Path) -> None:
         path = _cells(tmp_path, _METADATA, compressed=True)
         path.path.write_bytes(path.path.read_bytes()[:-12])
-        with pytest.raises(ReaderFormatError, match="invalid gzip data") as caught:
+        with pytest.raises(ReaderFormatError, match="invalid gzip data"):
             read_metadata(path)
-        assert caught.value.context == ReaderErrorContext("cosmx", "cell metadata")
 
 
 class TestBuildTable:

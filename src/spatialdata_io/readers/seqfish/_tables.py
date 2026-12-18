@@ -40,7 +40,7 @@ from scipy import sparse
 from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.header import csv_header
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
 from spatialdata_io.readers._utils.table.counts import count_batch_to_csr, finalize_count_arrays
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
-_TABLE_CONTEXT = ReaderErrorContext("seqfish", "table")
+_TABLE_CONTEXT = SourceIdentity("seqfish", "table")
 # A native batch can span the current block and the preceding partial record.
 # At two source bytes per count, its uint64 value payload is at most eight
 # times this block target; parser allocations, dense copies and CSR are extra.
@@ -86,68 +86,67 @@ def read_counts(path: ArtifactFile, projection: Literal["features", "ids", "matr
     """
     ids: list[pa.Array] = []
     blocks: list[sparse.csr_array] = []
-    with open_csv_stream(path, context=COUNTS_CONTEXT) as stream:
-        header = csv_header(path, context=COUNTS_CONTEXT, source=stream, max_bytes=_BATCH_BYTES)
-        types = count_types(header, path)
-        features = header[1:]
-        if projection == "features":
-            return Counts(features)
+    with reading(COUNTS_CONTEXT, path):
+        with open_csv_stream(path) as stream:
+            header = csv_header(stream, max_bytes=_BATCH_BYTES)
+            types = count_types(header)
+            features = header[1:]
+            if projection == "features":
+                return Counts(features)
+            # Rewind so Arrow only treats a BOM at the start of the file as metadata.
+            stream.seek(0)
+            with pacsv.open_csv(
+                stream,
+                read_options=pacsv.ReadOptions(
+                    column_names=types.names, skip_rows=1, block_size=_BATCH_BYTES, use_threads=False
+                ),
+                convert_options=pacsv.ConvertOptions(
+                    column_types=types,
+                    include_columns=types.names if projection == "matrix" else types.names[:1],
+                    null_values=[],
+                    strings_can_be_null=False,
+                ),
+            ) as reader:
+                for batch in reader:
+                    ids.append(batch.column(0))
+                    if projection == "matrix":
+                        # Counts are final per row. Stacking promotes all blocks if any needs float64.
+                        blocks.append(count_batch_to_csr(batch.select(range(1, batch.num_columns))))
 
-        # Rewind so Arrow only treats a BOM at the start of the file as metadata.
-        stream.seek(0)
-        with pacsv.open_csv(
-            stream,
-            read_options=pacsv.ReadOptions(
-                column_names=types.names, skip_rows=1, block_size=_BATCH_BYTES, use_threads=False
-            ),
-            convert_options=pacsv.ConvertOptions(
-                column_types=types,
-                include_columns=types.names if projection == "matrix" else types.names[:1],
-                null_values=[],
-                strings_can_be_null=False,
-            ),
-        ) as reader:
-            for batch in reader:
-                ids.append(batch.column(0))
-                if projection == "matrix":
-                    # Counts are final per row. Stacking promotes all blocks if any needs float64.
-                    blocks.append(
-                        count_batch_to_csr(batch.select(range(1, batch.num_columns)), context=COUNTS_CONTEXT, path=path)
-                    )
-
-    if not ids:
-        raise COUNTS_CONTEXT.error(path, found="no count rows", expected="a nonempty cell population")
-    identifiers = validate_cell_ids(pa.chunked_array(ids), context=COUNTS_CONTEXT, path=path)
+        if not ids:
+            message = "Expected a nonempty cell population. Found no count rows."
+            raise ReaderFormatError(message)
+        identifiers = validate_cell_ids(pa.chunked_array(ids))
     return Counts(features, identifiers, sparse.vstack(blocks, format="csr") if blocks else None)
 
 
 def read_cells(path: ArtifactFile, *, ids: pd.Index | None, align: bool) -> pd.DataFrame:
     """Check all coordinates against any count IDs. Only a table dictates row order."""
-    with open_csv_stream(path, context=CELLS_CONTEXT) as stream:
-        header = csv_header(path, context=CELLS_CONTEXT, source=stream)
-        validate_cell_columns(header, path)
-        stream.seek(0)
-        source = pacsv.read_csv(
-            stream,
-            read_options=pacsv.ReadOptions(column_names=list(header), skip_rows=1),
-            parse_options=pacsv.ParseOptions(newlines_in_values=True),
-            convert_options=pacsv.ConvertOptions(
-                column_types=CELL_TYPES, include_columns=list(CELL_TYPES), null_values=[], strings_can_be_null=False
-            ),
-        )
-
-    validate_cell_values(source, path)
-    index = validate_cell_ids(source["label"], context=CELLS_CONTEXT, path=path)
-    cells = source.drop_columns(["label"]).to_pandas(types_mapper=pd.ArrowDtype).set_axis(index)
-
-    if ids is not None and not index.equals(ids):
-        positions = index.get_indexer(ids)
-        if len(index) != len(ids) or (positions < 0).any():
-            raise CELLS_CONTEXT.error(
-                path, found="different count and metadata IDs", expected="identical unique cell populations"
+    with reading(CELLS_CONTEXT, path):
+        with open_csv_stream(path) as stream:
+            header = csv_header(stream)
+            validate_cell_columns(header)
+            stream.seek(0)
+            source = pacsv.read_csv(
+                stream,
+                read_options=pacsv.ReadOptions(column_names=list(header), skip_rows=1),
+                parse_options=pacsv.ParseOptions(newlines_in_values=True),
+                convert_options=pacsv.ConvertOptions(
+                    column_types=CELL_TYPES, include_columns=list(CELL_TYPES), null_values=[], strings_can_be_null=False
+                ),
             )
-        if align:
-            return cells.iloc[positions]
+
+        validate_cell_values(source)
+        index = validate_cell_ids(source["label"])
+        cells = source.drop_columns(["label"]).to_pandas(types_mapper=pd.ArrowDtype).set_axis(index)
+
+        if ids is not None and not index.equals(ids):
+            positions = index.get_indexer(ids)
+            if len(index) != len(ids) or (positions < 0).any():
+                message = "Expected identical unique cell populations. Found different count and metadata IDs."
+                raise ReaderFormatError(message)
+            if align:
+                return cells.iloc[positions]
     return cells
 
 
@@ -177,7 +176,8 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
     rows = np.arange(expression.shape[0])
     if keep is not None:
         rows = rows[keep]
-        (expression,) = finalize_count_arrays((expression[keep],), context=COUNTS_CONTEXT, path=path)
+        with reading(COUNTS_CONTEXT, path):
+            (expression,) = finalize_count_arrays((expression[keep],))
 
     observations = pd.DataFrame({"area": cells["area"].array}, index=pd.Index(rows.astype(str)))
     if region is not None:
@@ -185,11 +185,12 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
     observations["instance_id"] = cells.index.array
     variables = pd.DataFrame(index=pd.Index(counts.features))
 
-    table = ad.AnnData(
-        X=expression,
-        obs=prepare_anndata_dataframe(observations, context=_TABLE_CONTEXT),
-        var=prepare_anndata_dataframe(variables, context=_TABLE_CONTEXT),
-    )
+    with reading(_TABLE_CONTEXT):
+        table = ad.AnnData(
+            X=expression,
+            obs=prepare_anndata_dataframe(observations),
+            var=prepare_anndata_dataframe(variables),
+        )
     table.obsm["spatial"] = xy
     description: FixedFrame = {
         "axes": ["x", "y"],
@@ -202,10 +203,9 @@ def make_table(  # noqa: PLR0913 - Separate expression, aligned annotations and 
 
     if region is None:
         return table
-    return parse_linked_table(
-        table,
-        TableLinkage((region,), "region", "instance_id"),
-        context=_TABLE_CONTEXT,
-        path=path,
-        expected_instance_ids={region: target} if target is not None else None,
-    )
+    with reading(_TABLE_CONTEXT, path):
+        return parse_linked_table(
+            table,
+            TableLinkage((region,), "region", "instance_id"),
+            expected_instance_ids={region: target} if target is not None else None,
+        )

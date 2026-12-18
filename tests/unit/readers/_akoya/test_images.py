@@ -14,7 +14,7 @@ from xarray import DataArray
 
 from spatialdata_io.readers._akoya._images import display_names, inspect_scan, read_scan, scan_attributes
 from spatialdata_io.readers._akoya._transforms import scan_placements
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity
 from spatialdata_io.readers._utils.image.options import make_raster_options
 from spatialdata_io.readers._utils.paths.artifacts import require_file
 from tests.integration.readers.phenocycler._fixtures import CIM_PROFILE, QpiPage, write_pages, write_qptiff
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 pytestmark = [pytest.mark.phenocycler, pytest.mark.codex]
-_CONTEXT = ReaderErrorContext("phenocycler", "QPI scan")
+_CONTEXT = SourceIdentity("phenocycler", "QPI scan")
 _PIXELS = np.arange(32 * 48, dtype=np.uint16).reshape(32, 48)
 _BASE = QpiPage(_PIXELS, name="Fluor", marker="CD3", stage_position=(1.0, 2.0))
 
@@ -49,8 +49,8 @@ class TestInspectScan:
         path = tmp_path / "bad.qptiff"
         write_pages(path, pages)
         with pytest.raises(ReaderFormatError, match=message) as exc:
-            inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
-        assert exc.value.path == path
+            inspect_scan(require_file(path), context=_CONTEXT)
+        assert any(str(path) in note for note in exc.value.__notes__)
 
     def test_inconsistent_cim_evidence(self, tmp_path: Path) -> None:
         path = tmp_path / "conflict.qptiff"
@@ -61,13 +61,13 @@ class TestInspectScan:
             extra_xml="<ImagingCycle>2</ImagingCycle>",
         )
         with pytest.raises(ReaderFormatError, match="page cycle 2, CIM profile cycle 1"):
-            inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+            inspect_scan(require_file(path), context=_CONTEXT)
 
     def test_rejects_a_tiff_without_qpi_signature(self, tmp_path: Path) -> None:
         path = tmp_path / "ordinary.tif"
         tifffile.imwrite(path, _PIXELS)
         with pytest.raises(ReaderFormatError, match="QPI Software signature"):
-            inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+            inspect_scan(require_file(path), context=_CONTEXT)
 
     def test_rejects_qpi_inverted_monochrome(self, tmp_path: Path) -> None:
         path = tmp_path / "inverted.tif"
@@ -82,7 +82,7 @@ class TestInspectScan:
             ),
         )
         with pytest.raises(ReaderFormatError, match="photometric 0"):
-            inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+            inspect_scan(require_file(path), context=_CONTEXT)
 
     def test_conflicting_slide_identifiers_report_detected_version(self, tmp_path: Path) -> None:
         path = tmp_path / "different-slides.qptiff"
@@ -95,8 +95,8 @@ class TestInspectScan:
         )
         write_pages(path, [_BASE, second])
         with pytest.raises(ReaderFormatError, match="conflicting SlideID") as exc:
-            inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
-        assert exc.value.context.detected_version == "5"
+            inspect_scan(require_file(path), context=_CONTEXT)
+        assert any("5" in note for note in exc.value.__notes__)
 
     def test_duplicate_name_resolution_reserves_source_names(self, tmp_path: Path) -> None:
         path = tmp_path / "duplicates.qptiff"
@@ -105,7 +105,7 @@ class TestInspectScan:
             markers=("CD3", "CD3", "CD3 (2)", None, "F4/80"),
             names=("Atto", "Atto", "Atto", "/private/path", "Atto"),
         )
-        scan = inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+        scan = inspect_scan(require_file(path), context=_CONTEXT)
         assert scan.channel_ids == ("CD3", "CD3 (3)", "CD3 (2)", "channel_3", "F4/80")
         assert scan.channels[1].band == "Atto"
         assert scan.channels[3].band is None
@@ -124,7 +124,7 @@ class TestReadScan:
     def test_stacks_contiguous_full_resolution_ifds(self, tmp_path: Path) -> None:
         path = tmp_path / "channels.qptiff"
         write_pages(path, [_BASE, replace(_BASE, pixels=_PIXELS + 1, marker="CD4")])
-        scan = inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+        scan = inspect_scan(require_file(path), context=_CONTEXT)
         data = read_scan(
             scan,
             options=make_raster_options(),
@@ -140,7 +140,7 @@ class TestReadScan:
         other = replace(_BASE, pixels=_PIXELS + 1, marker="CD4")
         thumbnail = replace(_BASE, pixels=_PIXELS + 2, image_type="Thumbnail")
         write_pages(path, [_BASE, thumbnail, other])
-        scan = inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+        scan = inspect_scan(require_file(path), context=_CONTEXT)
         assert scan.pages == (0, 2)
         data = read_scan(
             scan,
@@ -182,7 +182,7 @@ class TestScanAttributes:
                 replace(_BASE, marker="CD8"),
             ],
         )
-        scan = inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+        scan = inspect_scan(require_file(path), context=_CONTEXT)
         attrs = scan_attributes(scan, ("first", "second", "third"))
         assert attrs["channels"] == [
             {
@@ -225,6 +225,6 @@ class TestScanAttributes:
     def test_rejects_override_with_incorrect_length(self, tmp_path: Path) -> None:
         path = tmp_path / "channels.qptiff"
         write_pages(path, [_BASE])
-        scan = inspect_scan(require_file(path, context=_CONTEXT), context=_CONTEXT)
+        scan = inspect_scan(require_file(path), context=_CONTEXT)
         with pytest.raises(ValueError, match="has 2 entries"):
             display_names(scan, ("first", "second"))

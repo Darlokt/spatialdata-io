@@ -16,7 +16,7 @@ import numpy as np
 from dask.array.core import Array
 from dask.base import tokenize
 
-from spatialdata_io.readers._utils.errors import RasterFormatError, add_reader_context
+from spatialdata_io.readers._utils.errors import RasterFormatError, add_source_note
 from spatialdata_io.readers._utils.image.raster import LazyRaster
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from spatialdata_io.readers._utils.errors import ReaderErrorContext
+    from spatialdata_io.readers._utils.errors import SourceIdentity
     from spatialdata_io.readers._utils.image.raster import SampleColor
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 
@@ -45,7 +45,7 @@ class _EncodedReadSpec:
 
     path: ArtifactFile
     codec: Literal["png", "jpeg"]
-    context: ReaderErrorContext
+    identity: SourceIdentity
     shape: tuple[int, ...]
     dtype: np.dtype[np.generic]
 
@@ -72,31 +72,31 @@ def _decode_encoded(spec: _EncodedReadSpec) -> NDArray[np.generic]:
         ):
             result = imagecodecs.png_decode(encoded) if spec.codec == "png" else imagecodecs.jpeg8_decode(encoded)
     except Exception as error:
-        error.add_note(f"Failed to decode {spec.codec.upper()} source {spec.path}.")
-        add_reader_context(error, context=spec.context, path=spec.path)
+        error.add_note(f"Failed to decode {spec.codec.upper()} source.")
+        add_source_note(error, spec.identity, spec.path)
         raise
 
     if result.shape != spec.shape or result.dtype != spec.dtype:
         message = (
-            f"Decoded {spec.codec.upper()} result for {spec.path} does not match "
+            f"Decoded {spec.codec.upper()} result does not match "
             "inspected metadata: "
             f"expected shape={spec.shape}, dtype={spec.dtype}; "
             f"got shape={result.shape}, dtype={result.dtype}."
         )
         error = RasterFormatError(message)
-        add_reader_context(error, context=spec.context, path=spec.path)
+        add_source_note(error, spec.identity, spec.path)
         raise error
     return result
 
 
 def encoded_result(
-    path: ArtifactFile, codec: Literal["png", "jpeg"], metadata: _EncodedHeader, *, context: ReaderErrorContext
+    path: ArtifactFile, codec: Literal["png", "jpeg"], metadata: _EncodedHeader, *, identity: SourceIdentity
 ) -> LazyRaster:
     """Construct a one-task lazy array for a previously inspected encoded image."""
     spec = _EncodedReadSpec(
         path=path,
         codec=codec,
-        context=context,
+        identity=identity,
         shape=metadata.shape,
         dtype=metadata.dtype,
     )

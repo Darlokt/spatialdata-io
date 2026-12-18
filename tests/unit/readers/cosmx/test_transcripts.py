@@ -16,7 +16,7 @@ from spatialdata.transformations import BaseTransformation, Identity, get_transf
 
 from spatialdata_io.readers._utils.csv import streams
 from spatialdata_io.readers._utils.csv.blocks import read_csv_blocks
-from spatialdata_io.readers._utils.errors import ReaderErrorContext, ReaderFormatError
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.cosmx import _transcripts
 from spatialdata_io.readers.cosmx._layout import CsvFile, inspect_transcripts
@@ -211,9 +211,8 @@ class TestReadTranscripts:
         rows = [*_ROWS[:-1], _ROWS[-1].replace(",B,", ",Z,")]
         points = _points(_plain(tmp_path, rows), features=_FEATURES, placements=_PLACEMENTS)
         assert len(points.partitions[: points.npartitions - 1].compute()) > 0
-        with pytest.raises(ReaderFormatError, match=r"unknown target values \['Z'\]") as caught:
+        with pytest.raises(ReaderFormatError, match=r"unknown target values \['Z'\]"):
             points.compute()
-        assert caught.value.context == ReaderErrorContext("cosmx", "transcripts")
 
     @pytest.mark.parametrize(
         ("row", "match"),
@@ -229,8 +228,7 @@ class TestReadTranscripts:
         points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match=match) as caught:
             points.compute()
-        assert caught.value.context == ReaderErrorContext("cosmx", "transcripts")
-        assert caught.value.path == path.path
+        assert any(str(path.path) in note for note in caught.value.__notes__)
 
     def test_native_point_annotations(self, tmp_path: Path) -> None:
         result = _points(_plain(tmp_path), features=_FEATURES, placements=_PLACEMENTS).compute()
@@ -262,7 +260,7 @@ class TestReadTranscripts:
         points = _points(path, features=_FEATURES, placements=_PLACEMENTS)
         with pytest.raises(ReaderFormatError, match="malformed CSV") as caught:
             points.compute()
-        assert caught.value.path == path.path
+        assert any(str(path.path) in note for note in caught.value.__notes__)
 
     def test_signed_z_hexadecimal_spellings_wrap(self, tmp_path: Path) -> None:
         """Arrow reads signed hexadecimal as two's complement; ``z`` may be negative, so this is undetectable."""

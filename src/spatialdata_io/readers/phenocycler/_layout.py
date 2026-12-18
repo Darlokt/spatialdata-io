@@ -31,7 +31,7 @@ from spatialdata_io.readers._akoya._labels import MaskSource
 from spatialdata_io.readers._akoya._layout import ScanGroup, group_scans, is_qptiff, scan_stem
 from spatialdata_io.readers._akoya._metadata import portable_text
 from spatialdata_io.readers._akoya._transforms import matching_pixel_sizes, matching_stage_positions
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
@@ -44,14 +44,14 @@ if TYPE_CHECKING:
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile, PathPolicy
 
 Element = Literal["fullres_image", "companion_image", "instance_labels"]
-_LAYOUT = ReaderErrorContext("phenocycler", "QPI scan layout")
-_IMAGE = ReaderErrorContext("phenocycler", "QPI scan")
-_XPD = ReaderErrorContext("phenocycler", "XPD protocol")
-_CHANNELS = ReaderErrorContext("phenocycler", "channels.csv")
+_LAYOUT = SourceIdentity("phenocycler", "QPI scan layout")
+_IMAGE = SourceIdentity("phenocycler", "QPI scan")
+_XPD = SourceIdentity("phenocycler", "XPD protocol")
+_CHANNELS = SourceIdentity("phenocycler", "channels.csv")
 _ACQUISITION_DIR = ("raw", "images", "phenocycler")
 _GENERIC_CHANNELS = "qptiff.channels.csv"
 
-_MASK = ReaderErrorContext("phenocycler", "segmentation mask")
+_MASK = SourceIdentity("phenocycler", "segmentation mask")
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +94,7 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
     directories: list[tuple[Path, frozenset[Path]]] = [(root.path, frozenset((root.path,)))]
     while directories:
         directory, ancestry = directories.pop()
-        for path in list_directory(directory, context=_LAYOUT):
+        for path in list_directory(directory):
             name = path.name.lower()
             if name.startswith(".") or name == "__macosx" or name.endswith(".zarr"):
                 continue
@@ -104,12 +104,14 @@ def _visible_entries(root: DatasetRoot) -> tuple[Path, ...]:
             if is_qptiff(path) or name.endswith((".xpd", "channels.csv")):
                 entries.append(path)
             elif path.is_dir():
-                artifact = root.directory(path, context=_LAYOUT)
+                with reading(_LAYOUT):
+                    artifact = root.directory(path)
                 target = artifact.resolve(strict=True)
                 if target in ancestry:
-                    raise _LAYOUT.error(
-                        path, found="a recursive directory symlink", expected="a directory tree without ancestry cycles"
-                    )
+                    message = "Expected a directory tree without ancestry cycles. Found a recursive directory symlink."
+                    failure = ReaderFormatError(message)
+                    add_source_note(failure, _LAYOUT, path)
+                    raise failure
                 directories.append((path, ancestry | {target}))
     return tuple(sorted(entries))
 
@@ -168,21 +170,26 @@ def _sidecars(
             if not matches and kind == "csv" and processed is not None:
                 matches = index.get((processed, _GENERIC_CHANNELS), [])
                 if matches and counts[processed] != 1:
-                    raise context.error(
-                        processed,
-                        found=f"generic channels CSV for {counts[processed]} scans",
-                        expected="one scan per generic panel or a scan-specific channels CSV",
+                    message = (
+                        f"Expected one scan per generic panel or a scan-specific channels CSV. "
+                        f"Found generic channels CSV for {counts[processed]} scans."
                     )
+                    failure = ReaderFormatError(message)
+                    add_source_note(failure, context, processed)
+                    raise failure
             if not matches:
                 continue
 
             if len(matches) > 1 or owners[matches[0]] > 1:
-                raise context.error(
-                    matches[0],
-                    found=f"multiple sidecars or competing scan owners for {group.stem!r}: {matches}",
-                    expected="one unambiguous owner and sidecar",
+                message = (
+                    f"Expected one unambiguous owner and sidecar. "
+                    f"Found multiple sidecars or competing scan owners for {group.stem!r}: {matches}."
                 )
-            result[group, kind] = root.file(matches[0], context=context)
+                failure = ReaderFormatError(message)
+                add_source_note(failure, context, matches[0])
+                raise failure
+            with reading(context):
+                result[group, kind] = root.file(matches[0])
     return result
 
 
@@ -247,18 +254,25 @@ def _inspect(reference: ArtifactFile, ordinary: ArtifactFile | None, *, grid_onl
         return primary
     companion = inspect_scan(ordinary, context=_IMAGE)
     if issue := _pair_conflict(primary, companion):
-        raise ReaderErrorContext("phenocycler", "ordinary companion", companion.format_version).error(
-            ordinary,
-            found=f"incompatible {issue} relative to {reference} (version {primary.format_version})",
-            expected="the same acquisition, ordered measurements and spatial grid",
+        message = (
+            f"Expected the same acquisition, ordered measurements and spatial grid. "
+            f"Found incompatible {issue} relative to {reference} (version {primary.format_version})."
         )
+        failure = ReaderFormatError(message)
+        add_source_note(
+            failure, SourceIdentity("phenocycler", "ordinary companion", companion.format_version), ordinary
+        )
+        raise failure
     return ScanPair(primary, companion)
 
 
 def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root: DatasetRoot) -> tuple[ScanGroup, ...]:
     """Keep inventory order and require a unique case-insensitive match for each exact stem."""
     if not groups:
-        raise _LAYOUT.error(root.path, found="no processed QPTIFF scans", expected="at least one .qptiff scan")
+        message = "Expected at least one .qptiff scan. Found no processed QPTIFF scans."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _LAYOUT, root.path)
+        raise failure
     available = [group.stem for group in groups]
     if regions is not None and (unknown := set(regions).difference(available)):
         message = f"Unknown regions {sorted(unknown)}. Available regions: {available}."
@@ -268,16 +282,18 @@ def _select(groups: tuple[ScanGroup, ...], regions: tuple[str, ...] | None, root
     selected = tuple(group for group in groups if regions is None or group.stem in regions)
     for group in selected:
         if portable_text(group.stem) is None:
-            raise _LAYOUT.error(
-                group.parent, found="empty or unsafe scan stem", expected="a portable acquisition identifier"
-            )
+            message = "Expected a portable acquisition identifier. Found empty or unsafe scan stem."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, group.parent)
+            raise failure
         if counts[group.stem.casefold()] > 1:
             paths = [str(g.parent / g.stem) for g in groups if g.stem.casefold() == group.stem.casefold()]
-            raise _LAYOUT.error(
-                group.parent,
-                found=f"ambiguous region {group.stem!r}: {paths}",
-                expected="one exact scan stem, or an explicit file",
+            message = (
+                f"Expected one exact scan stem, or an explicit file. Found ambiguous region {group.stem!r}: {paths}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _LAYOUT, group.parent)
+            raise failure
     return selected
 
 
@@ -290,12 +306,16 @@ def _inventory(
         return entries, group_scans(path for path in entries if is_qptiff(path))
 
     if not is_qptiff(source) and source.suffix.lower() not in {".tif", ".tiff"}:
-        raise _IMAGE.error(source, found=f"filename {source.name!r}", expected="a .qptiff or QPI .tif/.tiff")
+        message = f"Expected a .qptiff or QPI .tif/.tiff. Found filename {source.name!r}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _IMAGE, source)
+        raise failure
     if companion and not source.name.lower().endswith(".er.qptiff"):
         message = "companion_image requires a directory or an explicit .er.qptiff reference."
         raise ValueError(message)
 
-    entries = list_directory(root.path, context=_LAYOUT)
+    with reading(_LAYOUT):
+        entries = list_directory(root.path)
     paths: list[Path] = [root.path / source.name]
     if companion:
         paths.extend(
@@ -329,8 +349,10 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
     labels-only requests. Reject aliases between mask and intensity files.
     Labels alone require neither protocol summaries nor channel sidecars.
     """
-    root, source = DatasetRoot.open_input(path, context=_LAYOUT, path_policy=path_policy)
-    explicit = root.caller_file(source, context=_IMAGE) if source is not None else None
+    with reading(_LAYOUT):
+        root, source = DatasetRoot.open_input(path, path_policy=path_policy)
+    with reading(_IMAGE):
+        explicit = root.caller_file(source) if source is not None else None
     pair = "companion_image" in elements and (
         not optional_companion or source is None or source.name.lower().endswith(".er.qptiff")
     )
@@ -342,15 +364,13 @@ def discover_layout(  # noqa: PLR0913 - Separate source, selection and registrat
 
     files = {
         g: (
-            explicit or root.file(g.preferred(_IMAGE), context=_IMAGE),
-            root.file(g.companion(_IMAGE), context=_IMAGE)
-            if pair and (not optional_companion or (g.extended and g.ordinary))
-            else None,
+            explicit or root.file(g.preferred()),
+            root.file(g.companion()) if pair and (not optional_companion or (g.extended and g.ordinary)) else None,
         )
         for g in selected
     }
     masks = {
-        key: MaskSource.from_affine(root.caller_file(file, context=_MASK), labels_to_image.get(key))
+        key: MaskSource.from_affine(root.caller_file(file), labels_to_image.get(key))
         for key, file in label_files.items()
     }
     if masks:

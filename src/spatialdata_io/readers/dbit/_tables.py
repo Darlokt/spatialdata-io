@@ -10,15 +10,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import anndata as ad
 import pandas as pd
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from spatialdata_io._positions import FixedFrame, set_position_metadata
 from spatialdata_io.readers._utils.csv.streams import open_csv_stream
+from spatialdata_io.readers._utils.errors import ReaderFormatError, reading
 from spatialdata_io.readers._utils.names import sanitize_column_names, sanitize_uns_keys
 from spatialdata_io.readers._utils.table.annotations import constant_categorical, prepare_anndata_dataframe
-from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes, read_owned_h5ad
+from spatialdata_io.readers._utils.table.h5ad import CategoricalPalettes
 from spatialdata_io.readers._utils.table.linkage import parse_linked_table
 from spatialdata_io.readers._utils.table.membership import TableLinkage
 from spatialdata_io.readers._utils.table.owned import normalize_owned_anndata
@@ -37,7 +39,6 @@ from spatialdata_io.readers.dbit._schemas import (
 )
 
 if TYPE_CHECKING:
-    import anndata as ad
     import geopandas as gpd
 
     from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
@@ -57,7 +58,8 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
     axis limit, before constructing the sequence lookups.
     """
     with (
-        open_csv_stream(path, context=BARCODE_CONTEXT) as stream,
+        reading(BARCODE_CONTEXT, path),
+        open_csv_stream(path) as stream,
         pacsv.open_csv(
             stream,
             read_options=pacsv.ReadOptions(column_names=BARCODE_TYPES.names, use_threads=False, block_size=4096),
@@ -72,13 +74,11 @@ def read_barcodes(path: ArtifactFile) -> Barcodes:
     ):
         batches: list[pa.RecordBatch] = []
         total = 0
-
         for batch in reader:
             total += batch.num_rows
             if total > MAX_ROWS:
-                raise BARCODE_CONTEXT.error(
-                    path, found=f"at least {total} rows", expected=f"at most {MAX_ROWS} axis records"
-                )
+                message = f"Expected at most {MAX_ROWS} axis records. Found at least {total} rows."
+                raise ReaderFormatError(message)
             batches.append(batch)
 
     return decode_barcodes(pa.Table.from_batches(batches, schema=BARCODE_TYPES), path)
@@ -100,54 +100,51 @@ def read_spots(
     side = len(barcodes.a)
 
     path = layout.table
-    table = read_owned_h5ad(path, context=TABLE_CONTEXT)
-    obs, var = validate_table(table, path, side)
+    with reading(TABLE_CONTEXT, path):
+        table = ad.read_h5ad(path)
+        obs, var = validate_table(table, path, side)
 
-    palettes = CategoricalPalettes.capture(table)
-    obs.columns = sanitize_column_names(list(obs.columns), source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
-    var.columns = sanitize_column_names(list(var.columns), source="dbit: the H5AD var")
-    sanitize_uns_keys(table, source="dbit: the H5AD uns", reserved=UNS_KEYS)
+        palettes = CategoricalPalettes.capture(table)
+        obs.columns = sanitize_column_names(list(obs.columns), source="dbit: the H5AD obs", reserved=OBS_COLUMNS)
+        var.columns = sanitize_column_names(list(var.columns), source="dbit: the H5AD var")
+        sanitize_uns_keys(table, source="dbit: the H5AD uns", reserved=UNS_KEYS)
 
-    ordinals = spot_ordinals(obs.index, barcodes, path, layout.barcode_positions)
-    obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
-    obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))
-    obs["region"] = constant_categorical(SQUARES, len(obs))
+        ordinals = spot_ordinals(obs.index, barcodes, path, layout.barcode_positions)
+        obs["array_B"], obs["array_A"] = (pd.Series(axis, index=obs.index, dtype=ORDINAL_DTYPE) for axis in ordinals)
+        obs["spot_id"] = pd.Series(obs.index, index=obs.index, dtype=pd.ArrowDtype(pa.string()))
+        obs["region"] = constant_categorical(SQUARES, len(obs))
 
-    validate_index_name(obs, "obs", path)
-    validate_index_name(var, "var", path)
-    palettes.validate(table, context=TABLE_CONTEXT, path=path)
+        validate_index_name(obs, "obs", path)
+        validate_index_name(var, "var", path)
+        palettes.validate(table)
 
-    frame = f"dbit_{layout.dataset_id}_grid"
-    squares, centres = make_grid(
-        obs.index, ordinals, frame=frame, side=side, spot_inset=spot_inset, aligned_image=aligned_image
-    )
-    if "spatial" in table.obsm:
-        table.obsm["spatial_source"] = table.obsm.pop("spatial")
-    table.obsm["spatial_grid"] = centres
-    description: FixedFrame = {
-        "axes": ["x", "y"],
-        "units": "grid",
-        "frame": frame,
-        "position": "spot centres (B - 0.5, A - 0.5)",
-    }
-    set_position_metadata(table, {"spatial_grid": description})
+        frame = f"dbit_{layout.dataset_id}_grid"
+        squares, centres = make_grid(
+            obs.index, ordinals, frame=frame, side=side, spot_inset=spot_inset, aligned_image=aligned_image
+        )
+        if "spatial" in table.obsm:
+            table.obsm["spatial_source"] = table.obsm.pop("spatial")
+        table.obsm["spatial_grid"] = centres
+        description: FixedFrame = {
+            "axes": ["x", "y"],
+            "units": "grid",
+            "frame": frame,
+            "position": "spot centres (B - 0.5, A - 0.5)",
+        }
+        set_position_metadata(table, {"spatial_grid": description})
 
-    prepare_anndata_dataframe(obs, context=TABLE_CONTEXT)
-    prepare_anndata_dataframe(var, context=TABLE_CONTEXT)
-    duplicates: list[SparseDuplicateSummary] = []
-    normalize_owned_anndata(
-        table,
-        context=TABLE_CONTEXT,
-        path=path,
-        expression_layers=("counts",) if "counts" in table.layers else (),
-        duplicate_sums=duplicates,
-    )
+        prepare_anndata_dataframe(obs)
+        prepare_anndata_dataframe(var)
+        duplicates: list[SparseDuplicateSummary] = []
+        normalize_owned_anndata(
+            table,
+            expression_layers=("counts",) if "counts" in table.layers else (),
+            duplicate_sums=duplicates,
+        )
 
-    linked = parse_linked_table(
-        table,
-        TableLinkage((SQUARES,), "region", "spot_id"),
-        context=TABLE_CONTEXT,
-        path=path,
-        expected_instance_ids={SQUARES: squares.index},
-    )
+        linked = parse_linked_table(
+            table,
+            TableLinkage((SQUARES,), "region", "spot_id"),
+            expected_instance_ids={SQUARES: squares.index},
+        )
     return linked, squares, side, duplicates

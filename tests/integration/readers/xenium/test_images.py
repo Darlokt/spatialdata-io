@@ -204,7 +204,7 @@ class TestAlignedImages:
         with pytest.raises(ReaderFormatError, match="too few") as caught:
             xenium(bundle.root, he_alignment="affine")
 
-        assert caught.value.path == points
+        assert any(str(points) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
         ("mode", "expected"),

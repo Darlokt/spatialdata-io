@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import (
     DatasetRoot,
 )
@@ -171,11 +171,12 @@ class AteraLayout:
 def _require_file(root: DatasetRoot, manifest: Manifest, section: ManifestSection, key: str) -> ArtifactFile:
     """Resolve a required manifest reference with its field-specific error context."""
     reference, context = manifest.required_reference(section, key)
-    return root.file(reference, context=context)
+    with reading(context):
+        return root.file(reference)
 
 
 def _registration(
-    root: DatasetRoot, image_name: str, suffix: str, *, mode: HeAlignment, context: ReaderErrorContext
+    root: DatasetRoot, image_name: str, suffix: str, *, mode: HeAlignment, context: SourceIdentity
 ) -> ImageAlignment | None:
     """Find a stain's alignment and matching H&E landmarks when supplied.
 
@@ -184,30 +185,35 @@ def _registration(
     file. With no registration, the image keeps its own pixel frame.
     """
     stem = image_name.removesuffix(".ome.tif")
-    matrix = root.optional_file(stem + "alignment.csv", context=context) if mode == "auto" else None
+    with reading(context):
+        matrix = root.optional_file(stem + "alignment.csv") if mode == "auto" else None
     is_he = suffix == "he_image.ome.tif"
     if matrix is not None and not is_he:
         return matrix
 
     keypoint_context = replace(context, artifact="image alignment keypoints")
     full_name = stem + "_keypoints.csv"
-    points = root.optional_file(full_name, context=keypoint_context)
+    with reading(keypoint_context):
+        points = root.optional_file(full_name)
     sample_name = image_name.removesuffix(suffix) + "keypoints.csv"
     if is_he:
-        sample = root.optional_file(sample_name, context=keypoint_context)
+        with reading(keypoint_context):
+            sample = root.optional_file(sample_name)
         if points is not None and sample is not None:
-            raise keypoint_context.error(
-                root.path, expected="one H&E keypoint file", found=f"{full_name} and {sample_name}"
-            )
+            message = f"Expected one H&E keypoint file. Found {full_name} and {sample_name}."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, keypoint_context, root.path)
+            raise failure
         points = points or sample
 
     if mode != "auto":
         if points is None:
-            raise keypoint_context.error(
-                root.path / image_name,
-                found="no matching H&E keypoints",
-                expected=f"{full_name!r} or {sample_name!r} for he_alignment={mode!r}",
+            message = (
+                f"Expected {full_name!r} or {sample_name!r} for he_alignment={mode!r}. Found no matching H&E keypoints."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, keypoint_context, root.path / image_name)
+            raise failure
         return AlignmentKeypoints(points, model=mode)
     if points is None:
         return matrix
@@ -222,22 +228,24 @@ def _post_run_images(
     """Pair only requested stains in the logical ROI directory."""
     if selected.isdisjoint(("he_image", "if_image")):
         return ()
-    context = ReaderErrorContext("atera", "post-Atera images", manifest.version)
-    entries = list_directory(root.path, context=context)
-    images: list[AlignedImage | RegisteredStain] = []
-    for suffix, kind in _ALIGNED_SUFFIXES:
-        if f"{kind}_image" not in selected:
-            continue
-        matches = [path for path in entries if path.name.endswith(suffix)]
-        if not matches and optional and (kind != "he" or mode == "auto"):
-            continue
-        if len(matches) != 1:
-            raise context.error(root.path, expected=f"exactly one *{suffix}", found=repr([p.name for p in matches]))
-        path = matches[0]
-        file = root.file(path, context=context)
-        alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
-        image = AlignedImage(file, kind, alignment)
-        images.append(image if alignment is None else RegisteredStain(image, manifest.pixel_size()))
+    context = SourceIdentity("atera", "post-Atera images", manifest.version)
+    with reading(context, root.path):
+        entries = list_directory(root.path)
+        images: list[AlignedImage | RegisteredStain] = []
+        for suffix, kind in _ALIGNED_SUFFIXES:
+            if f"{kind}_image" not in selected:
+                continue
+            matches = [path for path in entries if path.name.endswith(suffix)]
+            if not matches and optional and (kind != "he" or mode == "auto"):
+                continue
+            if len(matches) != 1:
+                message = f"Expected exactly one *{suffix}. Found {[p.name for p in matches]!r}."
+                raise ReaderFormatError(message)
+            path = matches[0]
+            file = root.file(path)
+            alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
+            image = AlignedImage(file, kind, alignment)
+            images.append(image if alignment is None else RegisteredStain(image, manifest.pixel_size()))
     return tuple(images)
 
 
@@ -287,15 +295,18 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
     query. A segmentation needs mask calibration. Consider the optional
     column-oriented matrix only for eligible feature projections.
     """
-    context = ReaderErrorContext("atera", "experiment.spatial")
-    root = DatasetRoot.open(path, context=context, path_policy=path_policy)
+    context = SourceIdentity("atera", "experiment.spatial")
+    with reading(context):
+        root = DatasetRoot.open(path, path_policy=path_policy)
     try:
-        file = root.file("experiment.spatial", context=context)
+        with reading(context):
+            file = root.file("experiment.spatial")
     except FileNotFoundError as error:
         if (root.path / "experiment.xenium").is_file():
-            raise context.error(
-                root.path, expected="native experiment.spatial", found="a Xenium-format export (experiment.xenium)"
-            ) from error
+            message = "Expected native experiment.spatial. Found a Xenium-format export (experiment.xenium)."
+            failure = ReaderFormatError(message)
+            add_source_note(failure, context, root.path)
+            raise failure from error
         raise
     manifest = read_manifest(file)
     if discover_all:
@@ -306,7 +317,8 @@ def discover_layout(  # noqa: PLR0913 - Each selection affects a distinct artifa
         csr = _require_file(root, manifest, "explorer_files", "cell_feature_zarr_filepath")
         csc = None
         if table.use_csc(grid) and (ref := manifest.csc_reference()) is not None:
-            csc = root.optional_file(ref[0], context=ref[1])
+            with reading(ref[1]):
+                csc = root.optional_file(ref[0])
         counts = CountSource(csr, csc, table)
 
     cells: CellIndex | None = None

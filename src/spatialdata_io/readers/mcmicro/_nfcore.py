@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 
 if TYPE_CHECKING:
@@ -32,27 +32,27 @@ if TYPE_CHECKING:
 
     from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 
-_CONTEXT = ReaderErrorContext("mcmicro", "nf-core segmentation and MCQuant")
+_CONTEXT = SourceIdentity("mcmicro", "nf-core segmentation and MCQuant")
 
 
 def _names(root: DatasetRoot, relative: Path) -> set[str]:
     """Collect published filenames, allowing an optional output tree to be absent."""
-    for parent in reversed(relative.parents[:-1]):
-        if root.optional_directory(parent, context=_CONTEXT) is None:
-            return set()
-    directory = root.optional_directory(relative, context=_CONTEXT)
-    return {entry.name for entry in list_directory(directory, context=_CONTEXT)} if directory else set()
+    with reading(_CONTEXT):
+        for parent in reversed(relative.parents[:-1]):
+            if root.optional_directory(parent) is None:
+                return set()
+        directory = root.optional_directory(relative)
+    return {entry.name for entry in list_directory(directory)} if directory else set()
 
 
 def _one(root: DatasetRoot, directory: Path, names: set[str], expected: set[str]) -> Path | None:
     """Select the sole matching publication name or return None for an absent artifact."""
     matches = names & expected
     if len(matches) > 1:
-        raise _CONTEXT.error(
-            root.path / directory,
-            found=f"competing files {sorted(matches)}",
-            expected="one published artifact per measurement",
-        )
+        message = f"Expected one published artifact per measurement. Found competing files {sorted(matches)}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, root.path / directory)
+        raise failure
     return directory / next(iter(matches)) if matches else None
 
 
@@ -81,11 +81,12 @@ def _check_core_tokens(
     for name in sorted(names):
         match = composite.fullmatch(name)
         if match and match[1] != match[2] and selected.intersection(match.groups()):
-            raise _CONTEXT.error(
-                directory / name,
-                found=f"image core {match[1]} and mask core {match[2]}",
-                expected="the same core in both MCQuant inputs",
+            message = (
+                f"Expected the same core in both MCQuant inputs. Found image core {match[1]} and mask core {match[2]}."
             )
+            failure = ReaderFormatError(message)
+            add_source_note(failure, _CONTEXT, directory / name)
+            raise failure
 
 
 def nfcore_pairs(  # noqa: PLR0913, RUF100 - Explicit source identities and publication choices.
@@ -119,13 +120,18 @@ def nfcore_pairs(  # noqa: PLR0913, RUF100 - Explicit source identities and publ
             for other in other_ids:
                 other_masks, other_csvs = _candidates(method, other, None, corrected=corrected)
                 if (mask and mask.name in other_masks) or (csv and csv.name in other_csvs):
-                    raise _CONTEXT.error(
-                        root.path,
-                        found=f"{mask} or {csv} shared by {sample!r} and {other!r}",
-                        expected="a unique sample for each published name",
+                    message = (
+                        f"Expected a unique sample for each published name. "
+                        f"Found {mask} or {csv} shared by {sample!r} and {other!r}."
                     )
+                    failure = ReaderFormatError(message)
+                    add_source_note(failure, _CONTEXT, root.path)
+                    raise failure
 
             if mask:
                 yield core, method, mask, csv
             elif csv:
-                raise _CONTEXT.error(root.path / csv, found="orphan MCQuant file", expected=f"one of {sorted(images)}")
+                message = f"Expected one of {sorted(images)}. Found orphan MCQuant file."
+                failure = ReaderFormatError(message)
+                add_source_note(failure, _CONTEXT, root.path / csv)
+                raise failure

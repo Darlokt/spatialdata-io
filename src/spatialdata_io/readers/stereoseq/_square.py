@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import csc_array
 
-from spatialdata_io.readers._utils.errors import ReaderErrorContext
+from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
 from spatialdata_io.readers._utils.table.counts import count_accumulation_dtype, finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.stereoseq import _schemas
@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     import numpy.typing as npt
     from scipy.sparse import csr_array
 
-    from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
     from spatialdata_io.readers.stereoseq._metadata import SquareSource, StoredBin
 
 
@@ -59,7 +58,6 @@ def _aggregate_counts(
     observation_indices: npt.NDArray[np.int64],
     feature_indptr: npt.NDArray[np.int64],
     observations: int,
-    path: ArtifactFile,
 ) -> csr_array:
     """Use floating addition only when every nonnegative partial sum is exact.
 
@@ -83,9 +81,8 @@ def _aggregate_counts(
     try:
         return as_csr_array(csc_array((values, observation_indices, feature_indptr), shape=shape))
     except ValueError as error:
-        raise _schemas.schema_error(
-            path, "square count aggregation", found=str(error), expected="lossless completed sums"
-        ) from error
+        message = f"square count aggregation. Expected lossless completed sums. Found {error!s}."
+        raise ReaderFormatError(message) from error
 
 
 def _coordinate_rows(coordinates: npt.NDArray[np.int64]) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
@@ -138,25 +135,26 @@ def _read_bin(group: h5py.Group, source: SquareSource, stored: StoredBin) -> Squ
     """Decode only this validated bin in source feature order."""
     path = source.file
     schema = stored.features
-    genes = _schemas.require_dataset(group, "gene", path)
-    expression = _schemas.require_dataset(group, "expression", path)
+    genes = _schemas.require_dataset(group, "gene")
+    expression = _schemas.require_dataset(group, "expression")
     # h5py returns unparameterized arrays; the validated compound dtype supplies
     # the named structured-array contract used below.
     features = cast("npt.NDArray[np.void]", genes[:])
-    indptr = _schemas.validate_spans(features["offset"], features[schema.count], len(expression), path, genes.name)
-    annotations = feature_annotations(features, schema, path)
-    exons = _schemas.optional_counts(group, "exon", len(expression), path)
+    indptr = _schemas.validate_spans(features["offset"], features[schema.count], len(expression), genes.name)
+    annotations = feature_annotations(features, schema)
+    exons = _schemas.optional_counts(group, "exon", len(expression))
 
     coordinates, counts, exon_counts = _read_records(expression, exons)
 
     coordinates, observation_indices = _coordinate_rows(coordinates)
-    matrix = _aggregate_counts(counts, observation_indices, indptr, len(coordinates), path)
+    matrix = _aggregate_counts(counts, observation_indices, indptr, len(coordinates))
     matrices = (matrix,)
     if exon_counts is not None:
-        matrices += (_aggregate_counts(exon_counts, observation_indices, indptr, len(coordinates), path),)
-    completed = finalize_count_arrays(
-        matrices, context=ReaderErrorContext("stereoseq", f"square bin{stored.size} counts"), path=path
-    )
+        matrices += (_aggregate_counts(exon_counts, observation_indices, indptr, len(coordinates)),)
+    with reading(SourceIdentity("stereoseq", f"square bin{stored.size} counts"), path):
+        completed = finalize_count_arrays(
+            matrices,
+        )
 
     obs = pd.DataFrame(index=pd.Index([str(row) for row in range(len(coordinates))]))
     table = count_table(obs, annotations, completed[0], completed[1] if exon_counts is not None else None, source.grid)
@@ -166,8 +164,5 @@ def _read_bin(group: h5py.Group, source: SquareSource, stored: StoredBin) -> Squ
 def read_square(source: SquareSource) -> tuple[SquareCounts, ...]:
     """Read only stored bin sizes and return independent populations in ascending size order."""
     with open_gef(source) as (handle, _):
-        group = _schemas.require_group(handle, "geneExp", source.file)
-        return tuple(
-            _read_bin(_schemas.require_group(group, stored.group, source.file), source, stored)
-            for stored in source.bins
-        )
+        group = _schemas.require_group(handle, "geneExp")
+        return tuple(_read_bin(_schemas.require_group(group, stored.group), source, stored) for stored in source.bins)
