@@ -96,6 +96,13 @@ The format follows [Keep a Changelog][], and the project follows [Semantic Versi
 
 ### Changed
 
+- [Reader errors](docs/reference/api.md#format-errors) now use Python
+  exception notes for source details. Log the traceback to include the
+  artifact, path and known version. `str(error)` omits notes. Catch
+  `ReaderFormatError` or `RasterFormatError` by type and use native
+  filesystem fields such as `filename` and `errno`. The old context
+  object and the `found` and `expected` attributes have been removed.
+
 - [Curio Seeker](docs/readers/curio.md) reads the primary H5AD alone by
   default. Use `analysis=True` or `--analysis` for all four matching reports.
   The linked shapes and instance column change from `cells` and `instance_id`

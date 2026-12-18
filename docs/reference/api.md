@@ -148,8 +148,35 @@ incompatible selections and errors that surface during a write.
    when computing a selection or writing the store.
 ```
 
-Handle failures by exception type. For filesystem errors, use attributes
-such as `errno` and `filename`. Messages and exception notes are for people
-and their wording can change. Python tracebacks include notes that
-`str(error)` omits. Use `logger.exception(...)` inside an exception
-handler to log the full diagnostic.
+The two format errors are independent subclasses of `ValueError`. Catch
+them together to handle either kind of malformed input. Catching every
+`ValueError` also catches invalid options and can hide programming mistakes.
+Filesystem failures such as `FileNotFoundError` retain their native fields.
+Use `error.filename` and `error.errno` when deciding how to recover.
+
+### Log a failed read
+
+Source details can appear in exception notes. Python includes them in a
+traceback and omits them from `str(error)`. Use `logging.exception()` in a
+handler to keep the notes and any underlying parser failure. This example
+reads a small window of the [tutorial mask](../getting-started/first-conversion.md#get-the-experiment)
+inside the handler's scope because decoding can fail during computation.
+
+```python
+import logging
+
+from spatialdata_io import xenium
+from spatialdata_io.readers._utils.errors import RasterFormatError, ReaderFormatError
+
+try:
+    sample = xenium("mouse-ileum", elements=("cell_labels",), scale_factors=())
+    mask = sample.labels["cell_labels"]
+    window = mask.isel(y=slice(0, 64), x=slice(0, 64)).compute()
+except (ReaderFormatError, RasterFormatError, OSError):
+    logging.exception("Could not read the Xenium cell mask")
+    raise
+```
+
+The bare `raise` lets the calling workflow handle the original exception.
+Treat the message, notes and their order as human-readable diagnostics.
+For automated decisions, use the exception type and documented attributes.

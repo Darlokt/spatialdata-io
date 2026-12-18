@@ -42,7 +42,7 @@ def _names(root: DatasetRoot, relative: Path) -> set[str]:
             if root.optional_directory(parent) is None:
                 return set()
         directory = root.optional_directory(relative)
-    return {entry.name for entry in list_directory(directory)} if directory else set()
+        return {entry.name for entry in list_directory(directory)} if directory else set()
 
 
 def _one(root: DatasetRoot, directory: Path, names: set[str], expected: set[str]) -> Path | None:

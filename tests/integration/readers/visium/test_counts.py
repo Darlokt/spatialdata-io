@@ -197,8 +197,9 @@ class TestBarcodeAlignment:
         path = mex / member
         path.write_bytes(path.read_bytes().replace(b"-a", b"\0a", 1))
 
-        with pytest.raises(ReaderFormatError, match=f"NUL-containing {field}"):
+        with pytest.raises(ReaderFormatError, match=field) as caught:
             visium(tmp_path, dataset_id="sample", elements=("spots",))
+        assert any(str(path) in note for note in caught.value.__notes__)
 
     def test_mex_reports_feature_errors_before_duplicate_barcodes(self, tmp_path: Path) -> None:
         """Report each invalid axis at its own member, even when both are malformed."""

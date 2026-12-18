@@ -37,7 +37,7 @@ from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdenti
 from spatialdata_io.readers.visium_hd._counts import read_counts, validate_population
 from spatialdata_io.readers.visium_hd._geometry import bin_squares
 from spatialdata_io.readers.visium_hd._labels import make_bin_labels
-from spatialdata_io.readers.visium_hd._positions import read_grid_shape, read_positions
+from spatialdata_io.readers.visium_hd._positions import PositionSelection, read_grid_shape, read_positions
 from spatialdata_io.readers.visium_hd._schemas import bin_instance_ids
 from spatialdata_io.readers.visium_hd._tables import link_table
 from spatialdata_io.readers.visium_hd._transforms import SPOT_PITCH_UM, bin_centers
@@ -84,9 +84,10 @@ def bin_name(size_um: int) -> str:
 def read_bin(source: BinLayout, shape: tuple[int, int], frame: SlideFrame | None, *, version: str | None) -> AlignedBin:
     """Reconcile the selected count population with every stored site on this grid."""
     counts = read_counts(source.matrix.path, role=source.matrix.role, version=version)
-    positions = read_positions(
-        source.positions, shape, counts.obs.index, source.size_um, frame, version=version, matrix_path=counts.path
-    )
+    with reading(SourceIdentity("visium_hd", "matrix barcodes", version), counts.path):
+        selected = PositionSelection(shape, counts.obs.index, source.size_um)
+    with reading(SourceIdentity("visium_hd", f"{source.size_um} micrometre positions", version), source.positions):
+        positions = read_positions(source.positions, selected, frame)
     validate_population(positions, source.matrix, source.positions, version=version)
     return AlignedBin(source.size_um, shape, counts, positions)
 

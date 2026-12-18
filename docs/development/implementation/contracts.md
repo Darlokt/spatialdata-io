@@ -94,24 +94,33 @@ use a bare `raise`. Keep the scope tight enough to identify the source
 unambiguously. Preserve existing notes. A native filesystem exception
 already reports its filename. Do not copy it into its reason.
 
-For example, a Visium scale validator can raise
-`ReaderFormatError(f"{key} must be a finite positive number.")`.
-The caller knows which file it selected and the release, if available.
-Use `reading()` at that boundary to add a note and re-raise the same exception.
+In classic Visium the JSON decoder already checks finiteness. The scale
+validator needs only the mapping and the key.
 
-```python
-from spatialdata_io.readers._utils.errors import SourceIdentity, reading
-
-with reading(SourceIdentity("visium", "scale factors", version), path):
-    scales = read_scale_factors(path)
+```{literalinclude} ../../../src/spatialdata_io/readers/visium/_metadata.py
+:language: python
+:pyobject: _positive_number
 ```
 
-Keep `SourceIdentity` at the source or in a deferred task. A pure validator
-needs only the values it checks. If an existing handler already owns the
-failure, `add_source_note()` can annotate it directly. Give each source one
-owner so a traceback shows the file once. Keep the scope of `reading()`
-separate from the lifetime of an open resource when other inputs are read
-inside the same block.
+The reader knows the selected path and any Space Ranger release learned
+from the count matrix. It can identify the source even when the JSON
+decoder fails before the scale validator runs.
+
+```{literalinclude} ../../../src/spatialdata_io/readers/visium/_reader.py
+:language: python
+:start-at: with reading(SourceIdentity("visium", "scale factors"
+:end-at: scales = read_scale_factors(layout.scale_factors)
+:dedent: 8
+```
+
+`reading()` adds a note on failure and re-raises the same exception.
+Keep `SourceIdentity` at the source or in a deferred task. If an existing
+handler already owns the failure, use `add_source_note()` directly.
+When a parser identifies its own source, end the discovery handler after
+resolving the file. Wrapping both operations in the same handler can
+report a malformed file twice. Keep the scope of `reading()` separate from
+the lifetime of an open resource when other inputs are read inside the
+same block.
 
 A broader handler can annotate other exceptions from the same operation
 if it re-raises each one unchanged. To change the exception type, catch

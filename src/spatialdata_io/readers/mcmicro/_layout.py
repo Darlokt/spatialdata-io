@@ -353,11 +353,11 @@ def _masks(
         pairs = _labs_pairs(root, owner, cores, selection, table=table)
 
     keys = []
-    with reading(_CONTEXT, root.path):
-        for core, method, path, csv in pairs:
-            if not csv and "segmentations" not in selected:
-                continue
-            product, compartment = _product(workflow, method, root.path / path)
+    for core, method, path, csv in pairs:
+        if not csv and "segmentations" not in selected:
+            continue
+        product, compartment = _product(workflow, method, root.path / path)
+        with reading(_CONTEXT):
             prefix = f"core_{core}_" if core else ""
             key = sanitize_element_name(
                 f"{prefix}{method}_{product}_labels", source="mcmicro: the label name", parameter=None
@@ -375,9 +375,11 @@ def _masks(
                 )
             )
 
-        if duplicates := colliding_element_names(keys):
-            message = f"Expected distinct mask products ignoring case. Found colliding keys {duplicates}."
-            raise ReaderFormatError(message)
+    if duplicates := colliding_element_names(keys):
+        message = f"Expected distinct mask products ignoring case. Found colliding keys {duplicates}."
+        failure = ReaderFormatError(message)
+        add_source_note(failure, _CONTEXT, root.path)
+        raise failure
     for group in grouped.values():
         group.sort(key=lambda mask: (mask.method, mask.product))
     return grouped
@@ -427,14 +429,15 @@ def _sources(
 
     if not workflow.tma:
         return WholeSlide(tuple(grouped[None]))
-    return Microarray(
-        tuple(
-            Core(c, root.file(f"{directory}/{c}{suffix}"), tuple(grouped[c]))
-            for c in cores
-            if grouped[c] or "core_images" in selected
-        ),
-        tuple((c, root.file(f"{directory}/masks/{c}_mask.tif")) for c in tissue),
-    )
+    with reading(_CONTEXT):
+        return Microarray(
+            tuple(
+                Core(c, root.file(f"{directory}/{c}{suffix}"), tuple(grouped[c]))
+                for c in cores
+                if grouped[c] or "core_images" in selected
+            ),
+            tuple((c, root.file(f"{directory}/masks/{c}_mask.tif")) for c in tissue),
+        )
 
 
 def discover_layout(

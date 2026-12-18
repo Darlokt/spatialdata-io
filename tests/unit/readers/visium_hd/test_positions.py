@@ -15,6 +15,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.paths.artifacts import ArtifactFile
 from spatialdata_io.readers.visium_hd._positions import (
+    PositionSelection,
     _check_grid_size,
     _grid,
     _open,
@@ -174,14 +175,12 @@ class TestReadPositions:
         write_bundle(tmp_path, sizes=(2,), segmented=False)
         path = _positions(tmp_path)
         names = pd.Index(["s_002um_00001_00003-1", "s_002um_00000_00000-1"])
-        result = read_positions(path, (17, 17), names, 2, _frame(), version=VERSION, matrix_path=path)
+        result = read_positions(path, PositionSelection((17, 17), names, 2), _frame())
         assert result.index.equals(names)
         assert_array_equal(result["array_row"], [1, 0])
         assert_array_equal(result["array_col"], [3, 0])
         assert str(result["pxl_col_in_fullres"].dtype) == "double[pyarrow]"
-        assert read_positions(
-            path, (17, 17), pd.Index([], dtype=str), 2, _frame(), version=VERSION, matrix_path=path
-        ).empty
+        assert read_positions(path, PositionSelection((17, 17), pd.Index([], dtype=str), 2), _frame()).empty
 
     @pytest.mark.parametrize("size", [2, 6, 8, 16])
     def test_producer_registration_and_partial_edges(self, tmp_path: Path, size: int) -> None:
@@ -191,7 +190,7 @@ class TestReadPositions:
         names = pd.Index(source["barcode"].to_pylist())
         factor = size // 2
         extent = (17 + factor - 1) // factor
-        result = read_positions(path, (extent, extent), names[::-1], size, _frame(), version=VERSION, matrix_path=path)
+        result = read_positions(path, PositionSelection((extent, extent), names[::-1], size), _frame())
         assert result.index.equals(names[::-1])
         assert_array_equal(result["pxl_col_in_fullres"], source["pxl_col_in_fullres"].to_numpy()[::-1])
         assert_array_equal(result["pxl_row_in_fullres"], source["pxl_row_in_fullres"].to_numpy()[::-1])
@@ -215,10 +214,10 @@ class TestReadPositions:
         pq.write_table(source.set_column(5, source.schema.field(5), pa.array(values)), path)
         names = pd.Index(["s_008um_00000_00000-1"])
         if shift < 1e-9:
-            assert len(read_positions(path, (5, 5), names, 8, _frame(), version=VERSION, matrix_path=path)) == 1
+            assert len(read_positions(path, PositionSelection((5, 5), names, 8), _frame())) == 1
         else:
             with pytest.raises(ReaderFormatError, match=r"1e-09.*cross-bin registration residual"):
-                read_positions(path, (5, 5), names, 8, _frame(), version=VERSION, matrix_path=path)
+                read_positions(path, PositionSelection((5, 5), names, 8), _frame())
 
     @pytest.mark.parametrize("mode", ["mixed", "clipped-edge", "projected-centre"])
     def test_wrong_registration_in_unselected_bins(self, tmp_path: Path, mode: str) -> None:
@@ -235,9 +234,7 @@ class TestReadPositions:
             values[-1] = apply_projective(HOMOGRAPHY, np.array([[point, point]]))[0, 0]
         pq.write_table(source.set_column(5, source.schema.field(5), pa.array(values)), path)
         with pytest.raises(ReaderFormatError, match="cross-bin registration"):
-            read_positions(
-                path, (5, 5), pd.Index(["s_008um_00000_00000-1"]), 8, _frame(), version=VERSION, matrix_path=path
-            )
+            read_positions(path, PositionSelection((5, 5), pd.Index(["s_008um_00000_00000-1"]), 8), _frame())
 
     def test_registration_failure_closes_source(self, tmp_path: Path, mocker: MockerFixture) -> None:
         write_bundle(tmp_path, segmented=False)
@@ -246,9 +243,7 @@ class TestReadPositions:
         mocker.patch.object(pq, "ParquetFile", return_value=source)
         frame = SlideFrame(np.eye(3), np.eye(3), np.eye(3), 0, 0)
         with pytest.raises(ReaderFormatError, match="cross-bin registration"):
-            read_positions(
-                path, (5, 5), pd.Index(["s_008um_00000_00000-1"]), 8, frame, version=VERSION, matrix_path=path
-            )
+            read_positions(path, PositionSelection((5, 5), pd.Index(["s_008um_00000_00000-1"]), 8), frame)
         assert source.closed
 
     def test_unselected_barcode_mismatch(self, tmp_path: Path) -> None:
@@ -259,9 +254,7 @@ class TestReadPositions:
         names[-1] = names[0]
         pq.write_table(table.set_column(0, table.schema.field(0), pa.array(names)), path)
         with pytest.raises(ReaderFormatError, match="barcode differs"):
-            read_positions(
-                path, (17, 17), pd.Index(["s_002um_00000_00000-1"]), 2, _frame(), version=VERSION, matrix_path=path
-            )
+            read_positions(path, PositionSelection((17, 17), pd.Index(["s_002um_00000_00000-1"]), 2), _frame())
 
 
 class TestFitSlideFrame:

@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import csc_array
 
-from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, reading
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from spatialdata_io.readers._utils.table.counts import count_accumulation_dtype, finalize_count_arrays
 from spatialdata_io.readers._utils.table.sparse import as_csr_array
 from spatialdata_io.readers.stereoseq import _schemas
@@ -133,7 +133,6 @@ def _read_records(
 
 def _read_bin(group: h5py.Group, source: SquareSource, stored: StoredBin) -> SquareCounts:
     """Decode only this validated bin in source feature order."""
-    path = source.file
     schema = stored.features
     genes = _schemas.require_dataset(group, "gene")
     expression = _schemas.require_dataset(group, "expression")
@@ -151,10 +150,11 @@ def _read_bin(group: h5py.Group, source: SquareSource, stored: StoredBin) -> Squ
     matrices = (matrix,)
     if exon_counts is not None:
         matrices += (_aggregate_counts(exon_counts, observation_indices, indptr, len(coordinates)),)
-    with reading(SourceIdentity("stereoseq", f"square bin{stored.size} counts"), path):
-        completed = finalize_count_arrays(
-            matrices,
-        )
+    try:
+        completed = finalize_count_arrays(matrices)
+    except ReaderFormatError as error:
+        error.add_note(f"Aggregating square bin{stored.size} counts")
+        raise
 
     obs = pd.DataFrame(index=pd.Index([str(row) for row in range(len(coordinates))]))
     table = count_table(obs, annotations, completed[0], completed[1] if exon_counts is not None else None, source.grid)

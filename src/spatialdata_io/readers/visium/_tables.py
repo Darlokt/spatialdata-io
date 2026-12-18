@@ -133,35 +133,31 @@ class _Counts:
     barcode_path: ArtifactFile
 
 
-def _read_counts(matrix: H5Counts | MtxFiles, *, make_var_names_unique: bool) -> _Counts:
+def _read_counts(matrix: H5Counts | MtxFiles) -> _Counts:
     """Decode counts in source order and validate the original feature and barcode axes.
 
     Report malformed features before barcode errors. Only HDF5 can add
     arbitrary tags, whose repaired names must preserve the scientific fields.
     Only MEX still needs NUL checks after decoding.
     """
-    hdf5 = isinstance(matrix, H5Counts)
-    if hdf5:
+    if isinstance(matrix, H5Counts):
         path = barcode_path = matrix.path
-        counts, obs, var = read_10x_h5(path)
-        validate_features(var, check_nul=False)
-        var.columns = sanitize_column_names(
-            list(var.columns), source="visium: HDF5 feature annotations", reserved=FEATURE_ID_COLUMNS
-        )
+        with reading(SourceIdentity("visium", "count matrix", matrix.metadata.spaceranger_version), path):
+            counts, obs, var = read_10x_h5(path)
+            validate_features(var, check_nul=False)
+            var.columns = sanitize_column_names(
+                list(var.columns), source="visium: HDF5 feature annotations", reserved=FEATURE_ID_COLUMNS
+            )
+            validate_barcodes(obs.index, check_nul=False)
     else:
         path, barcode_path = matrix.matrix.file, matrix.barcodes.file
-        counts, obs, var = read_10x_mtx(matrix)
+        with reading(SourceIdentity("visium", "count matrix")):
+            counts, obs, var = read_10x_mtx(matrix)
         with reading(SourceIdentity("visium", "MEX features"), matrix.features.file):
             validate_features(var, check_nul=True)
-
-    if make_var_names_unique:
-        var.index = make_index_unique(var.index)
-
-    if hdf5:
-        validate_barcodes(obs.index, check_nul=False)
-    else:
         with reading(SourceIdentity("visium", "MEX barcodes"), barcode_path):
             validate_barcodes(obs.index, check_nul=True)
+
     return _Counts(counts, obs, var, path, barcode_path)
 
 
@@ -233,8 +229,7 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
 
     with reading(position_identity, source.positions):
         positions = read_positions(source.positions, source.position_format)
-    with reading(count_identity, source.counts.path if isinstance(source.counts, H5Counts) else None):
-        counts = _read_counts(source.counts, make_var_names_unique=make_var_names_unique)
+    counts = _read_counts(source.counts)
 
     obs = counts.obs
     with reading(position_identity, source.positions):
@@ -262,6 +257,8 @@ def build_spots(source: SpotSource, grid: Grid, *, make_var_names_unique: bool) 
     circles = make_circles(aligned.index, pixel_centres, grid)
 
     with reading(count_identity, counts.path):
+        if make_var_names_unique:
+            counts.var.index = make_index_unique(counts.var.index)
         prepare_anndata_dataframe(obs)
         prepare_anndata_dataframe(counts.var)
         adata = AnnData(counts.X, obs=obs, var=counts.var)

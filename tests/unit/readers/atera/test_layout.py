@@ -28,8 +28,9 @@ class TestDiscoverLayout:
             (tmp_path / "sample_he_imagealignment.csv").touch()
         message = "no matching H&E keypoints" if with_he else "exactly one"
 
-        with pytest.raises(ReaderFormatError, match=message):
+        with pytest.raises(ReaderFormatError, match=message) as caught:
             discover_layout(tmp_path, frozenset({"he_image"}), he_alignment="similarity", path_policy="strict")
+        assert sum("1.2" in note for note in caught.value.__notes__) == 1
 
     def test_only_selected_products_resolve_references_and_spacing(self, tmp_path: Path) -> None:
         path = write_manifest(tmp_path)

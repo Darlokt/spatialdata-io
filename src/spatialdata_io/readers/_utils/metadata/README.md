@@ -24,10 +24,10 @@ dictionaries. It rejects duplicate decoded keys at every level, `NaN`,
 `Infinity`, `-Infinity`, overflowing floats such as `1e400` and integers
 outside the finite float range.
 
-Parsing is eager. Without a limit, the reader consumes the whole file.
-It closes the stream on success and failure. I/O errors retain their
-original exception and gain a note naming the artifact. Malformed content
-raises `ReaderFormatError` describing the invalid content.
+Parsing is eager. Without a limit, `read_json_object()` consumes the whole
+file. It closes the stream on success and failure, preserves I/O exceptions
+and raises `ReaderFormatError` for malformed content. The reader that
+selected the file adds the source note around parsing and field validation.
 
 ## HDF5 text attributes
 

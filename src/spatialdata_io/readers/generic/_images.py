@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Literal
 from spatialdata.models import Image2DModel, Image3DModel
 from spatialdata.transformations import Identity, Scale
 
-from spatialdata_io.readers._utils.errors import SourceIdentity, add_source_note, reading
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.image.axes import normalize_raster_axes
 from spatialdata_io.readers._utils.image.channels import channel_names
 from spatialdata_io.readers._utils.image.jpeg import read_jpeg
@@ -133,8 +133,7 @@ def _physical_transform(raster: LazyRaster | TiffRaster, axes: tuple[str, ...]) 
         return Identity()
 
     spatial_axes: tuple[Literal["x", "y", "z"], ...] = tuple(axis for axis in _SPATIAL_AXES if axis in axes)
-    with reading(_CONTEXT, metadata.path):
-        declared_sizes = ome_pixel_sizes_um(metadata, series=series, axes=spatial_axes)
+    declared_sizes = ome_pixel_sizes_um(metadata, series=series, axes=spatial_axes)
     sizes = [size for size in declared_sizes if size is not None]
     # Mixing physical and pixel axes in one frame is not a valid calibration.
     return Scale(sizes, axes=spatial_axes) if len(sizes) == len(spatial_axes) else Identity()
@@ -164,7 +163,8 @@ class ImageInput:
                 metadata = inspect_tiff(file)
             with reading(_CONTEXT, metadata.path):
                 selection = select_level(metadata, self.series, self.level, option="tiff_series")
-            return read_tiff(selection, identity=_CONTEXT, row_target=selection.storage.row_target(chunks, self.axes))
+                rows = selection.storage.row_target(chunks, self.axes)
+                return read_tiff(selection, identity=_CONTEXT, row_target=rows)
         if self.kind == "png":
             return read_png(file, identity=_CONTEXT)
         return read_jpeg(file, identity=_CONTEXT)
@@ -181,21 +181,15 @@ class ImageInput:
         chunks_by_axis = self.options.image_chunks(volume="z" in source_axes)
         raster = self._read_raster(file, chunks_by_axis)
 
-        try:
+        with reading(_CONTEXT, raster.path):
             normalized = normalize_raster_axes(
                 raster.data,
                 source_axes,
                 target_axes=target_axes,
                 add_missing=("c",) if "c" not in source_axes else (),
             )
-        except ValueError as error:
-            # The axes are the caller's, so a mismatch with the file is a caller error.
-            add_source_note(error, _CONTEXT, file)
-            raise
-
-        factors = self.options.image_scale_factors(normalized, element="the image")
-        transform = _physical_transform(raster, source_axes)
-        with reading(_CONTEXT, raster.path):
+            factors = self.options.image_scale_factors(normalized, element="the image")
+            transform = _physical_transform(raster, source_axes)
             channels = channel_names(raster, source_axes, count=int(normalized.shape[0]))
 
         model = Image2DModel if target_axes == ("c", "y", "x") else Image3DModel

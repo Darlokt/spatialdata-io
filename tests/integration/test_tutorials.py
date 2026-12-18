@@ -15,6 +15,7 @@ from spatialdata.models import get_table_keys
 
 from spatialdata_io import __version__
 from spatialdata_io._cli import cli
+from spatialdata_io.readers._utils.errors import ReaderFormatError
 from tests.integration._guides import run_guide
 from tests.integration.readers.xenium._fixtures import XOA_3_0, write_xenium_bundle
 
@@ -120,6 +121,26 @@ def test_select_circles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner:
 def test_developer_tiff_example(capsys: pytest.CaptureFixture[str]) -> None:
     run_guide("development/implementation/rasters.md", {})
     assert capsys.readouterr().out.splitlines() == ["[[ 67  68]", " [ 99 100]]"]
+
+
+@pytest.mark.xenium
+def test_log_failed_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "mouse-ileum"
+    root.mkdir()
+    experiment = root / "experiment.xenium"
+    experiment.write_text(
+        '{"analysis_sw_version":"xenium-3.0.0","major_version":5,"minor_version":0,"patch_version":0,"pixel_size":0}'
+    )
+
+    with pytest.raises(ReaderFormatError) as caught:
+        run_guide("reference/api.md", {}, heading="Log a failed read")
+
+    assert any(record.exc_info and record.exc_info[1] is caught.value for record in caplog.records)
+    assert "pixel_size" in caplog.text
+    assert "5.0.0" in caplog.text
+    assert str(experiment) in caplog.text
+    assert sum("experiment" in note for note in caught.value.__notes__) == 1
 
 
 @pytest.mark.cli

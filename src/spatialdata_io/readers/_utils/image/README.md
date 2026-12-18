@@ -113,15 +113,18 @@ choose a series or level:
 ```python
 from spatialdata.models import Image2DModel
 
+from spatialdata_io.readers._utils.errors import SourceIdentity, reading
 from spatialdata_io.readers._utils.image.cyx import normalize_cyx_image
 from spatialdata_io.readers._utils.image.tiff.metadata import inspect_tiff
 from spatialdata_io.readers._utils.image.tiff.read import read_tiff
 from spatialdata_io.readers._utils.image.tiff.selection import select_level
 
-metadata = inspect_tiff(path)
-selection = select_level(metadata, None, 0)
-raster = read_tiff(selection, identity=identity)
-data, names = normalize_cyx_image(raster, data_axes)
+identity = SourceIdentity("example", "fullres_image")
+with reading(identity, path):
+    metadata = inspect_tiff(path)
+    selection = select_level(metadata, None, 0)
+    raster = read_tiff(selection, identity=identity)
+    data, names = normalize_cyx_image(raster, data_axes)
 image = Image2DModel.parse(
     data,
     dims=("c", "y", "x"),
@@ -188,8 +191,9 @@ the source declares for that axis (see below).
 
 TIFF, PNG and JPEG entry points take an `ArtifactFile` already validated by the shared path
 package and do not resolve or kind-check it again; the canonical path is
-stored in delayed tasks. The reader annotates inspection failures where it
-knows the source. When building the graph, supply the reader, artifact
+stored in delayed tasks. The reader identifies the source during TIFF
+inspection. `read_png()` and `read_jpeg()` already annotate header failures.
+When building the graph, supply the reader, artifact
 role and any known version as immutable task identity. Each task can then
 identify its source and selection on failure, even in another process.
 Keep distinct logical products separate when Dask combines graphs.

@@ -134,8 +134,10 @@ class TestDiscoverLayout:
         counts = tmp_path / "cell_by_gene_v1.csv"
         counts.unlink()
         counts.mkdir()
-        with pytest.raises(IsADirectoryError):
+        with pytest.raises(IsADirectoryError) as caught:
             _rna(tmp_path)
+        assert caught.value.filename == str(counts)
+        assert any("v1" in note for note in caught.value.__notes__)
 
     def test_missing_rna_root(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="cell_metadata_v<digits>") as error:

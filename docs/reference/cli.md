@@ -77,6 +77,18 @@ publish the output only on exit status zero. A failed write can leave a
 partial store. [Troubleshoot a conversion](../user-guide/troubleshooting.md)
 ```
 
+## Diagnose a failed command
+
+The CLI writes diagnostics to standard error. Click returns status `2`
+when it rejects the command syntax or an option value. A format or
+filesystem error during conversion returns status `1` with the reason and
+any source notes. Other failures can also return `1` and include a Python
+traceback. Keep stderr with the failed sample's logs.
+
+Use the exit status to decide whether to publish a result. For recovery
+that depends on the kind of failure, use the [Python exceptions](api.md#format-errors).
+The wording of stderr can change.
+
 ## Output encoding
 
 Commands that write images or labels accept `--raster-compressor CODEC LEVEL`.

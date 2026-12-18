@@ -52,7 +52,8 @@ class TestWsiDiscovery:
         (root / directory).symlink_to(external, target_is_directory=True)
         with pytest.raises(ReaderFormatError) as caught:
             discover_layout(root)
-        assert "contain" in str(caught.value)
+        assert sum("mcmicro layout" in note for note in caught.value.__notes__) == 1
+        assert any(str(root / directory) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize("directory", ["segmentation", "quantification"])
     def test_in_root_optional_directory_symlink(self, tmp_path: Path, directory: str) -> None:

@@ -233,7 +233,10 @@ sdata = stereoseq(
 - Choose a raster to customize `scale_factors` or `chunks`. Select the expression tissue mask separately from stain-derived tissue masks.
 - Each count file override requires the corresponding count population. Each selected source file must be distinct. One square GEF supplies all selected bin sizes.
 
-Invalid options raise `TypeError` or `ValueError`. Missing paths and wrong filesystem kinds retain their standard path exceptions. Malformed, ambiguous or inconsistent artifacts raise a contextual `ReaderFormatError`.
+Invalid options raise `TypeError` or `ValueError`. Missing paths and wrong
+filesystem kinds retain their standard path exceptions. Malformed, ambiguous
+or inconsistent GEF data raise [`ReaderFormatError`](../reference/api.md#format-errors).
+Check the traceback for the affected file and its GEF version when known.
 
 ## Coordinates and transformations
 

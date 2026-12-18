@@ -139,7 +139,8 @@ def _rna_files(
     instrument = root.path / "ag_output"
     if instrument in entries:
         with reading(_LAYOUT):
-            nested = _matches(list_directory(root.directory(instrument)), roles)
+            nested_entries = list_directory(root.directory(instrument))
+        nested = _matches(nested_entries, roles)
         if nested and versions:
             message = "Expected one flat or instrument export. Found selected flat tables alongside ag_output tables."
             failure = ReaderFormatError(message)
@@ -172,7 +173,8 @@ def _rna_files(
         raise failure
 
     version = next(iter(versions.values()))
-    files = {role: root.file(tables / f"{role}_{version}{suffix}") for role, suffix in roles.items()}
+    with reading(SourceIdentity("pyxa", "RNA tables", version)):
+        files = {role: root.file(tables / f"{role}_{version}{suffix}") for role, suffix in roles.items()}
     return _RnaFiles(version, files, "instrument" if tables == instrument else "flat")
 
 

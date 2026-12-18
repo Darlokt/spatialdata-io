@@ -89,12 +89,17 @@ def generic(  # noqa: PLR0913, RUF100
     ValueError
         If the suffix is unsupported, a required image option is missing, an
         option of the other input kind is given, or :func:`image` or
-        :func:`geojson` rejects an option or the file.
+        :func:`geojson` rejects an option.
+    ReaderFormatError, RasterFormatError
+        The input violates the GeoJSON or image requirements. Pixel decoding
+        can also fail when a lazy image is computed.
+    IndexError
+        The selected TIFF series or level does not exist.
     TypeError
         If an option has an unsupported type, including a raster option that
         compares equal to its default on the GeoJSON route.
-    IndexError, FileNotFoundError, IsADirectoryError
-        As raised by :func:`image` or :func:`geojson`.
+    FileNotFoundError, IsADirectoryError
+        The input file is missing or is a directory.
 
     Notes
     -----
@@ -136,7 +141,8 @@ def generic(  # noqa: PLR0913, RUF100
         chunks=chunks,
     )
     with reading(source.context):
-        return source.read(require_file(path))
+        file = require_file(path)
+    return source.read(file)
 
 
 def image(  # noqa: PLR0913, RUF100
@@ -249,7 +255,8 @@ def image(  # noqa: PLR0913, RUF100
         chunks=chunks,
     )
     with reading(source.context):
-        return source.read(require_file(path))
+        file = require_file(path)
+    return source.read(file)
 
 
 def geojson(
@@ -336,7 +343,8 @@ def geojson(
     _validate_frame(coordinate_system)
     source = _polygons(coordinate_system, use_feature_ids=use_feature_ids, invalid_geometries=invalid_geometries)
     with reading(source.context):
-        return source.read(require_file(path))
+        file = require_file(path)
+    return source.read(file)
 
 
 def _validate_frame(coordinate_system: str) -> None:

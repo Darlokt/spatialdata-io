@@ -173,7 +173,7 @@ def _grid(batch: pa.RecordBatch) -> NDArray[np.float64]:
     )
 
 
-class _PositionSelection:
+class PositionSelection:
     """Collect an owned matrix's selected grid rows while scanning source positions.
 
     Allocate buffers only for the requested barcodes. Each source batch
@@ -190,6 +190,8 @@ class _PositionSelection:
         "_tissue",
         "_x",
         "_y",
+        "shape",
+        "size_um",
     )
 
     def __init__(
@@ -199,6 +201,8 @@ class _PositionSelection:
         size_um: int,
     ) -> None:
         """Allocate selected-row buffers and index matrix barcodes by flattened grid position."""
+        self.shape = shape
+        self.size_um = size_um
         self._names = names
         self._rows = np.empty(len(names), dtype=np.uint32)
         self._cols = np.empty(len(names), dtype=np.uint32)
@@ -241,47 +245,31 @@ class _PositionSelection:
         return result
 
 
-def read_positions(  # noqa: PLR0913, RUF100 - Explicit file, grid, population, size, frame and version.
-    positions: ArtifactFile,
-    shape: tuple[int, int],
-    names: pd.Index[str],
-    size_um: int,
-    frame: SlideFrame | None,
-    *,
-    version: str | None,
-    matrix_path: ArtifactFile,
-) -> pd.DataFrame:
-    """Align verified grid rows and check registration when a slide frame is available.
-
-    Returns the selected rows' ``in_tissue``, grid indices and source pixel
-    positions in the order of ``names`` (the count matrix barcodes).
-    """
-    with reading(SourceIdentity("visium_hd", "matrix barcodes", version), matrix_path):
-        selected = _PositionSelection(shape, names, size_um)
-    registration = SourceIdentity("visium_hd", f"{size_um} micrometre positions", version)
+def read_positions(positions: ArtifactFile, selected: PositionSelection, frame: SlideFrame | None) -> pd.DataFrame:
+    """Verify the complete grid and collect tissue flags and positions in matrix barcode order."""
+    shape, size_um = selected.shape, selected.size_um
     factor = size_um // SPOT_PITCH_UM
     offset = None
-    with reading(registration, positions):
-        if frame is not None:
-            # Space Ranger offsets coarse centres by half the image span of the first block of native sites.
-            corners = apply_projective(
-                frame.spot_to_image,
-                np.array([[0, 0], [factor - 1, factor - 1]], dtype=np.float64),
-            )
-            offset = (corners[1] - corners[0]) / 2
+    if frame is not None:
+        # Space Ranger offsets coarse centres by half the image span of the first block of native sites.
+        corners = apply_projective(
+            frame.spot_to_image,
+            np.array([[0, 0], [factor - 1, factor - 1]], dtype=np.float64),
+        )
+        offset = (corners[1] - corners[0]) / 2
 
-        # Verify the entire observed grid, including positions outside the matrix.
-        with _open(positions) as source:
-            _check_grid_size(source, shape)
-            for batch, indices in _verified_batches(source, shape, size_um=size_um):
-                if frame is not None and offset is not None:
-                    _check_registration(
-                        frame.spot_to_image,
-                        factor * _grid(batch),
-                        _pixels(batch) - offset,
-                        description="cross-bin",
-                    )
-                selected.add(batch, indices)
+    # Verify the entire observed grid, including positions outside the matrix.
+    with _open(positions) as source:
+        _check_grid_size(source, shape)
+        for batch, indices in _verified_batches(source, shape, size_um=size_um):
+            if frame is not None and offset is not None:
+                _check_registration(
+                    frame.spot_to_image,
+                    factor * _grid(batch),
+                    _pixels(batch) - offset,
+                    description="cross-bin",
+                )
+            selected.add(batch, indices)
     return selected.to_frame()
 
 
@@ -339,7 +327,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
         selected = None
         if matrix is not None:
             with reading(SourceIdentity("visium_hd", "matrix barcodes", version), matrix.path):
-                selected = _PositionSelection(shape, matrix.obs.index, size_um)
+                selected = PositionSelection(shape, matrix.obs.index, size_um)
 
         try:
             with np.errstate(over="raise", invalid="raise", divide="raise"):
@@ -379,7 +367,7 @@ def fit_slide_frame(  # noqa: PLR0913 - Native grid and optional declared regist
 def _fit(
     source: pq.ParquetFile,
     shape: tuple[int, int],
-    selected: _PositionSelection | None,
+    selected: PositionSelection | None,
     microscope: NDArray[np.float64] | None,
     size_um: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], int]:

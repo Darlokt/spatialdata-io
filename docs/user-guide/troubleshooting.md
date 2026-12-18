@@ -4,6 +4,16 @@ Start with the command or Python call that failed. For a file error, look for
 the path and the expected input in the exception. For an unexpected result,
 check which elements and coordinate systems the reader returned.
 
+## My log is missing the input path
+
+In Python, logging only `str(error)` loses exception notes. The notes can
+identify the file, product and detected version. For example, an invalid
+Visium scale can name the field `tissue_hires_scalef` in the message and
+the selected `scalefactors_json.json` in a note. Keep the traceback with
+[`logging.exception()`](../reference/api.md#log-a-failed-read). For a
+[command-line conversion](../reference/cli.md#diagnose-a-failed-command),
+capture standard error.
+
 ## Check the active environment
 
 If a reader, keyword or command is missing, check the interpreter,
@@ -85,5 +95,5 @@ format version `5.0.0`. A missing attribute prints `None`.
 Ask usage questions on [scverse Discourse](https://discourse.scverse.org/)
 or [report a reproducible problem](https://github.com/scverse/spatialdata-io/issues).
 Include the package and producer versions, a short directory tree, your
-selection, the error message and the result you expected. Remove identifying
+selection, the traceback or command diagnostic and the result you expected. Remove identifying
 sample data, private paths and credentials before sharing.

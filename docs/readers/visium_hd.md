@@ -563,10 +563,10 @@ TIFF or BigTIFF signature is read as TIFF whatever its suffix (including
 `.btf`). For PNG and JPEG, the suffix of the supplied name
 selects the decoder, including when that name is a symlink. A TIFF
 must have one series unless `tiff_series` selects one; several series without
-a selection raise a contextual `ReaderFormatError`. `data_axes` overrides the
+a selection raise `ReaderFormatError`. `data_axes` overrides the
 TIFF's declared axes as one case-insensitive string such as `"CYX"`;
 `data_axes` and `tiff_series` raise for a PNG or JPEG image. Declared axes
-that cannot become `c, y, x` raise a contextual `ReaderFormatError`, and
+that cannot become `c, y, x` raise `ReaderFormatError`, and
 `data_axes` that do not fit the file raise a `ValueError` naming the image.
 The reader checks each selected preview's width and height against the
 original image, or compares lowres against hires when only previews are
@@ -639,7 +639,11 @@ For multiple samples, use `spatialdata.concatenate({"sample_a": a, "sample_b": b
 to suffix element names and update table regions and observation names together.
 Separate coordinate systems are needed if samples are not physically aligned.
 
-Malformed layouts, inconsistent identity or calibration, and invalid source data raise a contextual `ReaderFormatError` identifying the affected artifact.
+Malformed layouts and inconsistent identity or calibration raise
+[`ReaderFormatError`](../reference/api.md#format-errors). For bin alignment
+failures, check the source in the traceback. An out-of-grid matrix barcode
+points to the count matrix. An invalid position in the exported grid
+points to `tissue_positions.parquet`, even for a bin absent from the matrix.
 
 ## References
 

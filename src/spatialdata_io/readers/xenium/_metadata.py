@@ -47,6 +47,8 @@ if TYPE_CHECKING:
     from spatialdata_io.readers.xenium._layout import XeniumLayout
     from spatialdata_io.readers.xenium._version import Family
 
+EXPERIMENT = SourceIdentity("xenium", "experiment metadata")
+
 # Only publish recognized experiment fields. Future path blocks and producer commands stay private.
 _EXPERIMENT_KEYS = frozenset(
     {
@@ -209,8 +211,7 @@ def read_experiment(path: ArtifactFile) -> Experiment:
         positive when present, ``images`` is not an object of text paths, or the
         format version is unsupported.
     """
-    context = SourceIdentity("xenium", "experiment.xenium")
-    with reading(context, path):
+    with reading(EXPERIMENT, path):
         experiment = read_json_object(path)
 
         software = experiment.get("analysis_sw_version")
@@ -218,7 +219,7 @@ def read_experiment(path: ArtifactFile) -> Experiment:
             message = f"Expected a software version string. Found analysis_sw_version = {software!r}."
             raise ReaderFormatError(message)
         version, family = detect_version(experiment, software)
-    with reading(replace(context, version=version), path):
+    with reading(replace(EXPERIMENT, version=version), path):
         pixel_size = _positive(experiment["pixel_size"], "pixel_size") if "pixel_size" in experiment else None
         if "z_step_size" in experiment:
             _positive(experiment["z_step_size"], "z_step_size")

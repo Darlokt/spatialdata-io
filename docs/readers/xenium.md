@@ -668,8 +668,9 @@ applied to the selected protein features.
 Tables, secondary analysis and shapes are read into memory. Images, masks
 and transcripts are lazy. Keep the bundle available until computation or
 writing finishes. A malformed transcript can first raise an error during
-writing. A `ReaderFormatError` identifies the artifact, path and detected
-format version when known.
+writing. Check the [exception notes](../reference/api.md#log-a-failed-read)
+for the artifact, path and detected format version when known. A failure
+while parsing `experiment.xenium` can occur before the version is available.
 
 ### Options and execution
 

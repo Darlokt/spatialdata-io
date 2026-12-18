@@ -230,8 +230,11 @@ class TestSourcePoints:
             (base / "spatial/scalefactors_json.json").write_text("{}")
         else:
             (base / "spatial/scalefactors_json.json").unlink()
-        with pytest.raises(FileNotFoundError if problem == "missing_scale" else ReaderFormatError):
+        with pytest.raises(FileNotFoundError if problem == "missing_scale" else ReaderFormatError) as caught:
             visium_hd(tmp_path, elements=("bins",), bin_sizes=(8,), bin_geometry="source_points")
+        if problem in {"missing_barcode", "nan"}:
+            source_path = base / "filtered_feature_bc_matrix.h5" if problem == "missing_barcode" else path
+            assert any(str(source_path) in note for note in caught.value.__notes__)
 
 
 class TestVisiumHD:

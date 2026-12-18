@@ -288,6 +288,9 @@ The reader never removes rows based on the flag.
 
 A mismatch can indicate that counts and positions came from different slides.
 Matching barcodes alone cannot establish that the artifacts belong together.
+For a Matrix Market export, check the member named in the
+[exception notes](../reference/api.md#format-errors). Feature IDs come from
+the feature file and spot IDs come from the barcode file.
 
 ### Spot positions and scale factors
 

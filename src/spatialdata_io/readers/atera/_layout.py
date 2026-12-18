@@ -30,9 +30,7 @@ from typing import TYPE_CHECKING, Literal
 
 from spatialdata_io.readers._explorer.alignment import AlignedImage, AlignmentKeypoints, AlignmentPair
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
-from spatialdata_io.readers._utils.paths.artifacts import (
-    DatasetRoot,
-)
+from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
 from spatialdata_io.readers.atera._metadata import read_manifest
 from spatialdata_io.readers.atera._schemas import CONTROL_FEATURE_TYPES
@@ -231,10 +229,11 @@ def _post_run_images(
     context = SourceIdentity("atera", "post-Atera images", manifest.version)
     with reading(context, root.path):
         entries = list_directory(root.path)
-        images: list[AlignedImage | RegisteredStain] = []
-        for suffix, kind in _ALIGNED_SUFFIXES:
-            if f"{kind}_image" not in selected:
-                continue
+    images: list[AlignedImage | RegisteredStain] = []
+    for suffix, kind in _ALIGNED_SUFFIXES:
+        if f"{kind}_image" not in selected:
+            continue
+        with reading(context, root.path):
             matches = [path for path in entries if path.name.endswith(suffix)]
             if not matches and optional and (kind != "he" or mode == "auto"):
                 continue
@@ -243,9 +242,9 @@ def _post_run_images(
                 raise ReaderFormatError(message)
             path = matches[0]
             file = root.file(path)
-            alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
-            image = AlignedImage(file, kind, alignment)
-            images.append(image if alignment is None else RegisteredStain(image, manifest.pixel_size()))
+        alignment = _registration(root, path.name, suffix, mode=mode if kind == "he" else "auto", context=context)
+        image = AlignedImage(file, kind, alignment)
+        images.append(image if alignment is None else RegisteredStain(image, manifest.pixel_size()))
     return tuple(images)
 
 

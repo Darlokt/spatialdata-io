@@ -53,7 +53,7 @@ from spatialdata_io.readers._utils.csv.streams import open_csv_stream
 from spatialdata_io.readers._utils.errors import ReaderFormatError, SourceIdentity, add_source_note, reading
 from spatialdata_io.readers._utils.paths.artifacts import DatasetRoot
 from spatialdata_io.readers._utils.paths.discovery import list_directory
-from spatialdata_io.readers.xenium._metadata import read_experiment
+from spatialdata_io.readers.xenium._metadata import EXPERIMENT, read_experiment
 from spatialdata_io.readers.xenium._schemas import boundary_types, cell_types, transcript_types
 
 if TYPE_CHECKING:
@@ -280,10 +280,10 @@ def _morphology(
     if relative.parent == PurePosixPath():
         return MorphologyImage(entry, relative.name, frozenset({relative.name}))
 
-    paths = [path for path in list_directory(entry.parent) if path.name.endswith(".ome.tif")]
-    for path in paths:
-        if path != entry:
-            with reading(context):
+    with reading(context):
+        paths = [path for path in list_directory(entry.parent) if path.name.endswith(".ome.tif")]
+        for path in paths:
+            if path != entry:
                 root.file(path)
     return MorphologyImage(entry, relative.name, frozenset(path.name for path in paths))
 
@@ -474,8 +474,9 @@ def discover_layout(  # noqa: PLR0913 - Each selector controls discovery of a di
     """
     with reading(SourceIdentity("xenium", "dataset root")):
         root = DatasetRoot.open(path, path_policy=path_policy)
-    with reading(SourceIdentity("xenium", "experiment.xenium")):
-        experiment = read_experiment(root.file("experiment.xenium"))
+    with reading(EXPERIMENT):
+        experiment_file = root.file("experiment.xenium")
+    experiment = read_experiment(experiment_file)
 
     context, family = experiment.context, experiment.family
     entries = None

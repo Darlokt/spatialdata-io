@@ -60,10 +60,11 @@ class TestImage:
         tifffile.imwrite(path, np.zeros((2, 4, 5), dtype=np.uint8), photometric="minisblack", metadata={"axes": "CYX"})
 
         # Every supported axis set is a subset of its canonical target, so only the rank can disagree.
-        with pytest.raises(ValueError, match="source_axes rank 2 does not match array rank 3") as caught:
+        with pytest.raises(ValueError, match="rank") as caught:
             image(path, data_axes="yx", coordinate_system="global")
 
         assert type(caught.value) is ValueError
+        assert sum("generic" in note for note in caught.value.__notes__) == 1
         assert any(str(path) in note for note in caught.value.__notes__)
 
     @pytest.mark.parametrize(
